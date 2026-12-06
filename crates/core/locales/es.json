@@ -428,6 +428,7 @@
   "settings.float_ai.permissions": "Permisos",
   "settings.float_ai.components": "Componentes",
   "settings.float_ai.plugins": "Plugins y mods",
+  "settings.float_ai.skill_chip": "skill",
   "settings.float_ai.skills": "Skills",
   "settings.float_ai.models": "Modelos de los subagentes",
   "settings.float_ai.models_description": "El modelo y el esfuerzo con que corre cada subagente de float-ai. Custom permite elegirlos uno por uno.",
