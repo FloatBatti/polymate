@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
-const ENV: &str = "GENTLE_SHELL_GPUI_DIAGNOSTICS";
+const ENV: &str = "FLOAT_AI_UI_DIAGNOSTICS";
 /// Records from launch, like the variable does.
 pub const FLAG: &str = "--diagnostics";
 

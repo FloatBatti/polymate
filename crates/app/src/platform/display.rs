@@ -1,6 +1,6 @@
 //! The display server the window uses on Linux: X11, through XWayland under
 //! a Wayland session, so the in-app browser can embed WebKitGTK as a child
-//! window (Wayland has none). `GENTLE_SHELL_GPUI_WAYLAND=1` keeps it on
+//! window (Wayland has none). `FLOAT_AI_UI_WAYLAND=1` keeps it on
 //! Wayland, and so does WSLg unless that is `0`, since its XWayland windows
 //! wear a frame the app can't remove
 //! (`gentle_core::display_server::linux_window`). Only GPUI is told: the

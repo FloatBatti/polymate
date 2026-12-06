@@ -69,7 +69,7 @@ fn main() {
     if let Some(url) = url.as_deref()
         && (url.is_empty() || !(url.starts_with("http://") || url.starts_with("https://")))
     {
-        eprintln!("gentle-shell-gpui: --open-url expects an http(s) URL");
+        eprintln!("float-ai-ui: --open-url expects an http(s) URL");
         std::process::exit(2);
     }
     // Only one app per user: a second launch hands its request over and exits.
@@ -88,7 +88,7 @@ fn main() {
         instance::Role::Forwarded => {
             if shared::diagnostics::requested_at_launch() {
                 eprintln!(
-                    "gentle-shell-gpui: already running, so this launch records nothing; \
+                    "float-ai-ui: already running, so this launch records nothing; \
                      quit the app and launch it again to record diagnostics"
                 );
             }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds dist/Gentle Shell.app, dist/gentle-shell-gpui-<version>-macos-<arch>.zip
+# Builds dist/Gentle Shell.app, dist/float-ai-ui-<version>-macos-<arch>.zip
 # (what the in-app updater downloads) and a .dmg of the same signed app with an
 # Applications shortcut (what people download to install by dragging).
 #
@@ -30,15 +30,15 @@ if [[ -n "${GENTLE_BIN:-}" ]]; then
   binary="$GENTLE_BIN"
 else
   MACOSX_DEPLOYMENT_TARGET="$min_macos" \
-    cargo build --profile dist --locked -p gentle-shell-gpui --target "$target"
-  binary="target/$target/dist/gentle-shell-gpui"
+    cargo build --profile dist --locked -p float-ai-ui --target "$target"
+  binary="target/$target/dist/float-ai-ui"
 fi
 [[ -x "$binary" ]] || { echo "missing binary: $binary" >&2; exit 1; }
 
 app="dist/Gentle Shell.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$binary" "$app/Contents/MacOS/gentle-shell-gpui"
+cp "$binary" "$app/Contents/MacOS/float-ai-ui"
 cp packaging/icons/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 sed -e "s/@VERSION@/$version/g" -e "s/@MIN_MACOS@/$min_macos/g" \
   packaging/macos/Info.plist > "$app/Contents/Info.plist"
@@ -49,13 +49,13 @@ plutil -lint "$app/Contents/Info.plist" >/dev/null
 xattr -cr "$app"
 codesign --force --deep --sign - "$app"
 
-zip="dist/gentle-shell-gpui-$version-macos-$arch.zip"
+zip="dist/float-ai-ui-$version-macos-$arch.zip"
 rm -f "$zip"
 # No AppleDouble `._*` entries: non-Apple unzippers (incl. the in-app
 # updater) would write them into the bundle and invalidate the seal.
 ditto -c -k --norsrc --noextattr --noacl --keepParent "$app" "$zip"
 
-dmg="dist/gentle-shell-gpui-$version-macos-$arch.dmg"
+dmg="dist/float-ai-ui-$version-macos-$arch.dmg"
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 ditto --norsrc --noextattr --noacl "$app" "$stage/Gentle Shell.app"

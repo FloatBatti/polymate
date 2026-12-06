@@ -9,9 +9,9 @@
 	<key>CFBundleName</key>
 	<string>Gentle Shell</string>
 	<key>CFBundleExecutable</key>
-	<string>gentle-shell-gpui</string>
+	<string>float-ai-ui</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.ismaelosuna7824.gentle-shell-gpui</string>
+	<string>io.github.ismaelosuna7824.float-ai-ui</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleInfoDictionaryVersion</key>

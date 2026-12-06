@@ -1533,7 +1533,7 @@ impl SessionView {
         self.genui_mode = mode;
         self.run_extension_command(mode.command(), cx, |result, _| {
             if let Err(error) = result {
-                eprintln!("gentle-shell-gpui: could not apply Agent UI: {error}");
+                eprintln!("float-ai-ui: could not apply Agent UI: {error}");
             }
         });
     }

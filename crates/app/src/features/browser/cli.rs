@@ -1,12 +1,12 @@
 //! `gentle-browser`: how agents drive pages in the app's browser. The shim
-//! runs `gentle-shell-gpui --browser …`; this process hands the operation to
+//! runs `float-ai-ui --browser …`; this process hands the operation to
 //! the running app and prints its JSON answer.
 
 use gentle_core::browser::parse_args;
 
 use crate::platform::instance;
 
-/// `gentle-shell-gpui --browser <args>`: the exit code (1 for an error the
+/// `float-ai-ui --browser <args>`: the exit code (1 for an error the
 /// app answered, 2 for bad arguments, 124 for a timeout).
 pub fn run(args: Vec<String>) -> i32 {
     let op = match parse_args(&args) {
