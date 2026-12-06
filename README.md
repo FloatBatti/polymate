@@ -10,7 +10,7 @@ float-ai-ui is a fork of [gentle-shell-gpui](https://github.com/Gentleman-Progra
 
 ## What it adds
 
-- **float-ai in the app** (in progress): choose your persona, verbosity, permissions, plugins, skills and subagent models, then install, check and update, with the output shown as it runs. The screen calls `float-ai api` and reads its JSON events, so the app and the terminal menu always agree.
+- **float-ai in the app** (Configuration › Agents › float-ai): choose your persona, verbosity, permissions, plugins, skills and subagent models, then install, check and update, with the output shown as it runs. The screen calls `float-ai api` and reads its JSON events, so the app and the terminal menu always agree.
 
 Everything else, from agent tabs and workspaces to generative UI, music and the in-app browser, comes from upstream: the [features guide](docs/features.md) describes it, and [docs/upstream-README.md](docs/upstream-README.md) is the original README.
 

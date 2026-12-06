@@ -11,6 +11,7 @@ pub mod diagnostics;
 pub mod docs;
 pub mod explorer;
 pub mod files;
+pub mod float_ai;
 pub mod genui;
 pub mod git;
 pub mod history;

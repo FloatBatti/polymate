@@ -55,6 +55,7 @@ impl SettingsView {
                     .child(self.shortcuts_section(cx))
                     .child(hotkeys::render(self, cx)),
             ),
+            SettingsPage::AgentsFloatAi => Some(page_.child(self.float_ai_page(cx))),
             SettingsPage::AgentsGentleAi => {
                 snapshot.map(|s| page_.child(self.gentle_ai_section(s, cx)))
             }
