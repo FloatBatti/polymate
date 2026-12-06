@@ -369,7 +369,13 @@ impl SettingsView {
             chips = chips.child(ui::chip(format!("★ {tool}"), ui::warning()));
         }
         for skill in &skills {
-            chips = chips.child(ui::chip(format!("★ skill {skill}"), ui::warning()));
+            chips = chips.child(ui::chip(
+                format!(
+                    "★ {} {skill}",
+                    language::text(cx, "settings.float_ai.skill_chip")
+                ),
+                ui::warning(),
+            ));
         }
         head.child(row(
             language::text(cx, "settings.float_ai.version"),
