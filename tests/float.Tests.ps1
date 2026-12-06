@@ -576,6 +576,42 @@ Describe 'the console: header, update stars, live install and its summary' {
   }
 }
 
+Describe 'the console output speaks the menu language' {
+  BeforeAll {
+    $sb = New-FloatSandbox (Join-Path $TestDrive 'spanish')
+    $es = @{ FLOAT_LANG = 'es' }
+    # The section names install, doctor and list print in English.
+    $english = @('Models', 'Files', 'Settings', 'MCP servers', 'Skills from their repositories', 'Not managed by float-ai', 'Tools', 'Plugins and mods', 'Subagent models')
+    function Get-Sections([string] $Text) { return @([regex]::Matches($Text, "(?m)^\s*$([char] 0x25C6) (.+?)\s*$") | ForEach-Object { $_.Groups[1].Value }) }
+  }
+
+  It 'has a Spanish translation for every fixed text the script translates' {
+    $source = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../float.ps1')
+    $strings = (Read-TestJson (Join-Path $PSScriptRoot '../locales/es.json'))['strings']
+    $keys = @([regex]::Matches($source, "\bT '((?:[^']|'')*)'") | ForEach-Object { $_.Groups[1].Value.Replace("''", "'") }) +
+      @([regex]::Matches($source, "\b(?:Section|Say|Ok|Warn|Step|Done|Note|Drift-Note) '((?:[^']|'')+)'") | ForEach-Object { $_.Groups[1].Value.Replace("''", "'") })
+    $missing = @($keys | Sort-Object -Unique | Where-Object { -not $strings.Contains($_) })
+    $missing | Should -BeNullOrEmpty
+  }
+
+  It 'prints install, its summary box, doctor and list in Spanish' {
+    $plain = Invoke-Float $sb @('install', '-SkipPlugins') -Environment $es
+    $plain.ExitCode | Should -Be 0 -Because $plain.Text
+    $live = Invoke-Float $sb @('install', '-SkipPlugins') -Environment ($es + @{ FLOAT_LIVE = '1'; FLOAT_COLUMNS = '100'; FLOAT_LINES = '40' })
+    $doctor = Invoke-Float $sb @('doctor', '-Offline') -Environment $es
+    $list = Invoke-Float $sb @('list', '-Offline') -Environment $es
+    foreach ($run in $plain, $doctor, $list) {
+      foreach ($name in (Get-Sections $run.Text)) { $name | Should -Not -BeIn $english -Because $run.Text }
+    }
+    $plain.Text | Should -Match "$([char] 0x25C6) Modelos"
+    $plain.Text | Should -Not -Match 'Backups go to|Restart Claude Code|Done\.'
+    $summary = $live.Text.Substring($live.Text.LastIndexOf([string] [char] 0x256D))
+    $summary | Should -Not -Match 'Done|Restart|Models|Files'
+    $doctor.Text | Should -Not -Match 'In sync|files checked'
+    $list.Text | Should -Not -Match 'Update one with|Skills kept in this repository'
+  }
+}
+
 Describe 'setup with no plugins listed' {
   It 'passes over the plugins step, going forward and back' {
     $sb = New-FloatSandbox (Join-Path $TestDrive 'noplugins')

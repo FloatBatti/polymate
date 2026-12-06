@@ -199,19 +199,19 @@ function Hide-Secrets([string] $Text) {
 }
 
 # While install draws its live screen ($script:Live), these feed it instead of printing.
-function Say([string] $Text) { $Text = Hide-Secrets $Text; if ($script:Live) { Add-LiveLog (Paint muted $Text) $Text; return }; if ($Text) { Write-Host "  $Text" } else { Write-Host '' } }
-function Section([string] $Text) { if ($script:Live) { Enter-LiveSection $Text; return }; Write-Host ''; Write-Host ('  ' + (Paint accent ([string] [char] 0x25C6)) + ' ' + (Paint text $Text -Bold)) }
+function Say([string] $Text) { $Text = Hide-Secrets (T $Text); if ($script:Live) { Add-LiveLog (Paint muted $Text) $Text; return }; if ($Text) { Write-Host "  $Text" } else { Write-Host '' } }
+function Section([string] $Text) { $Text = T $Text; if ($script:Live) { Enter-LiveSection $Text; return }; Write-Host ''; Write-Host ('  ' + (Paint accent ([string] [char] 0x25C6)) + ' ' + (Paint text $Text -Bold)) }
 function Step([string] $Text) {
-  $text = Hide-Secrets "$(if ($DryRun) { 'would ' } else { '' })$Text"
+  $text = Hide-Secrets $(if ($DryRun) { T 'would {0}' @(T $Text) } else { T $Text })
   if ($script:Live) { Add-LiveLog ((Paint accent2 ([string] [char] 0x2192)) + ' ' + (Paint text $text)) "-> $text" -Step; return }
   Write-Host ('    ' + (Paint accent2 ([string] [char] 0x2192)) + ' ' + (Paint text $text))
 }
-function Warn([string] $Text) { $Text = Hide-Secrets $Text; if ($script:Live) { Add-LiveLog (Paint warn "$([char] 0x26A0) $Text") "! $Text" -Warning $Text; return }; Write-Host ('    ' + (Paint warn "$([char] 0x26A0) $Text")) }
-function Drift-Note([string] $Text) { $script:Drift++; Write-Host ('    ' + (Paint warn '~') + ' ' + (Paint text $Text)) }
-function Ok([string] $Text) { $Text = Hide-Secrets $Text; if ($script:Live) { Add-LiveLog ((Paint ok ([string] [char] 0x2713)) + ' ' + (Paint muted $Text)) "ok $Text"; return }; Write-Host ('    ' + (Paint ok ([string] [char] 0x2713)) + ' ' + (Paint muted $Text)) }
-function Done([string] $Text) { if ($script:Live) { Stop-Live $Text; return }; Write-Host ''; Write-Host ('  ' + (Paint ok "$([char] 0x2714) $Text" -Bold)) }
+function Warn([string] $Text) { $Text = Hide-Secrets (T $Text); if ($script:Live) { Add-LiveLog (Paint warn "$([char] 0x26A0) $Text") "! $Text" -Warning $Text; return }; Write-Host ('    ' + (Paint warn "$([char] 0x26A0) $Text")) }
+function Drift-Note([string] $Text) { $Text = T $Text; $script:Drift++; Write-Host ('    ' + (Paint warn '~') + ' ' + (Paint text $Text)) }
+function Ok([string] $Text) { $Text = Hide-Secrets (T $Text); if ($script:Live) { Add-LiveLog ((Paint ok ([string] [char] 0x2713)) + ' ' + (Paint muted $Text)) "ok $Text"; return }; Write-Host ('    ' + (Paint ok ([string] [char] 0x2713)) + ' ' + (Paint muted $Text)) }
+function Done([string] $Text) { $Text = T $Text; if ($script:Live) { Stop-Live $Text; return }; Write-Host ''; Write-Host ('  ' + (Paint ok "$([char] 0x2714) $Text" -Bold)) }
 # Something the person has to do or know after the run: a plain line, or a line of the live summary box.
-function Note([string] $Text) { $Text = Hide-Secrets $Text; if ($script:Live) { $script:Live.Notes.Add($Text); Add-LiveLog (Paint muted $Text) "   $Text"; return }; Say $Text }
+function Note([string] $Text) { $Text = Hide-Secrets (T $Text); if ($script:Live) { $script:Live.Notes.Add($Text); Add-LiveLog (Paint muted $Text) "   $Text"; return }; Say $Text }
 
 # ------------------------------------------------------------------ live install
 # In a terminal, install draws one screen that it keeps redrawing: a bar, each section with
@@ -232,7 +232,7 @@ function Test-LiveWanted {
 # Starts the live screen with the sections install expects; others join as they start.
 function Start-Live([string] $Title, [string[]] $Sections) {
   $items = [System.Collections.Generic.List[object]]::new()
-  foreach ($name in $Sections) { $items.Add([pscustomobject]@{ Label = $name; Status = 'pending'; Steps = 0; Warned = $false }) }
+  foreach ($name in $Sections) { $items.Add([pscustomobject]@{ Label = (T $name); Status = 'pending'; Steps = 0; Warned = $false }) }
   $script:Live = [pscustomobject]@{
     Title = $Title; Items = $items; Current = $null; Spin = 0
     Lines = [System.Collections.Generic.List[string]]::new()
@@ -808,7 +808,7 @@ function Invoke-Optimize {
   if ([Console]::IsInputRedirected -and -not $script:Scripted) { Say (T 'Run float-ai optimize in a terminal to apply it.'); return 0 }
   # A plain question below the proposal: a menu would draw over it.
   if (-not (Read-YesNo (T 'Replace your part of CLAUDE.md with this version?'))) { Say (T 'Nothing was changed.'); return 0 }
-  Say "Backups go to $BackupDir"
+  Say (T 'Backups go to {0}' @(Format-Home $BackupDir))
   Backup $target
   # Your part goes below float-ai's section, where install puts it.
   $out = if ($parts.Kind -eq 'section') { $SectionStart + $parts.Inner + $SectionEnd + "`n`n$new`n" } else { "$new`n" }
@@ -1092,9 +1092,9 @@ function Limit-Backups {
   $removed = 0
   foreach ($dir in $old) {
     try { Remove-Item -LiteralPath $dir.FullName -Recurse -Force; $removed++ }
-    catch { Warn "could not remove the old backup $($dir.Name): $($_.Exception.Message)" }
+    catch { Warn (T 'could not remove the old backup {0}: {1}' @($dir.Name, $_.Exception.Message)) }
   }
-  if ($removed -gt 0) { Say "Kept the $KeepBackups newest float-ai backups and the first one in $parent; removed $removed old backups." }
+  if ($removed -gt 0) { Say (T 'Kept the {0} newest float-ai backups and the first one in {1}; removed {2} old backups.' @($KeepBackups, (Format-Home $parent), $removed)) }
 }
 
 # Where $Path's backup goes: its path under the home folder, inside this run's backups folder.
@@ -1148,7 +1148,7 @@ function Invoke-Claude([string[]] $Arguments, [string] $Stdin) {
     }
   }
   finally { if ($script:ProjectDir) { Pop-Location } }
-  if ($code -ne 0) { Warn "claude $($Arguments -join ' ') failed (exit $code)" }
+  if ($code -ne 0) { Warn (T '{0} failed (exit {1})' @("claude $($Arguments -join ' ')", $code)) }
 }
 
 # ------------------------------------------------------------------ settings
@@ -1229,7 +1229,7 @@ function Resolve-Mcp([string] $Name, $Repo, $Machine) {
       if ($values[$key] -ne $Secret) { continue }
       $known = $null
       if ($null -ne $Machine -and $Machine.Contains($field) -and $Machine[$field].Contains($key)) { $known = $Machine[$field][$key] }
-      if ($null -eq $known) { Warn "MCP server '$Name' needs $field.${key}: add it by hand with 'claude mcp add-json'"; return $null }
+      if ($null -eq $known) { Warn (T "MCP server '{0}' needs {1}: add it by hand with 'claude mcp add-json'" @($Name, "$field.$key")); return $null }
       Add-Secret ([string] $known)
       $values[$key] = $known
     }
@@ -1283,7 +1283,7 @@ function Get-WantedModels {
     return $models
   }
   if (-not $manifest['presets'].Contains($preset)) {
-    Warn "unknown model preset '$preset' in float.local.json; using '$($manifest['default'])'"
+    Warn (T "unknown model preset '{0}' in float.local.json; using '{1}'" @($preset, $manifest['default']))
     $preset = $manifest['default']
   }
   return $manifest['presets'][$preset]['agents']
@@ -1317,10 +1317,10 @@ function Format-AgentFrontmatter([string] $Text, [string] $Model, [string] $Effo
 function Get-Effort($Choice) { if ($Choice.Contains('effort')) { return [string] $Choice.effort } return '' }
 
 function Test-ModelChoice([string] $Name, $Choice) {
-  if ($ValidModels -notcontains $Choice.model) { Warn "models: '$Name' has unknown model '$($Choice.model)'"; return $false }
+  if ($ValidModels -notcontains $Choice.model) { Warn (T "models: '{0}' has unknown model '{1}'" @($Name, $Choice.model)); return $false }
   $effort = Get-Effort $Choice
-  if ($ValidEfforts -notcontains $effort) { Warn "models: '$Name' has unknown effort '$effort'"; return $false }
-  if ($Choice.model -eq 'haiku' -and $effort) { Warn "models: '$Name' uses haiku, which takes no effort"; return $false }
+  if ($ValidEfforts -notcontains $effort) { Warn (T "models: '{0}' has unknown effort '{1}'" @($Name, $effort)); return $false }
+  if ($Choice.model -eq 'haiku' -and $effort) { Warn (T "models: '{0}' uses haiku, which takes no effort" @($Name)); return $false }
   return $true
 }
 
@@ -1359,11 +1359,11 @@ function Sync-Models {
     $choice = $models[$name]
     if (-not (Test-ModelChoice $name $choice)) { continue }
     $path = Join-Path $RepoClaude "agents/$name.md"
-    if (-not (Test-Path -LiteralPath $path)) { Warn "models.json names '$name', but claude/agents/$name.md does not exist"; continue }
+    if (-not (Test-Path -LiteralPath $path)) { Warn (T "models.json names '{0}', but claude/agents/{0}.md does not exist" @($name)); continue }
     $text = Read-Text $path
     $updated = Format-AgentFrontmatter $text $choice.model (Get-Effort $choice)
     if ($updated -ceq $text) { continue }
-    Step "set claude/agents/$name.md to $($choice.model) $(Get-Effort $choice)"
+    Step (T 'set claude/agents/{0}.md to {1}' @($name, "$($choice.model) $(Get-Effort $choice)".Trim()))
     if (-not $DryRun) { Write-Text $path $updated }
   }
   $wanted = Get-WantedModels
@@ -1403,12 +1403,12 @@ function Install-Files([string] $Only = '') {
   foreach ($relative in $repoFiles) {
     if (Test-FileMatches $relative) { continue }
     $target = Join-Path $ClaudeDir $relative
-    Step "copy $relative"
+    Step (T 'copy {0}' @($relative))
     if ($relative -eq 'CLAUDE.md' -and (Test-Path -LiteralPath $target) -and (Split-ClaudeMd (Read-Text $target)).Kind -eq 'old') {
       # The copy Backup keeps: an identical earlier one in this run's backups, or the one it is about to make.
       $copies = Get-BackupCopies (Get-BackupPath $target)
       $copy = if ($null -ne $copies.Last -and (Get-Hash $copies.Last) -eq (Get-Hash $target)) { $copies.Last } else { $copies.Next }
-      Warn "CLAUDE.md was written whole by an older float-ai: install replaces it with float-ai's section. If you added rules to it, the backup at $copy keeps them; copy them below the section to keep them."
+      Warn (T "CLAUDE.md was written whole by an older float-ai: install replaces it with float-ai's section. If you added rules to it, the backup at {0} keeps them; copy them below the section to keep them." @(Format-Home $copy))
     }
     if ($DryRun) { continue }
     Backup $target
@@ -1424,8 +1424,8 @@ function Install-Files([string] $Only = '') {
   $onMachine = Get-MachineFiles
   foreach ($relative in @($onMachine | Where-Object { $_.StartsWith($Only) })) {
     if ($repoFiles -contains $relative) { continue }
-    if (-not $Prune) { Warn "only on this machine: $relative (use -Prune to delete it)"; continue }
-    Step "delete $relative"
+    if (-not $Prune) { Warn (T 'only on this machine: {0} (use -Prune to delete it)' @($relative)); continue }
+    Step (T 'delete {0}' @($relative))
     if ($DryRun) { continue }
     Backup (Join-Path $ClaudeDir $relative)
     Remove-Item -LiteralPath (Join-Path $ClaudeDir $relative) -Force
@@ -1434,7 +1434,7 @@ function Install-Files([string] $Only = '') {
 
 # Only the subagents, after their models changed.
 function Install-Agents {
-  if (-not $DryRun) { Say "Backups go to $BackupDir" }
+  if (-not $DryRun) { Say (T 'Backups go to {0}' @(Format-Home $BackupDir)) }
   Install-Files 'agents/'
   Done 'Done. Restart Claude Code so it reads the new models.'
 }
@@ -1446,7 +1446,7 @@ function Install-Settings {
     $machine = Read-Json $path
     $merged = if ($target.Contains('OwnsMode')) { Merge-LocalSettings $machine $target.Wanted } else { Merge-Settings $machine $target.Wanted }
     if (Same $machine $merged) { Ok $target.File; continue }
-    Step "update $($target.File)"
+    Step (T 'update {0}' @($target.File))
     if ($DryRun) { continue }
     Backup $path
     Write-Json $path $merged
@@ -1471,7 +1471,7 @@ function Protect-LocalFiles {
     # --no-index also answers for files git already tracks.
     & git -C $script:ProjectDir check-ignore -q --no-index $relative 2>$null
     if ($LASTEXITCODE -eq 0 -or $lines -contains $pattern) { continue }
-    Step "ignore $prefix$relative in .git/info/exclude"
+    Step (T 'ignore {0} in .git/info/exclude' @("$prefix$relative"))
     if ($DryRun) { continue }
     New-Item -ItemType Directory -Path (Split-Path -Parent $exclude) -Force | Out-Null
     $newline = if ($existing -and -not $existing.EndsWith("`n")) { "`n" } else { '' }
@@ -1496,7 +1496,7 @@ function Install-Mcp {
     if ($null -ne $current -and (Same (Complete-McpType $current) (Complete-McpType $wanted))) { Ok $name; continue }
     if ($null -ne $project) {
       # A project's servers are a plain file Claude Code asks about on first use.
-      Step "add $name to .mcp.json"
+      Step (T 'add {0} to .mcp.json' @($name))
       if (-not $project.Contains('mcpServers')) { $project['mcpServers'] = [ordered]@{} }
       $project['mcpServers'][$name] = $wanted
       $added.Add($name)
@@ -1524,10 +1524,10 @@ function Install-Clones {
     # Only the clones a selected plugin's marketplace lives in.
     if (-not ($paths | Where-Object { $_.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) })) { continue }
     if (-not (Test-Path -LiteralPath $dir)) {
-      Step "clone $($clone.repo)"
+      Step (T 'clone {0}' @($clone.repo))
       if (-not $DryRun) {
         $code = if ($script:Live) { Invoke-LiveNative 'git' @('clone', '--depth', '1', $clone.repo, $dir) } else { git clone --depth 1 $clone.repo $dir | Out-Host; $LASTEXITCODE }
-        if ($code -ne 0) { Warn "could not clone $($clone.repo)"; continue }
+        if ($code -ne 0) { Warn (T 'could not clone {0}' @($clone.repo)); continue }
       }
     }
     if (-not $clone.Contains('marketplacePatch')) { Ok $clone.dir; continue }
@@ -1536,7 +1536,7 @@ function Install-Clones {
     $patched = Copy-Dict $current
     foreach ($key in @($clone.marketplacePatch.Keys)) { $patched[$key] = $clone.marketplacePatch[$key] }
     if (Same $current $patched) { Ok $clone.dir; continue }
-    Step "patch $($clone.dir)/.claude-plugin/marketplace.json"
+    Step (T 'patch {0}' @("$($clone.dir)/.claude-plugin/marketplace.json"))
     if (-not $DryRun) { Write-Json $file $patched }
   }
 }
@@ -1563,7 +1563,7 @@ function Install-Plugins {
       'url' { $source.url }
       default { $null }
     }
-    if ($null -eq $where) { Warn "marketplace '$name' has a source this script does not know: add it by hand"; continue }
+    if ($null -eq $where) { Warn (T "marketplace '{0}' has a source this script does not know: add it by hand" @($name)); continue }
     Invoke-Claude (@('plugin', 'marketplace', 'add', $where) + $scope)
   }
   foreach ($id in @($settings.enabledPlugins.Keys)) {
@@ -1605,12 +1605,12 @@ function Export-All {
       # Only float-ai's section goes back; the user's own text around it stays on this machine.
       $content = Get-SectionContent (Read-Text $source)
       if ($null -eq $content) { Warn "CLAUDE.md here has no float-ai section to take: the repository keeps its copy"; continue }
-      Step "take $relative"
+      Step (T 'take {0}' @($relative))
       # The machine's response length is a personal choice: the repository keeps the default.
       Write-Text $target (Set-VerbosityBlock $content $Config.verbosity.default)
       continue
     }
-    Step "take $relative"
+    Step (T 'take {0}' @($relative))
     New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
     Copy-Item -LiteralPath $source -Destination $target -Force
   }
@@ -1618,7 +1618,7 @@ function Export-All {
     if ($machineFiles -contains $relative) { continue }
     # A file this machine did not select is not on it by choice: keep it in the repository.
     if (-not (Test-Excluded $relative) -and -not (Test-Selected $relative)) { continue }
-    Step "drop $relative (gone from this machine)"
+    Step (T 'drop {0} (gone from this machine)' @($relative))
     Remove-Item -LiteralPath (Join-Path $RepoClaude $relative) -Force
   }
   Get-ChildItem -LiteralPath $RepoClaude -Recurse -Directory | Sort-Object { $_.FullName.Length } -Descending |
@@ -1662,9 +1662,9 @@ function Get-Checkout([string] $Repo, [string] $Ref) {
   $dir = Join-Path ([IO.Path]::GetTempPath()) "float-ai-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
   # Under the live screen, git's lines go to its log instead of over the screen.
   $git = { param([string[]] $Arguments) if ($script:Live) { Invoke-LiveNative 'git' $Arguments } else { git @Arguments | Out-Host; $LASTEXITCODE } }
-  if ((& $git -Arguments @('init', '-q', $dir)) -ne 0) { Warn "could not create $dir"; return $null }
-  if ((& $git -Arguments @('-C', $dir, 'fetch', '-q', '--depth', '1', $Repo, $Ref)) -ne 0) { Warn "could not fetch $Repo at $Ref"; return $null }
-  if ((& $git -Arguments @('-C', $dir, '-c', 'advice.detachedHead=false', 'checkout', '-q', 'FETCH_HEAD')) -ne 0) { Warn "could not check out $Repo at $Ref"; return $null }
+  if ((& $git -Arguments @('init', '-q', $dir)) -ne 0) { Warn (T 'could not create {0}' @($dir)); return $null }
+  if ((& $git -Arguments @('-C', $dir, 'fetch', '-q', '--depth', '1', $Repo, $Ref)) -ne 0) { Warn (T 'could not fetch {0} at {1}' @($Repo, $Ref)); return $null }
+  if ((& $git -Arguments @('-C', $dir, '-c', 'advice.detachedHead=false', 'checkout', '-q', 'FETCH_HEAD')) -ne 0) { Warn (T 'could not check out {0} at {1}' @($Repo, $Ref)); return $null }
   $script:Checkouts[$key] = $dir
   return $dir
 }
@@ -1687,12 +1687,12 @@ function Get-LatestRef([string] $Repo) {
 
 function Install-Skill($Skill) {
   $target = Join-Path $ClaudeDir "skills/$($Skill.name)"
-  Step "install skill $($Skill.name) from $($Skill.repo) at $($Skill.ref.Substring(0, 7))"
+  Step (T 'install skill {0} from {1} at {2}' @($Skill.name, $Skill.repo, $Skill.ref.Substring(0, 7)))
   if ($DryRun) { return }
   $checkout = Get-Checkout $Skill.repo $Skill.ref
   if ($null -eq $checkout) { return }
   $source = if ($Skill.path) { Join-Path $checkout $Skill.path } else { $checkout }
-  if (-not (Test-Path -LiteralPath (Join-Path $source 'SKILL.md'))) { Warn "no SKILL.md at $($Skill.path) in $($Skill.repo)"; return }
+  if (-not (Test-Path -LiteralPath (Join-Path $source 'SKILL.md'))) { Warn (T 'no SKILL.md at {0} in {1}' @($Skill.path, $Skill.repo)); return }
   if (Test-Path -LiteralPath $target) {
     # A copy already in the backups (an earlier replacement, or a run in the same second) keeps its place.
     $backup = (Get-BackupCopies (Get-BackupPath $target) -Folder).Next
@@ -1729,9 +1729,9 @@ function Update-Skills {
   foreach ($skill in $manifest['skills']) {
     if ($Names -and $Names -notcontains $skill.name) { continue }
     $head = Get-LatestRef $skill.repo
-    if (-not $head) { Warn "could not reach $($skill.repo)"; continue }
-    if ($head -eq $skill.ref) { Ok "$($skill.name) is at the latest commit"; continue }
-    Step "update $($skill.name): $($skill.ref.Substring(0, 7)) -> $($head.Substring(0, 7))"
+    if (-not $head) { Warn (T 'could not reach {0}' @($skill.repo)); continue }
+    if ($head -eq $skill.ref) { Ok (T '{0} is at the latest commit' @($skill.name)); continue }
+    Step (T 'update {0}: {1} {2} {3}' @($skill.name, $skill.ref.Substring(0, 7), [char] 0x2192, $head.Substring(0, 7)))
     $skill.ref = $head
     $changed = $true
     if (Test-SkillWanted $skill) { Install-Skill $skill }
@@ -1802,7 +1802,7 @@ function Show-Skills {
     $line = "  {0,-16} {1}" -f $state.Name, (Format-SkillUpdateState $state)
     if ($state.Status -in @('update', 'replaced')) { Say (Paint ok $line) } else { Say $line }
   }
-  Say "Update one with: float-ai skills <name>$(Get-ProjectArgument)"
+  Say (T 'Update one with: {0}' @("float-ai skills <name>$(Get-ProjectArgument)"))
 }
 
 # Installs each named catalog skill at its repository's newest commit, for this machine only:
@@ -1815,22 +1815,22 @@ function Update-LocalSkills([string[]] $Only) {
   try {
     foreach ($name in $Only) {
       $entry = $Catalog | Where-Object { $_.name -eq $name } | Select-Object -First 1
-      if ($null -eq $entry) { Warn "$name is not a skill in manifest/skills.json"; $failed++; continue }
+      if ($null -eq $entry) { Warn (T '{0} is not a skill in manifest/skills.json' @($name)); $failed++; continue }
       # The catalog's spelling: pins are looked up by it, and case counts there.
       $name = $entry.name
-      if (-not (Test-SkillWanted $entry)) { Warn "$name is not selected: choose it in setup first"; $failed++; continue }
+      if (-not (Test-SkillWanted $entry)) { Warn (T '{0} is not selected: choose it in setup first' @($name)); $failed++; continue }
       $state = Get-SkillUpdateState $entry
-      if (-not $state.Latest) { Warn "skill $($name): could not reach $($entry.repo)"; $failed++; continue }
-      if ($state.Status -eq 'latest') { Ok "$name is at the latest commit"; continue }
+      if (-not $state.Latest) { Warn (T 'skill {0}: could not reach {1}' @($name, $entry.repo)); $failed++; continue }
+      if ($state.Status -eq 'latest') { Ok (T '{0} is at the latest commit' @($name)); continue }
       $target = Copy-Dict $entry
       $target['ref'] = $state.Latest
       # The newest commit may be installed already (this setup pinned another one): then only the choice is kept.
       if ($state.Installed -ne $state.Latest) {
-        if (-not $DryRun -and -not $backups) { Say "Backups go to $BackupDir"; $backups = $true }
+        if (-not $DryRun -and -not $backups) { Say (T 'Backups go to {0}' @(Format-Home $BackupDir)); $backups = $true }
         Install-Skill $target
         if ($DryRun) { continue }
-        if ((Get-SkillState $target) -ne 'ok') { Warn "skill $($name): not updated"; $failed++; continue }
-      } elseif ($DryRun) { Step "keep skill $name at $($state.Latest.Substring(0, 7))"; continue }
+        if ((Get-SkillState $target) -ne 'ok') { Warn (T 'skill {0}: not updated' @($name)); $failed++; continue }
+      } elseif ($DryRun) { Step (T 'keep skill {0} at {1}' @($name, $state.Latest.Substring(0, 7))); continue }
       $local = Copy-Dict $script:Local
       $saved = Get-Choice 'skillRefs' $null
       $pins = [ordered]@{}
@@ -1850,7 +1850,7 @@ function Update-LocalSkills([string[]] $Only) {
         # In a project, the choices file stays out of git, as install leaves it.
         Protect-LocalFiles
       }
-      Ok "$name updated to $($state.Latest.Substring(0, 7))"
+      Ok (T '{0} updated to {1}' @($name, $state.Latest.Substring(0, 7)))
     }
   }
   finally { if (@($Only).Count -gt 0) { Clear-UpdateCache } }
@@ -1927,7 +1927,7 @@ function Show-Extras {
   if ($extras.Count -eq 0) { Ok 'nothing: everything here comes from float-ai'; return }
   $dropped = Get-Dropped
   foreach ($extra in $extras) { Say ("  {0,-7} {1}{2}" -f $extra.Kind, $extra.Name, $(if (Test-Dropped $extra $dropped) { '  (float-ai installed it; no longer in the repository)' } else { '' })) }
-  Say "Remove one with: float-ai extras <name>$(Get-ProjectArgument)"
+  Say (T 'Remove one with: {0}' @("float-ai extras <name>$(Get-ProjectArgument)"))
 }
 
 # ------------------------------------------------------------------ dropped
@@ -2027,7 +2027,7 @@ function Resolve-Dropped {
   if ($dropped.Count -eq 0) { return }
   Section 'No longer in the repository'
   if (-not $Prune) {
-    foreach ($extra in $dropped) { Warn "no longer in the repository: $($extra.Kind) $($extra.Name) (use -Prune to remove it)" }
+    foreach ($extra in $dropped) { Warn (T 'no longer in the repository: {0} {1} (use -Prune to remove it)' @($extra.Kind, $extra.Name)) }
     return
   }
   $script:PruneFailed += Remove-Extras @($dropped | ForEach-Object { "$($_.Kind):$($_.Name)" }) -BackupsSaid
@@ -2045,7 +2045,7 @@ function Remove-Extras([string[]] $Only, [switch] $BackupsSaid) {
   foreach ($name in $Only) {
     $kind, $bare = if ($name -match '^(plugin|mcp|skill):(.+)$') { $Matches[1], $Matches[2] } else { '', $name }
     $found = @($extras | Where-Object { $_.Name -eq $bare -and (-not $kind -or $_.Kind -eq $kind) })
-    if ($found.Count -eq 0) { Warn "$name is not something float-ai leaves unmanaged here (see float-ai extras)"; $failed++; continue }
+    if ($found.Count -eq 0) { Warn (T '{0} is not something float-ai leaves unmanaged here (see float-ai extras)' @($name)); $failed++; continue }
     # What float-ai manages under that name, in any case and of the kind typed, if one was.
     $owned = @(foreach ($k in 'plugin', 'mcp', 'skill') {
         if ($kind -and $k -ne $kind) { continue }
@@ -2054,21 +2054,21 @@ function Remove-Extras([string[]] $Only, [switch] $BackupsSaid) {
     $list = @(@($found | ForEach-Object { "$($_.Kind) $($_.Name)" }) + @($owned | ForEach-Object { "$($_.Kind) $($_.Name) (managed by float-ai)" })) -join ', '
     # A name in two kinds, counting what float-ai manages, needs its kind, whatever the case it was typed in.
     if (@(@($found) + @($owned) | ForEach-Object Kind | Sort-Object -Unique).Count -gt 1) {
-      Warn "$name names more than one thing here ($list): add the kind, such as $(Format-Argument "$($found[0].Kind):$($found[0].Name)")"; $failed++; continue
+      Warn (T '{0} names more than one thing here ({1}): add the kind, such as {2}' @($name, $list, (Format-Argument "$($found[0].Kind):$($found[0].Name)"))); $failed++; continue
     }
     # Within one kind, names may differ only in case (keys in a JSON file, folders on Linux): the one typed exactly wins.
     if ($found.Count -gt 1) { $exact = @($found | Where-Object { $_.Name -ceq $bare }); if ($exact.Count -gt 0) { $found = $exact } }
     if ($found.Count -gt 1) {
-      Warn "$name names more than one thing here ($list): type one exactly: $(@($found | ForEach-Object { Format-Argument "$($_.Kind):$($_.Name)" }) -join ', ')"; $failed++; continue
+      Warn (T '{0} names more than one thing here ({1}): type one exactly: {2}' @($name, $list, (@($found | ForEach-Object { Format-Argument "$($_.Kind):$($_.Name)" }) -join ', '))); $failed++; continue
     }
     $extra = $found[0]
     # When float-ai manages that name in some case, only the extra's exact name removes the extra.
     if ($owned.Count -gt 0 -and $extra.Name -cne $bare) {
-      Warn "$name names more than one thing here ($list): to remove $($extra.Kind) $($extra.Name), type $(Format-Argument "$($extra.Kind):$($extra.Name)")"; $failed++; continue
+      Warn (T '{0} names more than one thing here ({1}): to remove {2} {3}, type {4}' @($name, $list, $extra.Kind, $extra.Name, (Format-Argument "$($extra.Kind):$($extra.Name)"))); $failed++; continue
     }
     # A name given twice is removed once.
     if (-not $done.Add("$($extra.Kind):$($extra.Name)")) { continue }
-    if (-not $DryRun -and -not $backups) { Say "Backups go to $BackupDir"; $backups = $true }
+    if (-not $DryRun -and -not $backups) { Say (T 'Backups go to {0}' @(Format-Home $BackupDir)); $backups = $true }
     $moveFailed = $false
     switch ($extra.Kind) {
       'plugin' {
@@ -2081,12 +2081,12 @@ function Remove-Extras([string[]] $Only, [switch] $BackupsSaid) {
         $file = Get-McpFile
         Backup $file
         if ($script:ProjectDir) {
-          Step "remove $($extra.Name) from .mcp.json"
+          Step (T 'remove {0} from .mcp.json' @($extra.Name))
           if (-not $DryRun) { $json = Read-Json $file; $json['mcpServers'].Remove($extra.Name); Write-Json $file $json }
         } else { Invoke-Claude @('mcp', 'remove', $extra.Name, '--scope', 'user') }
       }
       'skill' {
-        Step "move skill $($extra.Name) to the backups"
+        Step (T 'move skill {0} to the backups' @($extra.Name))
         if (-not $DryRun) {
           # Kept under its own path, so a project's skill shows which project it came from.
           $source = Join-Path $ClaudeDir "skills/$($extra.Name)"
@@ -2098,17 +2098,17 @@ function Remove-Extras([string[]] $Only, [switch] $BackupsSaid) {
             New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
             Move-Item -LiteralPath $source -Destination $target -Force
           }
-          catch { Warn "could not move skill $($extra.Name) to the backups: $($_.Exception.Message)"; $moveFailed = $true }
+          catch { Warn (T 'could not move skill {0} to the backups: {1}' @($extra.Name, $_.Exception.Message)); $moveFailed = $true }
         }
       }
     }
     if ($DryRun) { continue }
     if ($moveFailed) { $failed++; continue }
     $now = Get-Extras
-    if (@($now | Where-Object { $_.Kind -eq $extra.Kind -and $_.Name -ceq $extra.Name }).Count -gt 0) { Warn "$($extra.Kind) $($extra.Name) is still here"; $failed++ }
+    if (@($now | Where-Object { $_.Kind -eq $extra.Kind -and $_.Name -ceq $extra.Name }).Count -gt 0) { Warn (T '{0} {1} is still here' @($extra.Kind, $extra.Name)); $failed++ }
     else {
       Remove-InstalledRecord @{ plugin = 'plugins'; mcp = 'mcp'; skill = 'skills' }[$extra.Kind] $extra.Name
-      Ok "removed $($extra.Kind) $($extra.Name)"
+      Ok (T 'removed {0} {1}' @($extra.Kind, $extra.Name))
     }
   }
   return $failed
@@ -2116,31 +2116,49 @@ function Remove-Extras([string[]] $Only, [switch] $BackupsSaid) {
 
 function Show-List {
   $settings = Get-RepoSettings
-  Section 'Plugins and mods (manifest/settings.json)'
-  foreach ($id in @($settings.enabledPlugins.Keys | Sort-Object)) {
-    $state = if (-not $settings.enabledPlugins[$id]) { 'off' } elseif (-not (Test-Chosen 'plugins' $id)) { 'not selected' } elseif (Test-PluginInstalled $id) { 'installed' } else { 'not installed' }
-    Say ("  {0,-48} {1}" -f $id, $state)
-  }
-  Section 'Skills from their repositories (manifest/skills.json)'
-  foreach ($entry in $Catalog) {
-    $skill = Resolve-Skill $entry
-    $state = Get-SkillState $skill
-    if (-not (Test-SkillWanted $skill)) { $state = 'not selected' }
-    elseif (-not $Offline) {
-      $latest = Get-LatestRef $skill.repo
-      if ($latest -and $latest -ne $skill.ref) { $state = "update ($($latest.Substring(0, 7)))" }
-    }
-    Say ("  {0,-16} {1,-12} {2,-9} {3}" -f $skill.name, $state, $skill.ref.Substring(0, 7), $skill.description)
-    Say ("  {0,-16} {1}" -f '', ($skill.repo -replace '\.git$', ''))
-  }
-  Section 'Skills kept in this repository (claude/skills)'
-  foreach ($name in Get-RepoSkillNames) { Say ("  {0,-16} {1}" -f $name, $(if (Test-Chosen 'skills' $name) { '' } else { 'not selected' })) }
-  Section "Subagent models (preset: $(Get-ModelPreset))"
+  $plugins = @($settings.enabledPlugins.Keys | Sort-Object)
+  $repoSkills = @(Get-RepoSkillNames)
   $models = Get-WantedModels
-  foreach ($name in @($models.Keys)) { Say ("  {0,-16} {1} {2}" -f $name, $models[$name].model, $models[$name].effort) }
-  Section 'MCP servers (manifest/mcp.json)'
-  foreach ($name in @((Get-RepoMcp).Keys)) { Say ("  {0,-16} {1}" -f $name, $(if (Test-Chosen 'mcp' $name) { '' } else { 'not selected' })) }
-  Say "Persona: $(Get-Persona)   Responses: $(Get-Verbosity)   Permissions: $(Get-PermissionMode)"
+  $mcp = @((Get-RepoMcp).Keys)
+  # One name column for every section, wide enough for the longest name (plugin ids aside).
+  $width = [Math]::Min(28, 2 + (@(@($Catalog | ForEach-Object name) + $repoSkills + @($models.Keys) + $mcp + @('Permissions') | ForEach-Object { "$_".Length }) | Measure-Object -Maximum).Maximum)
+  $row = { param($Name, $Text, $Pad = $width) Say (("  {0,-$Pad} {1}" -f $Name, $Text).TrimEnd()) }
+  if ($plugins.Count -gt 0) {
+    Section 'Plugins and mods (manifest/settings.json)'
+    $pad = [Math]::Min(48, 2 + ($plugins | ForEach-Object { $_.Length } | Measure-Object -Maximum).Maximum)
+    foreach ($id in $plugins) {
+      $state = if (-not $settings.enabledPlugins[$id]) { 'off' } elseif (-not (Test-Chosen 'plugins' $id)) { 'not selected' } elseif (Test-PluginInstalled $id) { 'installed' } else { 'not installed' }
+      & $row $id (T $state) $pad
+    }
+  }
+  if ($Catalog.Count -gt 0) {
+    Section 'Skills from their repositories (manifest/skills.json)'
+    foreach ($entry in $Catalog) {
+      $skill = Resolve-Skill $entry
+      $state = T (Get-SkillState $skill)
+      if (-not (Test-SkillWanted $skill)) { $state = T 'not selected' }
+      elseif (-not $Offline) {
+        $latest = Get-LatestRef $skill.repo
+        if ($latest -and $latest -ne $skill.ref) { $state = "$([char] 0x2605) $(T 'update {0}' @($latest.Substring(0, 7)))" }
+      }
+      & $row $skill.name ("{0,-14} {1}  {2}" -f $state, $skill.ref.Substring(0, 7), $(if ($script:SkillText.Contains($skill.name)) { $script:SkillText[$skill.name] } else { $skill.description }))
+      & $row '' (Paint faint (Format-Home ($skill.repo -replace '\.git$', '')))
+    }
+  }
+  if ($repoSkills.Count -gt 0) {
+    Section 'Skills kept in this repository (claude/skills)'
+    foreach ($name in $repoSkills) { & $row $name $(if (Test-Chosen 'skills' $name) { Paint muted (Get-SkillDescription $name) } else { T 'not selected' }) }
+  }
+  Section (T 'Subagent models (preset: {0})' @(Get-ModelPreset))
+  foreach ($name in @($models.Keys)) { & $row $name "$($models[$name].model) $(Get-Effort $models[$name])" }
+  if ($mcp.Count -gt 0) {
+    Section 'MCP servers (manifest/mcp.json)'
+    foreach ($name in $mcp) { & $row $name $(if (Test-Chosen 'mcp' $name) { '' } else { T 'not selected' }) }
+  }
+  Section 'Your choices'
+  & $row (T 'Persona') (Get-Persona)
+  & $row (T 'Responses') (Get-Verbosity)
+  & $row (T 'Permissions') (Get-PermissionMode)
   # float.local.json may hold only the menu language or skill updates (skillRefs): nothing chosen yet.
   if (-not @('components', 'mcp', 'plugins', 'skills' | Where-Object { $script:Local.Contains($_) })) {
     Say 'Nothing chosen in float.local.json: everything in the repository is selected. Run float-ai setup to choose.'
@@ -2232,7 +2250,7 @@ function Show-Tools {
     $line = "  {0,-12} {1}" -f $state.Name, (Format-ToolState $state)
     if ($state.Status -eq 'update') { Say (Paint ok $line) } else { Say $line }
   }
-  Say "Update one with: float-ai tools <name>"
+  Say (T 'Update one with: {0}' @('float-ai tools <name>'))
 }
 
 # Runs each named tool's update command. Returns how many failed.
@@ -2243,10 +2261,10 @@ function Update-Tools([string[]] $Only) {
     foreach ($tool in Get-Tools) {
       if ($Only -notcontains $tool.name) { continue }
       $command = Get-ToolUpdate $tool
-      if (-not (Test-Tool $tool.name)) { Warn "$($tool.name) is not installed: $($tool.install)"; $failed++; continue }
+      if (-not (Test-Tool $tool.name)) { Warn (T '{0} is not installed: {1}' @($tool.name, $tool.install)); $failed++; continue }
       if ($null -eq $command) {
         $hint = if ($tool.Contains('updateHint')) { $tool.updateHint } else { 'update it by hand' }
-        Warn "$($tool.name) has no update command here: $hint"
+        Warn (T '{0} has no update command here: {1}' @($tool.name, (T $hint)))
         continue
       }
       $before = Get-ToolVersion $tool
@@ -2254,14 +2272,14 @@ function Update-Tools([string[]] $Only) {
       if ($DryRun) { continue }
       $rest = @($command | Select-Object -Skip 1)
       & $command[0] @rest | Out-Host
-      if ($LASTEXITCODE -ne 0) { Warn "$($tool.name) update failed (exit $LASTEXITCODE)"; $failed++; continue }
+      if ($LASTEXITCODE -ne 0) { Warn (T '{0} update failed (exit {1})' @($tool.name, $LASTEXITCODE)); $failed++; continue }
       $after = Get-ToolVersion $tool
       $latest = Get-ToolLatest $tool
       # An updater can exit 0 without updating the copy on the PATH: say so instead of ok.
-      if ($after -and $latest -and (Compare-Version $latest $after) -gt 0) { Warn "$($tool.name) is still at $after after the update (newest: $latest)"; $failed++; continue }
-      if ($after -and $after -ne $before) { Ok "$($tool.name) $before -> $after" } else { Ok "$($tool.name) $after" }
+      if ($after -and $latest -and (Compare-Version $latest $after) -gt 0) { Warn (T '{0} is still at {1} after the update (newest: {2})' @($tool.name, $after, $latest)); $failed++; continue }
+      if ($after -and $after -ne $before) { Ok "$($tool.name) $before $([char] 0x2192) $after" } else { Ok "$($tool.name) $after" }
     }
-    foreach ($name in @($Only)) { if (-not (@(Get-Tools) | Where-Object { $_.name -eq $name })) { Warn "unknown tool: $name"; $failed++ } }
+    foreach ($name in @($Only)) { if (-not (@(Get-Tools) | Where-Object { $_.name -eq $name })) { Warn (T 'unknown tool: {0}' @($name)); $failed++ } }
   }
   finally { if (@($Only).Count -gt 0) { Clear-UpdateCache } }
   return $failed
@@ -2273,7 +2291,7 @@ function Test-All {
   $script:Drift = 0
   Section 'Tools'
   foreach ($tool in Get-Tools) {
-    if (-not (Test-Tool $tool.name)) { Drift-Note "missing $($tool.name), needed by $($tool.neededBy). Install: $($tool.install)"; continue }
+    if (-not (Test-Tool $tool.name)) { Drift-Note (T 'missing {0}, needed by {1}. Install: {2}' @($tool.name, (T $tool.neededBy), $tool.install)); continue }
     $state = Get-ToolState $tool
     if ($state.Status -eq 'update') { Write-Host ('    ' + (Paint ok "^ $($tool.name): update available $($state.Installed) -> $($state.Latest)") + ' ' + (Paint muted "(float-ai tools $($tool.name))")) }
     else { Ok "$($tool.name) $($state.Installed)" }
@@ -2285,13 +2303,13 @@ function Test-All {
   if ($repoFiles -contains 'CLAUDE.md' -and (Test-ClaudeMdBroken)) { Drift-Note $BrokenSection }
   foreach ($relative in $repoFiles) {
     $target = Join-Path $ClaudeDir $relative
-    if (-not (Test-Path -LiteralPath $target)) { Drift-Note "missing on this machine: $relative"; continue }
-    if (-not (Test-FileMatches $relative)) { Drift-Note "differs: $relative" }
+    if (-not (Test-Path -LiteralPath $target)) { Drift-Note (T 'missing on this machine: {0}' @($relative)); continue }
+    if (-not (Test-FileMatches $relative)) { Drift-Note (T 'differs: {0}' @($relative)) }
   }
   foreach ($relative in $machineFiles) {
-    if ($repoFiles -notcontains $relative) { Drift-Note "only on this machine: $relative" }
+    if ($repoFiles -notcontains $relative) { Drift-Note (T 'only on this machine: {0}' @($relative)) }
   }
-  Ok "$($repoFiles.Count) files checked"
+  Ok (T '{0} files checked' @($repoFiles.Count))
 
   Section 'Settings'
   $repo = Get-WantedSettings
@@ -2321,8 +2339,8 @@ function Test-All {
   $machineMcp = Get-MachineMcp
   $repoMcp = Get-WantedMcp
   foreach ($name in @($repoMcp.Keys)) {
-    if (-not $machineMcp.Contains($name)) { Drift-Note "missing MCP server: $name"; continue }
-    if (-not (Same (Complete-McpType (Export-Mcp ([ordered]@{ $name = $machineMcp[$name] }))[$name]) (Complete-McpType $repoMcp[$name]))) { Drift-Note "MCP server differs: $name" } else { Ok $name }
+    if (-not $machineMcp.Contains($name)) { Drift-Note (T 'missing MCP server: {0}' @($name)); continue }
+    if (-not (Same (Complete-McpType (Export-Mcp ([ordered]@{ $name = $machineMcp[$name] }))[$name]) (Complete-McpType $repoMcp[$name]))) { Drift-Note (T 'MCP server differs: {0}' @($name)) } else { Ok $name }
   }
 
   Section 'Skills from their repositories'
@@ -2330,25 +2348,25 @@ function Test-All {
     $skill = Resolve-Skill $entry
     if (-not (Test-SkillWanted $skill)) { continue }
     $state = Get-SkillState $skill
-    if ($state -ne 'ok') { Drift-Note "skill $($skill.name): $state"; continue }
+    if ($state -ne 'ok') { Drift-Note (T 'skill {0}: {1}' @($skill.name, (T $state))); continue }
     if ($Offline) { Ok $skill.name; continue }
     $latest = Get-LatestRef $skill.repo
-    if ($null -eq $latest) { Warn "skill $($skill.name): could not reach $($skill.repo)" }
+    if ($null -eq $latest) { Warn (T 'skill {0}: could not reach {1}' @($skill.name, $skill.repo)) }
     elseif ($latest -ne $skill.ref) { Write-Host ('    ' + (Paint ok "^ skill $($skill.name): update available $($skill.ref.Substring(0, 7)) -> $($latest.Substring(0, 7))") + ' ' + (Paint muted "(float-ai skills $($skill.name)$(Get-ProjectArgument))")) }
-    else { Ok "$($skill.name) (latest)" }
+    else { Ok (T '{0} (latest)' @($skill.name)) }
   }
 
   Section 'Plugins'
   foreach ($id in @($repo.enabledPlugins.Keys)) {
     if (-not $repo.enabledPlugins[$id]) { continue }
-    if (Test-PluginInstalled $id) { Ok $id } else { Drift-Note "not installed: $id" }
+    if (Test-PluginInstalled $id) { Ok $id } else { Drift-Note (T 'not installed: {0}' @($id)) }
   }
 
   # Differences: what float-ai installed and the repository dropped.
   $dropped = Get-Dropped
   if ($dropped.Count -gt 0) {
     Section 'No longer in the repository'
-    foreach ($extra in $dropped) { Drift-Note "no longer in the repository: $($extra.Kind) $($extra.Name) (float-ai install -Prune$(Get-ProjectArgument) removes it)" }
+    foreach ($extra in $dropped) { Drift-Note (T 'no longer in the repository: {0} {1} ({2} removes it)' @($extra.Kind, $extra.Name, "float-ai install -Prune$(Get-ProjectArgument)")) }
   }
 
   # Not differences: things this machine has on its own. Shown so they can be removed on purpose.
@@ -3403,7 +3421,7 @@ function Invoke-Install([switch] $Preview) {
       $sections += @('Skills from their repositories', 'MCP servers')
       Start-Live $(if ($DryRun) { T 'Previewing the install' } else { T 'Installing' }) $sections
     }
-    if (-not $DryRun) { Say "Backups go to $BackupDir" }
+    if (-not $DryRun) { Say (T 'Backups go to {0}' @(Format-Home $BackupDir)) }
     Sync-Models
     Install-Files
     Install-Settings
@@ -3418,7 +3436,7 @@ function Invoke-Install([switch] $Preview) {
   }
   finally {
     # A run that stopped early leaves the live screen as it was, with its log written.
-    if ($script:Live) { $log = $script:Live.LogPath; Exit-Live; Write-Host ''; Say "Full log: $log" }
+    if ($script:Live) { $log = $script:Live.LogPath; Exit-Live; Write-Host ''; Say (T 'Full log: {0}' @(Format-Home $log)) }
     $script:DryRun = $was
   }
 }
@@ -3429,7 +3447,7 @@ function Invoke-Install([switch] $Preview) {
 # Returns the exit code: 1 when the pull fails, otherwise the install's.
 function Invoke-Upgrade {
   Section 'Update float-ai'
-  Step "git pull --ff-only in $Root"
+  Step (T '{0} in {1}' @('git pull --ff-only', (Format-Home $Root)))
   if (-not $DryRun) {
     # A local branch with no remote branch to follow has nothing to pull: say so, instead of git's advice.
     $upstream = "$(git -C $Root rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null)".Trim()
@@ -3497,7 +3515,7 @@ function Install-Link {
   $bin = $target.Bin
   $file = $target.File
   $text = $target.Text
-  Step "write $file"
+  Step (T 'write {0}' @($file))
   if ($DryRun) { return 0 }
   New-Item -ItemType Directory -Path $bin -Force | Out-Null
   [IO.File]::WriteAllText($file, $text, [Text.UTF8Encoding]::new($false))
@@ -3512,7 +3530,7 @@ function Install-Link {
       $parts = @($raw -split [regex]::Escape($separator) | Where-Object { $_ })
       $present = @($parts | Where-Object { $_.TrimEnd('\') -ieq $bin.TrimEnd('\') -or [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') -ieq $bin.TrimEnd('\') }).Count -gt 0
       if (-not $present) {
-        Step "add $bin to your PATH"
+        Step (T 'add {0} to your PATH' @($bin))
         $key.SetValue('Path', ((@($parts) + $bin) -join $separator), $kind)
         # Setting and removing a temporary variable broadcasts the change to running programs.
         [Environment]::SetEnvironmentVariable('FLOAT_AI_PATH_REFRESH', '1', 'User')
@@ -3522,8 +3540,8 @@ function Install-Link {
     finally { $key.Dispose() }
     if (@($env:Path -split [regex]::Escape($separator)) -notcontains $bin) { $env:Path = "$env:Path$separator$bin" }
   } elseif (@($env:PATH -split [regex]::Escape($separator)) -notcontains $bin) {
-    Warn "$bin is not on your PATH."
-    if ($onWindows) { Note "Add $bin to your PATH, or run $script directly." }
+    Warn (T '{0} is not on your PATH.' @($bin))
+    if ($onWindows) { Note (T 'Add {0} to your PATH, or run {1} directly.' @($bin, $script)) }
     else {
       $folder = if ($bin -eq (Join-Path $HomeDir '.local/bin')) { '$HOME/.local/bin' } else { $bin }
       Note 'Add this line to ~/.zshrc or ~/.bashrc, then open a new terminal:'
@@ -3533,7 +3551,7 @@ function Install-Link {
   }
   # Inside a live install, the line joins install's summary box: Done there would close the screen early.
   $next = 'Open a new terminal and run float-ai from any folder (float-ai setup -Project . for one project).'
-  if ($script:Live) { Note $next } else { Done "Done. $next" }
+  if ($script:Live) { Note $next } else { Done (T 'Done. {0}' @(T $next)) }
   return 0
 }
 
@@ -3569,7 +3587,7 @@ try {
     'backups' { Show-Backups }
     'optimize' { exit (Invoke-Optimize) }
     'check-updates' { try { Save-UpdateCheck } catch { exit 1 } }
-    'update' { if (-not $DryRun) { Say "Backups go to $BackupDir" }; Update-Skills }
+    'update' { if (-not $DryRun) { Say (T 'Backups go to {0}' @(Format-Home $BackupDir)) }; Update-Skills }
     'upgrade' { exit (Invoke-Upgrade) }
     'link' { exit (Install-Link) }
     'tools' { if ($Names) { exit ([int] ((Update-Tools $Names) -gt 0)) } else { Show-Tools } }
@@ -3584,7 +3602,7 @@ finally {
   # What an update changed makes the saved check old: forget it, so no star stays behind.
   # upgrade, tools and skills clear it themselves, from the command line and the menu alike.
   if ($Command -eq 'update') { Clear-UpdateCache }
-  try { Limit-Backups } catch { Warn "could not tidy the old backups: $($_.Exception.Message)" }
+  try { Limit-Backups } catch { Warn (T 'could not tidy the old backups: {0}' @($_.Exception.Message)) }
   if ($Interactive) { [Console]::Out.Write("$Esc[?25h") }
   if ($OutputEncodingWas) { try { [Console]::OutputEncoding = $OutputEncodingWas } catch { } }
   foreach ($dir in $script:Checkouts.Values) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
