@@ -28,6 +28,7 @@ These spots differ from upstream on purpose, so a merge may conflict there:
 | Banner art: float-ai's float emblem and wordmark instead of the rose and the Gentle Shell wordmark | `crates/app/src/shared/banner.rs` |
 | Icons, colors from float-ai's palette; `render.py` rasterizes them without macOS | `packaging/icons/` |
 | Installers and packages | `packaging/`, `.github/workflows/release.yml` |
+| float-ai screen: Configuration › Agents › float-ai, running `float-ai api` and its JSON events | `crates/core/src/float_ai.rs`, `crates/app/src/features/float_ai/`, `crates/app/src/features/settings/float_ai.rs`, the `settings.float_ai.*` texts |
 | README, LICENSE and this file | repository root |
 
 ## Upstream log

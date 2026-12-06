@@ -22,6 +22,7 @@ mod claude;
 mod devices;
 mod diagnostics;
 mod events;
+mod float_ai;
 mod fonts;
 mod hydration;
 mod input_style;
@@ -125,6 +126,8 @@ pub struct SettingsView {
     maestro: maestro::Maestro,
     /// Music (gentle-stream): what was found, the job running and its log.
     music: music::Music,
+    /// float-ai: its state, the choices being edited, an action running.
+    float_ai: float_ai::FloatAiUi,
     /// Gentle Tower: whether its web app is there, building it.
     tower: tower::Tower,
     /// Devices: the switches, what this machine has, an install running.
@@ -308,6 +311,7 @@ impl SettingsView {
             _setup: setup_sub,
             maestro: maestro::Maestro::default(),
             music: music::Music::default(),
+            float_ai: float_ai::FloatAiUi::default(),
             tower: tower::Tower::default(),
             devices: devices::Devices::default(),
             browsers: browser::Browsers::default(),
@@ -461,6 +465,9 @@ impl SettingsView {
         }
         if page == SettingsPage::UpdatesNews && self.changelog.needs_load() {
             self.load_changelog(cx);
+        }
+        if page == SettingsPage::AgentsFloatAi {
+            self.float_ai_opened(cx);
         }
         self.page_opened(page, cx);
         cx.notify();

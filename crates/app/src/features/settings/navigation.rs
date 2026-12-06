@@ -127,6 +127,7 @@ pub(super) enum SettingsPage {
     AppearanceTerminal,
     KeyboardKeymap,
     KeyboardShortcuts,
+    AgentsFloatAi,
     AgentsGentleAi,
     AgentsAgentUi,
     ModelsDefaults,
@@ -160,7 +161,7 @@ struct PageInfo {
 
 impl SettingsPage {
     /// Every page, in the rail's order.
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 33] = [
         Self::GeneralShell,
         Self::GeneralBackend,
         Self::GeneralWorkspaces,
@@ -174,6 +175,7 @@ impl SettingsPage {
         Self::AppearanceTerminal,
         Self::KeyboardKeymap,
         Self::KeyboardShortcuts,
+        Self::AgentsFloatAi,
         Self::AgentsGentleAi,
         Self::AgentsAgentUi,
         Self::ModelsDefaults,
@@ -288,6 +290,13 @@ impl SettingsPage {
                 "settings.nav.keyboard.shortcuts",
                 "settings.nav.keyboard.shortcuts.description",
                 "keyboard shortcuts shortcut keys hotkeys commands changes change rebind unbind reset actions reference defaults",
+            ),
+            Self::AgentsFloatAi => (
+                C::Agents,
+                "settings-nav-agents-float-ai",
+                "settings.nav.agents.float_ai",
+                "settings.nav.agents.float_ai.description",
+                "float-ai float ai claude code setup install doctor check plugins mods skills subagent models preset verbosity permissions output style",
             ),
             Self::AgentsGentleAi => (
                 C::Agents,
@@ -861,6 +870,7 @@ mod tests {
             ("composer", SettingsPage::AppearanceWorkspace),
             ("ffmpeg", SettingsPage::DevicesDevices),
             ("firefox", SettingsPage::DevicesBrowser),
+            ("claude code setup", SettingsPage::AgentsFloatAi),
             ("persona", SettingsPage::AgentsGentleAi),
             ("agent ui", SettingsPage::AgentsAgentUi),
             ("packages npm", SettingsPage::Extensions),
