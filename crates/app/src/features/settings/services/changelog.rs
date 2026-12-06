@@ -35,7 +35,7 @@ impl Project {
 
     fn repo(self) -> &'static str {
         match self {
-            Self::Desktop => "Gentleman-Programming/gentle-shell-gpui",
+            Self::Desktop => "FloatBatti/float-ai-ui",
             Self::Shell => "Gentleman-Programming/gentle-shell",
             Self::Pi => "earendil-works/pi",
             Self::Engram => "Gentleman-Programming/engram",
@@ -185,7 +185,7 @@ pub(in crate::features::settings) fn fetch(
         .get(&url)
         .header(
             "User-Agent",
-            concat!("gentle-shell-gpui/", env!("CARGO_PKG_VERSION")),
+            concat!("float-ai-ui/", env!("CARGO_PKG_VERSION")),
         )
         .call()
         .map_err(|e| format!("{} {e}", texts.fetch_failed))?;

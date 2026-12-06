@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Writes icon.svg: the Gentle Shell pixel rose on a dark plum squircle.
+"""Writes icon.svg: float-ai's pixel float emblem on a dark indigo squircle.
 
-The rose is decoded from the braille art in crates/app/src/shared/banner.rs, so the
+The emblem is decoded from the braille art in crates/app/src/shared/banner.rs, so the
 icon and the in-app banner never drift apart. Layout follows Apple's macOS
 icon template: a 1024 canvas with an 824 px continuous-corner body inset by
 100 px (the margin leaves room for the baked-in drop shadow).
 
-Standard library only; run through generate.sh, which also rasterizes.
+Standard library only; run through generate.sh (macOS) or render.py (any system,
+needs Pillow), which also rasterize.
 """
 
 import math
@@ -90,23 +91,23 @@ def main():
 <svg xmlns="http://www.w3.org/2000/svg" width="{CANVAS}" height="{CANVAS}" viewBox="0 0 {CANVAS} {CANVAS}">
   <defs>
     <linearGradient id="plum" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#1d0c19"/>
-      <stop offset="0.55" stop-color="#0d060c"/>
-      <stop offset="1" stop-color="#060407"/>
+      <stop offset="0" stop-color="#1a1233"/>
+      <stop offset="0.55" stop-color="#0d0a1c"/>
+      <stop offset="1" stop-color="#06050d"/>
     </linearGradient>
     <radialGradient id="bloom" cx="512" cy="{bloom_y:.1f}" r="380" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#f095c8" stop-opacity="0.38"/>
-      <stop offset="0.55" stop-color="#f095c8" stop-opacity="0.08"/>
-      <stop offset="1" stop-color="#f095c8" stop-opacity="0"/>
+      <stop offset="0" stop-color="#c084fc" stop-opacity="0.38"/>
+      <stop offset="0.55" stop-color="#c084fc" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#c084fc" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#ffffff" stop-opacity="0.10"/>
       <stop offset="0.45" stop-color="#ffffff" stop-opacity="0"/>
     </linearGradient>
     <linearGradient id="petal" x1="0" y1="{top:.1f}" x2="0" y2="{bottom:.1f}" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#ffd0ea"/>
-      <stop offset="0.35" stop-color="#f095c8"/>
-      <stop offset="1" stop-color="#c8609c"/>
+      <stop offset="0" stop-color="#e9d5ff"/>
+      <stop offset="0.35" stop-color="#c084fc"/>
+      <stop offset="1" stop-color="#38d6ee"/>
     </linearGradient>
     <clipPath id="body"><path d="{body}"/></clipPath>
   </defs>

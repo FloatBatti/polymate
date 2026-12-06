@@ -1,6 +1,6 @@
 //! Resource diagnostics (docs/development.md, Diagnostics). Started from
 //! Configuration › General, or from launch with
-//! `GENTLE_SHELL_GPUI_DIAGNOSTICS=1` or `--diagnostics`, a recording appends
+//! `FLOAT_AI_UI_DIAGNOSTICS=1` or `--diagnostics`, a recording appends
 //! one line per second to `<data dir>/diagnostics/diagnostics-<UTC>.jsonl`:
 //! the app's own CPU and memory, the counters of
 //! [`crate::shared::diagnostics`] (frames by source line, renders, poll
@@ -443,7 +443,7 @@ fn now_ms() -> u64 {
 /// newest recording. Returns the exit code.
 pub fn print_report(file: Option<PathBuf>) -> i32 {
     let Some(file) = file.or_else(latest) else {
-        eprintln!("gentle-shell-gpui: no diagnostics recording found");
+        eprintln!("float-ai-ui: no diagnostics recording found");
         return 1;
     };
     match std::fs::read_to_string(&file) {
@@ -453,7 +453,7 @@ pub fn print_report(file: Option<PathBuf>) -> i32 {
             0
         }
         Err(error) => {
-            eprintln!("gentle-shell-gpui: {}: {error}", file.display());
+            eprintln!("float-ai-ui: {}: {error}", file.display());
             1
         }
     }

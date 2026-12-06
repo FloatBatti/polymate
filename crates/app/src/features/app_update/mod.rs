@@ -7,7 +7,7 @@
 //! app, and "Restart now" relaunches it once this process has quit.
 //!
 //! The cache and the "Skip this version" choice live in
-//! `<data dir>/gentle-shell-gpui/app-update.json`.
+//! `<data dir>/float-ai-ui/app-update.json`.
 
 use std::io;
 use std::path::PathBuf;
@@ -34,11 +34,10 @@ use relaunch::{remove_leftovers, spawn_relaunch};
 use release::{Outcome, platform_asset};
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
-pub const RELEASES_URL: &str =
-    "https://github.com/Gentleman-Programming/gentle-shell-gpui/releases";
+pub const RELEASES_URL: &str = "https://github.com/FloatBatti/float-ai-ui/releases";
 const SUMS: &str = "SHA256SUMS";
 /// The executable inside every archive (`.exe` on Windows).
-const BINARY: &str = "gentle-shell-gpui";
+const BINARY: &str = "float-ai-ui";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {

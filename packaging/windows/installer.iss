@@ -1,9 +1,9 @@
 ; Windows installer for Gentle Shell (Inno Setup 6). Per-user: no admin rights,
 ; installs into %LOCALAPPDATA%\Programs\Gentle Shell, so the in-app updater can
 ; replace the exe there. Built by the Release workflow:
-;   ISCC /DAppVersion=<version> /DSourceExe=<path to gentle-shell-gpui.exe>
+;   ISCC /DAppVersion=<version> /DSourceExe=<path to float-ai-ui.exe>
 ;        /DOutputDir=<dir> /DIconFile=<path to icon.ico> installer.iss
-; Output: gentle-shell-gpui-<version>-windows-x86_64-setup.exe
+; Output: float-ai-ui-<version>-windows-x86_64-setup.exe
 
 #ifndef AppVersion
   #error AppVersion is required (/DAppVersion=...)
@@ -16,17 +16,17 @@ AppName=Gentle Shell
 AppVersion={#AppVersion}
 AppVerName=Gentle Shell {#AppVersion}
 AppPublisher=Ismael Osuna
-AppPublisherURL=https://github.com/Gentleman-Programming/gentle-shell-gpui
-AppSupportURL=https://github.com/Gentleman-Programming/gentle-shell-gpui/issues
-AppUpdatesURL=https://github.com/Gentleman-Programming/gentle-shell-gpui/releases
+AppPublisherURL=https://github.com/FloatBatti/float-ai-ui
+AppSupportURL=https://github.com/FloatBatti/float-ai-ui/issues
+AppUpdatesURL=https://github.com/FloatBatti/float-ai-ui/releases
 PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\Gentle Shell
 DisableProgramGroupPage=yes
 DisableDirPage=auto
 OutputDir={#OutputDir}
-OutputBaseFilename=gentle-shell-gpui-{#AppVersion}-windows-x86_64-setup
+OutputBaseFilename=float-ai-ui-{#AppVersion}-windows-x86_64-setup
 SetupIconFile={#IconFile}
-UninstallDisplayIcon={app}\gentle-shell-gpui.exe
+UninstallDisplayIcon={app}\float-ai-ui.exe
 UninstallDisplayName=Gentle Shell
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -48,15 +48,15 @@ Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "gsd.cmd"; DestDir: "{app}\bin"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Gentle Shell"; Filename: "{app}\gentle-shell-gpui.exe"
-Name: "{autodesktop}\Gentle Shell"; Filename: "{app}\gentle-shell-gpui.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Gentle Shell"; Filename: "{app}\float-ai-ui.exe"
+Name: "{autodesktop}\Gentle Shell"; Filename: "{app}\float-ai-ui.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\gentle-shell-gpui.exe"; Description: "{cm:LaunchProgram,Gentle Shell}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\float-ai-ui.exe"; Description: "{cm:LaunchProgram,Gentle Shell}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 ; The previous exe an in-app update leaves until the next start.
-Type: files; Name: "{app}\gentle-shell-gpui.exe.old"
+Type: files; Name: "{app}\float-ai-ui.exe.old"
 
 [Registry]
 ; Append {app}\bin to the user PATH once; the uninstaller takes it out again.

@@ -331,9 +331,9 @@ mod tests {
     fn encodes_cwd_like_pi() {
         assert_eq!(
             session_dir_name(Path::new(
-                "/Users/ismaelosuna/Documents/Git/personal/gentle-shell-gpui"
+                "/Users/ismaelosuna/Documents/Git/personal/float-ai-ui"
             )),
-            "--Users-ismaelosuna-Documents-Git-personal-gentle-shell-gpui--"
+            "--Users-ismaelosuna-Documents-Git-personal-float-ai-ui--"
         );
         assert_eq!(session_dir_name(Path::new("C:\\work\\x")), "--C--work-x--");
     }

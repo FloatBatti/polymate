@@ -2,7 +2,7 @@
 //! second launch hands its folder/prompt to the running app and exits.
 //!
 //! The running app listens on a loopback TCP port recorded, with a random
-//! token, in `<data dir>/gentle-shell-gpui/instance.json` (mode 0600). A
+//! token, in `<data dir>/float-ai-ui/instance.json` (mode 0600). A
 //! launch that cannot reach a live listener becomes the primary.
 //!
 //! The commands agents run (`gentle-browser`, `gentle-device`, `gentle-open`,
@@ -76,7 +76,7 @@ pub enum Role {
 
 /// Set in the environment of every agent this app starts, to this app's
 /// record (`instance.json`).
-pub const AGENT_ENV: &str = "GENTLE_SHELL_GPUI_INSTANCE";
+pub const AGENT_ENV: &str = "FLOAT_AI_UI_INSTANCE";
 
 /// This app's record: what its own launch claims, and what its agents get
 /// in [`AGENT_ENV`].
@@ -85,7 +85,7 @@ pub fn record_path() -> Option<PathBuf> {
 }
 
 /// The record of the app a command talks to: the data folder the user chose
-/// (`GENTLE_SHELL_GPUI_DATA_DIR`), else the app that started the agent
+/// (`FLOAT_AI_UI_DATA_DIR`), else the app that started the agent
 /// running it, else this system's.
 fn running_record() -> Option<PathBuf> {
     reached_record(
@@ -141,7 +141,7 @@ fn read_record(path: &Path) -> Result<Record, String> {
     let raw = std::fs::read_to_string(path).map_err(|error| match error.kind() {
         ErrorKind::NotFound => format!(
             "no Gentle Shell app is recorded at {}: it isn't running, or it keeps its data \
-             in another folder (set GENTLE_SHELL_GPUI_DATA_DIR to that folder)",
+             in another folder (set FLOAT_AI_UI_DATA_DIR to that folder)",
             path.display()
         ),
         _ => unreadable(&error),
@@ -186,7 +186,7 @@ fn forward(path: &Path, request: &OpenRequest) -> bool {
 pub fn browser(op: &serde_json::Value, timeout: Duration) -> Result<serde_json::Value, String> {
     let path = running_record().ok_or_else(|| {
         "this system has no data folder to find the Gentle Shell app in; \
-         set GENTLE_SHELL_GPUI_DATA_DIR to the app's data folder"
+         set FLOAT_AI_UI_DATA_DIR to the app's data folder"
             .to_string()
     })?;
     browser_at(&path, op, timeout)
@@ -491,7 +491,7 @@ mod tests {
             missing.contains("no Gentle Shell app is recorded at"),
             "{missing}"
         );
-        assert!(missing.contains("GENTLE_SHELL_GPUI_DATA_DIR"), "{missing}");
+        assert!(missing.contains("FLOAT_AI_UI_DATA_DIR"), "{missing}");
 
         std::fs::write(&path, "not json").unwrap();
         let unreadable = super::browser_at(&path, &op, wait).unwrap_err();

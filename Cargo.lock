@@ -2033,6 +2033,56 @@ dependencies = [
 ]
 
 [[package]]
+name = "float-ai-ui"
+version = "0.1.31"
+dependencies = [
+ "alacritty_terminal",
+ "anyhow",
+ "async-channel",
+ "base64 0.23.1",
+ "block2 0.6.2",
+ "core-foundation 0.10.1",
+ "core-graphics 0.24.0",
+ "core-text",
+ "dirs 7.0.0",
+ "dunce",
+ "embed-resource",
+ "flate2",
+ "fontdb",
+ "gentle-core",
+ "gpui-kit",
+ "gpui-pre",
+ "gtk",
+ "ignore",
+ "image",
+ "imagesize 0.15.0",
+ "lzma-rs",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
+ "pi-rpc",
+ "raw-window-handle",
+ "regex",
+ "resvg 0.46.0",
+ "rquickjs",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "smol",
+ "sysinfo",
+ "tar",
+ "trash",
+ "ureq",
+ "webkit2gtk",
+ "webview2-com",
+ "windows 0.62.2",
+ "wry",
+ "x11rb",
+ "zip",
+]
+
+[[package]]
 name = "float-cmp"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2397,56 +2447,6 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "gentle-shell-gpui"
-version = "0.1.31"
-dependencies = [
- "alacritty_terminal",
- "anyhow",
- "async-channel",
- "base64 0.23.1",
- "block2 0.6.2",
- "core-foundation 0.10.1",
- "core-graphics 0.24.0",
- "core-text",
- "dirs 7.0.0",
- "dunce",
- "embed-resource",
- "flate2",
- "fontdb",
- "gentle-core",
- "gpui-kit",
- "gpui-pre",
- "gtk",
- "ignore",
- "image",
- "imagesize 0.15.0",
- "lzma-rs",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "objc2-quartz-core 0.3.2",
- "pi-rpc",
- "raw-window-handle",
- "regex",
- "resvg 0.46.0",
- "rquickjs",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "smol",
- "sysinfo",
- "tar",
- "trash",
- "ureq",
- "webkit2gtk",
- "webview2-com",
- "windows 0.62.2",
- "wry",
- "x11rb",
- "zip",
 ]
 
 [[package]]

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 /// The line that marks a `gsd` file as ours, so it is never overwritten or
 /// refreshed when it belongs to something else.
-const MARKER: &str = "gentle-shell-gpui gsd shim";
+const MARKER: &str = "float-ai-ui gsd shim";
 
 /// Where the app keeps the shim: `~/.local/bin` on macOS and Linux (usually on
 /// PATH already), its own data folder on Windows.
@@ -100,7 +100,7 @@ fn write_shim_body(path: &Path, body: String) -> std::io::Result<()> {
 
 /// At startup: point an installed shim at this executable again (an update
 /// or a moved app changes its path). Never creates one, and an isolated copy
-/// (`GENTLE_SHELL_GPUI_DATA_DIR`) leaves the user's `gsd` alone.
+/// (`FLOAT_AI_UI_DATA_DIR`) leaves the user's `gsd` alone.
 pub fn refresh() {
     if crate::shared::data_dir::overridden() {
         return;
@@ -200,7 +200,7 @@ mod tests {
     fn shim_passes_cwd_and_is_recognized_as_ours() {
         let dir = std::env::temp_dir().join(format!("gsd-shim-test-{}", std::process::id()));
         let path = dir.join("gsd");
-        let exe = std::path::Path::new("/Apps/Gentle Shell/gentle-shell-gpui");
+        let exe = std::path::Path::new("/Apps/Gentle Shell/float-ai-ui");
         write_shim(&path, exe).unwrap();
         let body = std::fs::read_to_string(&path).unwrap();
         assert_eq!(body, shim_body(exe));

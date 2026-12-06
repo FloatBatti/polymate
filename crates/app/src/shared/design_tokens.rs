@@ -19,7 +19,7 @@ const GLASS: Glass = Glass {
 };
 
 const REGENERATE: &str =
-    "UPDATE_DESIGN_TOKENS=1 cargo test -p gentle-shell-gpui --bin gentle-shell-gpui design_tokens";
+    "UPDATE_DESIGN_TOKENS=1 cargo test -p float-ai-ui --bin float-ai-ui design_tokens";
 
 const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/design-tokens.svg");
 

@@ -79,7 +79,7 @@ fn save(path: Option<&Path>, language: &str) {
     if let Err(err) =
         crate::shared::themes::write_key(path, locale::SETTINGS_KEY, locale::to_json(language))
     {
-        eprintln!("gentle-shell-gpui: could not save the interface language: {err}");
+        eprintln!("float-ai-ui: could not save the interface language: {err}");
     }
 }
 

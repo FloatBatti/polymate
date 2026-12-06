@@ -4,9 +4,9 @@ use std::{fs, io, path::Path};
 mod transaction;
 use transaction::Update;
 
-const ENTRY: &str = "applications/gentle-shell-gpui.desktop";
-const ICON: &str = "icons/hicolor/512x512/apps/gentle-shell-gpui.png";
-const TEMPLATE: &str = include_str!("../../../../../packaging/linux/gentle-shell-gpui.desktop");
+const ENTRY: &str = "applications/float-ai-ui.desktop";
+const ICON: &str = "icons/hicolor/512x512/apps/float-ai-ui.png";
+const TEMPLATE: &str = include_str!("../../../../../packaging/linux/float-ai-ui.desktop");
 const ICON_BYTES: &[u8] = include_bytes!("../../../../../packaging/icons/icon-512.png");
 // Keep the original bundle frozen, just like launcher-v1.desktop. Ownership
 // requires an exact match to a marked release, not merely a PNG with the marker.
@@ -47,7 +47,7 @@ fn render_launcher(template: &str, path: &str, wrap: bool) -> String {
     }
     format!("{MARKER}{path}\n")
         + &template.replace(
-            "Exec=gentle-shell-gpui %f",
+            "Exec=float-ai-ui %f",
             &format!("Exec={prefix}\"{}\" %f", quoted.replace('\\', "\\\\")),
         )
 }
@@ -56,7 +56,7 @@ fn marked_icon(bundle: &[u8]) -> Vec<u8> {
     // Insert a PNG tEXt ownership marker (length, type/data, CRC) before the final IEND.
     // The plain packaged image, even when identical in appearance, is not ours to remove.
     const CHUNK: &[u8] =
-        b"\0\0\x001tEXtSoftware\0Gentle Shell GPUI per-user launcher icon\xd3\x81\x7b\x30";
+        b"\0\0\x001tEXtSoftware\0float-ai-ui per-user launcher icon\xd3\x81\x7b\x30";
     let (image, end) = bundle.split_at(bundle.len() - 12);
     [image, CHUNK, end].concat()
 }
@@ -216,11 +216,7 @@ fn lock_data(metadata: &fs::Metadata) -> io::Result<std::os::unix::net::UnixList
     };
     // Alias paths and different users of the same directory must contend for the
     // same name. Binding needs no directory read access and leaves no lock file.
-    let name = format!(
-        "gentle-shell-gpui-launcher:{}:{}",
-        metadata.dev(),
-        metadata.ino()
-    );
+    let name = format!("float-ai-ui-launcher:{}:{}", metadata.dev(), metadata.ino());
     let addr = SocketAddr::from_abstract_name(name.as_bytes())?;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
