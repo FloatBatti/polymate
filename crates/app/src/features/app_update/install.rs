@@ -263,14 +263,14 @@ mod tests {
     #[test]
     fn finds_bundles_and_targets() {
         let words = Words::english();
-        let exe = Path::new("/Applications/Gentle Shell.app/Contents/MacOS/float-ai-ui");
+        let exe = Path::new("/Applications/float-ai-ui.app/Contents/MacOS/float-ai-ui");
         assert_eq!(
             bundle_of(exe).as_deref(),
-            Some(Path::new("/Applications/Gentle Shell.app"))
+            Some(Path::new("/Applications/float-ai-ui.app"))
         );
         assert_eq!(
             install_target(exe, "macos", &words),
-            Ok(Target::Bundle("/Applications/Gentle Shell.app".into()))
+            Ok(Target::Bundle("/Applications/float-ai-ui.app".into()))
         );
         let dev = Path::new("/src/float-ai-ui/target/debug/float-ai-ui");
         assert_eq!(bundle_of(dev), None);
@@ -291,7 +291,7 @@ mod tests {
         }
         assert!(bundle_of(Path::new("/x/App/Contents/MacOS/bin")).is_none());
         let translocated = Path::new(
-            "/private/var/folders/x/AppTranslocation/ABC/d/Gentle Shell.app/Contents/MacOS/float-ai-ui",
+            "/private/var/folders/x/AppTranslocation/ABC/d/float-ai-ui.app/Contents/MacOS/float-ai-ui",
         );
         assert!(install_target(translocated, "macos", &words).is_err());
         let installed = Path::new("/opt/gentle/float-ai-ui");
@@ -304,8 +304,8 @@ mod tests {
     #[test]
     fn swaps_bundles() {
         let dir = temp_dir("swap");
-        let old = fake_bundle(&dir, "Gentle Shell.app", "old");
-        let new = fake_bundle(&dir.join("download"), "Gentle Shell.app", "new");
+        let old = fake_bundle(&dir, "float-ai-ui.app", "old");
+        let new = fake_bundle(&dir.join("download"), "float-ai-ui.app", "new");
         let staged = stage_beside(&new, &old).unwrap();
         assert_eq!(staged.parent(), old.parent());
         swap_dir(&old, &staged).unwrap();
@@ -320,14 +320,14 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         left.sort();
-        assert_eq!(left, ["Gentle Shell.app", "download"]);
+        assert_eq!(left, ["download", "float-ai-ui.app"]);
         fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn failed_swap_keeps_the_original() {
         let dir = temp_dir("swap-fail");
-        let old = fake_bundle(&dir, "Gentle Shell.app", "old");
+        let old = fake_bundle(&dir, "float-ai-ui.app", "old");
         assert!(swap_dir(&old, &dir.join("missing.app")).is_err());
         assert_eq!(
             fs::read_to_string(old.join("Contents/MacOS").join(BINARY)).unwrap(),

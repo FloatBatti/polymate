@@ -1,5 +1,5 @@
-; Windows installer for Gentle Shell (Inno Setup 6). Per-user: no admin rights,
-; installs into %LOCALAPPDATA%\Programs\Gentle Shell, so the in-app updater can
+; Windows installer for float-ai-ui (Inno Setup 6). Per-user: no admin rights,
+; installs into %LOCALAPPDATA%\Programs\float-ai-ui, so the in-app updater can
 ; replace the exe there. Built by the Release workflow:
 ;   ISCC /DAppVersion=<version> /DSourceExe=<path to float-ai-ui.exe>
 ;        /DOutputDir=<dir> /DIconFile=<path to icon.ico> installer.iss
@@ -11,29 +11,31 @@
 
 [Setup]
 ; Never change: Windows matches upgrades and the uninstaller by this id.
-AppId={{EA8317C7-3FC6-4F38-B4D6-C32357A71260}
-AppName=Gentle Shell
+; It is float-ai-ui's own id, distinct from upstream Gentle Shell's, so both
+; apps install side by side.
+AppId={{F9694CD2-D34D-4406-B48A-173382F5D437}
+AppName=float-ai-ui
 AppVersion={#AppVersion}
-AppVerName=Gentle Shell {#AppVersion}
-AppPublisher=Ismael Osuna
+AppVerName=float-ai-ui {#AppVersion}
+AppPublisher=FloatBatti
 AppPublisherURL=https://github.com/FloatBatti/float-ai-ui
 AppSupportURL=https://github.com/FloatBatti/float-ai-ui/issues
 AppUpdatesURL=https://github.com/FloatBatti/float-ai-ui/releases
 PrivilegesRequired=lowest
-DefaultDirName={localappdata}\Programs\Gentle Shell
+DefaultDirName={localappdata}\Programs\float-ai-ui
 DisableProgramGroupPage=yes
 DisableDirPage=auto
 OutputDir={#OutputDir}
 OutputBaseFilename=float-ai-ui-{#AppVersion}-windows-x86_64-setup
 SetupIconFile={#IconFile}
 UninstallDisplayIcon={app}\float-ai-ui.exe
-UninstallDisplayName=Gentle Shell
+UninstallDisplayName=float-ai-ui
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
-; Close a running Gentle Shell before replacing it, and start it again after.
+; Close a running float-ai-ui before replacing it, and start it again after.
 CloseApplications=yes
 RestartApplications=yes
 ; `gsd` goes on the user PATH: tell running programs the environment changed.
@@ -44,15 +46,15 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
-; `gsd`: open Gentle Shell from any terminal folder (see crates/app/src/platform/gsd.rs).
+; `gsd`: open float-ai-ui from any terminal folder (see crates/app/src/platform/gsd.rs).
 Source: "gsd.cmd"; DestDir: "{app}\bin"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Gentle Shell"; Filename: "{app}\float-ai-ui.exe"
-Name: "{autodesktop}\Gentle Shell"; Filename: "{app}\float-ai-ui.exe"; Tasks: desktopicon
+Name: "{autoprograms}\float-ai-ui"; Filename: "{app}\float-ai-ui.exe"
+Name: "{autodesktop}\float-ai-ui"; Filename: "{app}\float-ai-ui.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\float-ai-ui.exe"; Description: "{cm:LaunchProgram,Gentle Shell}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\float-ai-ui.exe"; Description: "{cm:LaunchProgram,float-ai-ui}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 ; The previous exe an in-app update leaves until the next start.

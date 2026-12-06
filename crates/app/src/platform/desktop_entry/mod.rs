@@ -56,7 +56,7 @@ fn marked_icon(bundle: &[u8]) -> Vec<u8> {
     // Insert a PNG tEXt ownership marker (length, type/data, CRC) before the final IEND.
     // The plain packaged image, even when identical in appearance, is not ours to remove.
     const CHUNK: &[u8] =
-        b"\0\0\x001tEXtSoftware\0float-ai-ui per-user launcher icon\xd3\x81\x7b\x30";
+        b"\0\0\0\x2btEXtSoftware\0float-ai-ui per-user launcher icon\xf9\xa9\x90\x6b";
     let (image, end) = bundle.split_at(bundle.len() - 12);
     [image, CHUNK, end].concat()
 }
@@ -241,7 +241,7 @@ pub fn run(install: bool) -> Result<String, String> {
     let exe = std::env::current_exe().ok();
     if install {
         if !exe.as_deref().is_some_and(is_executable) {
-            return Err("The running executable is no longer available or executable. Restart Gentle Shell from its current installation and try again.".into());
+            return Err("The running executable is no longer available or executable. Restart float-ai-ui from its current installation and try again.".into());
         }
         fs::create_dir_all(&data).map_err(|e| e.to_string())?;
     }

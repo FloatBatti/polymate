@@ -5,13 +5,13 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Gentle Shell</string>
+	<string>float-ai-ui</string>
 	<key>CFBundleName</key>
-	<string>Gentle Shell</string>
+	<string>float-ai-ui</string>
 	<key>CFBundleExecutable</key>
 	<string>float-ai-ui</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.ismaelosuna7824.float-ai-ui</string>
+	<string>dev.floatbatti.float-ai-ui</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleInfoDictionaryVersion</key>
