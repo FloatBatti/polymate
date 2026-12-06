@@ -58,12 +58,12 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "Gentle Shell"
-      VALUE "FileDescription", "Gentle Shell"
+      VALUE "CompanyName", "FloatBatti"
+      VALUE "FileDescription", "float-ai-ui"
       VALUE "FileVersion", "{version}"
       VALUE "InternalName", "float-ai-ui"
       VALUE "OriginalFilename", "float-ai-ui.exe"
-      VALUE "ProductName", "Gentle Shell"
+      VALUE "ProductName", "float-ai-ui"
       VALUE "ProductVersion", "{version}"
       VALUE "LegalCopyright", "MIT License"
     END

@@ -102,6 +102,45 @@ fn preserves_unmarked_legacy_launcher_and_identical_preexisting_icon() {
     assert_eq!(fs::read(&icon).unwrap(), ICON_BYTES);
 }
 
+/// PNG CRC-32 (ISO-HDLC, the one zlib computes) over a chunk's type and data.
+fn png_crc(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+#[test]
+fn marked_icons_are_well_formed_pngs() {
+    assert_eq!(png_crc(b"IEND"), 0xAE42_6082);
+    for bundle in [ICON_BYTES, ICON_V1] {
+        let icon = marked_icon(bundle);
+        assert_eq!(&icon[..8], b"\x89PNG\r\n\x1a\n");
+        let mut rest = &icon[8..];
+        let mut types = Vec::new();
+        while !rest.is_empty() {
+            assert!(rest.len() >= 12, "truncated chunk header");
+            let len = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+            assert!(rest.len() >= 12 + len, "chunk length overruns the file");
+            let body = &rest[4..8 + len];
+            let crc = u32::from_be_bytes(rest[8 + len..12 + len].try_into().unwrap());
+            assert_eq!(png_crc(body), crc, "bad CRC in {:?}", &body[..4]);
+            types.push(body[..4].to_vec());
+            rest = &rest[12 + len..];
+        }
+        assert_eq!(types.last().map(Vec::as_slice), Some(&b"IEND"[..]));
+        assert!(types.iter().any(|t| t == b"tEXt"));
+    }
+}
+
 #[test]
 fn edited_launcher_refuses_install_and_remove_without_touching_icon() {
     let root = DataHome::new();
@@ -112,7 +151,8 @@ fn edited_launcher_refuses_install_and_remove_without_touching_icon() {
     let original_icon = fs::read(&icon).unwrap();
     let edited = launcher(TEMPLATE, &exe)
         .unwrap()
-        .replace("Name=Gentle Shell", "Name=Custom Shell");
+        .replace("Name=float-ai-ui", "Name=Custom Shell");
+    assert_ne!(edited, launcher(TEMPLATE, &exe).unwrap());
     fs::write(&entry, &edited).unwrap();
     for install in [true, false] {
         assert!(change(&root.0, Some(&exe), install).is_err());

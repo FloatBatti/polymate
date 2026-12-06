@@ -1,7 +1,7 @@
 <a id="top"></a>
 
 <div align="center">
-  <img src="packaging/icons/icon-512.png" width="160" alt="Gentle Shell's pixel rose">
+  <img src="../packaging/icons/icon-512.png" width="160" alt="The float-ai float emblem">
 </div>
 
 <h1 align="center">gentle-shell-gpui</h1>
@@ -23,7 +23,7 @@
     &nbsp;·&nbsp;
     <a href="#get-started">Quickstart</a>
     &nbsp;·&nbsp;
-    <a href="docs/features.md">Features</a>
+    <a href="features.md">Features</a>
     &nbsp;·&nbsp;
     <a href="#documentation">Docs</a>
     &nbsp;·&nbsp;
@@ -48,7 +48,7 @@ https://github.com/user-attachments/assets/d13d60f2-48e3-414a-8bb4-4af1ef76e45e
 
 <br>
 
-<a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/releases/latest"><img width="100%" src="docs/images/gentle-shell-app.jpg" alt="The Gentle Shell desktop app on a new agent tab"></a>
+<a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/releases/latest"><img width="100%" src="images/gentle-shell-app.jpg" alt="The Gentle Shell desktop app on a new agent tab"></a>
 
 <p align="center"><sub>A new agent tab, ready for your first message.</sub></p>
 
@@ -59,14 +59,14 @@ https://github.com/user-attachments/assets/d13d60f2-48e3-414a-8bb4-4af1ef76e45e
 <p align="center"><strong>BUILT ON GENTLE SHELL</strong> &nbsp;·&nbsp; Native Rust + GPUI &nbsp;·&nbsp; AI coding agents &nbsp;·&nbsp; Workspaces and panes &nbsp;·&nbsp; Generative UI &nbsp;·&nbsp; macOS, Windows, Linux</p>
 
 <p align="center">
-  <img src="docs/assets/brand/terminal-divider.svg" width="480" alt="">
+  <img src="assets/brand/terminal-divider.svg" width="480" alt="">
 </p>
 
 ## Support the project
 
 <div align="center">
 
-<a href="https://github.com/sponsors/Gentleman-Programming"><img width="100%" src="docs/assets/brand/sponsor-banner.svg" alt="Free forever, independent by choice. No investors, no paywalls: Gentle AI, Engram and Gentle Shell are funded by the people who use them. Sponsor on GitHub, monthly or one-time."></a>
+<a href="https://github.com/sponsors/Gentleman-Programming"><img width="100%" src="assets/brand/sponsor-banner.svg" alt="Free forever, independent by choice. No investors, no paywalls: Gentle AI, Engram and Gentle Shell are funded by the people who use them. Sponsor on GitHub, monthly or one-time."></a>
 
 <p>
 No investors and no paywalls: the Gentleman Programming tools are funded by the people who use them.<br/>
@@ -99,12 +99,12 @@ The app does not reimplement [Gentle Shell](https://github.com/Gentleman-Program
 
 </details>
 
-**[Docs →](docs/features.md#how-it-works)**
+**[Docs →](features.md#how-it-works)**
 
 <p align="right"><a href="#top">Back to top ↑</a></p>
 
 <p align="center">
-  <img src="docs/assets/brand/terminal-divider.svg" width="480" alt="">
+  <img src="assets/brand/terminal-divider.svg" width="480" alt="">
 </p>
 
 <a id="your-workspace"></a>
@@ -120,7 +120,7 @@ One workspace per project, each with its own folder and tabs, saved and restored
 - **`gsd` from your terminal**: `gsd <folder>` opens a folder as a workspace in the running app; `⌘O` opens an [oil.nvim](https://github.com/stevearc/oil.nvim)-style folder explorer.
 - **A leader key**: `⌃Space` then one key splits, focuses, opens tabs or switches workspaces; every shortcut is yours to change in `keymap.json`.
 
-**[Docs →](docs/features.md#your-workspace)**
+**[Docs →](features.md#your-workspace)**
 
 ---
 
@@ -133,7 +133,7 @@ The Files sidebar (`⌘B`) keeps the project next to the conversation, and the t
 - **Git as a graph**: branches in colored lanes, fetch, pull, push, stash, cherry-pick, revert and reset, with a year of activity below.
 - **Branches and worktrees**: check out, stash, and open an agent tab in any worktree.
 
-**[Docs →](docs/features.md#your-workspace)**
+**[Docs →](features.md#your-workspace)**
 
 ---
 
@@ -145,12 +145,12 @@ Commands, workspaces, tabs, files and branches in one search, including every Ge
 - **Instances**: pages, the design canvas and devices that agents open wait in a title-bar tray instead of popping up over your work.
 - **Notifications (🔔)**: extension notices in one inbox; a click jumps to the session that raised it.
 
-**[Docs →](docs/features.md#your-workspace)**
+**[Docs →](features.md#your-workspace)**
 
 <p align="right"><a href="#top">Back to top ↑</a></p>
 
 <p align="center">
-  <img src="docs/assets/brand/terminal-divider.svg" width="480" alt="">
+  <img src="assets/brand/terminal-divider.svg" width="480" alt="">
 </p>
 
 <a id="the-conversation"></a>
@@ -159,7 +159,7 @@ Commands, workspaces, tabs, files and branches in one search, including every Ge
 
 ### Chat and composer — Streaming answers and live tool cards
 
-<img width="100%" src="docs/images/gentle-shell-app-session.jpg" alt="The Gentle Shell desktop app running a real session: the chat in the centre with tool calls as collapsed cards, the agent's summary and a code block, the composer below with the model, effort and cost, and the project's files with its changes and branch on the right">
+<img width="100%" src="images/gentle-shell-app-session.jpg" alt="The Gentle Shell desktop app running a real session: the chat in the centre with tool calls as collapsed cards, the agent's summary and a code block, the composer below with the model, effort and cost, and the project's files with its changes and branch on the right">
 
 <p align="center"><sub>A real session: the agent fixes <code>src/timer.js</code>, runs the tests and reports, while the sidebar tracks the files and changes.</sub></p>
 
@@ -170,12 +170,12 @@ Streaming Markdown, collapsible thinking, and tool cards (`Edit path +12 −3`, 
 - **What the session tracks**: helpers, jobs, the context ring, cost and the files this session changed sit in chips above the composer; the task list floats as a Dynamic-Island-style pill (or six other looks).
 - **Effort with a show**: each thinking level plays its own surge over the window, up to Gentle Shell's rose bursting out at max.
 
-**[Docs →](docs/features.md#the-conversation)**
+**[Docs →](features.md#the-conversation)**
 
 <p align="right"><a href="#top">Back to top ↑</a></p>
 
 <p align="center">
-  <img src="docs/assets/brand/terminal-divider.svg" width="480" alt="">
+  <img src="assets/brand/terminal-divider.svg" width="480" alt="">
 </p>
 
 <a id="generative-ui"></a>
@@ -192,12 +192,12 @@ When a diagram, a table or a form beats a text answer, the agent shows one right
 - **Change review**: accept, reject or comment each hunk before the agent writes it.
 - **HTML pages**: custom visuals and prototypes in a sandboxed web view; items that are code link back to `file.rs:42`.
 
-**[Docs →](docs/features.md#generative-ui)**
+**[Docs →](features.md#generative-ui)**
 
 <p align="right"><a href="#top">Back to top ↑</a></p>
 
 <p align="center">
-  <img src="docs/assets/brand/terminal-divider.svg" width="480" alt="">
+  <img src="assets/brand/terminal-divider.svg" width="480" alt="">
 </p>
 
 <a id="agents-and-control"></a>
@@ -215,12 +215,12 @@ Everything Gentle Shell lets you decide in the terminal, on native screens.
 - **Usage & stats**: subscription windows and local token and cost stats.
 - **Where agents run**: keep the app native and run agents, terminals and git on WSL2, a Linux VM or a container.
 
-**[Docs →](docs/features.md#agents-and-control)**
+**[Docs →](features.md#agents-and-control)**
 
 <p align="right"><a href="#top">Back to top ↑</a></p>
 
 <p align="center">
-  <img src="docs/assets/brand/terminal-divider.svg" width="480" alt="">
+  <img src="assets/brand/terminal-divider.svg" width="480" alt="">
 </p>
 
 <a id="build-test-and-preview"></a>
@@ -237,12 +237,12 @@ What agents build, they can open, drive and check in the app.
 - **UI testing**: Maestro installed and connected to the agent for you.
 - **Architecture docs**: ADRs, C4 diagrams and runbooks in `docs/`, written and kept current by the agent.
 
-**[Docs →](docs/features.md#build-test-and-preview)**
+**[Docs →](features.md#build-test-and-preview)**
 
 <p align="right"><a href="#top">Back to top ↑</a></p>
 
 <p align="center">
-  <img src="docs/assets/brand/terminal-divider.svg" width="480" alt="">
+  <img src="assets/brand/terminal-divider.svg" width="480" alt="">
 </p>
 
 <a id="make-it-yours"></a>
@@ -258,12 +258,12 @@ Your existing Gentle Shell setup (home, models, profiles, sign-ins, permission m
 - **Music (♪)**: endless music composed live by gentle-stream, from lo-fi to chiptune.
 - **Water reminder**: every so often, pixel drops fill a glass to remind you to drink some water.
 
-**[Docs →](docs/features.md#make-it-yours)**
+**[Docs →](features.md#make-it-yours)**
 
 <p align="right"><a href="#top">Back to top ↑</a></p>
 
 <p align="center">
-  <img src="docs/assets/brand/terminal-divider.svg" width="480" alt="">
+  <img src="assets/brand/terminal-divider.svg" width="480" alt="">
 </p>
 
 <a id="get-started"></a>
@@ -292,7 +292,7 @@ On first launch a setup screen checks what the app needs: Node.js, Gentle Shell 
 
 ### From source
 
-Needs Gentle Shell, Node.js and Rust 1.88 or newer ([requirements](docs/install.md#requirements)).
+Needs Gentle Shell, Node.js and Rust 1.88 or newer ([requirements](install.md#requirements)).
 
 ```bash
 git clone https://github.com/Gentleman-Programming/gentle-shell-gpui.git
@@ -302,12 +302,12 @@ cargo run --release -- .
 
 `.` opens the current folder as a workspace; `--prompt "first message"` starts a new agent tab with that message.
 
-**[Install guide →](docs/install.md)** — requirements, options, updating, and packages.
+**[Install guide →](install.md)** — requirements, options, updating, and packages.
 
 <p align="right"><a href="#top">Back to top ↑</a></p>
 
 <p align="center">
-  <img src="docs/assets/brand/terminal-divider.svg" width="480" alt="">
+  <img src="assets/brand/terminal-divider.svg" width="480" alt="">
 </p>
 
 <a id="documentation"></a>
@@ -316,27 +316,27 @@ cargo run --release -- .
 
 | Destination | Purpose |
 | --- | --- |
-| [Features](docs/features.md) | Everything the app does, screen by screen, and its known gaps. |
-| [Install](docs/install.md) | Requirements, first run, building from source, options, updating and packages. |
-| [Documentation index](docs/README.md) | What to read for what you're doing. |
-| [Architecture](docs/architecture.md) | Boundaries, dependency rules, testing, and where each thing goes. |
-| [Design system](docs/design-system.md) | Colors, typography, components, animations and screen patterns. |
-| [Integrations](docs/integrations.md) | How the app talks to Gentle Shell and other services. |
-| [Development](docs/development.md) | Building, isolated testing, CI and releases. |
-| [Decisions (ADRs)](docs/adr/) | Why things are the way they are. |
-| [AGENTS.md](AGENTS.md) | The short entry point for new developers and AI agents. |
+| [Features](features.md) | Everything the app does, screen by screen, and its known gaps. |
+| [Install](install.md) | Requirements, first run, building from source, options, updating and packages. |
+| [Documentation index](README.md) | What to read for what you're doing. |
+| [Architecture](architecture.md) | Boundaries, dependency rules, testing, and where each thing goes. |
+| [Design system](design-system.md) | Colors, typography, components, animations and screen patterns. |
+| [Integrations](integrations.md) | How the app talks to Gentle Shell and other services. |
+| [Development](development.md) | Building, isolated testing, CI and releases. |
+| [Decisions (ADRs)](adr/) | Why things are the way they are. |
+| [AGENTS.md](../AGENTS.md) | The short entry point for new developers and AI agents. |
 
 <p align="right"><a href="#top">Back to top ↑</a></p>
 
 <p align="center">
-  <img src="docs/assets/brand/terminal-divider.svg" width="480" alt="">
+  <img src="assets/brand/terminal-divider.svg" width="480" alt="">
 </p>
 
 <a id="community"></a>
 
 ## Community
 
-Built in public. Bring a real workflow, a bug report, or a small improvement that makes the next person's work clearer. Before you take an issue or open a pull request, read [CONTRIBUTING.md](CONTRIBUTING.md): how to claim an issue, when a PR is ready for review, and what each state means.
+Built in public. Bring a real workflow, a bug report, or a small improvement that makes the next person's work clearer. Before you take an issue or open a pull request, read [CONTRIBUTING.md](../CONTRIBUTING.md): how to claim an issue, when a PR is ready for review, and what each state means.
 
 <p align="center">
   <a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/issues"><img src="https://img.shields.io/badge/Issues-join%20the%20conversation-F095C8?style=for-the-badge&labelColor=1A1218" alt="GitHub issues"></a>
@@ -352,16 +352,16 @@ Built in public. Bring a real workflow, a bug report, or a small improvement tha
   <a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/stargazers"><strong>★ Star gentle-shell-gpui on GitHub</strong></a>
 </p>
 
-Everyone who has committed to this repository is credited in [CREDITS.md](CREDITS.md), generated from the git history by `scripts/credits.sh`; the app shows it in Configuration › About.
+Everyone who has committed to this repository is credited in [CREDITS.md](../CREDITS.md), generated from the git history by `scripts/credits.sh`; the app shows it in Configuration › About.
 
 - Open an [issue](https://github.com/Gentleman-Programming/gentle-shell-gpui/issues) with what's needed to reproduce or understand the idea.
-- Before a pull request, read [`docs/development.md`](docs/development.md) and [`AGENTS.md`](AGENTS.md).
+- Before a pull request, read [`docs/development.md`](development.md) and [`AGENTS.md`](../AGENTS.md).
 - Follow [Gentleman Programming](https://github.com/Gentleman-Programming) for the wider ecosystem: [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell), Gentle AI and Engram.
 
 <p align="right"><a href="#top">Back to top ↑</a></p>
 
 <p align="center">
-  <img src="docs/assets/brand/terminal-divider.svg" width="480" alt="">
+  <img src="assets/brand/terminal-divider.svg" width="480" alt="">
 </p>
 
 ## About the author
@@ -377,7 +377,7 @@ Everyone who has committed to this repository is credited in [CREDITS.md](CREDIT
 <p align="right"><a href="#top">Back to top ↑</a></p>
 
 <p align="center">
-  <img src="docs/assets/brand/terminal-divider.svg" width="480" alt="">
+  <img src="assets/brand/terminal-divider.svg" width="480" alt="">
 </p>
 
 <p align="center"><strong>A native home for the agents you lead.</strong></p>
