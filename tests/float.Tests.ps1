@@ -612,6 +612,77 @@ Describe 'the console output speaks the menu language' {
   }
 }
 
+Describe 'the machine interface: api state, api save and JSON events' {
+  BeforeAll {
+    $sb = New-FloatSandbox (Join-Path $TestDrive 'api')
+    # Each line a program reads: one JSON object per event.
+    function Get-Events([string] $Text) {
+      return @($Text -split "`n" | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable })
+    }
+  }
+
+  It 'describes the choices, what can be chosen, the scope and the version as JSON' {
+    $run = Invoke-Float $sb @('api', 'state')
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $state = $run.Text | ConvertFrom-Json -AsHashtable
+    $state['choices']['persona'] | Should -Be 'gentleman'
+    @($state['choices']['skills']) | Should -Contain 'demo'
+    @($state['options']['personas'] | ForEach-Object { $_['value'] }) | Should -Contain 'neutral'
+    @($state['options']['skills'] | ForEach-Object { $_['name'] }) | Should -Contain 'demo'
+    @($state['options']['modelPresets'] | ForEach-Object { $_['value'] }) | Should -Contain 'balanced'
+    $state['scope']['project'] | Should -BeNullOrEmpty
+    $state.Contains('version') | Should -BeTrue
+    $state.Contains('updates') | Should -BeTrue
+  }
+
+  It 'saves choices given as JSON, and api state reads them back' {
+    $choices = (Invoke-Float $sb @('api', 'state')).Text | ConvertFrom-Json -AsHashtable
+    $wanted = $choices['choices']
+    $wanted['persona'] = 'neutral'
+    $wanted['skills'] = @($wanted['skills'] | Where-Object { $_ -ne 'demo' })
+    $file = Join-Path $TestDrive 'api-choices.json'
+    Write-TestJson $file $wanted
+    $run = Invoke-Float $sb @('api', 'save', $file)
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    ($run.Text | ConvertFrom-Json -AsHashtable)['saved'] | Should -BeTrue
+    $local = Read-TestJson (Join-Path $sb.Repo 'float.local.json')
+    $local['persona'] | Should -Be 'neutral'
+    $local['skills']['demo'] | Should -BeFalse
+    $again = (Invoke-Float $sb @('api', 'state')).Text | ConvertFrom-Json -AsHashtable
+    $again['choices']['persona'] | Should -Be 'neutral'
+  }
+
+  It 'refuses choices it does not know, and says why as JSON' {
+    $file = Join-Path $TestDrive 'api-bad.json'
+    Set-Content -LiteralPath $file -Value '{"persona": "pirate"}'
+    $before = [IO.File]::ReadAllText((Join-Path $sb.Repo 'float.local.json'))
+    $run = Invoke-Float $sb @('api', 'save', $file)
+    $run.ExitCode | Should -Be 1 -Because $run.Text
+    ($run.Text | ConvertFrom-Json -AsHashtable)['error'] | Should -Match 'pirate'
+    [IO.File]::ReadAllText((Join-Path $sb.Repo 'float.local.json')) | Should -Be $before
+  }
+
+  It 'reports install as one JSON event per line, from its first section to done' {
+    $run = Invoke-Float $sb @('install', '-SkipPlugins') -Environment @{ FLOAT_EVENTS = 'json'; FLOAT_LIVE = '1' }
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $events = Get-Events $run.Text
+    $events[0]['type'] | Should -BeIn @('section', 'say')
+    $events[-1]['type'] | Should -Be 'done'
+    @($events | Where-Object { $_['type'] -eq 'section' } | ForEach-Object { $_['text'] }) | Should -Contain 'MCP servers'
+    @($events | Where-Object { $_['type'] -eq 'step' }).Count | Should -BeGreaterThan 0
+    # The claude commands run under the events too: their own lines arrive as output events.
+    @($events | Where-Object { $_['type'] -eq 'step' -and $_['text'] -match '^claude mcp' }).Count | Should -BeGreaterThan 0
+  }
+
+  It 'reports doctor as JSON events, differences included' {
+    Remove-Item -LiteralPath (Join-Path $sb.Home 'CLAUDE.md') -Force
+    $run = Invoke-Float $sb @('doctor', '-Offline') -Environment @{ FLOAT_EVENTS = 'json' }
+    $events = Get-Events $run.Text
+    @($events | Where-Object { $_['type'] -eq 'drift' -and $_['text'] -match 'CLAUDE\.md' }).Count | Should -Be 1
+    @($events | Where-Object { $_['type'] -eq 'ok' }).Count | Should -BeGreaterThan 0
+  }
+}
+
 Describe 'setup with no plugins listed' {
   It 'passes over the plugins step, going forward and back' {
     $sb = New-FloatSandbox (Join-Path $TestDrive 'noplugins')

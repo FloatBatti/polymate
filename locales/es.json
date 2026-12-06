@@ -349,7 +349,11 @@
     "outdated": "desactualizada",
     "untracked": "sin registro",
     "Your choices": "Tus elecciones",
-    "skill {0}: {1}": "skill {0}: {1}"
+    "skill {0}: {1}": "skill {0}: {1}",
+    "{0} difference(s).": "{0} diferencia(s).",
+    "'install' brings the machine to the repo; 'export' brings the repo to the machine.": "'install' lleva la máquina al repositorio; 'export' lleva el repositorio a la máquina.",
+    "{0}: update available {1} {2} {3}": "{0}: actualización disponible {1} {2} {3}",
+    "skill {0}: update available {1} {2} {3}": "skill {0}: actualización disponible {1} {2} {3}"
   },
   "skills": {
     "anatomy": "Figuras SVG isométricas e interactivas que explican ideas técnicas",

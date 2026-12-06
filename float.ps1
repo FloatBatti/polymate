@@ -54,6 +54,12 @@
            saved answer is older than 6 hours, and stars what has an update. -Offline asks
            only the skills' repositories. FLOAT_NO_UPDATE_CHECK=1 keeps the menu from
            running it.
+  api      For programs that drive float-ai, such as a desktop app. api state prints the
+           current choices, every option and the saved update check as JSON. api save
+           <file> (or JSON on stdin) validates and saves choices to float.local.json, and
+           prints {"saved":true} or {"error":...} (exit 1). With FLOAT_EVENTS=json, install,
+           doctor and the other actions print one JSON event per line ({"type","text"})
+           instead of colored text.
   link     Adds a float-ai command to your PATH, so the menu opens from any folder.
 
   -Project <folder> works on one project instead of the whole machine: files go to
@@ -74,7 +80,7 @@
 [CmdletBinding()]
 param(
   [Parameter(Position = 0)]
-  [ValidateSet('', 'setup', 'models', 'install', 'export', 'doctor', 'list', 'update', 'upgrade', 'link', 'tools', 'skills', 'extras', 'backups', 'optimize', 'check-updates')]
+  [ValidateSet('', 'setup', 'models', 'install', 'export', 'doctor', 'list', 'update', 'upgrade', 'link', 'tools', 'skills', 'extras', 'backups', 'optimize', 'check-updates', 'api')]
   [string] $Command = '',
   # Show what install would change, and change nothing.
   [switch] $DryRun,
@@ -198,20 +204,35 @@ function Hide-Secrets([string] $Text) {
   return $Text
 }
 
+# FLOAT_EVENTS=json: every line of output is one JSON object, {"type": ..., "text": ...}, for
+# programs that run float-ai (float-ai-ui). Types: section, step, ok, warn, drift, note, say,
+# output (a program's own line) and done. A line that is not JSON comes from a program float-ai
+# runs without capturing it.
+$script:Events = $env:FLOAT_EVENTS -eq 'json'
+function Write-Event([string] $Type, [string] $Text) {
+  [Console]::Out.WriteLine((ConvertTo-Json -InputObject ([ordered]@{ type = $Type; text = $Text }) -Compress))
+}
+
 # While install draws its live screen ($script:Live), these feed it instead of printing.
-function Say([string] $Text) { $Text = Hide-Secrets (T $Text); if ($script:Live) { Add-LiveLog (Paint muted $Text) $Text; return }; if ($Text) { Write-Host "  $Text" } else { Write-Host '' } }
-function Section([string] $Text) { $Text = T $Text; if ($script:Live) { Enter-LiveSection $Text; return }; Write-Host ''; Write-Host ('  ' + (Paint accent ([string] [char] 0x25C6)) + ' ' + (Paint text $Text -Bold)) }
+function Say([string] $Text) { $Text = Hide-Secrets (T $Text); if ($script:Events) { if ($Text) { Write-Event 'say' $Text }; return }; if ($script:Live) { Add-LiveLog (Paint muted $Text) $Text; return }; if ($Text) { Write-Host "  $Text" } else { Write-Host '' } }
+function Section([string] $Text) { $Text = T $Text; if ($script:Events) { Write-Event 'section' $Text; return }; if ($script:Live) { Enter-LiveSection $Text; return }; Write-Host ''; Write-Host ('  ' + (Paint accent ([string] [char] 0x25C6)) + ' ' + (Paint text $Text -Bold)) }
 function Step([string] $Text) {
   $text = Hide-Secrets $(if ($DryRun) { T 'would {0}' @(T $Text) } else { T $Text })
+  if ($script:Events) { Write-Event 'step' $text; return }
   if ($script:Live) { Add-LiveLog ((Paint accent2 ([string] [char] 0x2192)) + ' ' + (Paint text $text)) "-> $text" -Step; return }
   Write-Host ('    ' + (Paint accent2 ([string] [char] 0x2192)) + ' ' + (Paint text $text))
 }
-function Warn([string] $Text) { $Text = Hide-Secrets (T $Text); if ($script:Live) { Add-LiveLog (Paint warn "$([char] 0x26A0) $Text") "! $Text" -Warning $Text; return }; Write-Host ('    ' + (Paint warn "$([char] 0x26A0) $Text")) }
-function Drift-Note([string] $Text) { $Text = T $Text; $script:Drift++; Write-Host ('    ' + (Paint warn '~') + ' ' + (Paint text $Text)) }
-function Ok([string] $Text) { $Text = Hide-Secrets (T $Text); if ($script:Live) { Add-LiveLog ((Paint ok ([string] [char] 0x2713)) + ' ' + (Paint muted $Text)) "ok $Text"; return }; Write-Host ('    ' + (Paint ok ([string] [char] 0x2713)) + ' ' + (Paint muted $Text)) }
-function Done([string] $Text) { $Text = T $Text; if ($script:Live) { Stop-Live $Text; return }; Write-Host ''; Write-Host ('  ' + (Paint ok "$([char] 0x2714) $Text" -Bold)) }
+function Warn([string] $Text) { $Text = Hide-Secrets (T $Text); if ($script:Events) { Write-Event 'warn' $Text; return }; if ($script:Live) { Add-LiveLog (Paint warn "$([char] 0x26A0) $Text") "! $Text" -Warning $Text; return }; Write-Host ('    ' + (Paint warn "$([char] 0x26A0) $Text")) }
+function Drift-Note([string] $Text) { $Text = T $Text; $script:Drift++; if ($script:Events) { Write-Event 'drift' $Text; return }; Write-Host ('    ' + (Paint warn '~') + ' ' + (Paint text $Text)) }
+function Ok([string] $Text) { $Text = Hide-Secrets (T $Text); if ($script:Events) { Write-Event 'ok' $Text; return }; if ($script:Live) { Add-LiveLog ((Paint ok ([string] [char] 0x2713)) + ' ' + (Paint muted $Text)) "ok $Text"; return }; Write-Host ('    ' + (Paint ok ([string] [char] 0x2713)) + ' ' + (Paint muted $Text)) }
+function Done([string] $Text) { $Text = T $Text; if ($script:Events) { Write-Event 'done' $Text; return }; if ($script:Live) { Stop-Live $Text; return }; Write-Host ''; Write-Host ('  ' + (Paint ok "$([char] 0x2714) $Text" -Bold)) }
+# Something newer is out (doctor): a star, the line, and the command that updates it.
+function Update-Note([string] $Text, [string] $Command) {
+  if ($script:Events) { Write-Event 'update' "$Text ($Command)"; return }
+  Write-Host ('    ' + (Paint warn ([string] [char] 0x2605)) + ' ' + (Paint text $Text) + ' ' + (Paint muted "($Command)"))
+}
 # Something the person has to do or know after the run: a plain line, or a line of the live summary box.
-function Note([string] $Text) { $Text = Hide-Secrets (T $Text); if ($script:Live) { $script:Live.Notes.Add($Text); Add-LiveLog (Paint muted $Text) "   $Text"; return }; Say $Text }
+function Note([string] $Text) { $Text = Hide-Secrets (T $Text); if ($script:Events) { Write-Event 'note' $Text; return }; if ($script:Live) { $script:Live.Notes.Add($Text); Add-LiveLog (Paint muted $Text) "   $Text"; return }; Say $Text }
 
 # ------------------------------------------------------------------ live install
 # In a terminal, install draws one screen that it keeps redrawing: a bar, each section with
@@ -224,7 +245,7 @@ $script:Live = $null
 $Spinner = [char[]] @(0x280B, 0x2819, 0x2839, 0x2838, 0x283C, 0x2834, 0x2826, 0x2827, 0x2807, 0x280F)
 
 function Test-LiveWanted {
-  if ($env:FLOAT_PLAIN -eq '1') { return $false }
+  if ($script:Events -or $env:FLOAT_PLAIN -eq '1') { return $false }
   if ($env:FLOAT_LIVE -eq '1') { return $true }
   return -not $script:Scripted -and -not [Console]::IsOutputRedirected
 }
@@ -333,7 +354,7 @@ function Invoke-LiveNative([string] $File, [string[]] $Arguments, [string] $Stdi
     $job = Start-ThreadJob -ScriptBlock $run -ArgumentList $File, $Arguments, $Stdin, $where
     while ($job.State -in @('NotStarted', 'Running')) {
       [void] ($job | Wait-Job -Timeout 0)
-      if ($script:Live.Terminal) { Show-Live }
+      if ($script:Live -and $script:Live.Terminal) { Show-Live }
       Start-Sleep -Milliseconds 120
     }
     @($job | Receive-Job -ErrorAction SilentlyContinue)
@@ -343,7 +364,8 @@ function Invoke-LiveNative([string] $File, [string[]] $Arguments, [string] $Stdi
   foreach ($line in $lines) {
     $text = Hide-Secrets "$line"
     if ($text -match '^float-ai-exit:(-?\d+)$') { $code = [int] $Matches[1]; continue }
-    if ($text.Trim()) { Add-LiveLog (Paint faint $text) "   $text" }
+    if (-not $text.Trim()) { continue }
+    if ($script:Events) { Write-Event 'output' $text } else { Add-LiveLog (Paint faint $text) "   $text" }
   }
   return $code
 }
@@ -1141,7 +1163,7 @@ function Invoke-Claude([string[]] $Arguments, [string] $Stdin) {
   # Project-scope commands act on the folder they run in.
   if ($script:ProjectDir) { Push-Location -LiteralPath $script:ProjectDir }
   try {
-    if ($script:Live) { $code = Invoke-LiveNative 'claude' $Arguments $(if ($PSBoundParameters.ContainsKey('Stdin')) { $Stdin } else { $null }) $(if ($script:ProjectDir) { $script:ProjectDir } else { '' }) }
+    if ($script:Live -or $script:Events) { $code = Invoke-LiveNative 'claude' $Arguments $(if ($PSBoundParameters.ContainsKey('Stdin')) { $Stdin } else { $null }) $(if ($script:ProjectDir) { $script:ProjectDir } else { '' }) }
     else {
       if ($PSBoundParameters.ContainsKey('Stdin')) { $Stdin | & claude @Arguments | Out-Host } else { & claude @Arguments | Out-Host }
       $code = $LASTEXITCODE
@@ -1526,7 +1548,7 @@ function Install-Clones {
     if (-not (Test-Path -LiteralPath $dir)) {
       Step (T 'clone {0}' @($clone.repo))
       if (-not $DryRun) {
-        $code = if ($script:Live) { Invoke-LiveNative 'git' @('clone', '--depth', '1', $clone.repo, $dir) } else { git clone --depth 1 $clone.repo $dir | Out-Host; $LASTEXITCODE }
+        $code = if ($script:Live -or $script:Events) { Invoke-LiveNative 'git' @('clone', '--depth', '1', $clone.repo, $dir) } else { git clone --depth 1 $clone.repo $dir | Out-Host; $LASTEXITCODE }
         if ($code -ne 0) { Warn (T 'could not clone {0}' @($clone.repo)); continue }
       }
     }
@@ -1661,7 +1683,7 @@ function Get-Checkout([string] $Repo, [string] $Ref) {
   if ($script:Checkouts.ContainsKey($key)) { return $script:Checkouts[$key] }
   $dir = Join-Path ([IO.Path]::GetTempPath()) "float-ai-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
   # Under the live screen, git's lines go to its log instead of over the screen.
-  $git = { param([string[]] $Arguments) if ($script:Live) { Invoke-LiveNative 'git' $Arguments } else { git @Arguments | Out-Host; $LASTEXITCODE } }
+  $git = { param([string[]] $Arguments) if ($script:Live -or $script:Events) { Invoke-LiveNative 'git' $Arguments } else { git @Arguments | Out-Host; $LASTEXITCODE } }
   if ((& $git -Arguments @('init', '-q', $dir)) -ne 0) { Warn (T 'could not create {0}' @($dir)); return $null }
   if ((& $git -Arguments @('-C', $dir, 'fetch', '-q', '--depth', '1', $Repo, $Ref)) -ne 0) { Warn (T 'could not fetch {0} at {1}' @($Repo, $Ref)); return $null }
   if ((& $git -Arguments @('-C', $dir, '-c', 'advice.detachedHead=false', 'checkout', '-q', 'FETCH_HEAD')) -ne 0) { Warn (T 'could not check out {0} at {1}' @($Repo, $Ref)); return $null }
@@ -2293,7 +2315,7 @@ function Test-All {
   foreach ($tool in Get-Tools) {
     if (-not (Test-Tool $tool.name)) { Drift-Note (T 'missing {0}, needed by {1}. Install: {2}' @($tool.name, (T $tool.neededBy), $tool.install)); continue }
     $state = Get-ToolState $tool
-    if ($state.Status -eq 'update') { Write-Host ('    ' + (Paint ok "^ $($tool.name): update available $($state.Installed) -> $($state.Latest)") + ' ' + (Paint muted "(float-ai tools $($tool.name))")) }
+    if ($state.Status -eq 'update') { Update-Note (T '{0}: update available {1} {2} {3}' @($tool.name, $state.Installed, [char] 0x2192, $state.Latest)) "float-ai tools $($tool.name)" }
     else { Ok "$($tool.name) $($state.Installed)" }
   }
 
@@ -2352,7 +2374,7 @@ function Test-All {
     if ($Offline) { Ok $skill.name; continue }
     $latest = Get-LatestRef $skill.repo
     if ($null -eq $latest) { Warn (T 'skill {0}: could not reach {1}' @($skill.name, $skill.repo)) }
-    elseif ($latest -ne $skill.ref) { Write-Host ('    ' + (Paint ok "^ skill $($skill.name): update available $($skill.ref.Substring(0, 7)) -> $($latest.Substring(0, 7))") + ' ' + (Paint muted "(float-ai skills $($skill.name)$(Get-ProjectArgument))")) }
+    elseif ($latest -ne $skill.ref) { Update-Note (T 'skill {0}: update available {1} {2} {3}' @($skill.name, $skill.ref.Substring(0, 7), [char] 0x2192, $latest.Substring(0, 7))) "float-ai skills $($skill.name)$(Get-ProjectArgument)" }
     else { Ok (T '{0} (latest)' @($skill.name)) }
   }
 
@@ -2377,7 +2399,13 @@ function Test-All {
     foreach ($extra in $extras) { Say ((Paint muted "  $($extra.Kind) $($extra.Name)") + ' ' + (Paint faint "(float-ai extras $(Format-Argument "$($extra.Kind):$($extra.Name)")$(Get-ProjectArgument))")) }
   }
 
-  if ($script:Drift -eq 0) { Done 'In sync.' } else { Write-Host ''; Write-Host ('  ' + (Paint warn "$($script:Drift) difference(s)." -Bold) + ' ' + (Paint muted "'install' brings the machine to the repo; 'export' brings the repo to the machine.")) }
+  if ($script:Drift -eq 0) { Done 'In sync.' }
+  else {
+    $count = T '{0} difference(s).' @($script:Drift)
+    $hint = T "'install' brings the machine to the repo; 'export' brings the repo to the machine."
+    if ($script:Events) { Write-Event 'done' "$count $hint" }
+    else { Write-Host ''; Write-Host ('  ' + (Paint warn $count -Bold) + ' ' + (Paint muted $hint)) }
+  }
 }
 
 # ------------------------------------------------------------------ menus
@@ -3053,6 +3081,104 @@ function Save-Choices($Choices) {
   $script:Local = Read-Json $LocalPath
 }
 
+# ------------------------------------------------------------------ api
+# float-ai api state: the choices, what can be chosen, the scope, the version and the saved
+# update check, as one JSON object. float-ai api save [<file>]: choices as JSON (from the file,
+# else from standard input) merged over the current ones, checked, then saved to float.local.json.
+# Both answer in JSON; a refused save exits 1 with {"error": ...}.
+
+function Get-ApiState {
+  $descriptions = $Config.descriptions
+  $choices = Get-CurrentChoices
+  $variants = $Config.verbosity.variants
+  $presets = (Get-ModelsManifest)['presets']
+  $option = { param($Value, $Label, $Detail) [ordered]@{ value = $Value; label = $Label; detail = $Detail } }
+  $components = @(& $option 'workflow' (T 'Workflow') (T $descriptions.components.workflow))
+  if (-not $script:ProjectDir) { $components += , (& $option 'themes' (T 'Themes') (T $descriptions.components.themes)) }
+  foreach ($name in @((Get-RepoMcp).Keys)) {
+    $components += , (& $option "mcp:$name" $name $(if ($descriptions.mcp.Contains($name)) { T $descriptions.mcp[$name] } else { '' }))
+  }
+  return [ordered]@{
+    version = Get-FloatVersion
+    scope = [ordered]@{ project = [string] $script:ProjectDir; label = Get-ScopeLabel }
+    language = $script:Language
+    choices = $choices
+    options = [ordered]@{
+      personas = @(
+        (& $option 'gentleman' 'Gentleman' (T 'warm mentor voice, Rioplatense Spanish')),
+        (& $option 'neutral' 'Neutral' (T 'same mentor, neutral professional voice')),
+        (& $option 'none' (T 'No persona') (T "Claude Code's own voice")))
+      verbosity = @(foreach ($name in @($variants.Keys)) { , (& $option $name (T $variants[$name].label) (T $variants[$name].hint)) })
+      permissions = @(
+        (& $option 'ask' (T 'Ask before acting') (T "Claude asks you before it edits a file or runs a command (Claude Code's default)")),
+        (& $option 'bypass' (T 'Act without asking') (T 'faster: Claude edits files and runs commands on its own')))
+      components = $components
+      plugins = @(foreach ($id in $choices.allPlugins) { , [ordered]@{ id = $id; name = $id.Split('@')[0]; source = $id.Split('@')[-1] } })
+      skills = @(@(foreach ($name in (Get-RepoSkillNames)) { , [ordered]@{ name = $name; kind = 'repository'; description = Get-SkillDescription $name } }) +
+        @(foreach ($skill in $Catalog) { , [ordered]@{ name = $skill.name; kind = 'catalog'; description = $(if ($script:SkillText.Contains($skill.name)) { $script:SkillText[$skill.name] } else { $skill.description }); repo = $skill.repo } }))
+      modelPresets = @(@(foreach ($name in @($presets.Keys)) { , [ordered]@{ value = $name; detail = T $presets[$name]['description']; agents = $presets[$name]['agents'] } }) +
+        @(, [ordered]@{ value = 'custom'; detail = T 'choose the model and effort of each agent'; agents = $null }))
+      models = $ValidModels
+      efforts = $ValidEfforts
+    }
+    updates = [ordered]@{ floatAi = Get-CachedUpdates 'floatAi'; tools = Get-CachedUpdates 'tools'; skills = Get-CachedUpdates 'skills' }
+  }
+}
+
+# The choices in $Given merged over the current ones; throws with the reason when one is not valid.
+function Resolve-ApiChoices($Given) {
+  if ($Given -isnot [System.Collections.IDictionary]) { throw 'the choices must be a JSON object' }
+  $choices = Get-CurrentChoices
+  $allowed = @('persona', 'verbosity', 'components', 'permissions', 'plugins', 'skills', 'modelPreset', 'models')
+  foreach ($key in @($Given.Keys)) {
+    if ($key -in @('allPlugins', 'allSkills')) { continue }
+    if ($allowed -notcontains $key) { throw "unknown choice '$key'" }
+    $choices[$key] = $Given[$key]
+  }
+  $one = { param($Name, $Value, $Valid) if ([string] $Value -notin $Valid) { throw "$Name '$Value' is not one of: $($Valid -join ', ')" } }
+  $many = { param($Name, $Values, $Valid) foreach ($value in @($Values)) { if ([string] $value -notin $Valid) { throw "$Name '$value' is not one of: $($Valid -join ', ')" } } }
+  & $one 'persona' $choices.persona @('gentleman', 'neutral', 'none')
+  & $one 'verbosity' $choices.verbosity @($Config.verbosity.variants.Keys)
+  & $one 'permissions' $choices.permissions @('ask', 'bypass')
+  & $many 'component' $choices.components (@('workflow') + @(if (-not $script:ProjectDir) { 'themes' }) + @(@((Get-RepoMcp).Keys) | ForEach-Object { "mcp:$_" }))
+  & $many 'plugin' $choices.plugins $choices.allPlugins
+  & $many 'skill' $choices.skills $choices.allSkills
+  $presets = @((Get-ModelsManifest)['presets'].Keys)
+  & $one 'modelPreset' $choices.modelPreset ($presets + 'custom')
+  if ($choices.modelPreset -eq 'custom') {
+    if ($choices.models -isnot [System.Collections.IDictionary]) { throw 'custom models must be an object of agent -> {model, effort}' }
+    foreach ($name in @($choices.models.Keys)) {
+      $choice = $choices.models[$name]
+      if ($choice -isnot [System.Collections.IDictionary] -or $ValidModels -notcontains $choice['model']) { throw "agent '$name' has no valid model" }
+      $effort = if ($choice.Contains('effort')) { [string] $choice['effort'] } else { '' }
+      if ($ValidEfforts -notcontains $effort -or ($choice['model'] -eq 'haiku' -and $effort)) { throw "agent '$name' has no valid effort" }
+    }
+  } else { $choices.models = Copy-Dict (Get-ModelsManifest)['presets'][$choices.modelPreset]['agents'] }
+  $choices.components = [string[]] @($choices.components)
+  $choices.plugins = [string[]] @($choices.plugins)
+  $choices.skills = [string[]] @($choices.skills)
+  return $choices
+}
+
+function Invoke-Api {
+  $verb = if ($Names.Count -gt 0) { $Names[0] } else { '' }
+  $json = { param($Value) [Console]::Out.WriteLine((ConvertTo-Json -InputObject $Value -Depth 10)) }
+  switch ($verb) {
+    'state' { & $json (Get-ApiState); return 0 }
+    'save' {
+      try {
+        $text = if ($Names.Count -gt 1) { [IO.File]::ReadAllText($Names[1]) } else { [Console]::In.ReadToEnd() }
+        $given = ConvertFrom-Json -InputObject $text -AsHashtable
+        Save-Choices (Resolve-ApiChoices $given)
+        & $json ([ordered]@{ saved = $true; path = $LocalPath })
+        return 0
+      }
+      catch { & $json ([ordered]@{ error = "$($_.Exception.Message)" }); return 1 }
+    }
+    default { & $json ([ordered]@{ error = "unknown api verb '$verb': use state or save" }); return 2 }
+  }
+}
+
 # Custom models: a model, then an effort, per agent. Returns $false on esc.
 function Select-CustomModels($Choices) {
   $names = @($Choices.models.Keys)
@@ -3558,7 +3684,7 @@ function Install-Link {
 # ------------------------------------------------------------------ main
 
 try { if ($Project) { Set-Scope $Project } }
-catch { Write-Host $_.Exception.Message -ForegroundColor Red; exit 1 }
+catch { if ($script:Events) { Write-Event 'error' $_.Exception.Message } else { Write-Host $_.Exception.Message -ForegroundColor Red }; exit 1 }
 
 # Output draws with box, bullet and check characters; the console is put back as it was on exit.
 # A process without a console cannot change it; output then goes out as it is.
@@ -3587,6 +3713,7 @@ try {
     'backups' { Show-Backups }
     'optimize' { exit (Invoke-Optimize) }
     'check-updates' { try { Save-UpdateCheck } catch { exit 1 } }
+    'api' { exit (Invoke-Api) }
     'update' { if (-not $DryRun) { Say (T 'Backups go to {0}' @(Format-Home $BackupDir)) }; Update-Skills }
     'upgrade' { exit (Invoke-Upgrade) }
     'link' { exit (Install-Link) }
