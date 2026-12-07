@@ -75,7 +75,9 @@
   folder>, install also puts the catalog skills in its skills folder and adds the MCP
   servers to its mcp.json (not engram, which Gentle Shell brings), leaving a server it
   already lists as it is (whole machine only, not -Project); skills <name> updates that
-  copy too. Without the package, install and doctor name what is missing.
+  copy too. It records what it puts there, and -Prune removes what the repository no
+  longer lists, after a backup; a skill or server you set up there yourself stays.
+  Without the package, install and doctor name what is missing.
 
   -Project <folder> works on one project instead of the whole machine: files go to
   <folder>/.claude, MCP servers to <folder>/.mcp.json, plugins are enabled for the
@@ -2024,7 +2026,90 @@ function Install-FromGentle([switch] $AgentsOnly) {
 function Install-SkillForGentle($Skill) {
   if ($script:ProjectDir -or -not $GentleDir) { return }
   $base = Join-Path $GentleDir 'skills'
-  if ((Get-SkillState $Skill $base) -ne 'ok') { Install-Skill $Skill $base }
+  if ((Get-SkillState $Skill $base) -ne 'ok') { Install-GentleSkill $Skill $base }
+}
+
+# A catalog skill into Gentle Shell's skills folder $Base, recorded once it is there.
+function Install-GentleSkill($Skill, [string] $Base) {
+  Install-Skill $Skill $Base
+  if (Test-Path -LiteralPath (Join-Path $Base "$($Skill.name)/SKILL.md")) { Add-InstalledRecord 'gentleSkills' $Skill.name }
+}
+
+# The catalog skills and the MCP servers install puts in Gentle Shell's folder.
+function Get-GentleWantedSkills { return @($Catalog | ForEach-Object { Resolve-Skill $_ } | Where-Object { Test-SkillWanted $_ } | ForEach-Object name) }
+function Get-GentleWantedMcp { return @((Get-WantedMcp).Keys | Where-Object { $GentleMcpSkip -notcontains $_ }) }
+
+# Gentle Shell's MCP servers (none when it has no mcp.json), or $null when its mcp.json is not valid.
+function Get-GentleServers {
+  $json = Read-GentleMcp (Join-Path $GentleDir 'mcp.json')
+  if ($null -eq $json) { return $null }
+  if ($json.Contains('mcpServers')) { return $json['mcpServers'] }
+  return [ordered]@{}
+}
+
+# Whether $Server, in Gentle Shell's mcp.json, runs what the repository's $Wanted runs: the
+# same command and arguments, or the same address. One set up by hand otherwise is not batrix's.
+function Test-GentleServerOurs($Server, $Wanted) {
+  if ($Server -isnot [System.Collections.IDictionary] -or $Wanted -isnot [System.Collections.IDictionary]) { return $false }
+  $Wanted = Expand-Tokens $Wanted
+  foreach ($key in 'command', 'args', 'url') {
+    $mine = if ($Server.Contains($key)) { $Server[$key] } else { $null }
+    $theirs = if ($Wanted.Contains($key)) { $Wanted[$key] } else { $null }
+    if ($null -eq $mine -and $null -eq $theirs) { continue }
+    if ($null -eq $mine -or $null -eq $theirs -or -not (Same $mine $theirs)) { return $false }
+  }
+  return $true
+}
+
+# What install put in Gentle Shell's folder and the repository no longer asks for, by the
+# install record (gentleSkills, gentleMcp), as far as it is still there.
+function Get-GentleDropped {
+  if ($script:ProjectDir -or -not $GentleDir) { return , @() }
+  $base = Join-Path $GentleDir 'skills'
+  $wantedSkills = @(Get-GentleWantedSkills)
+  $skills = @(Get-InstalledRecord 'gentleSkills' | Where-Object { $wantedSkills -cnotcontains $_ -and (Test-Path -LiteralPath (Join-Path $base $_)) } |
+      ForEach-Object { [pscustomobject]@{ Kind = 'skill'; Name = $_ } })
+  $servers = Get-GentleServers
+  $wantedMcp = @(Get-GentleWantedMcp)
+  $mcp = @(Get-InstalledRecord 'gentleMcp' | Where-Object { $wantedMcp -cnotcontains $_ -and $null -ne $servers -and $servers.Contains($_) } |
+      ForEach-Object { [pscustomobject]@{ Kind = 'mcp'; Name = $_ } })
+  return , @(@($skills) + @($mcp))
+}
+
+# Install's part for Gentle Shell's folder: say what the repository dropped there, or remove it
+# with -Prune, after a backup: a skill folder moved to the backups, a server taken out of mcp.json.
+function Resolve-GentleDropped {
+  $dropped = Get-GentleDropped
+  if ($dropped.Count -eq 0) { return }
+  if (-not $Prune) {
+    foreach ($extra in $dropped) { Warn (T 'no longer in the repository: {0} {1} in Gentle Shell (use -Prune to remove it)' @($extra.Kind, $extra.Name)) }
+    return
+  }
+  foreach ($extra in $dropped) {
+    if ($extra.Kind -eq 'skill') {
+      Step (T 'move skill {0} to the backups' @($extra.Name))
+      if ($DryRun) { continue }
+      $source = Join-Path $GentleDir "skills/$($extra.Name)"
+      $target = (Get-BackupCopies (Get-BackupPath $source) -Folder).Next
+      try {
+        New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+        Move-Item -LiteralPath $source -Destination $target -Force
+      }
+      catch { Warn (T 'could not move skill {0} to the backups: {1}' @($extra.Name, $_.Exception.Message)); $script:PruneFailed++; continue }
+      Remove-InstalledRecord 'gentleSkills' $extra.Name
+    }
+    else {
+      $file = Join-Path $GentleDir 'mcp.json'
+      Step (T 'remove MCP server {0} from {1}' @($extra.Name, (Format-Home $file)))
+      if ($DryRun) { continue }
+      Backup $file
+      $json = Read-GentleMcp $file
+      $json['mcpServers'].Remove($extra.Name)
+      Write-Json $file $json
+      Remove-InstalledRecord 'gentleMcp' $extra.Name
+    }
+    Ok (T 'removed {0} {1} from Gentle Shell' @($extra.Kind, $extra.Name))
+  }
 }
 
 # A server as Gentle Shell's mcp.json takes it: Claude Code's own keys left out.
@@ -2053,7 +2138,7 @@ function Install-ForGentle {
     $skill = Resolve-Skill $entry
     if (-not (Test-SkillWanted $skill)) { continue }
     if ((Get-SkillState $skill $base) -eq 'ok') { Ok "skills/$($skill.name)"; continue }
-    Install-Skill $skill $base
+    Install-GentleSkill $skill $base
   }
   $file = Join-Path $GentleDir 'mcp.json'
   $json = Read-GentleMcp $file
@@ -2061,7 +2146,7 @@ function Install-ForGentle {
   $servers = if ($json.Contains('mcpServers')) { Copy-Dict $json['mcpServers'] } else { [ordered]@{} }
   $wanted = Get-WantedMcp
   $machine = Get-MachineMcp
-  $added = $false
+  $added = @()
   foreach ($name in @($wanted.Keys)) {
     if ($GentleMcpSkip -contains $name) { continue }
     if ($servers.Contains($name)) { Ok (T 'MCP server {0}' @($name)); continue }
@@ -2070,12 +2155,13 @@ function Install-ForGentle {
     if ($null -eq $server) { continue }
     Step (T 'add MCP server {0} to {1}' @($name, (Format-Home $file)))
     $servers[$name] = ConvertTo-GentleMcp $server
-    $added = $true
+    $added += $name
   }
-  if (-not $added -or $DryRun) { return }
+  if ($added.Count -eq 0 -or $DryRun) { return }
   Backup $file
   $json['mcpServers'] = $servers
   Write-Json $file $json
+  foreach ($name in $added) { Add-InstalledRecord 'gentleMcp' $name }
 }
 
 # Doctor's part: what differs from what install would bring from and to Gentle Shell.
@@ -2107,6 +2193,7 @@ function Test-Gentle {
     $state = Get-SkillState $skill $base
     if ($state -ne 'ok') { Drift-Note (T 'skill {0}: {1}' @($skill.name, (T $state))) } else { Ok "skills/$($skill.name)" }
   }
+  foreach ($extra in (Get-GentleDropped)) { Drift-Note (T 'no longer in the repository: {0} {1} in Gentle Shell ({2} removes it)' @($extra.Kind, $extra.Name, 'batrix install -Prune')) }
   $file = Join-Path $GentleDir 'mcp.json'
   $json = Read-GentleMcp $file
   if ($null -eq $json) { Warn (T '{0} is not valid: its MCP servers were left as they are' @(Format-Home $file)); return }
@@ -2394,7 +2481,19 @@ function Save-InstalledRecord {
     skills = @(@(Get-RepoSkillNames | Where-Object { Test-Chosen 'skills' $_ }) +
       @($Catalog | ForEach-Object { Resolve-Skill $_ } | Where-Object { Test-SkillWanted $_ } | ForEach-Object name))
   }
-  foreach ($kind in 'plugins', 'mcp', 'skills') {
+  # Gentle Shell's folder, for the whole machine. A first record takes only what shows batrix
+  # put it there: a skill folder with its source marker, a server as the repository writes it.
+  if (-not $script:ProjectDir -and $GentleDir) {
+    $base = Join-Path $GentleDir 'skills'
+    $servers = Get-GentleServers
+    $wanted = Get-WantedMcp
+    $present['gentleSkills'] = @(if (Test-Path -LiteralPath $base) { Get-ChildItem -LiteralPath $base -Directory -Force | ForEach-Object Name })
+    $present['gentleMcp'] = @(if ($null -ne $servers) { $servers.Keys })
+    $asked['gentleSkills'] = @(Get-GentleWantedSkills | Where-Object { Test-Path -LiteralPath (Join-Path $base "$_/$SourceMarker") })
+    $asked['gentleMcp'] = @(Get-GentleWantedMcp | Where-Object { $null -ne $servers -and $servers.Contains($_) -and (Test-GentleServerOurs $servers[$_] $wanted[$_]) })
+  }
+  foreach ($kind in 'plugins', 'mcp', 'skills', 'gentleSkills', 'gentleMcp') {
+    if (-not $present.Contains($kind)) { continue }
     if ($kind -eq 'plugins' -and $SkipPlugins) { continue }
     $names = if (Test-InstalledRecord $kind) { @(Get-InstalledRecord $kind) } else { $asked[$kind] }
     Write-InstalledRecord $kind @($names | Where-Object { $present[$kind] -ccontains $_ })
@@ -3943,6 +4042,7 @@ function Invoke-Install([switch] $Preview) {
     Install-FromGentle
     Install-Mcp
     Install-ForGentle
+    if ($GentleDir -and -not $script:ProjectDir) { Resolve-GentleDropped }
     Resolve-Dropped
     Save-InstalledRecord
     Install-LinkIfMissing
