@@ -157,6 +157,9 @@ pub(crate) struct Engine {
     /// Panel messages for the agent that wait for the next prompt (a saved
     /// UI the user inserted between turns, as Pi's `triggerTurn: false`).
     deferred: Mutex<Vec<String>>,
+    /// Prompts sent with deferred panel text before them, and what the user
+    /// typed: their echo shows the typed part alone.
+    typed: Mutex<Vec<(String, String)>>,
 }
 
 impl Engine {
@@ -310,15 +313,53 @@ impl Engine {
 
     /// `command` with the panel messages waiting for the next prompt put
     /// before what the user typed.
+    /// A slash command is Claude Code's to run: the panel text keeps
+    /// waiting for the next prompt.
     fn with_deferred(&self, command: &Value) -> Value {
+        let typed = command["message"].as_str().unwrap_or_default().to_string();
+        if typed.trim_start().starts_with('/') {
+            return command.clone();
+        }
         let deferred = std::mem::take(&mut *self.deferred.lock().unwrap());
         if deferred.is_empty() {
             return command.clone();
         }
+        let sent = format!("{}\n\n{typed}", deferred.join("\n\n"));
+        self.typed.lock().unwrap().push((sent.clone(), typed));
         let mut command = command.clone();
-        let typed = command["message"].as_str().unwrap_or_default();
-        command["message"] = json!(format!("{}\n\n{typed}", deferred.join("\n\n")));
+        command["message"] = json!(sent);
         command
+    }
+
+    /// The echo of a prompt sent with deferred panel text, showing only what
+    /// the user typed (once); `None` for any other record.
+    fn as_typed(&self, record: &Value) -> Option<Value> {
+        if record["type"] != "user" || !record["parent_tool_use_id"].is_null() {
+            return None;
+        }
+        let content = &record["message"]["content"];
+        let mut typed = self.typed.lock().unwrap();
+        let sent_text = |text: &str| typed.iter().position(|(sent, _)| sent == text);
+        let (index, block) = match content {
+            Value::String(text) => (sent_text(text)?, None),
+            Value::Array(blocks) => blocks.iter().enumerate().find_map(|(at, block)| {
+                let text = block["text"].as_str().filter(|_| block["type"] == "text")?;
+                Some((sent_text(text)?, Some(at)))
+            })?,
+            _ => return None,
+        };
+        let (_, shown) = typed.remove(index);
+        let mut record = record.clone();
+        let content = &mut record["message"]["content"];
+        match (block, content.as_array_mut()) {
+            (None, _) => *content = Value::String(shown),
+            (Some(at), Some(blocks)) if shown.is_empty() => {
+                blocks.remove(at);
+            }
+            (Some(at), Some(blocks)) => blocks[at]["text"] = Value::String(shown),
+            (Some(_), None) => {}
+        }
+        Some(record)
     }
 
     /// `reply` to answer `command` now, or `None` when `command` reads what
@@ -499,9 +540,10 @@ impl Engine {
             Some("control_request") => self.asked(record).into_iter().collect(),
             Some("user") if self.quiet_echo(record) => Vec::new(),
             _ => {
+                let shown = self.as_typed(record);
                 let mut translator = self.translator.lock().unwrap();
                 let mut out: Vec<Incoming> = translator
-                    .record(record)
+                    .record(shown.as_ref().unwrap_or(record))
                     .into_iter()
                     .map(Incoming::Event)
                     .collect();
@@ -1041,6 +1083,88 @@ go on"
             panic!();
         };
         assert_eq!(line["message"]["content"], "again");
+    }
+
+    /// The prompt bubble shows what the user typed: the panel text that
+    /// went with it already has its own card.
+    #[test]
+    fn the_prompt_shows_without_the_panel_text_sent_with_it() {
+        let engine = Engine::default();
+        let prompt_of = |incoming: &[Incoming]| {
+            incoming
+                .iter()
+                .find_map(|incoming| match incoming {
+                    Incoming::Event(event) if event["type"] == "message_start" => {
+                        Some(event.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no prompt in {incoming:?}"))
+        };
+        let wait = |text: &str| {
+            engine.genui_answer(
+                &json!({"type": "event", "seq": 1, "widgets": [], "notes": [],
+                    "messages": [{"content": text, "details": null, "trigger": false, "steer": false}]}),
+                |_| panic!("nothing is written now"),
+            );
+        };
+        wait("The user inserted a board");
+        let Plan::Write(line) = engine.plan(&json!({"type": "prompt", "message": "go on"})) else {
+            panic!();
+        };
+        let echo = json!({"type": "user", "parent_tool_use_id": null, "message": line["message"]});
+        let shown = engine.line(&echo);
+        let event = prompt_of(&shown);
+        assert_eq!(event["message"]["content"], "go on");
+        // Only that echo: the same text typed again shows whole.
+        let again = engine.line(&echo);
+        let event = prompt_of(&again);
+        assert_eq!(
+            event["message"]["content"],
+            line["message"]["content"].clone()
+        );
+
+        // With an image, the text block is the one that shows typed text.
+        wait("The user inserted a table");
+        let Plan::Write(line) = engine.plan(&json!({"type": "prompt", "message": "look",
+            "images": [{"type": "image", "data": "aGk=", "mimeType": "image/png"}]}))
+        else {
+            panic!();
+        };
+        let shown = engine
+            .line(&json!({"type": "user", "parent_tool_use_id": null, "message": line["message"]}));
+        let event = prompt_of(&shown);
+        let blocks = event["message"]["content"].as_array().unwrap();
+        assert!(
+            blocks
+                .iter()
+                .any(|block| block["type"] == "text" && block["text"] == "look"),
+            "{blocks:?}"
+        );
+    }
+
+    /// A slash command is Claude Code's, not a message: panel text waiting
+    /// for the next prompt goes with the next real one instead.
+    #[test]
+    fn a_slash_command_runs_while_panel_text_waits() {
+        let engine = Engine::default();
+        engine.genui_answer(
+            &json!({"type": "event", "seq": 1, "widgets": [], "notes": [],
+                "messages": [{"content": "The user inserted a board", "details": null, "trigger": false, "steer": false}]}),
+            |_| panic!("nothing is written now"),
+        );
+        let Plan::Write(line) = engine.plan(&json!({"type": "prompt", "message": "/compact"}))
+        else {
+            panic!();
+        };
+        assert_eq!(line["message"]["content"], "/compact");
+        let Plan::Write(line) = engine.plan(&json!({"type": "prompt", "message": "go on"})) else {
+            panic!();
+        };
+        assert_eq!(
+            line["message"]["content"],
+            "The user inserted a board\n\ngo on"
+        );
     }
 
     /// A review waiting for the user's decisions shows from its partial
