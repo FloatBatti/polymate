@@ -56,6 +56,7 @@ impl SettingsView {
                     .child(hotkeys::render(self, cx)),
             ),
             SettingsPage::AgentsKit => Some(page_.child(self.kit_page(cx))),
+            SettingsPage::AgentsProfiles => Some(page_.child(self.profiles_page(cx))),
             SettingsPage::AgentsGentleAi => {
                 snapshot.map(|s| page_.child(self.gentle_ai_section(s, cx)))
             }

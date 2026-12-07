@@ -453,7 +453,7 @@ impl SessionView {
                         let mut spec = pi_rpc::claude::launch_spec(&cwd, None)?;
                         // The profile's own Claude Code folder, never ~/.claude.
                         spec.env.extend(
-                            crate::features::claude_profile::current_env()
+                            crate::features::claude_profile::for_folder_env(&cwd)
                                 .into_iter()
                                 .map(|(key, value)| (key, value.into())),
                         );

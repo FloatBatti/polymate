@@ -31,4 +31,7 @@ pub enum SettingsEvent {
     /// An action from the Setup & requirements checklist (sign in, a
     /// terminal command, an install that finished) for the window to carry out.
     Setup(crate::features::onboarding::OnboardingEvent),
+    /// Sign Claude profile `id` in: a terminal with the profile's folders
+    /// and Claude Code's login typed (`claude_profile::sign_in`).
+    SignInProfile(String),
 }

@@ -4,6 +4,26 @@ use super::*;
 use crate::shared::language;
 
 impl Workspace {
+    /// Use Claude profile `id` (`None`: the default one) for the agents of
+    /// workspace `index`; tabs started from now on use it.
+    pub(super) fn set_space_profile(
+        &mut self,
+        index: usize,
+        id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let id = id.filter(|id| id != crate::features::claude_profile::DEFAULT);
+        let Some(space) = self.spaces.get_mut(index) else {
+            return;
+        };
+        if space.claude_profile != id {
+            space.claude_profile = id;
+            crate::features::claude_profile::bind(profile_bindings(&self.spaces));
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
     /// The shown workspace; `None` before the first one is created (no saved
     /// workspace and no folder at launch: the explorer asks for one).
     pub(super) fn space(&self) -> Option<&Space> {

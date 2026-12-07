@@ -71,6 +71,10 @@ pub struct SavedWorkspace {
     /// Older layouts show all workspaces expanded by default.
     #[serde(default = "shown")]
     pub sidebar_expanded: bool,
+    /// The Claude profile its agents use (`claude_profile`); none means the
+    /// default profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_profile: Option<String>,
 }
 
 /// How a workspace's badge looks: an icon in place of its initials, and a

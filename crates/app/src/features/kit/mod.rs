@@ -23,6 +23,10 @@ pub struct Kit {
     /// The kit ships with the app (`bundled`): it updates with the app, so
     /// it is never told to pull its own folder.
     pub bundled: bool,
+    /// The Claude profile it installs into and keeps choices for, when
+    /// Claude Code is the engine (`claude_profile`); `locate` gives the
+    /// default one, the Kit screen the one it shows.
+    pub profile: Option<crate::features::claude_profile::Profile>,
 }
 
 /// What is missing when batrix cannot run here.
@@ -53,6 +57,7 @@ pub fn locate() -> Result<Kit, Missing> {
         pwsh,
         script,
         bundled,
+        profile: crate::features::claude_profile::default_profile(),
     })
 }
 
@@ -152,11 +157,16 @@ impl Kit {
     /// batrix with `args`, in the app's language, printing JSON events,
     /// for the app's Claude profile when Claude Code is the engine.
     fn command(&self, args: &[String], language: &str) -> Command {
-        let profile = crate::features::claude_profile::current();
-        if let (Some(profile), Some(data)) = (&profile, crate::shared::data_dir::app()) {
-            crate::features::claude_profile::adopt_kit_choices(profile, &data.join("kit"));
+        use crate::features::claude_profile::{DEFAULT, adopt_kit_choices};
+        // The bundled kit kept the machine's choices in the app's data
+        // folder before profiles: the default profile starts from them.
+        if let (true, Some(profile), Some(data)) =
+            (self.bundled, &self.profile, crate::shared::data_dir::app())
+            && profile.id() == DEFAULT
+        {
+            adopt_kit_choices(profile, &data.join("kit"));
         }
-        self.command_in(args, language, profile.as_ref())
+        self.command_in(args, language, self.profile.as_ref())
     }
 
     /// `command` for `profile`: the kit installs into its Claude Code folder
@@ -379,6 +389,7 @@ mod tests {
             pwsh: PathBuf::from("pwsh"),
             script: PathBuf::from("batrix.ps1"),
             bundled: false,
+            profile: None,
         };
         let command = own.command_in(&[], "en", None);
         let env = |key: &str| {
@@ -402,6 +413,7 @@ mod tests {
                 pwsh: PathBuf::from("pwsh"),
                 script: PathBuf::from("batrix.ps1"),
                 bundled,
+                profile: None,
             };
             let command = kit.command_in(&[], "en", Some(&profile));
             let env = |key: &str| {

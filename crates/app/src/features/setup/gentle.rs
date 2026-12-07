@@ -477,8 +477,9 @@ pub fn bridge_version(agent: &Path) -> Option<Option<String>> {
 /// `claude auth status` → signed in?; `None` when Claude Code isn't installed
 /// or doesn't answer.
 pub fn claude_signed_in(claude: &Path) -> Option<bool> {
-    // With Claude Code as the engine, the sign-in of the app's profile.
-    let env = crate::features::claude_profile::current_env();
+    // With Claude Code as the engine, the sign-in of the default profile,
+    // the one the first-run screen sets up.
+    let env = crate::features::claude_profile::default_env();
     let (_, out) = super::probe::capture_with(claude, &["auth", "status"], &env)?;
     let value: Value = serde_json::from_str(out.trim()).ok()?;
     Some(value["loggedIn"] == true)

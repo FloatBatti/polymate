@@ -38,6 +38,7 @@ mod navigation;
 mod notifications;
 mod packages;
 mod pages;
+mod profiles;
 mod reading_desk;
 mod runs_on;
 mod services;
@@ -128,6 +129,8 @@ pub struct SettingsView {
     music: music::Music,
     /// The kit: its state, the choices being edited, an action running.
     kit: kit::KitUi,
+    /// Claude profiles: the list, each one's sign-in, the edits.
+    profiles: profiles::ProfilesUi,
     /// Gentle Tower: whether its web app is there, building it.
     tower: tower::Tower,
     /// Devices: the switches, what this machine has, an install running.
@@ -200,7 +203,7 @@ impl SettingsView {
                     if !query.trim().is_empty()
                         && let Some(page) = SettingsPage::ALL
                             .into_iter()
-                            .find(|page| page.matches_query(&query, &text))
+                            .find(|page| page.available() && page.matches_query(&query, &text))
                     {
                         this.navigate_to(page, cx);
                     }
@@ -312,6 +315,7 @@ impl SettingsView {
             maestro: maestro::Maestro::default(),
             music: music::Music::default(),
             kit: kit::KitUi::default(),
+            profiles: profiles::ProfilesUi::new(window, cx),
             tower: tower::Tower::default(),
             devices: devices::Devices::default(),
             browsers: browser::Browsers::default(),
@@ -369,6 +373,7 @@ impl SettingsView {
         self.fonts.refresh_placeholder(window, cx);
         self.keymap.refresh_placeholder(window, cx);
         self.bug_report.refresh_placeholder(window, cx);
+        self.profiles.refresh_placeholder(window, cx);
         cx.notify();
     }
 
@@ -468,6 +473,9 @@ impl SettingsView {
         }
         if page == SettingsPage::AgentsKit {
             self.kit_opened(cx);
+        }
+        if page == SettingsPage::AgentsProfiles {
+            self.profiles_opened(cx);
         }
         self.page_opened(page, cx);
         cx.notify();

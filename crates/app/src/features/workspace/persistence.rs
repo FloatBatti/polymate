@@ -93,6 +93,9 @@ impl Workspace {
     }
 
     pub(super) fn snapshot(&self, cx: &App) -> SavedState {
+        // Every change that is saved passes here: tabs starting off the UI
+        // thread see the profile chosen for their workspace's folder.
+        crate::features::claude_profile::bind(super::profile_bindings(&self.spaces));
         let workspaces = self
             .spaces
             .iter()
@@ -117,6 +120,7 @@ impl Workspace {
                     last_active: space.last_active,
                     badge: space.badge,
                     sidebar_expanded: space.sidebar_expanded,
+                    claude_profile: space.claude_profile.clone(),
                 }
             })
             .collect();

@@ -969,6 +969,15 @@ impl Workspace {
                     let usable = view.read(cx).setup_usable(cx);
                     this.on_setup_event(event, usable, window, cx);
                 }
+                SettingsEvent::SignInProfile(id) => {
+                    let Some(profile) = crate::features::claude_profile::engine_profile(id) else {
+                        return;
+                    };
+                    this.close_overlay(window, cx);
+                    let home = dirs::home_dir().unwrap_or_else(|| this.active_cwd(cx));
+                    let (command, env) = crate::features::claude_profile::sign_in(&profile);
+                    this.open_setup_terminal(home, command, env, window, cx);
+                }
                 SettingsEvent::ShellCommand(text) => {
                     let view = view.downgrade();
                     let report = move |result: Result<(), String>, cx: &mut App| {
@@ -1095,7 +1104,8 @@ impl Workspace {
                 }
                 ProvidersEvent::Terminal(cwd, command) => {
                     this.close_overlay(window, cx);
-                    this.open_setup_terminal(cwd.clone(), command.clone(), window, cx);
+                    let env = crate::features::claude_profile::default_env();
+                    this.open_setup_terminal(cwd.clone(), command.clone(), env, window, cx);
                 }
             },
         );
@@ -1189,24 +1199,26 @@ impl Workspace {
             OnboardingEvent::Terminal(command) => {
                 self.close_overlay(window, cx);
                 let home = dirs::home_dir().unwrap_or_else(|| self.active_cwd(cx));
-                self.open_setup_terminal(home, command.clone(), window, cx);
+                // The first-run screen sets up the default profile.
+                let env = crate::features::claude_profile::default_env();
+                self.open_setup_terminal(home, command.clone(), env, window, cx);
             }
         }
     }
 
     /// A terminal tab in `cwd` (where its agents run) with `command` typed at
     /// the prompt for the user to run (it may ask for a password); the
-    /// clipboard holds it when the terminal can't take it.
+    /// clipboard holds it when the terminal can't take it. Its shell gets
+    /// `env` (a Claude profile's folders, so a sign-in or an installer acts
+    /// on that profile); the user's other terminals keep their own.
     pub(super) fn open_setup_terminal(
         &mut self,
         cwd: PathBuf,
         command: String,
+        env: Vec<(String, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Setup commands (a sign-in, an installer) act on the app's Claude
-        // profile; the user's other terminals keep their own environment.
-        let env = crate::features::claude_profile::current_env();
         let Some(pane) = crate::features::terminal::with_env(env, || {
             self.new_pane(PaneKind::Terminal, cwd, None, None, window, cx)
         }) else {

@@ -128,6 +128,7 @@ pub(super) enum SettingsPage {
     KeyboardKeymap,
     KeyboardShortcuts,
     AgentsKit,
+    AgentsProfiles,
     AgentsGentleAi,
     AgentsAgentUi,
     ModelsDefaults,
@@ -161,7 +162,7 @@ struct PageInfo {
 
 impl SettingsPage {
     /// Every page, in the rail's order.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::GeneralShell,
         Self::GeneralBackend,
         Self::GeneralWorkspaces,
@@ -176,6 +177,7 @@ impl SettingsPage {
         Self::KeyboardKeymap,
         Self::KeyboardShortcuts,
         Self::AgentsKit,
+        Self::AgentsProfiles,
         Self::AgentsGentleAi,
         Self::AgentsAgentUi,
         Self::ModelsDefaults,
@@ -297,6 +299,13 @@ impl SettingsPage {
                 "settings.nav.agents.kit",
                 "settings.nav.agents.kit.description",
                 "kit batrix claude code setup install doctor check plugins mods skills subagent models preset verbosity permissions output style",
+            ),
+            Self::AgentsProfiles => (
+                C::Agents,
+                "settings-nav-agents-profiles",
+                "settings.nav.agents.profiles",
+                "settings.nav.agents.profiles.description",
+                "claude profiles profile accounts account sign in login isolation unity unreal stack claude_config_dir",
             ),
             Self::AgentsGentleAi => (
                 C::Agents,
@@ -445,6 +454,12 @@ impl SettingsPage {
         self.info().category
     }
 
+    /// Whether the page is offered: Claude profiles only while Claude Code
+    /// is the engine (with Pi nothing uses them).
+    pub fn available(self) -> bool {
+        self != Self::AgentsProfiles || pi_rpc::claude::selected()
+    }
+
     pub fn id(self) -> &'static str {
         self.info().id
     }
@@ -591,7 +606,7 @@ fn navigation_items(selected: SettingsPage, query: &str, cx: &mut Context<Settin
     let text = |key: &'static str| language::text(cx, key);
     let matches: Vec<_> = SettingsPage::ALL
         .into_iter()
-        .filter(|page| page.matches_query(query, &text))
+        .filter(|page| page.available() && page.matches_query(query, &text))
         .collect();
     let searching = !query.trim().is_empty();
 
@@ -902,6 +917,21 @@ mod tests {
         ] {
             assert_eq!(first(query), Some(owner), "{query:?}");
         }
+    }
+
+    #[test]
+    fn claude_profiles_are_offered_only_with_claude_code_as_the_engine() {
+        assert_eq!(
+            SettingsPage::AgentsProfiles.available(),
+            pi_rpc::claude::selected()
+        );
+        assert_eq!(SettingsPage::AgentsProfiles.category(), Category::Agents);
+        for page in SettingsPage::ALL {
+            if page != SettingsPage::AgentsProfiles {
+                assert!(page.available(), "{page:?}");
+            }
+        }
+        assert_eq!(first("claude profiles"), Some(SettingsPage::AgentsProfiles));
     }
 
     #[test]
