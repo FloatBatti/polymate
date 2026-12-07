@@ -669,7 +669,7 @@ impl SessionView {
                     this.transcript.notice(
                         NoticeLevel::Warning,
                         format!(
-                            "{}'s gentle-shell-server can't relay Gentle Desktop yet, so \
+                            "{}'s batrix-ai-server can't relay Gentle Desktop yet, so \
                              Profiles and the permission mode stay unavailable in this tab: \
                              update it there.",
                             at.machine_name

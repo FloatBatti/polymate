@@ -154,25 +154,25 @@ On Linux the settings are in `~/.local/share/batrix-ai/`; on Windows (PowerShell
 
 What stays shared: agent tabs run your real Gentle Shell, so sessions, memories and sign-ins are the real ones, and an agent edits the folder you open (hence the empty `mktemp -d` folder above). The toolchain the app installs (Maestro, Java, music, the diagram renderer) isn't in the new folder; link it if a test needs it: `ln -s "$HOME/Library/Application Support/batrix-ai/toolchain" "$sandbox/toolchain"`.
 
-Local agent tabs run in this machine's `gentle-shell-server`, the one beside the app's program (`target/<profile>/gentle-shell-server`: build it too, `cargo build -p gentle-shell-gpui -p gentle-shell-server`), else one on the PATH; with neither, the tab says so and how to build it, and its Try again asks the server again (agents never run inside the app). An isolated app gets a server of its own, with its state in `<data dir>/server`, so it never meets your installed app's server or its agents. That server outlives the app: stop it with `GENTLE_SHELL_SERVER_DIR="$sandbox/server" ./target/release/gentle-shell-server stop` before deleting the folder.
+Local agent tabs run in this machine's `batrix-ai-server`, the one beside the app's program (`target/<profile>/batrix-ai-server`: build it too, `cargo build -p gentle-shell-gpui -p batrix-ai-server`), else one on the PATH; with neither, the tab says so and how to build it, and its Try again asks the server again (agents never run inside the app). An isolated app gets a server of its own, with its state in `<data dir>/server`, so it never meets your installed app's server or its agents. That server outlives the app: stop it with `BATRIX_AI_SERVER_DIR="$sandbox/server" ./target/release/batrix-ai-server stop` before deleting the folder.
 
-### The headless server (`gentle-shell-server`)
+### The headless server (`batrix-ai-server`)
 
-`crates/server` builds `target/<profile>/gentle-shell-server`. Its state (socket, log) goes to `$GENTLE_SHELL_SERVER_DIR` when set, so a test server never meets your real one:
+`crates/server` builds `target/<profile>/batrix-ai-server`. Its state (socket, log) goes to `$BATRIX_AI_SERVER_DIR` when set, so a test server never meets your real one:
 
 ```bash
-cargo build --release -p gentle-shell-server -p gentle-shell-gpui
-export GENTLE_SHELL_SERVER_DIR="$(mktemp -d)"
-./target/release/gentle-shell-server start     # or `run` in the foreground
-./target/release/gentle-shell-server status
-./target/release/gentle-shell-server stop
+cargo build --release -p batrix-ai-server -p batrix-ai
+export BATRIX_AI_SERVER_DIR="$(mktemp -d)"
+./target/release/batrix-ai-server start     # or `run` in the foreground
+./target/release/batrix-ai-server status
+./target/release/batrix-ai-server stop
 ```
 
-To reach a server from the app over SSH, install the binary on the other machine (`packaging/server/install.sh` or `install.ps1` from a release, or copy it into `~/.local/bin` or anywhere on its PATH), check that `ssh user@host gentle-shell-server version` works without a prompt, then in an isolated app (above) add `ssh://user@host` under Configuration → Remote access → Machines. `localhost` works too when this machine runs sshd. `gentle-shell-server install` keeps it running (systemd on Linux, launchd on macOS, the Run key on Windows). `cargo test -p gentle-shell-server` drives a server end to end through `stdio` (with a stand-in agent on Unix) and through its local endpoint on every system.
+To reach a server from the app over SSH, install the binary on the other machine (`packaging/server/install.sh` or `install.ps1` from a release, or copy it into `~/.local/bin` or anywhere on its PATH), check that `ssh user@host batrix-ai-server version` works without a prompt, then in an isolated app (above) add `ssh://user@host` under Configuration → Remote access → Machines. `localhost` works too when this machine runs sshd. `batrix-ai-server install` keeps it running (systemd on Linux, launchd on macOS, the Run key on Windows). `cargo test -p batrix-ai-server` drives a server end to end through `stdio` (with a stand-in agent on Unix) and through its local endpoint on every system.
 
-To try the install script before a release, package a server and point the script at the folder: `GENTLE_SERVER_BIN=target/release/gentle-shell-server packaging/server/package.sh aarch64-apple-darwin 9.9.9`, `(cd dist && shasum -a 256 gentle-shell-server-9.9.9-*.tar.gz > SHA256SUMS)`, then `GENTLE_SHELL_SERVER_BASE_URL=file://$PWD/dist sh packaging/server/install.sh --version 9.9.9 --prefix "$(mktemp -d)"`.
+To try the install script before a release, package a server and point the script at the folder: `BATRIX_AI_SERVER_BIN=target/release/batrix-ai-server packaging/server/package.sh aarch64-apple-darwin 9.9.9`, `(cd dist && shasum -a 256 batrix-ai-server-9.9.9-*.tar.gz > SHA256SUMS)`, then `BATRIX_AI_SERVER_BASE_URL=file://$PWD/dist sh packaging/server/install.sh --version 9.9.9 --prefix "$(mktemp -d)"`.
 
-Over Tailscale instead: on the server machine (Tailscale up), `gentle-shell-server start --tailnet` (or `install --tailnet` on Linux), then add `tailscale://<its MagicDNS name>` in the app; this computer must be on the same tailnet, signed in as the server machine's owner. Without a real tailnet, `GENTLE_SHELL_TAILSCALE=<script>` stands in for the `tailscale` CLI, as the server's tests do.
+Over Tailscale instead: on the server machine (Tailscale up), `batrix-ai-server start --tailnet` (or `install --tailnet` on Linux), then add `tailscale://<its MagicDNS name>` in the app; this computer must be on the same tailnet, signed in as the server machine's owner. Without a real tailnet, `GENTLE_SHELL_TAILSCALE=<script>` stands in for the `tailscale` CLI, as the server's tests do.
 
 ### Temporary HOME (first run)
 
@@ -326,15 +326,15 @@ It ignores the crates that move with GPUI: `gpui-kit` and `resvg`/`fontdb`/`gtk`
 
 ## Releases
 
-Assets produced by `release.yml` (the updater consumes the `gentle-shell-gpui-*` names; `install.sh` and `install.ps1` the `gentle-shell-server-*` ones):
+Assets produced by `release.yml` (the updater consumes the `batrix-ai-*` names; `install.sh` and `install.ps1` the `batrix-ai-server-*` ones):
 
 | Platform | Runner / target | Assets |
 | --- | --- | --- |
-| macOS Apple silicon | `macos-latest`, `aarch64-apple-darwin` | `gentle-shell-gpui-<v>-macos-aarch64.dmg`, `.zip`; `gentle-shell-server-<v>-macos-aarch64.tar.gz` |
-| macOS Intel | `macos-latest` (cross-compiled), `x86_64-apple-darwin` | `gentle-shell-gpui-<v>-macos-x86_64.dmg`, `.zip`; `gentle-shell-server-<v>-macos-x86_64.tar.gz` |
-| Windows | `windows-latest`, `x86_64-pc-windows-msvc` | `gentle-shell-gpui-<v>-windows-x86_64.zip` (exe), `…-windows-x86_64-setup.exe`; `gentle-shell-server-<v>-windows-x86_64.zip` |
-| Linux | `ubuntu-22.04`, `x86_64-unknown-linux-gnu` | `gentle-shell-gpui-<v>-linux-x86_64.tar.gz` |
-| Linux server | `ubuntu-24.04` / `ubuntu-24.04-arm`, `x86_64`/`aarch64-unknown-linux-musl` | `gentle-shell-server-<v>-linux-x86_64.tar.gz`, `…-linux-aarch64.tar.gz` (static) |
+| macOS Apple silicon | `macos-latest`, `aarch64-apple-darwin` | `batrix-ai-<v>-macos-aarch64.dmg`, `.zip`; `batrix-ai-server-<v>-macos-aarch64.tar.gz` |
+| macOS Intel | `macos-latest` (cross-compiled), `x86_64-apple-darwin` | `batrix-ai-<v>-macos-x86_64.dmg`, `.zip`; `batrix-ai-server-<v>-macos-x86_64.tar.gz` |
+| Windows | `windows-latest`, `x86_64-pc-windows-msvc` | `batrix-ai-<v>-windows-x86_64.zip` (exe), `…-windows-x86_64-setup.exe`; `batrix-ai-server-<v>-windows-x86_64.zip` |
+| Linux | `ubuntu-22.04`, `x86_64-unknown-linux-gnu` | `batrix-ai-<v>-linux-x86_64.tar.gz` |
+| Linux server | `ubuntu-24.04` / `ubuntu-24.04-arm`, `x86_64`/`aarch64-unknown-linux-musl` | `batrix-ai-server-<v>-linux-x86_64.tar.gz`, `…-linux-aarch64.tar.gz` (static) |
 | All | `ubuntu-latest` | `install.sh`, `install.ps1` (copied from `packaging/server/`), `SHA256SUMS` (`sha256sum` of the fourteen files) |
 
 Workflow steps:
@@ -342,7 +342,7 @@ Workflow steps:
 1. `version`: reads `[workspace.package] version` from `Cargo.toml`. On a tag, it fails if `GITHUB_REF_NAME != v<version>`; on `workflow_dispatch`, the optional `version` input must match.
 2. `build`: restores the `dist-<target>` cache (`save-if: false`), installs libraries on Linux and packages: `packaging/macos/bundle.sh <target> <v>` (with `MACOSX_DEPLOYMENT_TARGET=11.0`, ad hoc signing `codesign --sign -`, zip with `ditto` without `._*`, DMG with a shortcut to `/Applications`) and `packaging/server/package.sh <target> <v>` (the server, ad hoc signed, with its README), `packaging/linux/package.sh <target> <v>` (binary, `.desktop`, `icon-512.png`), and on Windows `cargo build --profile dist`, `Compress-Archive`, `ISCC` on `packaging/windows/installer.iss` (installs Inno Setup with `choco` if missing) and `packaging/server/package.ps1` (the server, static CRT, checked like the app).
 3. `server-linux`: on a native runner per architecture, installs `musl-tools` (ring's C code) and runs `packaging/server/package.sh` for the `*-unknown-linux-musl` target; fails unless `file` says the binary is statically linked, and runs it once.
-4. `release`: copies the two install scripts, checks that all fourteen files are present, writes `SHA256SUMS` and, only on `push`, publishes with `gh release create --verify-tag --generate-notes`, title `Gentle Shell <v>`. A version with `-` (`0.2.0-rc.1`) is published as `--prerelease`. On `workflow_dispatch` it uploads everything as a `release-dry-run-<v>` artifact without publishing.
+4. `release`: copies the two install scripts, checks that all fourteen files are present, writes `SHA256SUMS` and, only on `push`, publishes with `gh release create --verify-tag --generate-notes`, title `batrix-ai <v>`. A version with `-` (`0.2.0-rc.1`) is published as `--prerelease`. On `workflow_dispatch` it uploads everything as a `release-dry-run-<v>` artifact without publishing.
 
 ### Cutting a release
 

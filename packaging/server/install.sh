@@ -1,32 +1,32 @@
 #!/bin/sh
-# Installs gentle-shell-server, the headless Gentle Shell server, on Linux
+# Installs batrix-ai-server, the headless Gentle Shell server, on Linux
 # (any distribution: the binary is static) or macOS, from the project's
 # GitHub releases, checking its SHA-256 against the release's SHA256SUMS.
 #
-#   curl -fsSL https://raw.githubusercontent.com/Gentleman-Programming/gentle-shell-gpui/main/packaging/server/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/FloatBatti/batrix-ai/main/packaging/server/install.sh | sh
 #   curl -fsSL …/install.sh | sh -s -- --service -- --tailnet
 #
 # Options:
 #   --version X.Y.Z  install that release (default: the latest)
 #   --prefix DIR     install into DIR (default: ~/.local/bin)
 #   --system         install into /usr/local/bin (uses sudo when needed)
-#   --service        then run `gentle-shell-server install`, which starts it
+#   --service        then run `batrix-ai-server install`, which starts it
 #                    with the machine (systemd) or the session (launchd);
 #                    arguments after `--` go to it (e.g. --tailnet)
 #   --dry-run        print what would run, change nothing
 #
-# Environment: GENTLE_SHELL_SERVER_REPO (owner/repo of the releases) and
-# GENTLE_SHELL_SERVER_BASE_URL (where the release files are, for a mirror).
+# Environment: BATRIX_AI_SERVER_REPO (owner/repo of the releases) and
+# BATRIX_AI_SERVER_BASE_URL (where the release files are, for a mirror).
 set -eu
 
-repo="${GENTLE_SHELL_SERVER_REPO:-Gentleman-Programming/gentle-shell-gpui}"
+repo="${BATRIX_AI_SERVER_REPO:-FloatBatti/batrix-ai}"
 version=""
 prefix="${HOME:-}/.local/bin"
 service=0
 dry_run=0
 
 say() { printf '%s\n' "$*"; }
-fail() { printf 'gentle-shell-server install: %s\n' "$*" >&2; exit 1; }
+fail() { printf 'batrix-ai-server install: %s\n' "$*" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -44,7 +44,7 @@ while [ $# -gt 0 ]; do
     *) fail "unknown option $1 (see --help)" ;;
   esac
 done
-# What is left goes to `gentle-shell-server install`.
+# What is left goes to `batrix-ai-server install`.
 
 run() {
   if [ "$dry_run" -eq 1 ]; then
@@ -95,11 +95,11 @@ if [ -z "$version" ]; then
   esac
 fi
 
-base="${GENTLE_SHELL_SERVER_BASE_URL:-https://github.com/$repo/releases/download/v$version}"
-asset="gentle-shell-server-$version-$os-$arch.tar.gz"
-say "gentle-shell-server $version for $os/$arch into $prefix"
+base="${BATRIX_AI_SERVER_BASE_URL:-https://github.com/$repo/releases/download/v$version}"
+asset="batrix-ai-server-$version-$os-$arch.tar.gz"
+say "batrix-ai-server $version for $os/$arch into $prefix"
 
-tmp="$(mktemp -d 2>/dev/null || mktemp -d -t gentle-shell-server)"
+tmp="$(mktemp -d 2>/dev/null || mktemp -d -t batrix-ai-server)"
 trap 'rm -rf "$tmp"' EXIT INT TERM
 fetch "$base/$asset" "$tmp/$asset" || fail "could not download $base/$asset"
 fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" || fail "could not download $base/SHA256SUMS"
@@ -108,8 +108,8 @@ expected="$(awk -v name="$asset" '$2 == name || $2 == "*" name { print $1 }' "$t
 actual="$(sha256 "$tmp/$asset")"
 [ "$expected" = "$actual" ] || fail "checksum mismatch for $asset (expected $expected, got $actual)"
 tar -xzf "$tmp/$asset" -C "$tmp"
-binary="$tmp/gentle-shell-server-$version/gentle-shell-server"
-[ -x "$binary" ] || fail "the archive holds no gentle-shell-server"
+binary="$tmp/batrix-ai-server-$version/batrix-ai-server"
+[ -x "$binary" ] || fail "the archive holds no batrix-ai-server"
 
 # The folder, or the nearest one above it that exists, must be writable;
 # otherwise sudo (root needs none).
@@ -124,10 +124,10 @@ if [ ! -w "$existing" ] && [ "$(id -u)" -ne 0 ]; then
 fi
 run $sudo mkdir -p "$prefix"
 # Through a temporary name: a server running the old binary keeps it.
-run $sudo cp "$binary" "$prefix/.gentle-shell-server.new"
-run $sudo chmod 755 "$prefix/.gentle-shell-server.new"
-run $sudo mv -f "$prefix/.gentle-shell-server.new" "$prefix/gentle-shell-server"
-installed="$prefix/gentle-shell-server"
+run $sudo cp "$binary" "$prefix/.batrix-ai-server.new"
+run $sudo chmod 755 "$prefix/.batrix-ai-server.new"
+run $sudo mv -f "$prefix/.batrix-ai-server.new" "$prefix/batrix-ai-server"
+installed="$prefix/batrix-ai-server"
 [ "$dry_run" -eq 1 ] || say "installed $("$installed" version)"
 
 case ":${PATH:-}:" in

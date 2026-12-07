@@ -84,7 +84,7 @@ impl Options {
                     } else if let Some(given) = other.strip_prefix("--web=") {
                         options.web = Some(port(other, given)?);
                     } else {
-                        bail!("unknown option {other:?}; see gentle-shell-server help");
+                        bail!("unknown option {other:?}; see batrix-ai-server help");
                     }
                 }
             }
@@ -193,7 +193,7 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
     }
     let listener = local::Listener::bind(paths)?;
     eprintln!(
-        "gentle-shell-server {} listening at {}",
+        "batrix-ai-server {} listening at {}",
         crate::VERSION,
         listener.describe()
     );

@@ -166,12 +166,12 @@ pub(super) fn replace_running_exe(target: &Path, new: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The `gentle-shell-server` the installers put beside the app's `exe`.
+/// The `batrix-ai-server` the installers put beside the app's `exe`.
 pub(super) fn server_beside(exe: &Path) -> PathBuf {
     exe.with_file_name(if cfg!(windows) {
-        "gentle-shell-server.exe"
+        "batrix-ai-server.exe"
     } else {
-        "gentle-shell-server"
+        "batrix-ai-server"
     })
 }
 
@@ -234,7 +234,7 @@ fn replace(target: &Target, payload: &Path, words: &Words) -> Result<(), Problem
             // The app is updated either way: an older server is replaced
             // when it connects (`pi_rpc::remote::local`), from this file.
             if let Err(error) = replace_server(exe, payload) {
-                eprintln!("the update kept the previous gentle-shell-server: {error}");
+                eprintln!("the update kept the previous batrix-ai-server: {error}");
             }
             Ok(())
         }

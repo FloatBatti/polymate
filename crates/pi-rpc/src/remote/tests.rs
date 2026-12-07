@@ -325,7 +325,7 @@ fn pairing_link_round_trips() {
     let (host, listener) = start(&temp.join("host"));
     let minted = link(&host, &listener, SystemTime::now());
     let text = minted.to_string();
-    assert!(text.starts_with("gentle-shell://pair?v=1&"), "{text}");
+    assert!(text.starts_with("batrix-ai://pair?v=1&"), "{text}");
     assert_eq!(PairingLink::parse(&text).unwrap(), minted);
     assert_eq!(minted.host, "127.0.0.1");
     assert_eq!(minted.port, listener.local_addr().port());
@@ -342,12 +342,12 @@ fn pairing_link_round_trips() {
 #[test]
 fn malformed_pairing_links_are_rejected() {
     let fp = format!("SHA256:{}", "A".repeat(43));
-    let good = format!("gentle-shell://pair?v=1&host=10.0.0.2&port=7700&code=abc_-1&fp={fp}");
+    let good = format!("batrix-ai://pair?v=1&host=10.0.0.2&port=7700&code=abc_-1&fp={fp}");
     assert!(PairingLink::parse(&good).is_ok());
     let bad = [
         String::new(),
-        "gentle-shell://pair?".into(),
-        good.replace("gentle-shell://pair?", "https://pair?"),
+        "batrix-ai://pair?".into(),
+        good.replace("batrix-ai://pair?", "https://pair?"),
         good.replace("&port=7700", ""),
         good.replace("port=7700", "port=0"),
         good.replace("port=7700", "port=70000"),
@@ -362,7 +362,7 @@ fn malformed_pairing_links_are_rejected() {
         format!("{good}&extra=1"),
         format!("{good}&novalue"),
         good.replace("v=1&", ""),
-        "gentle-shell://pair?v=1&host=\u{e9}&port=1&code=a&fp=b".into(),
+        "batrix-ai://pair?v=1&host=\u{e9}&port=1&code=a&fp=b".into(),
     ];
     for link in bad {
         assert!(PairingLink::parse(&link).is_err(), "accepted {link:?}");
@@ -373,7 +373,7 @@ fn malformed_pairing_links_are_rejected() {
 fn unknown_pairing_link_version_is_rejected() {
     let fp = format!("SHA256:{}", "A".repeat(43));
     for version in ["2", "0", "x", ""] {
-        let link = format!("gentle-shell://pair?v={version}&host=h&port=1&code=c&fp={fp}");
+        let link = format!("batrix-ai://pair?v={version}&host=h&port=1&code=c&fp={fp}");
         let error = format!("{:#}", PairingLink::parse(&link).err().unwrap());
         assert!(error.contains("version"), "{error}");
     }
@@ -645,7 +645,7 @@ fn a_pairing_link_never_shows_its_code() {
     let secret = "SeCrEtC0dE_-xyz";
     let fp = format!("SHA256:{}", "A".repeat(43));
     let code = format!("code={secret}");
-    let good = format!("gentle-shell://pair?v=1&host=h&port=1&{code}&fp={fp}");
+    let good = format!("batrix-ai://pair?v=1&host=h&port=1&{code}&fp={fp}");
     let parsed = PairingLink::parse(&good).unwrap();
     assert_eq!(parsed.code, secret);
     let debug = format!("{parsed:?}");

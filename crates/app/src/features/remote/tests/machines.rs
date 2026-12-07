@@ -233,12 +233,12 @@ fn this_computer_shows_the_code_the_other_machines_owner_confirms(cx: &mut TestA
 fn a_bad_link_is_refused_in_plain_words_and_nothing_is_saved(cx: &mut TestAppContext) {
     let scratch = Scratch::new("machines-bad-link");
     start(&scratch, cx);
-    cx.update(|cx| add_machine("gentle-shell://pair?code=x", "laptop", cx));
+    cx.update(|cx| add_machine("batrix-ai://pair?code=x", "laptop", cx));
     assert_eq!(
         add_error(cx).as_deref(),
         Some(
             "That isn't a pairing link. Copy the whole link the other machine shows, \
-             starting with gentle-shell://pair."
+             starting with batrix-ai://pair."
         )
     );
     cx.update(|cx| assert!(get(cx).unwrap().machines().is_empty()));
@@ -511,13 +511,13 @@ fn the_last_add_replaces_the_outcome_before_it(cx: &mut TestAppContext) {
     cx.update(|cx| add_machine("ts://build-box", "laptop", cx));
     let added = Some("build-box is already in your machines.".to_string());
     assert_eq!(outcome(cx), (None, added.clone()));
-    cx.update(|cx| add_machine("gentle-shell://pair?code=x", "laptop", cx));
+    cx.update(|cx| add_machine("batrix-ai://pair?code=x", "laptop", cx));
     assert_eq!(
         outcome(cx),
         (
             Some(
                 "That isn't a pairing link. Copy the whole link the other machine shows, \
-                 starting with gentle-shell://pair."
+                 starting with batrix-ai://pair."
                     .to_string()
             ),
             None

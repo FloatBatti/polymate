@@ -1,11 +1,11 @@
 //! Where the server keeps its endpoint and log: one state folder per
 //! account, readable by its owner only.
 //!
-//! `$GENTLE_SHELL_SERVER_DIR` when set; else on macOS
-//! `~/Library/Application Support/gentle-shell-server`; on Windows
-//! `%LOCALAPPDATA%\gentle-shell-server`; elsewhere
-//! `$XDG_STATE_HOME/gentle-shell-server`, by default
-//! `~/.local/state/gentle-shell-server`.
+//! `$BATRIX_AI_SERVER_DIR` when set; else on macOS
+//! `~/Library/Application Support/batrix-ai-server`; on Windows
+//! `%LOCALAPPDATA%\batrix-ai-server`; elsewhere
+//! `$XDG_STATE_HOME/batrix-ai-server`, by default
+//! `~/.local/state/batrix-ai-server`.
 
 use std::path::{Path, PathBuf};
 
@@ -32,11 +32,11 @@ impl Paths {
             Platform::Unix(var("XDG_STATE_HOME").map(PathBuf::from))
         };
         let dir = state_dir(
-            var("GENTLE_SHELL_SERVER_DIR").map(PathBuf::from),
+            var("BATRIX_AI_SERVER_DIR").map(PathBuf::from),
             platform,
             home(),
         )
-        .ok_or_else(|| anyhow!("no home folder; set GENTLE_SHELL_SERVER_DIR"))?;
+        .ok_or_else(|| anyhow!("no home folder; set BATRIX_AI_SERVER_DIR"))?;
         Ok(Self::in_dir(&dir))
     }
 
@@ -97,7 +97,7 @@ fn state_dir(
     if let Some(dir) = explicit {
         return Some(dir);
     }
-    let name = "gentle-shell-server";
+    let name = "batrix-ai-server";
     Some(match platform {
         Platform::MacOs => home?.join("Library/Application Support").join(name),
         Platform::Windows(local) => local
@@ -119,30 +119,30 @@ mod tests {
         let home = || Some(PathBuf::from("/home/me"));
         assert_eq!(
             state_dir(None, Platform::Unix(None), home()),
-            Some("/home/me/.local/state/gentle-shell-server".into())
+            Some("/home/me/.local/state/batrix-ai-server".into())
         );
         // Absolute on the system the test runs on: `/xdg` isn't on Windows.
         let xdg = if cfg!(windows) { "C:\\xdg" } else { "/xdg" };
         assert_eq!(
             state_dir(None, Platform::Unix(Some(xdg.into())), home()),
-            Some(PathBuf::from(xdg).join("gentle-shell-server"))
+            Some(PathBuf::from(xdg).join("batrix-ai-server"))
         );
         // A relative XDG folder is ignored, as the spec says.
         assert_eq!(
             state_dir(None, Platform::Unix(Some("rel".into())), home()),
-            Some("/home/me/.local/state/gentle-shell-server".into())
+            Some("/home/me/.local/state/batrix-ai-server".into())
         );
         assert_eq!(
             state_dir(None, Platform::MacOs, home()),
-            Some("/home/me/Library/Application Support/gentle-shell-server".into())
+            Some("/home/me/Library/Application Support/batrix-ai-server".into())
         );
         assert_eq!(
             state_dir(None, Platform::Windows(Some("/local".into())), home()),
-            Some(PathBuf::from("/local").join("gentle-shell-server"))
+            Some(PathBuf::from("/local").join("batrix-ai-server"))
         );
         assert_eq!(
             state_dir(None, Platform::Windows(None), home()),
-            Some(PathBuf::from("/home/me/AppData/Local").join("gentle-shell-server"))
+            Some(PathBuf::from("/home/me/AppData/Local").join("batrix-ai-server"))
         );
         assert_eq!(
             state_dir(Some("/srv/gs".into()), Platform::Unix(None), None),

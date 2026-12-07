@@ -9,7 +9,7 @@ use std::time::Duration;
 use pi_rpc::remote::{Connection, Stream, plain};
 use serde_json::json;
 
-const SERVER: &str = env!("CARGO_BIN_EXE_gentle-shell-server");
+const SERVER: &str = env!("CARGO_BIN_EXE_batrix-ai-server");
 
 /// How long one command may take to end and close its output. One that
 /// doesn't (a server it started holding that output open, say) fails the
@@ -34,7 +34,7 @@ impl State {
 
     fn command(&self, arg: &str) -> Command {
         let mut command = Command::new(SERVER);
-        command.arg(arg).env("GENTLE_SHELL_SERVER_DIR", &self.0);
+        command.arg(arg).env("BATRIX_AI_SERVER_DIR", &self.0);
         command
     }
 

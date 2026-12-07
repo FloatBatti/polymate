@@ -8,7 +8,7 @@
 #
 # Set GENTLE_BIN=<path> to bundle an already-built binary instead of running
 # `cargo build --profile dist --target <target-triple>` (the shipping profile),
-# and GENTLE_SERVER_BIN=<path> for the gentle-shell-server it carries (the
+# and BATRIX_AI_SERVER_BIN=<path> for the batrix-ai-server it carries (the
 # server this machine's agents run in, so they outlive the app).
 set -euo pipefail
 
@@ -36,12 +36,12 @@ else
   binary="target/$target/dist/batrix-ai"
 fi
 [[ -x "$binary" ]] || { echo "missing binary: $binary" >&2; exit 1; }
-if [[ -n "${GENTLE_SERVER_BIN:-}" ]]; then
-  server="$GENTLE_SERVER_BIN"
+if [[ -n "${BATRIX_AI_SERVER_BIN:-}" ]]; then
+  server="$BATRIX_AI_SERVER_BIN"
 else
   MACOSX_DEPLOYMENT_TARGET="$min_macos" \
-    cargo build --profile dist --locked -p gentle-shell-server --target "$target"
-  server="target/$target/dist/gentle-shell-server"
+    cargo build --profile dist --locked -p batrix-ai-server --target "$target"
+  server="target/$target/dist/batrix-ai-server"
 fi
 [[ -x "$server" ]] || { echo "missing server: $server" >&2; exit 1; }
 

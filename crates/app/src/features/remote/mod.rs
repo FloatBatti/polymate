@@ -1,7 +1,7 @@
 //! Remote access: this machine as a host other machines reach. On or off,
 //! where it listens and the address others dial live in Configuration →
 //! Remote access and in the app's `settings.json` (`remoteHost`, modeled by
-//! `gentle_core::remote_host`). This machine's `gentle-shell-server` hosts:
+//! `gentle_core::remote_host`). This machine's `batrix-ai-server` hosts:
 //! the app gives it the setting whenever it connects and when it changes,
 //! asks it for pairing codes and its paired devices, and shows what it
 //! answers: a device asking to pair, with the code it shows, waits until
@@ -164,18 +164,18 @@ pub struct Remote {
 
 impl Global for Remote {}
 
-/// The `gentle-shell-server` this app runs for this machine's agents: the
+/// The `batrix-ai-server` this app runs for this machine's agents: the
 /// one beside its own program (the installers put it there), else one on
 /// the PATH. With it, what its environment needs: an isolated app
-/// (`GENTLE_SHELL_GPUI_DATA_DIR`) gets a server of its own, in its folder.
+/// (`BATRIX_AI_DATA_DIR`) gets a server of its own, in its folder.
 /// Without it, how to get it: a development build (the app's folder is
 /// Cargo's, which keeps its `.cargo-lock` there) builds it.
 pub(crate) fn this_machine_server() -> anyhow::Result<(PathBuf, Vec<(String, std::ffi::OsString)>)>
 {
     let name = if cfg!(windows) {
-        "gentle-shell-server.exe"
+        "batrix-ai-server.exe"
     } else {
-        "gentle-shell-server"
+        "batrix-ai-server"
     };
     let folder = std::env::current_exe()
         .ok()
@@ -185,7 +185,7 @@ pub(crate) fn this_machine_server() -> anyhow::Result<(PathBuf, Vec<(String, std
         .map(|dir| dir.join(name))
         .filter(|program| program.is_file());
     let program = beside
-        .or_else(|| pi_rpc::find_program("gentle-shell-server"))
+        .or_else(|| pi_rpc::find_program("batrix-ai-server"))
         .ok_or_else(|| {
             let cargo_build = folder
                 .as_deref()
@@ -197,7 +197,7 @@ pub(crate) fn this_machine_server() -> anyhow::Result<(PathBuf, Vec<(String, std
         && let Some(dir) = data_dir::app()
     {
         env.push((
-            "GENTLE_SHELL_SERVER_DIR".to_string(),
+            "BATRIX_AI_SERVER_DIR".to_string(),
             dir.join("server").into_os_string(),
         ));
     }
@@ -267,7 +267,7 @@ impl Remote {
             None => self
                 .setting
                 .enabled
-                .then_some("this machine's gentle-shell-server isn't connected"),
+                .then_some("this machine's batrix-ai-server isn't connected"),
         }
     }
 

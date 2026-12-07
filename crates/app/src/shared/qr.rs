@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn the_symbol_sits_inside_a_quiet_zone() {
-        let link = "gentle-shell://pair?v=1&host=studio.local&port=47470\
+        let link = "batrix-ai://pair?v=1&host=studio.local&port=47470\
                     &code=AAAAAAAAAAAAAAAAAAAAAA&fp=SHA256:\
                     BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
         let qr = Qr::new(link).expect("a pairing link fits a QR code");

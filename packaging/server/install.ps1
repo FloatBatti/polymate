@@ -1,25 +1,25 @@
-# Installs gentle-shell-server, the headless Gentle Shell server, on Windows
+# Installs batrix-ai-server, the headless Gentle Shell server, on Windows
 # 10 or 11 from the project's GitHub releases, checking its SHA-256 against
 # the release's SHA256SUMS. No administrator needed.
 #
-#   irm https://raw.githubusercontent.com/Gentleman-Programming/gentle-shell-gpui/main/packaging/server/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/FloatBatti/batrix-ai/main/packaging/server/install.ps1 | iex
 #
 # With options, run it as a script block:
 #
 #   & ([scriptblock]::Create((irm …/install.ps1))) -Service -ServiceArgs '--tailnet'
 #
 #   -Version X.Y.Z   install that release (default: the latest)
-#   -InstallDir DIR  default: %LOCALAPPDATA%\Programs\gentle-shell-server,
+#   -InstallDir DIR  default: %LOCALAPPDATA%\Programs\batrix-ai-server,
 #                    added to your user PATH
-#   -Service         then run `gentle-shell-server install`, which starts it
+#   -Service         then run `batrix-ai-server install`, which starts it
 #                    now and when you sign in; -ServiceArgs go to it
 #   -DryRun          print what would happen, change nothing
 #
-# Environment: GENTLE_SHELL_SERVER_REPO (owner/repo of the releases) and
-# GENTLE_SHELL_SERVER_BASE_URL (where the release files are, for a mirror).
+# Environment: BATRIX_AI_SERVER_REPO (owner/repo of the releases) and
+# BATRIX_AI_SERVER_BASE_URL (where the release files are, for a mirror).
 param(
     [string]$Version = '',
-    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\gentle-shell-server'),
+    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\batrix-ai-server'),
     [switch]$Service,
     [string[]]$ServiceArgs = @(),
     [switch]$DryRun
@@ -30,7 +30,7 @@ $ProgressPreference = 'SilentlyContinue'
 # Windows PowerShell 5.1 may default to TLS 1.0, which GitHub refuses.
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-$repo = if ($env:GENTLE_SHELL_SERVER_REPO) { $env:GENTLE_SHELL_SERVER_REPO } else { 'Gentleman-Programming/gentle-shell-gpui' }
+$repo = if ($env:BATRIX_AI_SERVER_REPO) { $env:BATRIX_AI_SERVER_REPO } else { 'FloatBatti/batrix-ai' }
 
 switch ($env:PROCESSOR_ARCHITECTURE) {
     'AMD64' { $arch = 'x86_64' }
@@ -44,9 +44,9 @@ if (-not $Version) {
     $Version = $latest.tag_name -replace '^v', ''
 }
 $Version = $Version -replace '^v', ''
-$base = if ($env:GENTLE_SHELL_SERVER_BASE_URL) { $env:GENTLE_SHELL_SERVER_BASE_URL } else { "https://github.com/$repo/releases/download/v$Version" }
-$asset = "gentle-shell-server-$Version-windows-$arch.zip"
-Write-Output "gentle-shell-server $Version for windows/$arch into $InstallDir"
+$base = if ($env:BATRIX_AI_SERVER_BASE_URL) { $env:BATRIX_AI_SERVER_BASE_URL } else { "https://github.com/$repo/releases/download/v$Version" }
+$asset = "batrix-ai-server-$Version-windows-$arch.zip"
+Write-Output "batrix-ai-server $Version for windows/$arch into $InstallDir"
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Force $tmp | Out-Null
@@ -60,10 +60,10 @@ try {
     $actual = (Get-FileHash -Algorithm SHA256 (Join-Path $tmp $asset)).Hash.ToLower()
     if ($actual -ne $expected.ToLower()) { throw "Checksum mismatch for $asset (expected $expected, got $actual)" }
     Expand-Archive -Force (Join-Path $tmp $asset) (Join-Path $tmp 'out')
-    $exe = Join-Path $tmp 'out\gentle-shell-server.exe'
-    if (-not (Test-Path $exe)) { throw 'The archive holds no gentle-shell-server.exe' }
+    $exe = Join-Path $tmp 'out\batrix-ai-server.exe'
+    if (-not (Test-Path $exe)) { throw 'The archive holds no batrix-ai-server.exe' }
 
-    $target = Join-Path $InstallDir 'gentle-shell-server.exe'
+    $target = Join-Path $InstallDir 'batrix-ai-server.exe'
     if ($DryRun) {
         Write-Output "+ copy $exe -> $target"
     } else {
@@ -108,7 +108,7 @@ try {
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
     } elseif (-not $DryRun) {
-        Write-Output "Next: 'gentle-shell-server install' starts it now and when you sign in; or connect from"
+        Write-Output "Next: 'batrix-ai-server install' starts it now and when you sign in; or connect from"
         Write-Output "Gentle Shell Desktop with ssh://$env:USERNAME@$env:COMPUTERNAME, which starts it on demand."
     }
 } finally {
