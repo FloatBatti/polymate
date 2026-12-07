@@ -206,6 +206,7 @@
     "Quit": "Salir",
     "What do you want to do?": "¿Qué quieres hacer?",
     "the update did not finish (exit code {0})": "la actualización no terminó (código de salida {0})",
+    "this batrix ships with the app and updates with it: update the app to get a newer batrix": "este batrix viene con la aplicación y se actualiza con ella: actualiza la aplicación para tener un batrix más reciente",
     "the batrix folder is on branch {0}, which follows no remote branch: run git -C \"{1}\" switch main, then try again": "la carpeta de batrix está en la rama {0}, que no sigue ninguna rama remota: ejecuta git -C \"{1}\" switch main y vuelve a intentarlo",
     "could not pull {0} without a merge: local changes or local commits are in the way (see git's message above)": "no se pudo traer {0} sin un merge: hay cambios o commits locales en el medio (mira el mensaje de git arriba)",
     "Updated. Quit and reopen batrix so the new version runs: this menu is still running the old one.": "Actualizado. Sal y vuelve a abrir batrix para que corra la versión nueva: este menú sigue corriendo la anterior.",

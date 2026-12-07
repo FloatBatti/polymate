@@ -1416,6 +1416,83 @@ Describe 'update batrix' {
   }
 }
 
+Describe 'a copy that ships with an app: BATRIX_STATE_DIR and BATRIX_BUNDLED' {
+  It 'keeps the choices and the update check in the state folder, creating it, and never in its own folder' {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'state-dir')
+    $state = Join-Path $TestDrive 'state-dir/app-data/kit'
+    $vars = @{ BATRIX_STATE_DIR = $state }
+    $choices = (Invoke-Batrix $sb @('api', 'state') -Environment $vars).Text | ConvertFrom-Json -AsHashtable
+    $state | Should -Exist
+    $wanted = $choices['choices']
+    $wanted['persona'] = 'neutral'
+    $file = Join-Path $TestDrive 'state-dir/choices.json'
+    Write-TestJson $file $wanted
+    $run = Invoke-Batrix $sb @('api', 'save', $file) -Environment $vars
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    ($run.Text | ConvertFrom-Json -AsHashtable)['path'] | Should -Be (Join-Path $state 'float.local.json')
+    (Read-TestJson (Join-Path $state 'float.local.json'))['persona'] | Should -Be 'neutral'
+    ((Invoke-Batrix $sb @('api', 'state') -Environment $vars).Text | ConvertFrom-Json -AsHashtable)['choices']['persona'] | Should -Be 'neutral'
+    $run = Invoke-Batrix $sb @('check-updates', '-Offline') -Environment $vars
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    Join-Path $state 'batrix.cache.json' | Should -Exist
+    Join-Path $sb.Repo 'float.local.json' | Should -Not -Exist
+    Join-Path $sb.Repo 'batrix.cache.json' | Should -Not -Exist
+  }
+
+  It 'starts from the choices in its own folder until the state folder has some, and never writes them' {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'state-seed')
+    $state = Join-Path $TestDrive 'state-seed/app-data/kit'
+    $seed = Join-Path $sb.Repo 'float.local.json'
+    Write-TestJson $seed ([ordered]@{ language = 'en'; persona = 'neutral' })
+    $before = [IO.File]::ReadAllText($seed)
+    $vars = @{ BATRIX_STATE_DIR = $state }
+    $choices = (Invoke-Batrix $sb @('api', 'state') -Environment $vars).Text | ConvertFrom-Json -AsHashtable
+    $choices['choices']['persona'] | Should -Be 'neutral'
+    $file = Join-Path $TestDrive 'state-seed/choices.json'
+    Write-TestJson $file $choices['choices']
+    (Invoke-Batrix $sb @('api', 'save', $file) -Environment $vars).ExitCode | Should -Be 0
+    $saved = Read-TestJson (Join-Path $state 'float.local.json')
+    $saved['persona'] | Should -Be 'neutral'
+    $saved['language'] | Should -Be 'en'
+    [IO.File]::ReadAllText($seed) | Should -Be $before
+  }
+
+  It 'refuses to pull the folder of a bundled copy, and its update check never fetches it' {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'bundled')
+    $remote = Join-Path $TestDrive 'bundled/remote.git'
+    Invoke-TestGit $sb.Repo @('init', '-q') | Out-Null
+    Invoke-TestGit $sb.Repo @('add', '-A') | Out-Null
+    Invoke-TestGit $sb.Repo @('commit', '-q', '-m', 'sandbox') | Out-Null
+    Invoke-TestGit $TestDrive @('clone', '-q', '--bare', $sb.Repo, $remote) | Out-Null
+    Invoke-TestGit $sb.Repo @('remote', 'add', 'origin', $remote) | Out-Null
+    Invoke-TestGit $sb.Repo @('fetch', '-q', 'origin') | Out-Null
+    $branch = "$(Invoke-TestGit $sb.Repo @('rev-parse', '--abbrev-ref', 'HEAD'))".Trim()
+    Invoke-TestGit $sb.Repo @('branch', '-q', '-u', "origin/$branch") | Out-Null
+    # The remote moves on: a pull or a fetch would bring that commit.
+    $other = Join-Path $TestDrive 'bundled/other'
+    Invoke-TestGit $TestDrive @('clone', '-q', $remote, $other) | Out-Null
+    Set-Content (Join-Path $other 'remote.txt') 'r'
+    Invoke-TestGit $other @('add', '-A') | Out-Null
+    Invoke-TestGit $other @('commit', '-q', '-m', 'remote') | Out-Null
+    Invoke-TestGit $other @('push', '-q') | Out-Null
+    $head = "$(Invoke-TestGit $sb.Repo @('rev-parse', 'HEAD'))".Trim()
+    $tracked = "$(Invoke-TestGit $sb.Repo @('rev-parse', '@{u}'))".Trim()
+    $state = Join-Path $TestDrive 'bundled/app-data/kit'
+    $vars = @{ BATRIX_STATE_DIR = $state; BATRIX_BUNDLED = '1' }
+    $run = Invoke-Batrix $sb @('upgrade') -Environment $vars
+    $run.ExitCode | Should -Be 1 -Because $run.Text
+    $run.Text | Should -Match 'ships with the app and updates with it'
+    $es = Invoke-Batrix $sb @('upgrade') -Environment ($vars + @{ BATRIX_LANG = 'es' })
+    $es.Text | Should -Match 'se actualiza con ella'
+    Write-TestJson (Join-Path $sb.Repo 'manifest/tools.json') ([ordered]@{ tools = @() })
+    $run = Invoke-Batrix $sb @('check-updates') -Environment $vars
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    (Read-TestJson (Join-Path $state 'batrix.cache.json'))['floatAi']['behind'] | Should -BeNullOrEmpty
+    "$(Invoke-TestGit $sb.Repo @('rev-parse', 'HEAD'))".Trim() | Should -Be $head
+    "$(Invoke-TestGit $sb.Repo @('rev-parse', '@{u}'))".Trim() | Should -Be $tracked
+  }
+}
+
 Describe 'old backups' {
   BeforeAll {
     $sb = New-BatrixSandbox (Join-Path $TestDrive 'old-backups')

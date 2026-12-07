@@ -419,18 +419,22 @@ impl SettingsView {
                     )
                     .tooltip(language::text(cx, "settings.kit.doctor_tooltip")),
                 )
-                .when(updates.kit_behind(), |d| {
-                    d.child(self.kit_button(
-                        "batrix-upgrade",
-                        IconName::Rocket,
-                        language::text(cx, "settings.kit.upgrade"),
-                        cx,
-                        |this, cx| {
-                            let label = language::text(cx, "settings.kit.upgrade");
-                            this.run_kit(Action::Upgrade, label, cx)
-                        },
-                    ))
-                })
+                // The kit that ships with the app updates with the app.
+                .when(
+                    updates.kit_behind() && !matches!(&ui.found, Some(Ok(found)) if found.bundled),
+                    |d| {
+                        d.child(self.kit_button(
+                            "batrix-upgrade",
+                            IconName::Rocket,
+                            language::text(cx, "settings.kit.upgrade"),
+                            cx,
+                            |this, cx| {
+                                let label = language::text(cx, "settings.kit.upgrade");
+                                this.run_kit(Action::Upgrade, label, cx)
+                            },
+                        ))
+                    },
+                )
                 .when(!tools.is_empty(), |d| {
                     let tools = tools.clone();
                     d.child(self.kit_button(

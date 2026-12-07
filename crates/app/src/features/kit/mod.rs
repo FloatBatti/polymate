@@ -20,6 +20,9 @@ const SCRIPT_ENV: &str = "BATRIX_SCRIPT";
 pub struct Kit {
     pub pwsh: PathBuf,
     pub script: PathBuf,
+    /// The kit ships with the app (`bundled`): it updates with the app, so
+    /// it is never told to pull its own folder.
+    pub bundled: bool,
 }
 
 /// What is missing when batrix cannot run here.
@@ -35,25 +38,44 @@ pub enum Missing {
 /// Finds the kit: `BATRIX_SCRIPT`, else the kit that ships with the app,
 /// else the script the `batrix` command opens.
 pub fn locate() -> Result<Kit, Missing> {
-    let script = std::env::var_os(SCRIPT_ENV)
+    let (script, bundled) = match std::env::var_os(SCRIPT_ENV)
         .map(PathBuf::from)
         .filter(|path| path.is_file())
-        .or_else(|| std::env::current_exe().ok().and_then(|exe| bundled(&exe)))
-        .or_else(script_from_command)
-        .ok_or(Missing::Script)?;
+    {
+        Some(script) => (script, false),
+        None => match std::env::current_exe().ok().and_then(|exe| bundled(&exe)) {
+            Some(script) => (script, true),
+            None => (script_from_command().ok_or(Missing::Script)?, false),
+        },
+    };
     let pwsh = find_pwsh().ok_or(Missing::Pwsh)?;
-    Ok(Kit { pwsh, script })
+    Ok(Kit {
+        pwsh,
+        script,
+        bundled,
+    })
 }
 
 /// The kit that ships with the app at `exe`: `kit/batrix.ps1` next to it
-/// (an install), in `Resources/` of a macOS bundle, else in the nearest
-/// folder above it that has one (a build in `target/` of a checkout).
+/// (an install), in `Contents/Resources/` of a macOS bundle, else, for a
+/// build in `target/` of a checkout, in the checkout's root: the nearest
+/// folder above it whose `Cargo.toml` is the workspace's. Never further up,
+/// where a folder such as `C:\kit` may be anyone's.
 pub fn bundled(exe: &Path) -> Option<PathBuf> {
-    exe.ancestors()
-        .skip(1)
-        .flat_map(|dir| [dir.join("kit"), dir.join("Resources").join("kit")])
-        .map(|kit| kit.join("batrix.ps1"))
-        .find(|script| script.is_file())
+    let dir = exe.parent()?;
+    let checkout = dir.ancestors().find(|dir| {
+        std::fs::read_to_string(dir.join("Cargo.toml"))
+            .is_ok_and(|text| text.lines().any(|line| line.trim() == "[workspace]"))
+    });
+    [
+        Some(dir.join("kit")),
+        dir.parent().map(|up| up.join("Resources").join("kit")),
+        checkout.map(|root| root.join("kit")),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|kit| kit.join("batrix.ps1"))
+    .find(|script| script.is_file())
 }
 
 /// The `batrix` command the kit's `link` writes: on the PATH, else where
@@ -133,6 +155,16 @@ impl Kit {
             .env("BATRIX_LANG", language)
             .env("NO_COLOR", "1")
             .env("PATH", pi_rpc::child_path());
+        // The machine's choices and update check stay in the app's data
+        // folder, never inside the app (a signed bundle, replaced on update).
+        if let Some(state) = crate::shared::data_dir::app().map(|dir| dir.join("kit")) {
+            command.env("BATRIX_STATE_DIR", state);
+        }
+        if self.bundled {
+            command.env("BATRIX_BUNDLED", "1");
+        } else {
+            command.env_remove("BATRIX_BUNDLED");
+        }
         if let Some(dir) = self.script.parent() {
             command.current_dir(dir);
         }
@@ -251,17 +283,57 @@ mod tests {
         dir
     }
 
+    fn kit_at(dir: &Path) -> PathBuf {
+        let script = dir.join("kit").join("batrix.ps1");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, "").unwrap();
+        script
+    }
+
     #[test]
-    fn the_bundled_kit_is_found_next_to_the_app_or_above_its_build() {
+    fn the_bundled_kit_is_found_next_to_the_app_or_in_its_checkout() {
         let root = scratch("bundled");
         let exe = root.join("target").join("debug").join("batrix-ai.exe");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
         assert_eq!(bundled(&exe), None);
-        let script = root.join("kit").join("batrix.ps1");
-        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
-        std::fs::write(&script, "").unwrap();
+        let script = kit_at(&root);
         assert_eq!(bundled(&exe), Some(script));
+
+        // An install: next to the exe.
+        let install = root.join("install");
+        std::fs::create_dir_all(&install).unwrap();
+        let next = kit_at(&install);
+        assert_eq!(bundled(&install.join("batrix-ai.exe")), Some(next));
+
+        // A macOS bundle: Contents/Resources/kit.
+        let contents = root.join("Batrix.app").join("Contents");
+        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+        let resources = kit_at(&contents.join("Resources"));
+        assert_eq!(
+            bundled(&contents.join("MacOS").join("batrix-ai")),
+            Some(resources)
+        );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_kit_above_the_checkout_root_or_outside_a_checkout_is_never_found() {
+        let above = scratch("above");
+        kit_at(&above);
+        let checkout = above.join("checkout");
+        let exe = checkout
+            .join("target")
+            .join("release")
+            .join("batrix-ai.exe");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(checkout.join("Cargo.toml"), "[workspace]\n").unwrap();
+        assert_eq!(bundled(&exe), None);
+        // A portable exe in no checkout looks only next to itself.
+        let portable = above.join("apps").join("tools").join("batrix-ai.exe");
+        std::fs::create_dir_all(portable.parent().unwrap()).unwrap();
+        assert_eq!(bundled(&portable), None);
+        let _ = std::fs::remove_dir_all(&above);
     }
 
     #[test]

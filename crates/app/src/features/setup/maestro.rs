@@ -125,6 +125,32 @@ fn is_registered(agent: &Path) -> bool {
     std::fs::read_to_string(agent.join("mcp.json")).is_ok_and(|text| registered(&text))
 }
 
+/// The `maestro` server's absolute paths (its command, the CLI behind
+/// `cmd /c`, `JAVA_HOME`) all pass `exists`. The registration records them
+/// whole: after the app's data folder moved (`data_dir::app`) they name the
+/// former folder, and the server counts as not connected, so Settings
+/// offers to connect it again with the current paths.
+fn paths_exist(mcp_json: &str, exists: impl Fn(&Path) -> bool) -> bool {
+    let Ok(value) = serde_json::from_str::<Value>(mcp_json) else {
+        return false;
+    };
+    let server = &value["mcpServers"][SERVER];
+    let args = server["args"].as_array().into_iter().flatten();
+    [&server["command"], &server["env"]["JAVA_HOME"]]
+        .into_iter()
+        .chain(args)
+        .filter_map(Value::as_str)
+        .map(Path::new)
+        .filter(|path| path.is_absolute())
+        .all(exists)
+}
+
+/// Registered here, and every path the registration names still exists.
+fn is_connected(agent: &Path) -> bool {
+    std::fs::read_to_string(agent.join("mcp.json"))
+        .is_ok_and(|text| registered(&text) && paths_exist(&text, Path::exists))
+}
+
 /// What Settings shows about Maestro.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaestroStatus {
@@ -152,7 +178,7 @@ pub fn status() -> MaestroStatus {
         app_owned: cli.is_some() && cli == app_cli(),
         cli,
         java: java_home().and_then(|home| java_major(&home).map(|major| (home, major))),
-        connected: is_registered(&pi_rpc::resolve_homes().agent),
+        connected: is_connected(&pi_rpc::resolve_homes().agent),
     }
 }
 
@@ -286,7 +312,7 @@ pub fn install(log: &Log, words: &Words) -> Result<(), String> {
         words,
     )?;
     refresh_paths();
-    if is_registered(&pi_rpc::resolve_homes().agent) {
+    if is_connected(&pi_rpc::resolve_homes().agent) {
         log(words.maestro_done.clone());
         Ok(())
     } else {
@@ -515,5 +541,48 @@ mod tests {
         ));
         assert!(!registered(r#"{"mcpServers":{"other":{"command":"x"}}}"#));
         assert!(!registered("not json"));
+    }
+
+    #[test]
+    fn a_registration_naming_a_folder_that_moved_is_not_connected() {
+        let scratch = crate::TestDir::new();
+        let (cli, java) = (scratch.0.join("maestro"), scratch.0.join("java"));
+        std::fs::write(&cli, "").unwrap();
+        std::fs::create_dir_all(&java).unwrap();
+        // As `install` registers it: a batch file runs through `cmd /c`.
+        let entry = |cli: &Path, java: &Path| {
+            let (command, args) = if cfg!(windows) {
+                ("cmd".into(), serde_json::json!(["/c", cli, "mcp"]))
+            } else {
+                (
+                    cli.to_string_lossy().into_owned(),
+                    serde_json::json!(["mcp"]),
+                )
+            };
+            serde_json::json!({"mcpServers": {"maestro": {
+                "command": command,
+                "args": args,
+                "env": {"JAVA_HOME": java},
+            }}})
+            .to_string()
+        };
+        let here = entry(&cli, &java);
+        assert!(registered(&here) && paths_exist(&here, Path::exists));
+        // The data folder moved: the CLI, or Java, is no longer where it says.
+        let gone = scratch.0.join("former");
+        for text in [entry(&gone.join("maestro"), &java), entry(&cli, &gone)] {
+            assert!(registered(&text));
+            assert!(!paths_exist(&text, Path::exists));
+        }
+        // A command found on the PATH names no path to check.
+        assert!(paths_exist(
+            r#"{"mcpServers":{"maestro":{"command":"maestro","args":["mcp"]}}}"#,
+            |_| false
+        ));
+        let agent = &scratch.0;
+        std::fs::write(agent.join("mcp.json"), &here).unwrap();
+        assert!(is_connected(agent));
+        std::fs::write(agent.join("mcp.json"), entry(&gone, &java)).unwrap();
+        assert!(!is_connected(agent) && is_registered(agent));
     }
 }

@@ -59,7 +59,11 @@
            <file> (or JSON on stdin) validates and saves choices to float.local.json, and
            prints {"saved":true} or {"error":...} (exit 1). With BATRIX_EVENTS=json, install,
            doctor and the other actions print one JSON event per line ({"type","text"})
-           instead of colored text.
+           instead of colored text. BATRIX_STATE_DIR=<folder> keeps float.local.json and
+           batrix.cache.json there instead of in batrix's own folder (until it has its own
+           float.local.json, the one in batrix's folder is read, never written).
+           BATRIX_BUNDLED=1 marks a copy that ships with an app: it updates with the app,
+           so upgrade and the update check leave its folder alone.
   link     Adds a batrix command to your PATH, so the menu opens from any folder.
 
   -Project <folder> works on one project instead of the whole machine: files go to
@@ -103,6 +107,12 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $Root = $PSScriptRoot
+# Where this machine's choices (float.local.json) and the update check (batrix.cache.json)
+# live: BATRIX_STATE_DIR when a program runs a copy of batrix it must not write to, else $Root.
+$StateDir = if ($env:BATRIX_STATE_DIR) { $env:BATRIX_STATE_DIR } else { $Root }
+if (-not (Test-Path -LiteralPath $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
+# A copy that ships with an app updates with it: never pull or fetch its folder.
+$Bundled = $env:BATRIX_BUNDLED -eq '1'
 $HomeDir = [Environment]::GetFolderPath('UserProfile')
 $ClaudeDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HomeDir '.claude' }
 $ClaudeJson = if ($env:CLAUDE_CONFIG_DIR) { Join-Path $env:CLAUDE_CONFIG_DIR '.claude.json' } else { Join-Path $HomeDir '.claude.json' }
@@ -552,10 +562,19 @@ $SourceMarker = '.float-source.json'
 # The menus speak English or Spanish. The language is this machine's, kept in the
 # repository's float.local.json whatever the scope; BATRIX_LANG overrides it.
 
-$GlobalLocalPath = Join-Path $Root 'float.local.json'
+$GlobalLocalPath = Join-Path $StateDir 'float.local.json'
+# With BATRIX_STATE_DIR set, the choices kept in $Root before are where it starts from.
+$SeedLocalPath = Join-Path $Root 'float.local.json'
+
+# This machine's choices at $Path. The global ones come from $Root's float.local.json while
+# the state folder has none yet; that file is only read, the next save goes to the state folder.
+function Read-Local([string] $Path) {
+  if ($Path -eq $GlobalLocalPath -and $GlobalLocalPath -ne $SeedLocalPath -and -not (Test-Path -LiteralPath $Path)) { return Read-Json $SeedLocalPath }
+  return Read-Json $Path
+}
 
 function Get-SavedLanguage {
-  $saved = Read-Json $GlobalLocalPath
+  $saved = Read-Local $GlobalLocalPath
   if ($saved.Contains('language')) { return [string] $saved['language'] }
   return $null
 }
@@ -574,10 +593,10 @@ function Set-Language([string] $Language) {
 }
 
 function Save-Language([string] $Language) {
-  $saved = Read-Json $GlobalLocalPath
+  $saved = Read-Local $GlobalLocalPath
   $saved['language'] = $Language
   Write-Json $GlobalLocalPath $saved
-  if ($GlobalLocalPath -eq $LocalPath) { $script:Local = Read-Json $LocalPath }
+  if ($GlobalLocalPath -eq $LocalPath) { $script:Local = Read-Local $LocalPath }
   Set-Language $Language
 }
 
@@ -595,8 +614,8 @@ Set-Language $(if ($env:BATRIX_LANG) { $env:BATRIX_LANG } elseif (Get-SavedLangu
 # Without it everything in the repository is selected. Unselected items are left
 # unmanaged: install does not touch them and doctor does not report them.
 
-$LocalPath = Join-Path $Root 'float.local.json'
-$script:Local = Read-Json $LocalPath
+$LocalPath = $GlobalLocalPath
+$script:Local = Read-Local $LocalPath
 
 # Global scope installs into ~/.claude for every project. Project scope installs into
 # <project>/.claude and <project>/.mcp.json, with its own choices next to them.
@@ -619,9 +638,9 @@ function Set-Scope([string] $Dir) {
   } else {
     $script:ProjectDir = $null
     $script:ClaudeDir = $GlobalClaudeDir
-    $script:LocalPath = Join-Path $Root 'float.local.json'
+    $script:LocalPath = $GlobalLocalPath
   }
-  $script:Local = Read-Json $script:LocalPath
+  $script:Local = Read-Local $script:LocalPath
 }
 
 function Get-ScopeLabel {
@@ -1868,7 +1887,7 @@ function Update-LocalSkills([string[]] $Only) {
       if ($pins.Count -gt 0 -or $local.Contains('skillRefs')) {
         if ($pins.Count -gt 0) { $local['skillRefs'] = $pins } else { $local.Remove('skillRefs') }
         Write-Json $LocalPath $local
-        $script:Local = Read-Json $LocalPath
+        $script:Local = Read-Local $LocalPath
         # In a project, the choices file stays out of git, as install leaves it.
         Protect-LocalFiles
       }
@@ -1973,14 +1992,14 @@ function Get-InstalledRecord([string] $Kind) {
 # Writes $Kind's record, read again from the file first, so a record another process wrote
 # (the install an upgrade starts) is kept.
 function Write-InstalledRecord([string] $Kind, [string[]] $Names) {
-  $local = Read-Json $LocalPath
+  $local = Read-Local $LocalPath
   $record = if ($local.Contains('installed') -and $local['installed'] -is [System.Collections.IDictionary]) { Copy-Dict $local['installed'] } else { [ordered]@{} }
   $value = [string[]] @($Names | Sort-Object -Unique -CaseSensitive)
   if ($record.Contains($Kind) -and (Same $record[$Kind] $value)) { $script:Local = $local; return }
   $record[$Kind] = $value
   $local['installed'] = $record
   Write-Json $LocalPath $local
-  $script:Local = Read-Json $LocalPath
+  $script:Local = Read-Local $LocalPath
 }
 
 # Install's note of one plugin, server or skill it just installed, kept at once: a run that stops
@@ -2536,10 +2555,10 @@ function Join-Row([string] $Left, [string] $Right, [int] $Width) {
 
 # ------------------------------------------------------------------ update check
 # check-updates asks git, the tools' sources and the skills' repositories what is newer, and
-# saves the answer in batrix.cache.json (not committed). The menu starts it in the background
+# saves the answer in batrix.cache.json (not committed; in BATRIX_STATE_DIR when set). The menu starts it in the background
 # when the saved answer is missing or older than $CheckEvery, and draws again when it lands.
 
-$CachePath = Join-Path $Root 'batrix.cache.json'
+$CachePath = Join-Path $StateDir 'batrix.cache.json'
 $CheckEvery = [TimeSpan]::FromHours(6)
 $script:CacheRead = $null
 $script:CacheStamp = [datetime]::MinValue
@@ -2599,7 +2618,8 @@ function Clear-UpdateCache {
 # check-updates: what is newer, saved for the menu. -Offline asks only the skills' repositories.
 function Save-UpdateCheck {
   $behind = $null
-  if (-not $Offline -and (Test-Path -LiteralPath (Join-Path $Root '.git')) -and (Test-Tool 'git')) {
+  # A copy that ships with an app updates with the app: its folder is never fetched.
+  if (-not $Offline -and -not $Bundled -and (Test-Path -LiteralPath (Join-Path $Root '.git')) -and (Test-Tool 'git')) {
     & git -C $Root fetch -q 2>$null
     if ($LASTEXITCODE -eq 0) {
       $count = "$(& git -C $Root rev-list --count 'HEAD..@{u}' 2>$null)".Trim()
@@ -3078,7 +3098,7 @@ function Save-Choices($Choices) {
   # The menu language lives in this file too, in global scope: keep it.
   if ($script:Local.Contains('language')) { $local.Insert(0, 'language', $script:Local['language']) }
   Write-Json $LocalPath $local
-  $script:Local = Read-Json $LocalPath
+  $script:Local = Read-Local $LocalPath
 }
 
 # ------------------------------------------------------------------ api
@@ -3379,7 +3399,7 @@ function Invoke-ModelsMenu {
   $local['modelPreset'] = $choices.modelPreset
   if ($choices.modelPreset -eq 'custom') { $local['models'] = $choices.models } else { $local.Remove('models') }
   Write-Json $LocalPath $local
-  $script:Local = Read-Json $LocalPath
+  $script:Local = Read-Local $LocalPath
   Say ''
   Install-Agents
 }
@@ -3573,6 +3593,8 @@ function Invoke-Install([switch] $Preview) {
 # Returns the exit code: 1 when the pull fails, otherwise the install's.
 function Invoke-Upgrade {
   Section 'Update batrix'
+  # The copy that ships with an app is never pulled: the app's own update replaces it.
+  if ($Bundled) { Warn (T 'this batrix ships with the app and updates with it: update the app to get a newer batrix'); return 1 }
   Step (T '{0} in {1}' @('git pull --ff-only', (Format-Home $Root)))
   if (-not $DryRun) {
     # A local branch with no remote branch to follow has nothing to pull: say so, instead of git's advice.
@@ -3606,7 +3628,7 @@ function Invoke-Upgrade {
   }
   # The install wrote float.local.json (its record of what it installed): a menu that stays
   # open must save its next choices over that file, not over what it read before.
-  $script:Local = Read-Json $script:LocalPath
+  $script:Local = Read-Local $script:LocalPath
   return $code
 }
 

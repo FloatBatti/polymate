@@ -58,6 +58,14 @@ Name: "{autodesktop}\batrix-ai"; Filename: "{app}\batrix-ai.exe"; Tasks: desktop
 [Run]
 Filename: "{app}\batrix-ai.exe"; Description: "{cm:LaunchProgram,batrix-ai}"; Flags: nowait postinstall skipifsilent
 
+[InstallDelete]
+; An upgrade over float-ai-ui (same AppId, so its folder is kept): drop its
+; exe, the copy an in-app update left, and its shortcuts.
+Type: files; Name: "{app}\float-ai-ui.exe"
+Type: files; Name: "{app}\float-ai-ui.exe.old"
+Type: files; Name: "{autoprograms}\float-ai-ui.lnk"
+Type: files; Name: "{autodesktop}\float-ai-ui.lnk"
+
 [UninstallDelete]
 ; The previous exe an in-app update leaves until the next start.
 Type: files; Name: "{app}\batrix-ai.exe.old"
@@ -67,6 +75,13 @@ Type: files; Name: "{app}\batrix-ai.exe.old"
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}\bin"; Check: NeedsAddPath(ExpandConstant('{app}\bin'))
 
 [Code]
+// CloseApplications only checks the files [Files] replaces: also close a
+// running float-ai-ui.exe, which [InstallDelete] removes.
+procedure RegisterExtraCloseApplicationsResources;
+begin
+  RegisterExtraCloseApplicationsResource(False, ExpandConstant('{app}\float-ai-ui.exe'));
+end;
+
 function PathHasEntry(Path, Entry: string): Boolean;
 begin
   Result := Pos(';' + Uppercase(Entry) + ';', ';' + Uppercase(Path) + ';') > 0;
