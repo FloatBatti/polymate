@@ -74,7 +74,7 @@ def draw():
 
     body_mask = Image.new("L", (C, C), 0)
     ImageDraw.Draw(body_mask).polygon(squircle(generate.BODY / 2), fill=255)
-    plum = [(0, hex_rgb("#1a1233")), (0.55, hex_rgb("#0d0a1c")), (1, hex_rgb("#06050d"))]
+    plum = [(0, hex_rgb("#04140a")), (0.55, hex_rgb("#020a05")), (1, hex_rgb("#000000"))]
     body = vertical(plum, C).convert("RGBA")
 
     dots = generate.rose_dots()
@@ -88,7 +88,7 @@ def draw():
     top = oy + min_y * pitch
 
     bloom = Image.new("RGBA", (C, C), (0, 0, 0, 0))
-    violet = hex_rgb("#c084fc")
+    glow = hex_rgb("#00ff41")
     cy = (top + height * 0.3) * SCALE
     radius = 380 * SCALE
     pixels = bloom.load()
@@ -97,7 +97,7 @@ def draw():
             d = math.hypot(x - C / 2, y - cy) / radius
             if d < 1:
                 alpha = 0.38 + (0.08 - 0.38) * d / 0.55 if d < 0.55 else 0.08 * (1 - (d - 0.55) / 0.45)
-                value = (*violet, round(alpha * 255))
+                value = (*glow, round(alpha * 255))
                 for dx in (0, 1):
                     for dy in (0, 1):
                         pixels[x + dx, y + dy] = value
@@ -107,7 +107,7 @@ def draw():
     body = Image.alpha_composite(body, sheen)
     canvas.paste(body, (0, 0), body_mask)
 
-    petal = [(0, hex_rgb("#e9d5ff")), (0.35, hex_rgb("#c084fc")), (1, hex_rgb("#38d6ee"))]
+    petal = [(0, hex_rgb("#e4ffe9")), (0.35, hex_rgb("#00ff41")), (1, hex_rgb("#00b32d"))]
     fill = vertical(petal, height * SCALE, top * SCALE).convert("RGBA")
     mask = Image.new("L", (C, C), 0)
     pen = ImageDraw.Draw(mask)
