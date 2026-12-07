@@ -112,6 +112,11 @@ impl ProvidersView {
             .oauth
             .as_ref()
             .map(|o| o.label.clone())
+            // Its account sign-in is withheld here: say why only the key is.
+            .or_else(|| {
+                pi_rpc::sign_in_withheld(&provider.id)
+                    .then(|| language::text(cx, "providers.row.sign_in_withheld"))
+            })
             .or_else(|| {
                 provider
                     .source

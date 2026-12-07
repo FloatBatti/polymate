@@ -520,7 +520,7 @@ Configuration → General → **Where agents run** keeps the app as the native f
 
 ### Providers (🔑) — Sign in once, from the app
 
-Sign in with a subscription (Claude Pro/Max, ChatGPT, Copilot, …) or an API key (DeepSeek, OpenAI, Gemini, …), or sign out. It runs Pi's own `ModelRuntime.login` through a small Node helper, and Pi writes `auth.json` as `/login` does.
+Sign in with a subscription (ChatGPT, Copilot, …) or an API key (Anthropic, DeepSeek, OpenAI, Gemini, …), or sign out. Anthropic offers only its API key: Anthropic allows Claude Pro/Max sign-in only in Claude Code and Claude.ai, so the app withholds that sign-in and its row says so (`pi_rpc::sign_in_withheld`). It runs Pi's own `ModelRuntime.login` through a small Node helper, and Pi writes `auth.json` as `/login` does.
 
 <details>
 <summary><kbd>More</kbd> <strong>How sign-in works</strong></summary>
