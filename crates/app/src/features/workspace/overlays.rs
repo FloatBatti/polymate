@@ -8,6 +8,12 @@ use crate::shared::language;
 /// The keymap pop-up: a new one replaces the previous one.
 struct KeymapToast;
 
+/// The screens only Gentle Shell fills (its persona, Gentle Tower, its model
+/// profiles): with Claude Code as the engine (`claude`) they do not open.
+pub(super) fn pi_only_screen(screen: Screen, claude: bool) -> bool {
+    claude && matches!(screen, Screen::Persona | Screen::Tower | Screen::Profiles)
+}
+
 impl Workspace {
     // ── Screens ─────────────────────────────────────────────────────────────
 
@@ -467,6 +473,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if pi_only_screen(screen, pi_rpc::claude::selected()) {
+            window.push_notification(
+                Notification::info(language::text(cx, "workspace.overlay.pi_only_screen")),
+                cx,
+            );
+            return;
+        }
         match screen {
             Screen::Model
             | Screen::Thinking
@@ -1287,7 +1300,30 @@ mod tests {
     use gentle_core::commands::Screen;
 
     use super::super::tab_panel::tests::with_workspace;
-    use super::{Overlay, PaletteAction, PaneKind, SavedPane, Space};
+    use super::{Overlay, PaletteAction, PaneKind, SavedPane, Space, pi_only_screen};
+
+    #[test]
+    fn gentle_shell_only_screens_do_not_open_with_claude_code() {
+        for typed in ["/gentle:persona", "/gentle:tower", "/gentle:profiles"] {
+            let screen = gentle_core::commands::route(typed).unwrap();
+            assert!(pi_only_screen(screen, true), "{typed}");
+            // With Pi they open, as before.
+            assert!(!pi_only_screen(screen, false), "{typed}");
+        }
+        for kept in [
+            Screen::Music,
+            Screen::Settings,
+            Screen::Login,
+            Screen::Logout,
+            Screen::Status,
+            Screen::Model,
+            Screen::Resume,
+            Screen::Usage,
+        ] {
+            assert!(!pi_only_screen(kept, true), "{kept:?}");
+            assert!(!pi_only_screen(kept, false), "{kept:?}");
+        }
+    }
 
     /// S24: `/resume` picked in the palette (or routed from an agent's
     /// composer, which emits the same screen) opens the Sessions screen over

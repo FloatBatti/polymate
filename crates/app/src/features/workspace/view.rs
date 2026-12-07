@@ -693,13 +693,16 @@ impl Workspace {
                                 ui::action_keys(&OpenSettings, None, cx),
                                 |this, window, cx| this.open_settings(window, cx),
                             ))
-                            .item(entry(
-                                IconName::Route,
-                                language::text(cx, "workspace.screens.profiles"),
-                                language::text(cx, "workspace.screens.profiles_why"),
-                                None,
-                                |this, window, cx| this.open_profiles(window, cx),
-                            ))
+                            // Gentle Shell's model profiles: none with Claude Code.
+                            .when(!pi_rpc::claude::selected(), |menu| {
+                                menu.item(entry(
+                                    IconName::Route,
+                                    language::text(cx, "workspace.screens.profiles"),
+                                    language::text(cx, "workspace.screens.profiles_why"),
+                                    None,
+                                    |this, window, cx| this.open_profiles(window, cx),
+                                ))
+                            })
                             .item(entry(
                                 IconName::Brain,
                                 language::text(cx, "workspace.screens.memory"),

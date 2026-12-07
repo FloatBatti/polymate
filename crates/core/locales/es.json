@@ -1789,6 +1789,7 @@
   "workspace.overlay.need_agent_pane": "Abre este agente en un panel del workspace primero.",
   "workspace.overlay.need_agent_tab_agents": "Abre primero una pestaña de agente para ver sus agentes y trabajos.",
   "workspace.overlay.need_agent_tab_setting": "Abre primero una pestaña de agente: Gentle Shell aplica esta configuración.",
+  "workspace.overlay.pi_only_screen": "Esta pantalla es de Gentle Shell y no está disponible con Claude Code.",
   "workspace.overlay.profile_applied.prefix": "Perfil",
   "workspace.overlay.profile_applied.suffix": "aplicado al orquestador de esta sesión; los ayudantes mantienen el ruteo con el que arrancó.",
   "workspace.floating_terminal.open": "Terminal flotante",

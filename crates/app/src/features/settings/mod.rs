@@ -359,7 +359,7 @@ impl SettingsView {
         this.refresh_browsers(cx);
         this.refresh_runs_on(cx);
         if pi_rpc::claude::selected() {
-            this.refresh_claude_code(cx);
+            this.watch_claude_code(cx);
         }
         this
     }
@@ -446,6 +446,11 @@ impl SettingsView {
         self.tabs_sidebar_hidden
     }
 
+    /// Agents' Claude profiles page is shown.
+    pub fn shows_profiles(&self) -> bool {
+        self.page == SettingsPage::AgentsProfiles
+    }
+
     /// Open on Updates' app page, where this app's update is installed.
     pub fn show_updates(&mut self, cx: &mut Context<Self>) {
         self.navigate_to(SettingsPage::UpdatesApp, cx);
@@ -474,7 +479,9 @@ impl SettingsView {
     }
 
     /// Reuse a single navigation path for the sidebar, compact picker and search.
+    /// A page hidden with Claude Code as the engine opens the default page.
     fn navigate_to(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        let page = page.reachable_for(pi_rpc::claude::selected());
         self.compact_categories_open = false;
         self.keymap.cancel_capture();
         if self.page != page {
@@ -561,5 +568,10 @@ impl SettingsView {
         self.ask_background(cx);
         self.ask_telemetry(cx);
         self.start_load(!shell_updates, refresh_updates, cx);
+        // The Claude Code card's program, looked for again (the header's
+        // refresh included).
+        if pi_rpc::claude::selected() {
+            self.refresh_claude_code(cx);
+        }
     }
 }

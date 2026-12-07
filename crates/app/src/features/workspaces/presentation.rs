@@ -86,6 +86,18 @@ impl LayoutTool {
     pub fn rail_footer(self) -> bool {
         matches!(self, Self::Profiles | Self::Providers | Self::Configuration)
     }
+
+    /// Whether the tool is shown with the engine new tabs run on.
+    pub fn available(self) -> bool {
+        self.available_for(pi_rpc::claude::selected())
+    }
+
+    /// Whether the tool is shown with Claude Code as the engine (`claude`)
+    /// or not: Gentle Tower and the model profiles only serve Gentle Shell,
+    /// so they are not shown with Claude Code. Their placement is kept.
+    pub fn available_for(self, claude: bool) -> bool {
+        !(claude && matches!(self, Self::Tower | Self::Profiles))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,17 +216,41 @@ impl LayoutProfile {
     }
 
     pub fn has(&self, placement: ToolPlacement) -> bool {
-        self.shortcuts.iter().any(|s| s.placement == placement)
+        self.has_for(placement, pi_rpc::claude::selected())
     }
+
+    /// [`Self::has`] with Claude Code as the engine (`claude`) or not: only
+    /// the tools shown then count.
+    pub fn has_for(&self, placement: ToolPlacement, claude: bool) -> bool {
+        self.shortcuts
+            .iter()
+            .any(|s| s.placement == placement && s.tool.available_for(claude))
+    }
+
     /// Partition a vertical rail without changing stored order or placement.
     pub fn rail_tools(
         &self,
         placement: ToolPlacement,
         footer: bool,
     ) -> impl Iterator<Item = LayoutTool> + '_ {
+        self.rail_tools_for(placement, footer, pi_rpc::claude::selected())
+    }
+
+    /// [`Self::rail_tools`] with Claude Code as the engine (`claude`) or
+    /// not: the tools not shown then are left out.
+    pub fn rail_tools_for(
+        &self,
+        placement: ToolPlacement,
+        footer: bool,
+        claude: bool,
+    ) -> impl Iterator<Item = LayoutTool> + '_ {
         self.shortcuts
             .iter()
-            .filter(move |s| s.placement == placement && s.tool.rail_footer() == footer)
+            .filter(move |s| {
+                s.placement == placement
+                    && s.tool.rail_footer() == footer
+                    && s.tool.available_for(claude)
+            })
             .map(|s| s.tool)
     }
 
@@ -474,6 +510,49 @@ mod tests {
             !p.rail_tools(ToolPlacement::Right, true)
                 .any(|tool| tool == LayoutTool::Profiles)
         );
+    }
+
+    #[test]
+    fn tower_and_profiles_tools_are_not_shown_with_claude_code() {
+        for tool in LayoutTool::ALL {
+            // With Pi every tool is shown, as before.
+            assert!(tool.available_for(false), "{tool:?}");
+            assert_eq!(
+                tool.available_for(true),
+                !matches!(tool, LayoutTool::Tower | LayoutTool::Profiles),
+                "{tool:?}"
+            );
+        }
+        let mut p = LayoutProfile::preset(LayoutPreset::Expanded);
+        for tool in LayoutTool::ALL {
+            p.place(tool, ToolPlacement::Hidden);
+        }
+        p.place(LayoutTool::Tower, ToolPlacement::Left);
+        p.place(LayoutTool::Profiles, ToolPlacement::Left);
+        p.place(LayoutTool::Providers, ToolPlacement::Left);
+        assert_eq!(
+            p.rail_tools_for(ToolPlacement::Left, false, false)
+                .collect::<Vec<_>>(),
+            vec![LayoutTool::Tower]
+        );
+        assert_eq!(
+            p.rail_tools_for(ToolPlacement::Left, true, false)
+                .collect::<Vec<_>>(),
+            vec![LayoutTool::Profiles, LayoutTool::Providers]
+        );
+        assert_eq!(
+            p.rail_tools_for(ToolPlacement::Left, false, true).count(),
+            0
+        );
+        assert_eq!(
+            p.rail_tools_for(ToolPlacement::Left, true, true)
+                .collect::<Vec<_>>(),
+            vec![LayoutTool::Providers]
+        );
+        // A rail holding only hidden tools is not drawn with Claude Code.
+        p.place(LayoutTool::Providers, ToolPlacement::Hidden);
+        assert!(p.has_for(ToolPlacement::Left, false));
+        assert!(!p.has_for(ToolPlacement::Left, true));
     }
 
     #[test]

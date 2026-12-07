@@ -64,6 +64,7 @@ fn preview_shortcuts(
         .iter()
         .filter(|shortcut| {
             shortcut.placement == placement
+                && shortcut.tool.available()
                 && (placement == ToolPlacement::Title || !shortcut.tool.rail_footer())
         })
         .map(|shortcut| shortcut.tool.icon())
@@ -595,6 +596,7 @@ impl SettingsView {
                     .iter()
                     .filter(|s| {
                         s.placement == placement
+                            && s.tool.available()
                             && !(active == LayoutPreset::Expanded && s.tool == LayoutTool::History)
                     })
                     .count();
@@ -637,7 +639,10 @@ impl SettingsView {
         let mut rows = v_flex().gap_0p5();
         for shortcut in &profile.shortcuts {
             let tool = shortcut.tool;
-            if active == LayoutPreset::Expanded && tool == LayoutTool::History {
+            // Tower and Profiles are not shown with Claude Code.
+            if !tool.available()
+                || (active == LayoutPreset::Expanded && tool == LayoutTool::History)
+            {
                 continue;
             }
             let selected = shortcut.placement;

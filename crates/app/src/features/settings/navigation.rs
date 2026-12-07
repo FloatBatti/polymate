@@ -485,6 +485,17 @@ impl SettingsPage {
         }
     }
 
+    /// The page shown when `self` is asked for with Claude Code as the
+    /// engine (`claude`) or not: a page hidden with Claude Code falls back to
+    /// the default page; with Pi every page opens as asked.
+    pub fn reachable_for(self, claude: bool) -> Self {
+        if claude && !self.available_for(true) {
+            Self::default()
+        } else {
+            self
+        }
+    }
+
     pub fn id(self) -> &'static str {
         self.info().id
     }
@@ -1044,6 +1055,26 @@ mod tests {
         assert!(SettingsPage::default().available_for(true));
         assert_eq!(first_for("wsl", true), None);
         assert_eq!(first_for("gentle tower", true), None);
+    }
+
+    #[test]
+    fn hidden_pages_fall_back_to_the_default_page_with_claude_code() {
+        for page in SettingsPage::ALL {
+            // With Pi every page opens as asked, Claude profiles included.
+            assert_eq!(page.reachable_for(false), page, "{page:?}");
+            let shown = page.reachable_for(true);
+            assert!(shown.available_for(true), "{page:?}");
+            if page.available_for(true) {
+                assert_eq!(shown, page, "{page:?}");
+            } else {
+                assert_eq!(shown, SettingsPage::default(), "{page:?}");
+            }
+        }
+        // `/gentle:persona` asks for Agents' Gentle AI page.
+        assert_eq!(
+            SettingsPage::AgentsGentleAi.reachable_for(true),
+            SettingsPage::default()
+        );
     }
 
     #[test]

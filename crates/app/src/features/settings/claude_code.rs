@@ -19,9 +19,36 @@ pub(super) struct ClaudeCode {
     /// `None` until the look answers; then the program, if any.
     program: Option<Option<PathBuf>>,
     task: Option<Task<()>>,
+    /// The setup checklist's look the program was last looked for after.
+    checklist_looks: u64,
+    /// Looks for the program again each time the checklist looks again.
+    _checklist: Option<Subscription>,
+}
+
+impl ClaudeCode {
+    /// The checklist has made `looks` looks: true when one landed since the
+    /// last call, so the program is looked for again (installed from the
+    /// checklist, or Check again).
+    fn checklist_looked(&mut self, looks: u64) -> bool {
+        let new = looks != self.checklist_looks;
+        self.checklist_looks = looks;
+        new
+    }
 }
 
 impl SettingsView {
+    /// Follow the setup checklist: every look it takes looks for the
+    /// program again, the way the Version row reads the checklist.
+    pub(super) fn watch_claude_code(&mut self, cx: &mut Context<Self>) {
+        self.claude_code.checklist_looks = self.setup.read(cx).looks();
+        self.claude_code._checklist = Some(cx.observe(&self.setup, |this, setup, cx| {
+            let looks = setup.read(cx).looks();
+            if this.claude_code.checklist_looked(looks) {
+                this.refresh_claude_code(cx);
+            }
+        }));
+    }
+
     /// Look for the `claude` the tabs run (it reads the disk and the PATH).
     pub(super) fn refresh_claude_code(&mut self, cx: &mut Context<Self>) {
         self.claude_code.task = Some(cx.spawn(async move |this, cx| {
@@ -89,5 +116,22 @@ impl SettingsView {
                     }),
             ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ClaudeCode;
+
+    #[test]
+    fn the_program_is_looked_for_again_after_each_checklist_look() {
+        let mut card = ClaudeCode::default();
+        assert!(!card.checklist_looked(0));
+        // Installed from the checklist: the look after the install lands.
+        assert!(card.checklist_looked(1));
+        // Other changes (install output, a row's state) look no further.
+        assert!(!card.checklist_looked(1));
+        // Check again.
+        assert!(card.checklist_looked(2));
     }
 }

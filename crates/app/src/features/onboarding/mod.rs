@@ -18,7 +18,7 @@ mod sequence;
 mod view;
 
 pub(crate) use checks::engine_key;
-use checks::{claude_version, install_plan, required_ok, usable, with_registry};
+use checks::{claude_version, install_plan, needs_sign_in, required_ok, usable, with_registry};
 
 /// Where the checklist is shown.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -134,6 +134,8 @@ pub struct OnboardingView {
     /// The provider check as the active agent tab's Gentle Shell answered
     /// it (`get_auth_status`), applied over every look at the machine.
     registry_sign_in: Option<Result<String, String>>,
+    /// How many looks at the machine have landed.
+    looks: u64,
     _probe: Task<()>,
     _job: Task<()>,
 }
@@ -159,6 +161,7 @@ impl OnboardingView {
             failure: None,
             announce: false,
             registry_sign_in: None,
+            looks: 0,
             _probe: Task::ready(()),
             _job: Task::ready(()),
         };
@@ -216,19 +219,24 @@ impl OnboardingView {
         self.checks.as_deref().is_some_and(required_ok)
     }
 
-    /// No model provider is signed in yet (it can wait; Continue doesn't).
+    /// No model provider is signed in yet, or with Claude Code as the engine
+    /// Claude Code is not (it can wait; Continue doesn't).
     pub fn needs_sign_in(&self) -> bool {
-        self.checks.as_deref().is_some_and(|checks| {
-            checks
-                .iter()
-                .any(|c| c.fix == setup::Fix::SignIn && !checks::is_ok(c))
-        })
+        self.checks
+            .as_deref()
+            .is_some_and(|checks| needs_sign_in(checks, pi_rpc::claude::selected()))
     }
 
     /// Claude Code's version as the last look found it: `None` while the
     /// first look runs, `Some(None)` when it is missing.
     pub fn claude_version(&self) -> Option<Option<String>> {
         self.checks.as_deref().map(claude_version)
+    }
+
+    /// How many looks at the machine have landed: it moves on each time the
+    /// checklist looks again (Check again, after an install).
+    pub fn looks(&self) -> u64 {
+        self.looks
     }
 
     /// The first look at the machine is still running.

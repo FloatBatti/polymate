@@ -446,8 +446,8 @@ impl SessionView {
             let spawned = cx
                 .background_executor()
                 .spawn(async move {
-                    let runs_on =
-                        runs_on.unwrap_or_else(|| crate::features::backend::for_tab(&cwd));
+                    let claude = pi_rpc::claude::selected();
+                    let runs_on = tab_runs_on(claude, runs_on, &cwd);
                     // The canvas this agent works on: its extension's tools.
                     let files: Vec<(String, &std::path::Path)> = canvas
                         .as_deref()
@@ -456,7 +456,7 @@ impl SessionView {
                         .collect();
                     // Claude Code runs this tab: locally, a new conversation
                     // (resuming one is Claude Code's own session list, to come).
-                    if pi_rpc::claude::selected() {
+                    if claude {
                         let mut spec = pi_rpc::claude::launch_spec(&cwd, None)?;
                         // The profile's own Claude Code folder, never ~/.claude.
                         spec.env.extend(
@@ -713,6 +713,21 @@ const UPDATE_EVENTS: usize = 128;
 
 /// `first` plus what is already queued behind it, in arrival order, up to
 /// `cap` items in all; the rest stays queued.
+/// Where a starting tab's agent runs, with Claude Code as the engine
+/// (`claude`) or not: Claude Code always on this computer, so nothing
+/// translates its paths for a saved WSL or SSH backend; Gentle Shell where
+/// the tab first started (`started`), else where new tabs in `cwd` go.
+fn tab_runs_on(
+    claude: bool,
+    started: Option<gentle_core::backend::Backend>,
+    cwd: &std::path::Path,
+) -> gentle_core::backend::Backend {
+    if claude {
+        return gentle_core::backend::Backend::Local;
+    }
+    started.unwrap_or_else(|| crate::features::backend::for_tab(cwd))
+}
+
 fn drain_queued<T>(first: T, rx: &async_channel::Receiver<T>, cap: usize) -> Vec<T> {
     let mut batch = Vec::with_capacity(rx.len().saturating_add(1).min(cap));
     batch.push(first);
@@ -760,7 +775,25 @@ fn mode_switch(cx: &App, mode: gentle_core::gentle_state::PermissionMode) -> Str
 mod tests {
     use pi_rpc::desktop_rpc::{AuthStatus, DesktopErrorInfo, DesktopRpcError, ReloadCredentials};
 
-    use super::{ModeAction, drain_queued, mode_action};
+    use super::{ModeAction, drain_queued, mode_action, tab_runs_on};
+
+    #[test]
+    fn claude_code_tabs_always_run_on_this_computer() {
+        use gentle_core::backend::Backend;
+        let wsl = Backend::Wsl {
+            distro: "Ubuntu".into(),
+        };
+        let ssh = Backend::Command {
+            prefix: vec!["ssh".into(), "box".into()],
+        };
+        let cwd = std::path::Path::new("project");
+        for started in [Some(wsl.clone()), Some(ssh.clone()), Some(Backend::Local)] {
+            assert_eq!(tab_runs_on(true, started, cwd), Backend::Local);
+        }
+        // With Pi the tab keeps the backend it started on, as before.
+        assert_eq!(tab_runs_on(false, Some(wsl.clone()), cwd), wsl);
+        assert_eq!(tab_runs_on(false, Some(ssh.clone()), cwd), ssh);
+    }
     use super::{ReadFailure, ReadOutcome, Report, Settled, credentials_settled};
 
     fn reloaded(reloaded: bool, aborted: bool) -> ReadOutcome {

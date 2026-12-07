@@ -1789,6 +1789,7 @@
   "workspace.overlay.need_agent_pane": "Open this agent in a workspace pane first.",
   "workspace.overlay.need_agent_tab_agents": "Open an agent tab first to view its agents and jobs.",
   "workspace.overlay.need_agent_tab_setting": "Open an agent tab first: Gentle Shell applies this setting.",
+  "workspace.overlay.pi_only_screen": "Gentle Shell fills this screen, so it is not available with Claude Code.",
   "workspace.overlay.profile_applied.prefix": "Profile",
   "workspace.overlay.profile_applied.suffix": "applied to this session's orchestrator; helpers keep the routing this session started with.",
   "workspace.floating_terminal.open": "Floating terminal",

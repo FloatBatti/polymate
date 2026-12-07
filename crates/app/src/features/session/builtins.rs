@@ -63,9 +63,10 @@ pub(crate) fn description_key_for(name: &str, claude: bool) -> Option<&'static s
 }
 
 /// The built-ins only Gentle Shell serves (`/gentle:…`): left out of the
-/// `/` menu and the palette while Claude Code is the engine.
+/// `/` menu and the palette while Claude Code is the engine. `/gentle:music`
+/// stays: the app runs its own player.
 pub(crate) fn gentle_shell_only(name: &str) -> bool {
-    name.starts_with("gentle:")
+    name.starts_with("gentle:") && name != "gentle:music"
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -198,9 +199,9 @@ mod tests {
                 "gentle:mode",
                 "gentle:yolo",
                 "gentle:review-mode",
-                "gentle:music",
             ]
         );
+        assert!(!gentle_shell_only("gentle:music"));
         assert!(!gentle_shell_only("reload"));
         assert!(!gentle_shell_only("compact"));
         // With Pi every description stays; with Claude Code only /reload's

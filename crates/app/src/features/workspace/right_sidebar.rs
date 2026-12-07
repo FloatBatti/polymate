@@ -8,6 +8,17 @@ pub(super) const ACTIVITY_BAR_WIDTH: f32 = 42.;
 #[derive(Clone, Copy)]
 struct ShortcutDrag(LayoutTool);
 
+/// The Providers tool is selected: with Claude Code as the engine
+/// (`claude`) it opens Configuration on the Claude profiles page, so it is
+/// selected while that page shows; with Pi, while Providers is open.
+fn providers_selected(claude: bool, providers_open: bool, claude_profiles_shown: bool) -> bool {
+    if claude {
+        claude_profiles_shown
+    } else {
+        providers_open
+    }
+}
+
 impl Workspace {
     pub(super) fn active_right_tool(&self, cx: &App) -> LayoutTool {
         if self.sidebar_history_active {
@@ -489,7 +500,14 @@ impl Workspace {
             LayoutTool::Usage => matches!(self.overlay, Some((Overlay::Usage(_), _))),
             LayoutTool::Profiles => matches!(self.overlay, Some((Overlay::Profiles(_), _))),
             LayoutTool::Sessions => matches!(self.overlay, Some((Overlay::Sessions(_), _))),
-            LayoutTool::Providers => matches!(self.overlay, Some((Overlay::Providers(_), _))),
+            LayoutTool::Providers => providers_selected(
+                pi_rpc::claude::selected(),
+                matches!(self.overlay, Some((Overlay::Providers(_), _))),
+                matches!(
+                    &self.overlay,
+                    Some((Overlay::Settings(view), _)) if view.read(cx).shows_profiles()
+                ),
+            ),
             LayoutTool::Configuration => matches!(self.overlay, Some((Overlay::Settings(_), _))),
             _ => false,
         }
@@ -504,6 +522,10 @@ impl Workspace {
                 self.close_overlay(window, cx);
             }
             self.select_right_tool(tool, window, cx);
+            return;
+        }
+        // Tower and Profiles are not shown with Claude Code.
+        if !tool.available() {
             return;
         }
         let selected = self.shortcut_selected(tool, cx);
@@ -651,7 +673,7 @@ impl Workspace {
                     .current()
                     .shortcuts
                     .iter()
-                    .filter(|s| s.placement == placement)
+                    .filter(|s| s.placement == placement && s.tool.available())
                     .map(|s| self.shortcut_button(s.tool, placement, cx)),
             )
     }
@@ -756,5 +778,21 @@ impl Workspace {
                     .children(footer),
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::providers_selected;
+
+    #[test]
+    fn the_providers_tool_follows_claude_profiles_with_claude_code() {
+        // With Pi: selected while Providers is open, as before.
+        assert!(providers_selected(false, true, false));
+        assert!(!providers_selected(false, false, true));
+        // With Claude Code: while Configuration shows the Claude profiles.
+        assert!(providers_selected(true, false, true));
+        assert!(!providers_selected(true, true, false));
+        assert!(!providers_selected(true, false, false));
     }
 }
