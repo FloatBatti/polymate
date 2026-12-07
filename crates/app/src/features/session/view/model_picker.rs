@@ -211,7 +211,7 @@ impl SessionView {
                     language::text(cx, "session.picker.sign_in_there.suffix"),
                 )
             }
-            _ => language::text(cx, empty_key),
+            _ => language::text(cx, super::engine_key(empty_key, pi_rpc::claude::selected())),
         };
         let content_weak = weak.clone();
         let scroll = self.live.model_scroll.clone();
@@ -228,13 +228,17 @@ impl SessionView {
             .appearance(false)
             .content(move |_, _, cx| {
                 let weak = content_weak.clone();
+                // With Claude Code it opens the Claude profiles page.
                 let sign_in_label = language::text(
                     cx,
-                    if has_any {
-                        "session.picker.sign_in_another"
-                    } else {
-                        "session.picker.sign_in_provider"
-                    },
+                    super::engine_key(
+                        if has_any {
+                            "session.picker.sign_in_another"
+                        } else {
+                            "session.picker.sign_in_provider"
+                        },
+                        pi_rpc::claude::selected(),
+                    ),
                 );
                 let mut list = v_flex()
                     .id("model-list")

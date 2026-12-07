@@ -400,6 +400,18 @@ impl Tab {
     }
 }
 
+/// Each workspace folder with the Claude profile chosen for it, for
+/// `claude_profile::bind`: every workspace, the shown one (`current`)
+/// first (`claude_profile::bindings`).
+fn profile_bindings(spaces: &[Space], current: usize) -> Vec<(PathBuf, String)> {
+    crate::features::claude_profile::bindings(
+        spaces
+            .iter()
+            .map(|space| (space.root.as_path(), space.claude_profile.as_deref())),
+        current,
+    )
+}
+
 /// One named workspace.
 struct Space {
     name: String,
@@ -414,6 +426,8 @@ struct Space {
     badge: Badge,
     /// Whether this workspace's sessions are visible in the sidebar.
     sidebar_expanded: bool,
+    /// The Claude profile its agents use; `None` for the default one.
+    claude_profile: Option<String>,
 }
 
 impl Space {
@@ -427,6 +441,7 @@ impl Space {
             previous: None,
             badge: Badge::default(),
             sidebar_expanded: true,
+            claude_profile: None,
         }
     }
 }
@@ -693,9 +708,14 @@ impl Workspace {
                     previous: None,
                     badge: w.badge,
                     sidebar_expanded: w.sidebar_expanded,
+                    claude_profile: w.claude_profile,
                 }
             })
             .collect();
+        crate::features::claude_profile::bind(profile_bindings(
+            &spaces,
+            saved.current.min(spaces.len().saturating_sub(1)),
+        ));
         let tab_search = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(language::text(cx, "workspace.tabs.search_placeholder"))

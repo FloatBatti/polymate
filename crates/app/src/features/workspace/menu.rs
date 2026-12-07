@@ -4,6 +4,7 @@
 
 use super::tab_panel::{MultiTabMenu, TabMenu, keyed_menu_item};
 use super::*;
+use crate::features::claude_profile::{self, store::Listed};
 use crate::shared::language;
 
 /// A context menu built and positioned by the workspace. Kept here instead
@@ -169,35 +170,54 @@ impl Workspace {
     ) {
         let can_delete = self.spaces.len() >= 2;
         let weak = cx.entity().downgrade();
+        let profiles = self.profile_choices(index);
         self.open_owned_menu(
             "workspace-menu",
             position,
             move |menu, window, cx| {
-                Self::build_workspace_menu(menu, weak, index, source, can_delete, window, cx)
+                Self::build_workspace_menu(
+                    menu, weak, index, source, can_delete, profiles, window, cx,
+                )
             },
             window,
             cx,
         );
     }
 
+    /// The Claude profiles workspace `index` can use and the one it uses;
+    /// none unless Claude Code is the engine.
+    fn profile_choices(&self, index: usize) -> Option<(Vec<Listed>, String)> {
+        if !pi_rpc::claude::selected() {
+            return None;
+        }
+        let profiles = claude_profile::profiles_dir()?;
+        let saved = self.spaces.get(index)?.claude_profile.as_deref();
+        let current = claude_profile::chosen_id(saved, &profiles);
+        Some((claude_profile::store::list(&profiles), current))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn build_workspace_menu(
         menu: PopupMenu,
         weak: WeakEntity<Self>,
         index: usize,
         source: WorkspaceMenuSource,
         can_delete: bool,
-        window: &Window,
+        profiles: Option<(Vec<Listed>, String)>,
+        window: &mut Window,
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
         let rename = weak.clone();
         let badge = weak.clone();
+        let profile = weak.clone();
         let agent = weak.clone();
         let terminal = weak.clone();
         let canvas = weak.clone();
         let tower = weak.clone();
         let new_space = weak.clone();
         let delete = weak;
-        menu.min_w(rems(220. / 16.).to_pixels(window.rem_size()))
+        let menu = menu
+            .min_w(rems(220. / 16.).to_pixels(window.rem_size()))
             .item(
                 PopupMenuItem::new(language::text(cx, "workspace.menu.rename"))
                     .icon(Icon::new(IconName::Pencil))
@@ -218,7 +238,37 @@ impl Workspace {
                             }
                         });
                     }),
-            )
+            );
+        // The Claude profile its agents use: each workspace picks its own.
+        let menu = match profiles {
+            Some((list, current)) => {
+                let default_name = language::text(cx, "workspace.menu.profile_default");
+                menu.submenu_with_icon(
+                    Some(Icon::new(IconName::Users)),
+                    language::text(cx, "workspace.menu.profile"),
+                    window,
+                    cx,
+                    move |mut submenu, _, _| {
+                        for listed in &list {
+                            let weak = profile.clone();
+                            let id = listed.id.clone();
+                            submenu = submenu.item(
+                                PopupMenuItem::new(listed.label(&default_name))
+                                    .checked(listed.id == current)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = weak.update(cx, |this, cx| {
+                                            this.set_space_profile(index, Some(id.clone()), cx)
+                                        });
+                                    }),
+                            );
+                        }
+                        submenu
+                    },
+                )
+            }
+            None => menu,
+        };
+        let menu = menu
             .separator()
             .item(
                 PopupMenuItem::new(language::text(cx, "workspace.menu.new_agent_tab"))
@@ -258,8 +308,12 @@ impl Workspace {
                             this.open_tab(PaneKind::Canvas, root, None, None, window, cx);
                         });
                     }),
-            )
-            .item(
+            );
+        // Gentle Tower shows Gentle Shell's sessions: none with Claude Code.
+        let menu = if pi_rpc::claude::selected() {
+            menu
+        } else {
+            menu.item(
                 PopupMenuItem::new(language::text(cx, "workspace.menu.new_tower_tab"))
                     .icon(Icon::new(IconName::Building2))
                     .on_click(move |_, window, cx| {
@@ -275,7 +329,8 @@ impl Workspace {
                         });
                     }),
             )
-            .separator()
+        };
+        menu.separator()
             .item(
                 PopupMenuItem::new(language::text(cx, "workspace.menu.new_workspace"))
                     .icon(Icon::new(IconName::FolderPlus))

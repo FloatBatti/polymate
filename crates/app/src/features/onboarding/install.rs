@@ -24,6 +24,7 @@ impl OnboardingView {
     pub(super) fn apply(&mut self, probe: Probe, cx: &mut Context<Self>) {
         self.checking = false;
         self.rechecking = None;
+        self.looks += 1;
         self.platform = Some(probe.platform);
         self.first_run = probe.first_run;
         let mut checks = probe.checks;

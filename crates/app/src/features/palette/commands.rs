@@ -14,7 +14,8 @@ use super::{BrowserCard, CardCommand, PaletteAction, Row, TabLayout};
 /// The app's own rows; a row whose command has a shortcut names the keys
 /// bound to it right now (see `ui::action_keys`).
 pub(super) fn screen_rows(tab_layout: TabLayout, cx: &App) -> Vec<Row> {
-    let t = |key: &'static str| language::text(cx, key);
+    let claude = pi_rpc::claude::selected();
+    let t = |key: &'static str| language::text(cx, engine_key(key, claude));
     let keyed = |detail: String, action: &dyn Action, context: Option<&str>| -> String {
         ui::with_action_keys(&detail, action, context, cx).into()
     };
@@ -523,7 +524,35 @@ pub(super) fn screen_rows(tab_layout: TabLayout, cx: &App) -> Vec<Row> {
             PaletteAction::ToggleCompactSidebar,
         ));
     }
+    if claude {
+        rows.retain(|row| !gentle_shell_only(&row.action));
+    }
     rows
+}
+
+/// The rows only Gentle Shell serves: its model profiles and Gentle Tower.
+/// They are left out while Claude Code is the engine.
+pub(super) fn gentle_shell_only(action: &PaletteAction) -> bool {
+    matches!(
+        action,
+        PaletteAction::Profiles | PaletteAction::Screen(gentle_core::commands::Screen::Tower)
+    )
+}
+
+/// The catalog key a row's text uses with Claude Code as the engine
+/// (`claude`) or not: with it Providers becomes Claude profiles (where each
+/// profile signs in), and Settings and Setup stop naming Gentle Shell.
+pub(super) fn engine_key(key: &'static str, claude: bool) -> &'static str {
+    if !claude {
+        return key;
+    }
+    match key {
+        "palette.commands.providers" => "palette.commands.providers.claude",
+        "palette.commands.providers_why" => "palette.commands.providers_why.claude",
+        "palette.commands.settings_why" => "palette.commands.settings_why.claude",
+        "palette.commands.setup_why" => "palette.commands.setup_why.claude",
+        _ => key,
+    }
 }
 
 /// The rows of the browser card that had the keyboard: what it can do now.
@@ -645,7 +674,7 @@ mod tests {
     use gpui_kit::{App, KeyBinding, TestAppContext};
 
     use super::super::{BrowserCard, CardCommand, PaletteAction, TabLayout};
-    use super::{card_rows, command_row, screen_rows};
+    use super::{card_rows, command_row, engine_key, gentle_shell_only, screen_rows};
     use crate::features::session;
     use crate::features::workspace::{
         NewTab, NextAgent, NextWorkspace, ToggleCompactSidebar, ToggleSidebar,
@@ -677,6 +706,48 @@ mod tests {
 
     fn action(name: &str, cx: &App) -> Option<PaletteAction> {
         command_row(command(name, "detail", false), cx).map(|row| row.action)
+    }
+
+    #[test]
+    fn claude_code_leaves_out_gentle_shell_rows_and_names() {
+        assert!(gentle_shell_only(&PaletteAction::Profiles));
+        assert!(gentle_shell_only(&PaletteAction::Screen(Screen::Tower)));
+        for kept in [
+            PaletteAction::Providers,
+            PaletteAction::Settings,
+            PaletteAction::Setup,
+            PaletteAction::Welcome,
+            PaletteAction::Usage,
+            PaletteAction::Screen(Screen::Settings),
+        ] {
+            assert!(!gentle_shell_only(&kept), "{kept:?}");
+        }
+        let swapped = [
+            "palette.commands.providers",
+            "palette.commands.providers_why",
+            "palette.commands.settings_why",
+            "palette.commands.setup_why",
+        ];
+        let catalog = gentle_core::locale::Catalog::builtin();
+        for key in swapped {
+            // With Pi every row keeps its text.
+            assert_eq!(engine_key(key, false), key);
+            let claude = engine_key(key, true);
+            assert_ne!(claude, key);
+            for language in ["en", "es"] {
+                let text = catalog.text(language, claude);
+                assert_ne!(text, claude, "{claude} in {language}");
+                assert!(!text.contains("Gentle"), "{text}");
+            }
+        }
+        assert_eq!(
+            catalog.text("en", engine_key("palette.commands.providers", true)),
+            "Claude profiles"
+        );
+        assert_eq!(
+            engine_key("palette.commands.sessions", true),
+            "palette.commands.sessions"
+        );
     }
 
     #[gpui::test]

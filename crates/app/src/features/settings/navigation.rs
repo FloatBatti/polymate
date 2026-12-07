@@ -128,6 +128,7 @@ pub(super) enum SettingsPage {
     KeyboardKeymap,
     KeyboardShortcuts,
     AgentsKit,
+    AgentsProfiles,
     AgentsGentleAi,
     AgentsAgentUi,
     ModelsDefaults,
@@ -161,7 +162,7 @@ struct PageInfo {
 
 impl SettingsPage {
     /// Every page, in the rail's order.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::GeneralShell,
         Self::GeneralBackend,
         Self::GeneralWorkspaces,
@@ -176,6 +177,7 @@ impl SettingsPage {
         Self::KeyboardKeymap,
         Self::KeyboardShortcuts,
         Self::AgentsKit,
+        Self::AgentsProfiles,
         Self::AgentsGentleAi,
         Self::AgentsAgentUi,
         Self::ModelsDefaults,
@@ -297,6 +299,13 @@ impl SettingsPage {
                 "settings.nav.agents.kit",
                 "settings.nav.agents.kit.description",
                 "kit batrix claude code setup install doctor check plugins mods skills subagent models preset verbosity permissions output style",
+            ),
+            Self::AgentsProfiles => (
+                C::Agents,
+                "settings-nav-agents-profiles",
+                "settings.nav.agents.profiles",
+                "settings.nav.agents.profiles.description",
+                "claude profiles profile accounts account sign in login isolation unity unreal stack claude_config_dir",
             ),
             Self::AgentsGentleAi => (
                 C::Agents,
@@ -445,18 +454,96 @@ impl SettingsPage {
         self.info().category
     }
 
+    /// The pages only Gentle Shell fills: where it runs, its persona and
+    /// helpers, its generative UI tool, its models and sign-ins, its MCP
+    /// servers, Gentle Tower and its updates. Claude Code runs on this
+    /// computer and signs in per Claude profile, so they are hidden with it.
+    const GENTLE_SHELL_ONLY: [Self; 8] = [
+        Self::GeneralBackend,
+        Self::AgentsGentleAi,
+        Self::AgentsAgentUi,
+        Self::ModelsDefaults,
+        Self::ModelsProviders,
+        Self::IntegrationsMcp,
+        Self::IntegrationsTower,
+        Self::UpdatesTools,
+    ];
+
+    /// Whether the page is offered with the engine new tabs run on.
+    pub fn available(self) -> bool {
+        self.available_for(pi_rpc::claude::selected())
+    }
+
+    /// Whether the page is offered when Claude Code is the engine (`claude`)
+    /// or not: Claude profiles only with Claude Code (with Pi nothing uses
+    /// them), the Gentle Shell-only pages only without it.
+    pub fn available_for(self, claude: bool) -> bool {
+        if claude {
+            !Self::GENTLE_SHELL_ONLY.contains(&self)
+        } else {
+            self != Self::AgentsProfiles
+        }
+    }
+
+    /// The page shown when `self` is asked for with Claude Code as the
+    /// engine (`claude`) or not: a page hidden with Claude Code falls back to
+    /// the default page; with Pi every page opens as asked.
+    pub fn reachable_for(self, claude: bool) -> Self {
+        if claude && !self.available_for(true) {
+            Self::default()
+        } else {
+            self
+        }
+    }
+
     pub fn id(self) -> &'static str {
         self.info().id
     }
 
     /// The catalog key of the page's title.
     pub fn label(self) -> &'static str {
-        self.info().label
+        self.label_for(pi_rpc::claude::selected())
+    }
+
+    /// The catalog key of the page's title with Claude Code as the engine
+    /// (`claude`) or not: General's first page is Claude Code's with it.
+    pub fn label_for(self, claude: bool) -> &'static str {
+        match self {
+            Self::GeneralShell if claude => "settings.nav.general.claude_code",
+            _ => self.info().label,
+        }
     }
 
     /// The catalog key of the page's one-line description.
     pub fn description(self) -> &'static str {
-        self.info().description
+        self.description_for(pi_rpc::claude::selected())
+    }
+
+    /// The catalog key of the page's one-line description with Claude Code
+    /// as the engine (`claude`) or not.
+    pub fn description_for(self, claude: bool) -> &'static str {
+        match self {
+            Self::GeneralShell if claude => "settings.nav.general.claude_code.description",
+            // Without gentle-ai's telemetry consent.
+            Self::GeneralDiagnostics if claude => {
+                "settings.nav.general.diagnostics.description_claude"
+            }
+            _ => self.info().description,
+        }
+    }
+
+    /// The names people search the page by, with Claude Code as the engine
+    /// (`claude`) or not.
+    fn keywords_for(self, claude: bool) -> &'static str {
+        match self {
+            Self::GeneralShell if claude => {
+                "claude code program version path folder setup requirements initial status doctor"
+            }
+            Self::GeneralDiagnostics if claude => {
+                "diagnostics performance cpu memory slow record recording"
+            }
+            _ => self.info().keywords,
+        }
     }
 
     /// The category above the page's title (the header's breadcrumb), as
@@ -471,13 +558,23 @@ impl SettingsPage {
     /// changes a setting or its storage. `text` is the interface language's
     /// text for a key, so a page is found in the language it is drawn in.
     pub fn matches_query(self, query: &str, text: &dyn Fn(&'static str) -> String) -> bool {
-        let info = self.info();
+        self.matches_query_for(query, text, pi_rpc::claude::selected())
+    }
+
+    /// [`Self::matches_query`] with Claude Code as the engine (`claude`) or
+    /// not: the page is searched by the title and description it shows then.
+    pub fn matches_query_for(
+        self,
+        query: &str,
+        text: &dyn Fn(&'static str) -> String,
+        claude: bool,
+    ) -> bool {
         let searchable = format!(
             "{} {} {} {}",
-            text(info.category.label()),
-            text(info.label),
-            text(info.description),
-            info.keywords
+            text(self.category().label()),
+            text(self.label_for(claude)),
+            text(self.description_for(claude)),
+            self.keywords_for(claude)
         )
         .to_lowercase();
 
@@ -591,7 +688,7 @@ fn navigation_items(selected: SettingsPage, query: &str, cx: &mut Context<Settin
     let text = |key: &'static str| language::text(cx, key);
     let matches: Vec<_> = SettingsPage::ALL
         .into_iter()
-        .filter(|page| page.matches_query(query, &text))
+        .filter(|page| page.available() && page.matches_query(query, &text))
         .collect();
     let searching = !query.trim().is_empty();
 
@@ -901,6 +998,146 @@ mod tests {
             ("engram version", SettingsPage::UpdatesTools),
         ] {
             assert_eq!(first(query), Some(owner), "{query:?}");
+        }
+    }
+
+    /// The first page the search lands on with Claude Code as the engine
+    /// (`claude`) or not, among the pages offered then.
+    fn first_for(query: &str, claude: bool) -> Option<SettingsPage> {
+        SettingsPage::ALL.into_iter().find(|page| {
+            page.available_for(claude) && page.matches_query_for(query, &english(), claude)
+        })
+    }
+
+    #[test]
+    fn claude_profiles_are_offered_only_with_claude_code_as_the_engine() {
+        assert_eq!(
+            SettingsPage::AgentsProfiles.available(),
+            pi_rpc::claude::selected()
+        );
+        assert!(!SettingsPage::AgentsProfiles.available_for(false));
+        assert!(SettingsPage::AgentsProfiles.available_for(true));
+        assert_eq!(SettingsPage::AgentsProfiles.category(), Category::Agents);
+        // With Pi every other page stays, exactly as before.
+        for page in SettingsPage::ALL {
+            if page != SettingsPage::AgentsProfiles {
+                assert!(page.available_for(false), "{page:?}");
+            }
+        }
+        assert_eq!(first("claude profiles"), Some(SettingsPage::AgentsProfiles));
+        assert_eq!(
+            first_for("claude profiles", true),
+            Some(SettingsPage::AgentsProfiles)
+        );
+    }
+
+    #[test]
+    fn gentle_shell_only_pages_are_hidden_with_claude_code_as_the_engine() {
+        let hidden: Vec<_> = SettingsPage::ALL
+            .into_iter()
+            .filter(|page| !page.available_for(true))
+            .collect();
+        assert_eq!(
+            hidden,
+            [
+                SettingsPage::GeneralBackend,
+                SettingsPage::AgentsGentleAi,
+                SettingsPage::AgentsAgentUi,
+                SettingsPage::ModelsDefaults,
+                SettingsPage::ModelsProviders,
+                SettingsPage::IntegrationsMcp,
+                SettingsPage::IntegrationsTower,
+                SettingsPage::UpdatesTools,
+            ]
+        );
+        // General's first page, Setup & requirements included, stays.
+        assert!(SettingsPage::GeneralShell.available_for(true));
+        assert!(SettingsPage::default().available_for(true));
+        assert_eq!(first_for("wsl", true), None);
+        assert_eq!(first_for("gentle tower", true), None);
+    }
+
+    #[test]
+    fn hidden_pages_fall_back_to_the_default_page_with_claude_code() {
+        for page in SettingsPage::ALL {
+            // With Pi every page opens as asked, Claude profiles included.
+            assert_eq!(page.reachable_for(false), page, "{page:?}");
+            let shown = page.reachable_for(true);
+            assert!(shown.available_for(true), "{page:?}");
+            if page.available_for(true) {
+                assert_eq!(shown, page, "{page:?}");
+            } else {
+                assert_eq!(shown, SettingsPage::default(), "{page:?}");
+            }
+        }
+        // `/gentle:persona` asks for Agents' Gentle AI page.
+        assert_eq!(
+            SettingsPage::AgentsGentleAi.reachable_for(true),
+            SettingsPage::default()
+        );
+    }
+
+    #[test]
+    fn generals_first_page_is_claude_code_with_it_as_the_engine() {
+        let page = SettingsPage::GeneralShell;
+        assert_eq!(page.label_for(false), "settings.nav.general.shell");
+        assert_eq!(
+            page.description_for(false),
+            "settings.nav.general.shell.description"
+        );
+        assert_eq!(page.label_for(true), "settings.nav.general.claude_code");
+        assert_eq!(
+            page.description_for(true),
+            "settings.nav.general.claude_code.description"
+        );
+        assert_eq!(english()(page.label_for(true)), "Claude Code");
+        let catalog = gentle_core::locale::Catalog::builtin();
+        for key in [page.label_for(true), page.description_for(true)] {
+            for language in ["en", "es"] {
+                assert_ne!(catalog.text(language, key), key, "{key} in {language}");
+                assert!(
+                    !catalog.text(language, key).contains("Gentle"),
+                    "{key} in {language}"
+                );
+            }
+        }
+        // Every other page keeps its title, and its description but
+        // Diagnostics' (no gentle-ai telemetry with Claude Code).
+        let diagnostics = SettingsPage::GeneralDiagnostics;
+        for other in SettingsPage::ALL {
+            if other != page {
+                assert_eq!(other.label_for(true), other.label_for(false));
+            }
+            if other != page && other != diagnostics {
+                assert_eq!(other.description_for(true), other.description_for(false));
+            }
+        }
+        assert_ne!(
+            diagnostics.description_for(true),
+            diagnostics.description_for(false)
+        );
+        assert!(
+            !english()(diagnostics.description_for(true)).contains("telemetry"),
+            "no telemetry with Claude Code"
+        );
+        assert_eq!(first_for("telemetry", true), None);
+        assert_eq!(first_for("telemetry", false), Some(diagnostics));
+        // Found by what it shows with each engine.
+        assert_eq!(first_for("claude code version", true), Some(page));
+        assert_eq!(first_for("setup", true), Some(page));
+        assert_eq!(first_for("gentle shell", false), Some(page));
+        assert_ne!(first_for("gentle shell", true), Some(page));
+        for claude in [false, true] {
+            for other in SettingsPage::ALL
+                .into_iter()
+                .filter(|other| other.available_for(claude))
+            {
+                let label = english()(other.label_for(claude));
+                assert!(
+                    other.matches_query_for(&label, &english(), claude),
+                    "{label} must remain discoverable"
+                );
+            }
         }
     }
 

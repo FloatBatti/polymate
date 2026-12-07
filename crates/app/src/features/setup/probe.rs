@@ -66,10 +66,21 @@ pub enum Answer {
 
 /// Run a tool on the merged PATH, giving it `deadline` to answer.
 pub fn ask(program: &Path, args: &[&str], deadline: Duration) -> Answer {
+    ask_with(program, args, &[], deadline)
+}
+
+/// `ask` with `env` set on top of the app's own.
+pub fn ask_with(
+    program: &Path,
+    args: &[&str],
+    env: &[(String, String)],
+    deadline: Duration,
+) -> Answer {
     let mut command = pi_rpc::command(program);
     command
         .args(args)
         .env("PATH", pi_rpc::child_path())
+        .envs(env.iter().map(|(key, value)| (key, value)))
         .stdin(Stdio::null())
         .stderr(Stdio::null());
     let started = Instant::now();
@@ -84,7 +95,16 @@ pub fn ask(program: &Path, args: &[&str], deadline: Duration) -> Answer {
 /// A tool's stdout and whether it succeeded, run on the merged PATH; `None`
 /// when it can't start or outlives `DEADLINE` (it is killed then).
 pub fn capture(program: &Path, args: &[&str]) -> Option<(bool, String)> {
-    match ask(program, args, DEADLINE) {
+    capture_with(program, args, &[])
+}
+
+/// `capture` with `env` set on top of the app's own.
+pub fn capture_with(
+    program: &Path,
+    args: &[&str],
+    env: &[(String, String)],
+) -> Option<(bool, String)> {
+    match ask_with(program, args, env, DEADLINE) {
         Answer::Exited(ok, out) => Some((ok, out)),
         Answer::NotStarted | Answer::Late => None,
     }

@@ -1,5 +1,6 @@
 //! General's Gentle Shell page: the homes and launcher, Gentle Shell's own
-//! status and the setup checklist. Its other pages are single sections.
+//! status and the setup checklist (with Claude Code as the engine, Claude
+//! Code's card and the same checklist). Its other pages are single sections.
 
 use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
@@ -36,6 +37,18 @@ pub(super) fn shell(
             )
             .child(view.setup.clone()),
         )
+}
+
+/// With Claude Code as the engine: its card in place of Gentle Shell's,
+/// then the same setup checklist (which checks Claude Code then).
+pub(super) fn claude_code(view: &SettingsView, cx: &mut Context<SettingsView>) -> Div {
+    v_flex().gap_3().child(view.claude_code_section(cx)).child(
+        section(
+            IconName::CircleCheck,
+            language::text(cx, "settings.general.setup.section"),
+        )
+        .child(view.setup.clone()),
+    )
 }
 
 /// The homes and launcher, then, when the active agent tab's Shell offers

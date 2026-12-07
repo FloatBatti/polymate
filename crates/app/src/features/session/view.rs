@@ -1063,14 +1063,26 @@ impl SessionView {
                                 .text_size(rems(12. / 16.))
                                 .text_center()
                                 .text_color(ui::muted())
-                                .child(language::text(cx, "session.view.hero_sign_in_body")),
+                                .child(language::text(
+                                    cx,
+                                    engine_key(
+                                        "session.view.hero_sign_in_body",
+                                        pi_rpc::claude::selected(),
+                                    ),
+                                )),
                         )
                         .child(
                             ActionButton::new("hero-sign-in")
                                 .primary()
                                 .small()
                                 .icon(Icon::new(IconName::LogIn))
-                                .label(language::text(cx, "session.view.hero_sign_in_action"))
+                                .label(language::text(
+                                    cx,
+                                    engine_key(
+                                        "session.view.hero_sign_in_action",
+                                        pi_rpc::claude::selected(),
+                                    ),
+                                ))
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     cx.emit(super::SessionEvent::OpenProviders)
                                 })),
@@ -1092,7 +1104,10 @@ impl SessionView {
                 let label = if self.backend.after_setup {
                     language::text(cx, "session.view.starting_setup")
                 } else {
-                    language::text(cx, "session.view.starting")
+                    language::text(
+                        cx,
+                        engine_key("session.view.starting", pi_rpc::claude::selected()),
+                    )
                 };
                 return Some(
                     h_flex()
@@ -1113,7 +1128,10 @@ impl SessionView {
             BackendStatus::Ready(_) => return None,
             BackendStatus::FolderMissing => return Some(self.render_folder_missing(cx)),
             BackendStatus::Failed(error) => (
-                language::text(cx, "session.view.could_not_start"),
+                language::text(
+                    cx,
+                    engine_key("session.view.could_not_start", pi_rpc::claude::selected()),
+                ),
                 error.clone(),
             ),
             BackendStatus::Exited(code) => {
@@ -1133,7 +1151,10 @@ impl SessionView {
                     .collect::<Vec<_>>()
                     .join("\n");
                 (
-                    language::text(cx, "session.view.stopped"),
+                    language::text(
+                        cx,
+                        engine_key("session.view.stopped", pi_rpc::claude::selected()),
+                    ),
                     format!("{exit} {code}.\n{stderr}"),
                 )
             }
@@ -3943,12 +3964,66 @@ fn working_indicator(
         })
 }
 
+/// The catalog key of a tab's text with Claude Code as the engine (`claude`)
+/// or not: with it, the texts that name gentle-shell or a provider's
+/// sign-in name Claude Code and its profiles instead.
+pub(super) fn engine_key(key: &'static str, claude: bool) -> &'static str {
+    if !claude {
+        return key;
+    }
+    match key {
+        "session.view.starting" => "session.view.starting_claude",
+        "session.view.could_not_start" => "session.view.could_not_start_claude",
+        "session.view.stopped" => "session.view.stopped_claude",
+        "session.view.hero_sign_in_body" => "session.view.hero_sign_in_body_claude",
+        "session.view.hero_sign_in_action" => "session.view.hero_sign_in_action_claude",
+        "session.picker.no_models_yet" => "session.picker.no_models_yet_claude",
+        "session.picker.sign_in_another" => "session.picker.sign_in_another_claude",
+        "session.picker.sign_in_provider" => "session.picker.sign_in_provider_claude",
+        _ => key,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        BubbleText, USER_LINES, USER_SLACK, command_language, extension_caps, follows_step,
-        head_slice, language_for_path, line_count, parse_diff_line, tail_slice,
+        BubbleText, USER_LINES, USER_SLACK, command_language, engine_key, extension_caps,
+        follows_step, head_slice, language_for_path, line_count, parse_diff_line, tail_slice,
     };
+
+    #[test]
+    fn a_claude_code_tab_names_claude_code_and_its_profiles() {
+        let swapped = [
+            "session.view.starting",
+            "session.view.could_not_start",
+            "session.view.stopped",
+            "session.view.hero_sign_in_body",
+            "session.view.hero_sign_in_action",
+            "session.picker.no_models_yet",
+            "session.picker.sign_in_another",
+            "session.picker.sign_in_provider",
+        ];
+        let catalog = gentle_core::locale::Catalog::builtin();
+        for key in swapped {
+            // With Pi every text stays.
+            assert_eq!(engine_key(key, false), key);
+            let claude = engine_key(key, true);
+            assert_ne!(claude, key);
+            for language in ["en", "es"] {
+                let text = catalog.text(language, claude);
+                assert_ne!(text, claude, "{claude} in {language}");
+                assert!(!text.to_lowercase().contains("gentle"), "{text}");
+            }
+        }
+        assert_eq!(
+            engine_key("session.view.hero_sign_in_title", true),
+            "session.view.hero_sign_in_title"
+        );
+        assert_eq!(
+            engine_key("session.picker.no_models_match", true),
+            "session.picker.no_models_match"
+        );
+    }
     use gentle_core::transcript::{Block, Item, ToolStatus};
     use gpui_kit::AppContext as _;
 

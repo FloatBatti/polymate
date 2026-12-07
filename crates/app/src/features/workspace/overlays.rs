@@ -8,6 +8,12 @@ use crate::shared::language;
 /// The keymap pop-up: a new one replaces the previous one.
 struct KeymapToast;
 
+/// The screens only Gentle Shell fills (its persona, Gentle Tower, its model
+/// profiles): with Claude Code as the engine (`claude`) they do not open.
+pub(super) fn pi_only_screen(screen: Screen, claude: bool) -> bool {
+    claude && matches!(screen, Screen::Persona | Screen::Tower | Screen::Profiles)
+}
+
 impl Workspace {
     // ── Screens ─────────────────────────────────────────────────────────────
 
@@ -467,6 +473,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if pi_only_screen(screen, pi_rpc::claude::selected()) {
+            window.push_notification(
+                Notification::info(language::text(cx, "workspace.overlay.pi_only_screen")),
+                cx,
+            );
+            return;
+        }
         match screen {
             Screen::Model
             | Screen::Thinking
@@ -541,6 +554,10 @@ impl Workspace {
                         }
                     }
                     Screen::Resume => self.open_sessions(window, cx),
+                    // Claude Code signs in per profile, never in Providers.
+                    Screen::Login | Screen::Logout if pi_rpc::claude::selected() => {
+                        self.open_providers(window, cx)
+                    }
                     Screen::Login | Screen::Logout => {
                         if let Some(session) = self.active_session() {
                             let agent = session.read(cx);
@@ -895,6 +912,14 @@ impl Workspace {
         self.show_overlay(Overlay::Profiles(view), subscription, window, cx);
     }
 
+    /// Configuration on Agents' Claude profiles page.
+    fn open_claude_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(window, cx);
+        if let Some((Overlay::Settings(view), _)) = &self.overlay {
+            view.update(cx, |view, cx| view.show_profiles(cx));
+        }
+    }
+
     /// Configuration on its Updates page, for the title-bar update pill.
     pub(super) fn open_app_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings(window, cx);
@@ -969,6 +994,16 @@ impl Workspace {
                     let usable = view.read(cx).setup_usable(cx);
                     this.on_setup_event(event, usable, window, cx);
                 }
+                SettingsEvent::SignInProfile(id) => {
+                    let Some(profile) = crate::features::claude_profile::engine_profile(id) else {
+                        return;
+                    };
+                    this.close_overlay(window, cx);
+                    let home = dirs::home_dir().unwrap_or_else(|| this.active_cwd(cx));
+                    let (command, env) = crate::features::claude_profile::sign_in(&profile);
+                    this.open_setup_terminal(home, command, env, window, cx);
+                }
+                SettingsEvent::ProfileRemoved(id) => this.forget_profile(id, cx),
                 SettingsEvent::ShellCommand(text) => {
                     let view = view.downgrade();
                     let report = move |result: Result<(), String>, cx: &mut App| {
@@ -1065,7 +1100,15 @@ impl Workspace {
         self.show_overlay(Overlay::Usage(view), subscription, window, cx);
     }
 
+    /// Providers, where agents sign in. With Claude Code as the engine each
+    /// Claude profile signs in on its own: Configuration's Claude profiles
+    /// page instead (a welcome screen that asked does not come back).
     pub(super) fn open_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if pi_rpc::claude::selected() {
+            self.resume_welcome = None;
+            self.open_claude_profiles(window, cx);
+            return;
+        }
         let cwd = self.active_cwd(cx);
         let view = cx.new(|cx| ProvidersView::new(cwd, window, cx));
         self.attach_providers(view, window, cx);
@@ -1095,7 +1138,8 @@ impl Workspace {
                 }
                 ProvidersEvent::Terminal(cwd, command) => {
                     this.close_overlay(window, cx);
-                    this.open_setup_terminal(cwd.clone(), command.clone(), window, cx);
+                    let env = crate::features::claude_profile::default_env();
+                    this.open_setup_terminal(cwd.clone(), command.clone(), env, window, cx);
                 }
             },
         );
@@ -1189,22 +1233,29 @@ impl Workspace {
             OnboardingEvent::Terminal(command) => {
                 self.close_overlay(window, cx);
                 let home = dirs::home_dir().unwrap_or_else(|| self.active_cwd(cx));
-                self.open_setup_terminal(home, command.clone(), window, cx);
+                // The first-run screen sets up the default profile.
+                let env = crate::features::claude_profile::default_env();
+                self.open_setup_terminal(home, command.clone(), env, window, cx);
             }
         }
     }
 
     /// A terminal tab in `cwd` (where its agents run) with `command` typed at
     /// the prompt for the user to run (it may ask for a password); the
-    /// clipboard holds it when the terminal can't take it.
+    /// clipboard holds it when the terminal can't take it. Its shell gets
+    /// `env` (a Claude profile's folders, so a sign-in or an installer acts
+    /// on that profile); the user's other terminals keep their own.
     pub(super) fn open_setup_terminal(
         &mut self,
         cwd: PathBuf,
         command: String,
+        env: Vec<(String, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(pane) = self.new_pane(PaneKind::Terminal, cwd, None, None, window, cx) else {
+        let Some(pane) = crate::features::terminal::with_env(env, || {
+            self.new_pane(PaneKind::Terminal, cwd, None, None, window, cx)
+        }) else {
             cx.write_to_clipboard(ClipboardItem::new_string(command));
             window.push_notification(
                 Notification::info(language::text(cx, "workspace.setup.clipboard_run")),
@@ -1249,7 +1300,30 @@ mod tests {
     use gentle_core::commands::Screen;
 
     use super::super::tab_panel::tests::with_workspace;
-    use super::{Overlay, PaletteAction, PaneKind, SavedPane, Space};
+    use super::{Overlay, PaletteAction, PaneKind, SavedPane, Space, pi_only_screen};
+
+    #[test]
+    fn gentle_shell_only_screens_do_not_open_with_claude_code() {
+        for typed in ["/gentle:persona", "/gentle:tower", "/gentle:profiles"] {
+            let screen = gentle_core::commands::route(typed).unwrap();
+            assert!(pi_only_screen(screen, true), "{typed}");
+            // With Pi they open, as before.
+            assert!(!pi_only_screen(screen, false), "{typed}");
+        }
+        for kept in [
+            Screen::Music,
+            Screen::Settings,
+            Screen::Login,
+            Screen::Logout,
+            Screen::Status,
+            Screen::Model,
+            Screen::Resume,
+            Screen::Usage,
+        ] {
+            assert!(!pi_only_screen(kept, true), "{kept:?}");
+            assert!(!pi_only_screen(kept, false), "{kept:?}");
+        }
+    }
 
     /// S24: `/resume` picked in the palette (or routed from an agent's
     /// composer, which emits the same screen) opens the Sessions screen over

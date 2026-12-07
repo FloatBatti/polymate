@@ -307,6 +307,9 @@ pub struct SessionView {
     _provisional: Task<()>,
     /// Starts the backend once setup stops installing (`start_after_setup`).
     _after_setup: Task<()>,
+    /// Restarts a Claude Code tab with no models once its profile signs in
+    /// (`watch_sign_in`).
+    _sign_in_watch: Task<()>,
     _subscriptions: Vec<Subscription>,
     /// View-only state: live timers, the prompt in flight, picker highlights.
     live: view::Live,
@@ -564,6 +567,7 @@ impl SessionView {
             _preload: Task::ready(()),
             _provisional: Task::ready(()),
             _after_setup: Task::ready(()),
+            _sign_in_watch: Task::ready(()),
             _subscriptions: subscriptions,
             live: view::Live::default(),
             model_search,
@@ -738,6 +742,10 @@ impl SessionView {
             &self.desktop.sections().extension_commands(),
             &self.commands,
         );
+        // Claude Code runs no Gentle Shell command.
+        if pi_rpc::claude::selected() {
+            rows.retain(|row| !builtins::gentle_shell_only(&row.name));
+        }
         // Every skill row says where it comes from, or that Pi did not say.
         for row in rows.iter_mut().filter(|row| row.name.starts_with("skill:")) {
             row.source = Some(

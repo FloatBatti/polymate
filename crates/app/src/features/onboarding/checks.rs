@@ -29,6 +29,15 @@ pub(super) fn all_set(checks: &[Check]) -> bool {
     checks.iter().all(is_ok)
 }
 
+/// Signing in is still pending, with Claude Code as the engine (`claude`)
+/// or not: a model provider's sign-in, or with Claude Code its own sign-in
+/// check (fixed in a terminal, not on Providers).
+pub(super) fn needs_sign_in(checks: &[Check], claude: bool) -> bool {
+    checks
+        .iter()
+        .any(|c| (c.fix == Fix::SignIn || (claude && c.id == CheckId::ClaudeLogin)) && !is_ok(c))
+}
+
 /// The agent can start: Claude Code, or gentle-shell's launcher and what it
 /// runs on, are in place
 /// (setup and sign-in can still be pending; the launcher handles those).
@@ -92,6 +101,35 @@ pub(super) fn push_lines(log: &mut Vec<String>, chunk: &str) {
     }
 }
 
+/// What Claude Code's check found: its `claude --version` line, or `None`
+/// when it is missing (or this look has no Claude Code check).
+pub(super) fn claude_version(checks: &[Check]) -> Option<String> {
+    checks
+        .iter()
+        .find(|c| c.id == CheckId::Claude)
+        .and_then(|c| match &c.status {
+            Status::Ok(version) => Some(version.clone()),
+            _ => None,
+        })
+}
+
+/// The catalog key of a setup screen's text with Claude Code as the engine
+/// (`claude`) or not: with it the lines that name what Gentle Shell needs
+/// name Claude Code instead; every other key stays.
+pub(crate) fn engine_key(key: &'static str, claude: bool) -> &'static str {
+    if !claude {
+        return key;
+    }
+    match key {
+        "onboarding.looking" => "onboarding.looking.claude",
+        "onboarding.hero.setup_line" => "onboarding.hero.setup_line.claude",
+        "onboarding.hero.set_line" => "onboarding.hero.set_line.claude",
+        "welcome.heading.ready_sign_in_line" => "welcome.heading.ready_sign_in_line.claude",
+        "welcome.heading.ready_line" => "welcome.heading.ready_line.claude",
+        _ => key,
+    }
+}
+
 /// The provider check as Gentle Shell's own model registry answers it
 /// (`get_auth_status` of the active agent tab), over what the files and
 /// environment suggested: signed in when it has credentials for any
@@ -119,9 +157,103 @@ mod tests {
     use std::collections::VecDeque;
 
     use super::{
-        Check, CheckId, Fix, LOG_KEEP, Need, Status, Tone, all_set, install_plan, push_lines,
-        required_ok, tone, usable, with_registry,
+        Check, CheckId, Fix, LOG_KEEP, Need, Status, Tone, all_set, claude_version, engine_key,
+        install_plan, needs_sign_in, push_lines, required_ok, tone, usable, with_registry,
     };
+
+    #[test]
+    fn a_signed_out_claude_code_asks_to_sign_in() {
+        let signed_out = vec![
+            ok(CheckId::Claude, Need::Required),
+            check(
+                CheckId::ClaudeLogin,
+                Need::Required,
+                Status::Missing("signed out".into()),
+                Fix::Terminal("claude auth login".into()),
+            ),
+        ];
+        assert!(needs_sign_in(&signed_out, true));
+        // Claude Code waiting to be installed: its sign-in is pending too.
+        let unknown = vec![check(
+            CheckId::ClaudeLogin,
+            Need::Required,
+            Status::Missing("needs Claude Code".into()),
+            Fix::None,
+        )];
+        assert!(needs_sign_in(&unknown, true));
+        let signed_in = vec![
+            ok(CheckId::Claude, Need::Required),
+            ok(CheckId::ClaudeLogin, Need::Required),
+        ];
+        assert!(!needs_sign_in(&signed_in, true));
+        // With Pi only a provider's sign-in counts, as before.
+        assert!(!needs_sign_in(&signed_out, false));
+        let provider = vec![check(
+            CheckId::Provider,
+            Need::Required,
+            Status::Missing("none".into()),
+            Fix::SignIn,
+        )];
+        assert!(needs_sign_in(&provider, false));
+        assert!(needs_sign_in(&provider, true));
+        assert!(!needs_sign_in(
+            &[ok(CheckId::Provider, Need::Required)],
+            false
+        ));
+    }
+
+    #[test]
+    fn claude_codes_version_is_what_its_check_found() {
+        let found = vec![
+            ok(CheckId::Git, Need::Recommended),
+            check(
+                CheckId::Claude,
+                Need::Required,
+                Status::Ok("2.1.337 (Claude Code)".into()),
+                Fix::None,
+            ),
+        ];
+        assert_eq!(claude_version(&found), Some("2.1.337 (Claude Code)".into()));
+        let missing = vec![check(
+            CheckId::Claude,
+            Need::Required,
+            Status::Missing("not installed".into()),
+            Fix::Terminal("installer".into()),
+        )];
+        assert_eq!(claude_version(&missing), None);
+        assert_eq!(
+            claude_version(&[ok(CheckId::GentleShell, Need::Required)]),
+            None
+        );
+    }
+
+    #[test]
+    fn setup_texts_name_what_the_engine_needs() {
+        let swapped = [
+            "onboarding.looking",
+            "onboarding.hero.setup_line",
+            "onboarding.hero.set_line",
+            "welcome.heading.ready_sign_in_line",
+            "welcome.heading.ready_line",
+        ];
+        let catalog = gentle_core::locale::Catalog::builtin();
+        for key in swapped {
+            // With Pi every text stays.
+            assert_eq!(engine_key(key, false), key);
+            let claude = engine_key(key, true);
+            assert_ne!(claude, key);
+            for language in ["en", "es"] {
+                let text = catalog.text(language, claude);
+                assert_ne!(text, claude, "{claude} in {language}");
+                assert!(!text.contains("Gentle") && !text.contains("Node"), "{text}");
+                assert!(text.contains("Claude Code"), "{text}");
+            }
+        }
+        assert_eq!(
+            engine_key("onboarding.hero.setup_title", true),
+            "onboarding.hero.setup_title"
+        );
+    }
 
     /// The registry's answer replaces the files' guess for the provider
     /// check only.

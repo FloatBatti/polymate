@@ -561,11 +561,22 @@ impl Render for Workspace {
                                     // New tabs sit at the sidebar's foot (Agent,
                                     // Terminal) and on each rail workspace's +.
                                     .when(vertical_tabs, |row| {
-                                        row.child(Self::new_workspace_button(
-                                            "title-new-workspace",
-                                            IconName::Plus,
-                                            cx,
-                                        ))
+                                        // Like the chip: without `occlude`, Windows
+                                        // answers a click here as a title-bar drag
+                                        // (HTCAPTION) and the button never gets it.
+                                        row.child(
+                                            div()
+                                                .flex_none()
+                                                .occlude()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .child(Self::new_workspace_button(
+                                                    "title-new-workspace",
+                                                    IconName::Plus,
+                                                    cx,
+                                                )),
+                                        )
                                     })
                                     .when(horizontal_tabs, |row| {
                                         row.child(

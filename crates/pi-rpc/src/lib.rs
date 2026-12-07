@@ -104,10 +104,19 @@ impl PiProcess {
     ) -> Result<(Arc<Self>, async_channel::Receiver<Incoming>)> {
         let engine = Arc::new(claude::Engine::default());
         let (process, rx) = Self::start(spec, Some(engine.clone()))?;
-        let init = engine.control("initialize", json!({"subtype": "initialize"}), None);
-        if let Err(error) = process.write(&init) {
-            engine.forget(&init);
-            return Err(error);
+        // Every startup request waits before any is written: an early
+        // answer must not let the held reads through while another is due.
+        let records: Vec<Value> = claude::STARTUP
+            .iter()
+            .map(|command| engine.control(command, json!({"subtype": command}), None))
+            .collect();
+        for (index, record) in records.iter().enumerate() {
+            if let Err(error) = process.write(record) {
+                for unsent in &records[index..] {
+                    engine.forget(unsent);
+                }
+                return Err(error);
+            }
         }
         Ok((process, rx))
     }
@@ -256,6 +265,9 @@ impl PiProcess {
     ) -> Result<async_channel::Receiver<Response>> {
         let kind = command["type"].as_str().unwrap_or_default().to_string();
         let (tx, rx) = async_channel::bounded(1);
+        let Some(tx) = engine.hold(command, tx) else {
+            return Ok(rx);
+        };
         let reply = |success: bool, data: Value, error: Option<String>| Response {
             id: None,
             command: kind.clone(),

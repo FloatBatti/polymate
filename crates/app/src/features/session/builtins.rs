@@ -46,11 +46,27 @@ pub(super) const BUILTINS: &[(&str, &str)] = &[
 /// the core names them and knows their key, `menu` carries it as the row's
 /// description.
 pub(crate) fn description_key(name: &str) -> Option<&'static str> {
+    description_key_for(name, pi_rpc::claude::selected())
+}
+
+/// [`description_key`] with Claude Code as the engine (`claude`) or not:
+/// with it `/reload` restarts Claude Code, which does not name Gentle Shell.
+pub(crate) fn description_key_for(name: &str, claude: bool) -> Option<&'static str> {
+    if claude && name == "reload" {
+        return Some("session.builtins.reload_claude");
+    }
     BUILTINS
         .iter()
         .find(|(builtin, _)| *builtin == name)
         .map(|(_, key)| *key)
         .or_else(|| gentle_core::commands::soon_key(name))
+}
+
+/// The built-ins only Gentle Shell serves (`/gentle:…`): left out of the
+/// `/` menu and the palette while Claude Code is the engine. `/gentle:music`
+/// stays: the app runs its own player.
+pub(crate) fn gentle_shell_only(name: &str) -> bool {
+    name.starts_with("gentle:") && name != "gentle:music"
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,6 +182,48 @@ impl Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_code_leaves_out_gentle_shell_builtins_and_names() {
+        let gentle: Vec<_> = BUILTINS
+            .iter()
+            .map(|(name, _)| *name)
+            .filter(|name| gentle_shell_only(name))
+            .collect();
+        assert_eq!(
+            gentle,
+            [
+                "gentle:customize",
+                "gentle:persona",
+                "gentle:status",
+                "gentle:mode",
+                "gentle:yolo",
+                "gentle:review-mode",
+            ]
+        );
+        assert!(!gentle_shell_only("gentle:music"));
+        assert!(!gentle_shell_only("reload"));
+        assert!(!gentle_shell_only("compact"));
+        // With Pi every description stays; with Claude Code only /reload's
+        // changes, and it no longer names Gentle Shell.
+        for (name, key) in BUILTINS {
+            assert_eq!(description_key_for(name, false), Some(*key));
+            if *name != "reload" {
+                assert_eq!(description_key_for(name, true), Some(*key));
+            }
+        }
+        let claude = description_key_for("reload", true).unwrap();
+        assert_ne!(Some(claude), description_key_for("reload", false));
+        let catalog = gentle_core::locale::Catalog::builtin();
+        for language in ["en", "es"] {
+            let text = catalog.text(language, claude);
+            assert_ne!(text, claude, "{language}");
+            assert!(
+                !text.contains("Gentle") && text.contains("Claude Code"),
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn builtins_parse_name_and_arguments() {

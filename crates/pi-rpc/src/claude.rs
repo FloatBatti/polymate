@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -54,9 +54,37 @@ pub fn args(resume: Option<&str>) -> Vec<String> {
     args
 }
 
+/// Where Claude Code's own installer puts `claude` under `home`, newest
+/// first: `~/.local/bin` (install.ps1 / install.sh), then the older
+/// `~/.claude/local`. Those folders are often missing from the login PATH
+/// the app reads, while an old npm install there is not.
+pub fn native_candidates(home: &Path) -> Vec<PathBuf> {
+    let names: &[&str] = if cfg!(windows) {
+        &["claude.exe", "claude.cmd"]
+    } else {
+        &["claude"]
+    };
+    [
+        home.join(".local").join("bin"),
+        home.join(".claude").join("local"),
+    ]
+    .iter()
+    .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+    .collect()
+}
+
+/// The `claude` the app runs: the native install when there is one, else
+/// the first on the PATH.
+pub fn program() -> Option<PathBuf> {
+    native_candidates(&crate::home::home_dir())
+        .into_iter()
+        .find(|path| path.is_file())
+        .or_else(|| crate::find_program("claude"))
+}
+
 /// The launch of `claude` for a tab working in `cwd`.
 pub fn launch_spec(cwd: &Path, resume: Option<&str>) -> Result<LaunchSpec> {
-    let program = crate::find_program("claude")
+    let program = program()
         .ok_or_else(|| anyhow!("Claude Code is not installed: `claude` is not on PATH"))?;
     Ok(LaunchSpec {
         launcher: program.clone(),
@@ -86,6 +114,23 @@ pub(crate) enum Plan {
 /// `initialize`).
 type Waiting = (String, Value, Option<async_channel::Sender<Response>>);
 
+/// The control requests the engine sends as Claude Code starts: its models,
+/// commands and permission mode (`initialize`), and the effort it applies
+/// (`get_settings`). They may answer in either order.
+pub(crate) const STARTUP: [&str; 2] = ["initialize", "get_settings"];
+
+/// The app's reads answered from what the `STARTUP` answers told.
+const STARTUP_READS: [&str; 4] = [
+    "get_available_models",
+    "get_commands",
+    "get_state",
+    "get_available_thinking_levels",
+];
+
+/// A read asked before the `STARTUP` requests answered, and where its
+/// answer goes.
+type Held = (Value, async_channel::Sender<Response>);
+
 /// The Claude Code side of a running [`crate::PiProcess`].
 #[derive(Default)]
 pub(crate) struct Engine {
@@ -95,9 +140,55 @@ pub(crate) struct Engine {
     control: Mutex<HashMap<String, Waiting>>,
     /// Each permission dialog shown: its control request and the tool input.
     prompts: Mutex<HashMap<String, (String, Value)>>,
+    /// While a `STARTUP` request is unanswered (`Some`), the
+    /// `STARTUP_READS` asked meanwhile; answered once none is (`release`).
+    held: Mutex<Option<Vec<Held>>>,
 }
 
 impl Engine {
+    /// `reply` to answer `command` now, or `None` when `command` reads what
+    /// the `STARTUP` requests tell and one has not answered yet: then it is
+    /// answered once they have, so a tab that asks for its models right
+    /// after starting gets them instead of an empty list.
+    pub(crate) fn hold(
+        &self,
+        command: &Value,
+        reply: async_channel::Sender<Response>,
+    ) -> Option<async_channel::Sender<Response>> {
+        let kind = command["type"].as_str().unwrap_or_default();
+        if !STARTUP_READS.contains(&kind) {
+            return Some(reply);
+        }
+        match self.held.lock().unwrap().as_mut() {
+            Some(held) => {
+                held.push((command.clone(), reply));
+                None
+            }
+            None => Some(reply),
+        }
+    }
+
+    /// Answer every read `hold` kept, from what the session knows now, and
+    /// stop holding.
+    fn release(&self) {
+        let held = self.held.lock().unwrap().take().unwrap_or_default();
+        for (command, reply) in held {
+            let kind = command["type"].as_str().unwrap_or_default().to_string();
+            let (success, data, error) = match self.plan(&command) {
+                Plan::Reply(data) => (true, data, None),
+                Plan::Fail(error) => (false, Value::Null, Some(error)),
+                Plan::Write(_) | Plan::Control(_) => continue,
+            };
+            let _ = reply.send_blocking(Response {
+                id: None,
+                command: kind,
+                success,
+                data,
+                error,
+            });
+        }
+    }
+
     pub(crate) fn plan(&self, command: &Value) -> Plan {
         let kind = command["type"].as_str().unwrap_or_default();
         let translator = self.translator.lock().unwrap();
@@ -118,9 +209,13 @@ impl Engine {
                 "subtype": "set_model",
                 "model": command["modelId"].as_str().or(command["model"].as_str()),
             })),
+            "set_thinking_level" => Plan::Control(json!({
+                "subtype": "apply_flag_settings",
+                "settings": {"effortLevel": command["level"]},
+            })),
             "get_state" => Plan::Reply(json!({
                 "model": session.model_info(),
-                "thinkingLevel": "off",
+                "thinkingLevel": thinking_level(session),
                 "sessionName": null,
                 "sessionFile": null,
                 "sessionId": session.id,
@@ -137,12 +232,23 @@ impl Engine {
                     .models
                     .iter()
                     .map(|(id, name)| {
-                        json!({"provider": gentle_core::claude_code::PROVIDER, "id": id, "name": name, "input": ["text", "image"]})
+                        json!({
+                            "provider": gentle_core::claude_code::PROVIDER,
+                            "id": id,
+                            "name": name,
+                            "input": ["text", "image"],
+                            "reasoning": !session.effort_levels(Some(id)).is_empty(),
+                        })
                     })
                     .collect();
                 Plan::Reply(json!({"models": models}))
             }
-            "get_available_thinking_levels" => Plan::Reply(json!({"levels": ["off"]})),
+            "get_available_thinking_levels" => {
+                let levels = session.effort_levels(session.model.as_deref());
+                Plan::Reply(
+                    json!({"levels": if levels.is_empty() { vec!["off".to_string()] } else { levels.to_vec() }}),
+                )
+            }
             "get_session_stats" => Plan::Reply(json!({"cost": session.cost})),
             "get_last_assistant_text" => Plan::Reply(json!({"text": null})),
             _ => Plan::Fail(format!("`{kind}` is not available on Claude Code yet")),
@@ -157,6 +263,9 @@ impl Engine {
         reply: Option<async_channel::Sender<Response>>,
     ) -> Value {
         let id = format!("fa-{}", self.next.fetch_add(1, Ordering::Relaxed));
+        if STARTUP.contains(&command) {
+            self.held.lock().unwrap().get_or_insert_with(Vec::new);
+        }
         self.control
             .lock()
             .unwrap()
@@ -164,10 +273,32 @@ impl Engine {
         json!({"type": "control_request", "request_id": id, "request": request})
     }
 
-    /// Forget a control request that could not be written.
+    /// Forget a control request that could not be written; reads held for
+    /// a `STARTUP` request that will never answer go through when no other
+    /// one is left.
     pub(crate) fn forget(&self, record: &Value) {
         if let Some(id) = record["request_id"].as_str() {
-            self.control.lock().unwrap().remove(id);
+            let forgotten = self.control.lock().unwrap().remove(id);
+            if let Some((command, _, _)) = forgotten {
+                self.started(&command);
+            }
+        }
+    }
+
+    /// `command` is no longer waiting: when it was the last `STARTUP`
+    /// request, the reads held for them get what the session knows.
+    fn started(&self, command: &str) {
+        if !STARTUP.contains(&command) {
+            return;
+        }
+        let waiting = self
+            .control
+            .lock()
+            .unwrap()
+            .values()
+            .any(|(other, _, _)| STARTUP.contains(&other.as_str()));
+        if !waiting {
+            self.release();
         }
     }
 
@@ -203,12 +334,20 @@ impl Engine {
             let mut translator = self.translator.lock().unwrap();
             match command.as_str() {
                 "initialize" => translator.session.initialized(&data),
+                "get_settings" => translator.session.settings(&data),
+                "set_thinking_level" => {
+                    translator.session.effort = request["settings"]["effortLevel"]
+                        .as_str()
+                        .map(str::to_string)
+                }
                 "set_model" => {
                     translator.session.model = request["model"].as_str().map(str::to_string)
                 }
                 _ => {}
             }
         }
+        // Failed or not, it has answered.
+        self.started(&command);
         if let Some(reply) = reply {
             let _ = reply.send_blocking(Response {
                 id: Some(id.to_string()),
@@ -258,6 +397,16 @@ impl Engine {
             "type": "control_response",
             "response": {"subtype": "success", "request_id": request_id, "response": decision},
         }))
+    }
+}
+
+/// The effort as Pi's `thinkingLevel`: the one applied, for a model with an
+/// effort setting; `off` otherwise.
+fn thinking_level(session: &gentle_core::claude_code::Session) -> String {
+    let levels = session.effort_levels(session.model.as_deref());
+    match &session.effort {
+        Some(effort) if !levels.is_empty() => effort.clone(),
+        _ => "off".to_string(),
     }
 }
 
@@ -317,6 +466,31 @@ pub(crate) fn read(
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod program_tests {
+    use super::native_candidates;
+    use std::path::Path;
+
+    #[test]
+    fn the_native_install_comes_before_the_path() {
+        let home = Path::new("home");
+        let found = native_candidates(home);
+        let bin = home.join(".local").join("bin");
+        let first = if cfg!(windows) {
+            "claude.exe"
+        } else {
+            "claude"
+        };
+        assert_eq!(found.first(), Some(&bin.join(first)));
+        assert!(
+            found
+                .iter()
+                .any(|p| p.starts_with(home.join(".claude").join("local")))
+        );
+        assert!(found.iter().all(|p| p.starts_with(home)));
     }
 }
 
@@ -384,6 +558,163 @@ mod tests {
             panic!();
         };
         assert_eq!(commands["commands"][0]["name"], "review");
+    }
+
+    /// A tab asks for its models right after starting: asked before
+    /// `initialize` answered, the read waits and gets the models, not the
+    /// empty list it would have had then.
+    #[test]
+    fn reads_asked_before_initialize_answers_wait_for_it() {
+        let engine = Engine::default();
+        let init = engine.control("initialize", json!({"subtype": "initialize"}), None);
+        let (tx, rx) = async_channel::bounded(1);
+        assert!(
+            engine
+                .hold(&json!({"type": "get_available_models"}), tx)
+                .is_none()
+        );
+        // Other commands never wait.
+        let (other, _) = async_channel::bounded(1);
+        assert!(engine.hold(&json!({"type": "abort"}), other).is_some());
+        assert!(rx.try_recv().is_err(), "answered before initialize did");
+
+        engine.line(&json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": init["request_id"],
+                "response": {"models": [{"value": "opus", "displayName": "Opus"}]},
+            },
+        }));
+        let answer = rx.try_recv().unwrap();
+        assert!(answer.success);
+        assert_eq!(answer.command, "get_available_models");
+        assert_eq!(answer.data["models"][0]["id"], "opus");
+
+        // Once it answered, reads are answered at once.
+        let (tx, _) = async_channel::bounded(1);
+        assert!(engine.hold(&json!({"type": "get_state"}), tx).is_some());
+    }
+
+    /// An `initialize` that failed, or could not be written, still lets the
+    /// reads it held through, with what the session knows.
+    #[test]
+    fn held_reads_are_answered_when_initialize_fails_or_is_forgotten() {
+        let engine = Engine::default();
+        let init = engine.control("initialize", json!({"subtype": "initialize"}), None);
+        let (tx, rx) = async_channel::bounded(1);
+        assert!(engine.hold(&json!({"type": "get_commands"}), tx).is_none());
+        engine.line(&json!({
+            "type": "control_response",
+            "response": {"subtype": "error", "request_id": init["request_id"], "error": "no"},
+        }));
+        assert_eq!(rx.try_recv().unwrap().data["commands"], json!([]));
+
+        let engine = Engine::default();
+        let init = engine.control("initialize", json!({"subtype": "initialize"}), None);
+        let (tx, rx) = async_channel::bounded(1);
+        assert!(
+            engine
+                .hold(&json!({"type": "get_available_models"}), tx)
+                .is_none()
+        );
+        engine.forget(&init);
+        assert_eq!(rx.try_recv().unwrap().data["models"], json!([]));
+    }
+
+    /// Claude Code answers its startup requests in any order: held reads
+    /// wait for both, then get the models and the effort applied.
+    #[test]
+    fn held_reads_wait_for_every_startup_request() {
+        let engine = Engine::default();
+        let [init, settings] =
+            STARTUP.map(|command| engine.control(command, json!({"subtype": command}), None));
+        let (tx, rx) = async_channel::bounded(1);
+        assert!(engine.hold(&json!({"type": "get_state"}), tx).is_none());
+        let answer = |record: &Value, response: Value| {
+            engine.line(&json!({
+                "type": "control_response",
+                "response": {"subtype": "success", "request_id": record["request_id"], "response": response},
+            }));
+        };
+        answer(
+            &settings,
+            json!({"applied": {"model": "claude-opus-5-5", "effort": "medium"}}),
+        );
+        assert!(rx.try_recv().is_err(), "answered before initialize did");
+        answer(
+            &init,
+            json!({"models": [{"value": "default", "displayName": "Default",
+                "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high"]}]}),
+        );
+        let state = rx.try_recv().unwrap().data;
+        assert_eq!(state["thinkingLevel"], "medium");
+        assert_eq!(state["model"]["reasoning"], true);
+    }
+
+    /// The effort slider: the model's levels, a level set live with
+    /// `apply_flag_settings`, and `off` for a model without an effort
+    /// setting.
+    #[test]
+    fn the_effort_is_listed_and_set_live() {
+        let engine = Engine::default();
+        let init = engine.control("initialize", json!({"subtype": "initialize"}), None);
+        engine.line(&json!({
+            "type": "control_response",
+            "response": {"subtype": "success", "request_id": init["request_id"], "response": {
+                "models": [
+                    {"value": "default", "displayName": "Default", "supportsEffort": true,
+                     "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+                    {"value": "claude-haiku-4-5", "displayName": "Haiku 4.5"},
+                ],
+            }},
+        }));
+        let Plan::Reply(levels) = engine.plan(&json!({"type": "get_available_thinking_levels"}))
+        else {
+            panic!();
+        };
+        assert_eq!(
+            levels["levels"],
+            json!(["low", "medium", "high", "xhigh", "max"])
+        );
+        let Plan::Reply(models) = engine.plan(&json!({"type": "get_available_models"})) else {
+            panic!();
+        };
+        assert_eq!(models["models"][0]["reasoning"], true);
+        assert_eq!(models["models"][1]["reasoning"], false);
+
+        let Plan::Control(request) =
+            engine.plan(&json!({"type": "set_thinking_level", "level": "max"}))
+        else {
+            panic!("the level is set with a control request");
+        };
+        assert_eq!(
+            request,
+            json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "max"}})
+        );
+        let (tx, rx) = async_channel::bounded(1);
+        let record = engine.control("set_thinking_level", request, Some(tx));
+        engine.line(&json!({
+            "type": "control_response",
+            "response": {"subtype": "success", "request_id": record["request_id"]},
+        }));
+        assert!(rx.try_recv().unwrap().success);
+        let Plan::Reply(state) = engine.plan(&json!({"type": "get_state"})) else {
+            panic!();
+        };
+        assert_eq!(state["thinkingLevel"], "max");
+
+        // A model without an effort setting reads `off`.
+        engine.translator.lock().unwrap().session.model = Some("claude-haiku-4-5".into());
+        let Plan::Reply(state) = engine.plan(&json!({"type": "get_state"})) else {
+            panic!();
+        };
+        assert_eq!(state["thinkingLevel"], "off");
+        let Plan::Reply(levels) = engine.plan(&json!({"type": "get_available_thinking_levels"}))
+        else {
+            panic!();
+        };
+        assert_eq!(levels["levels"], json!(["off"]));
     }
 
     #[test]

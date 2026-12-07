@@ -46,6 +46,7 @@ fn sample() -> SavedState {
                 last_active: 10,
                 badge: Badge::default(),
                 sidebar_expanded: true,
+                claude_profile: None,
             },
             SavedWorkspace {
                 name: "project".into(),
@@ -69,6 +70,7 @@ fn sample() -> SavedState {
                 active_tab: 0,
                 last_active: 20,
                 sidebar_expanded: false,
+                claude_profile: Some("unity".into()),
                 badge: Badge {
                     icon: Some(BadgeIcon::Rocket),
                     color: Some(BadgeColor::Teal),
@@ -171,6 +173,10 @@ fn json_round_trip() {
     // A file from before the sidebar was saved keeps it showing.
     assert!(minimal.sidebar);
     assert!(minimal.workspaces[0].sidebar_expanded);
+    // No profile chosen: the field stays out and reads as the default.
+    assert_eq!(minimal.workspaces[0].claude_profile, None);
+    assert_eq!(back.workspaces[1].claude_profile.as_deref(), Some("unity"));
+    assert_eq!(json.matches("claude_profile").count(), 1);
     assert_eq!(minimal.tab_layout, TabLayout::Horizontal);
     assert!(!minimal.sidebar_compact);
     assert!(back.sidebar_compact);

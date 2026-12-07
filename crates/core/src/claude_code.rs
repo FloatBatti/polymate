@@ -149,6 +149,13 @@ pub struct Session {
     pub models: Vec<(String, String)>,
     /// `(name, description)` of each slash command.
     pub commands: Vec<(String, String)>,
+    /// `(model, effort levels low to high)` of each model with an effort
+    /// setting, under its value (`opus`) and its resolved id
+    /// (`claude-opus-5-5`), as the `initialize` answer lists them.
+    pub efforts: Vec<(String, Vec<String>)>,
+    /// The effort Claude Code applies: what `get_settings` reported, or the
+    /// level set since.
+    pub effort: Option<String>,
     /// What the session has cost so far, as Claude Code estimates it (USD).
     pub cost: f64,
 }
@@ -156,15 +163,30 @@ pub struct Session {
 impl Session {
     /// Fill in from the `initialize` answer.
     pub fn initialized(&mut self, answer: &Value) {
-        self.models = answer["models"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let models = answer["models"].as_array().into_iter().flatten();
+        self.models = models
+            .clone()
             .filter_map(|model| {
                 let value = model["value"].as_str()?;
                 let name = model["displayName"].as_str().unwrap_or(value);
                 Some((value.to_string(), name.to_string()))
             })
+            .collect();
+        self.efforts = models
+            .filter(|model| model["supportsEffort"] == true)
+            .flat_map(|model| {
+                let levels: Vec<String> = model["supportedEffortLevels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|level| level.as_str().map(str::to_string))
+                    .collect();
+                [model["value"].as_str(), model["resolvedModel"].as_str()]
+                    .into_iter()
+                    .flatten()
+                    .map(move |id| (id.to_string(), levels.clone()))
+            })
+            .filter(|(_, levels)| !levels.is_empty())
             .collect();
         self.commands = commands(&answer["commands"]);
         if let Some(mode) = answer["current_permission_mode"].as_str() {
@@ -172,16 +194,47 @@ impl Session {
         }
     }
 
-    /// The model as Pi's `get_state` names it.
+    /// Fill in from the `get_settings` answer: the effort applied.
+    pub fn settings(&mut self, answer: &Value) {
+        if let Some(effort) = answer["applied"]["effort"].as_str() {
+            self.effort = Some(effort.to_string());
+        }
+    }
+
+    /// The effort levels of `model` (a value or a resolved id), low to
+    /// high, or of the default model before one is known; none for a model
+    /// without an effort setting.
+    pub fn effort_levels(&self, model: Option<&str>) -> &[String] {
+        let model = model.unwrap_or("default");
+        self.efforts
+            .iter()
+            .find(|(id, _)| id == model)
+            .map_or(&[], |(_, levels)| levels.as_slice())
+    }
+
+    /// The model as Pi's `get_state` names it. Before the first turn names
+    /// one (and before any is picked), the session runs the account's
+    /// default model, listed as `default`.
     pub fn model_info(&self) -> Value {
-        match &self.model {
+        let listed_default = self
+            .models
+            .iter()
+            .any(|(value, _)| value == "default")
+            .then_some("default");
+        match self.model.as_deref().or(listed_default) {
             Some(id) => {
                 let name = self
                     .models
                     .iter()
                     .find(|(value, _)| value == id)
-                    .map_or(id.as_str(), |(_, name)| name.as_str());
-                json!({"provider": PROVIDER, "id": id, "name": name, "input": ["text", "image"]})
+                    .map_or(id, |(_, name)| name.as_str());
+                json!({
+                    "provider": PROVIDER,
+                    "id": id,
+                    "name": name,
+                    "input": ["text", "image"],
+                    "reasoning": !self.effort_levels(Some(id)).is_empty(),
+                })
             }
             None => Value::Null,
         }
@@ -543,6 +596,63 @@ mod tests {
         assert_eq!(t.session.model_info()["provider"], PROVIDER);
         assert_eq!(t.session.commands, vec![("review".into(), "Review".into())]);
         assert_eq!(t.session.permission_mode.as_deref(), Some("acceptEdits"));
+    }
+
+    /// The `initialize` answer of Claude Code 2.x, trimmed: each model says
+    /// whether it has an effort setting and its levels.
+    fn models_with_effort() -> Value {
+        json!({"models": [
+            {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)",
+             "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+            {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5",
+             "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+            {"value": "claude-sonnet-4-6", "resolvedModel": "claude-sonnet-4-6", "displayName": "Sonnet 4.6",
+             "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "max"]},
+            {"value": "claude-haiku-4-5", "displayName": "Haiku 4.5"},
+        ]})
+    }
+
+    #[test]
+    fn each_model_has_the_effort_levels_initialize_lists() {
+        let mut session = Session::default();
+        session.initialized(&models_with_effort());
+        let five = ["low", "medium", "high", "xhigh", "max"];
+        // Before a model is known: the default one's.
+        assert_eq!(session.effort_levels(None), five);
+        // By value or by resolved id.
+        assert_eq!(session.effort_levels(Some("opus")), five);
+        assert_eq!(session.effort_levels(Some("claude-opus-5-5")), five);
+        assert_eq!(
+            session.effort_levels(Some("claude-sonnet-4-6")),
+            ["low", "medium", "high", "max"]
+        );
+        // No effort setting, or a model it never listed.
+        assert!(session.effort_levels(Some("claude-haiku-4-5")).is_empty());
+        assert!(session.effort_levels(Some("unknown")).is_empty());
+    }
+
+    #[test]
+    fn the_model_says_whether_it_has_an_effort_setting() {
+        let mut session = Session::default();
+        session.initialized(&models_with_effort());
+        // Before the first turn: the account's default model.
+        assert_eq!(session.model_info()["id"], "default");
+        assert_eq!(session.model_info()["name"], "Default (recommended)");
+        assert_eq!(session.model_info()["reasoning"], true);
+        session.model = Some("claude-haiku-4-5".into());
+        assert_eq!(session.model_info()["reasoning"], false);
+        // Without a model list there is no default to name.
+        assert_eq!(Session::default().model_info(), Value::Null);
+    }
+
+    #[test]
+    fn get_settings_tells_the_effort_applied() {
+        let mut session = Session::default();
+        session.settings(&json!({"applied": {"model": "claude-opus-5-5", "effort": "medium"}}));
+        assert_eq!(session.effort.as_deref(), Some("medium"));
+        // An answer without one keeps what was known.
+        session.settings(&json!({"applied": {}}));
+        assert_eq!(session.effort.as_deref(), Some("medium"));
     }
 
     #[test]

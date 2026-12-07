@@ -19,6 +19,7 @@ mod browser;
 mod bug_report;
 mod changelog;
 mod claude;
+mod claude_code;
 mod devices;
 mod diagnostics;
 mod events;
@@ -38,6 +39,7 @@ mod navigation;
 mod notifications;
 mod packages;
 mod pages;
+mod profiles;
 mod reading_desk;
 mod runs_on;
 mod services;
@@ -53,7 +55,7 @@ mod upgrade;
 mod view;
 mod workspaces;
 
-pub use claude::forget_claude_auth;
+pub use claude::{forget_claude_auth, profile_signed_in};
 pub use events::SettingsEvent;
 pub use snapshot::npm_name;
 
@@ -128,6 +130,10 @@ pub struct SettingsView {
     music: music::Music,
     /// The kit: its state, the choices being edited, an action running.
     kit: kit::KitUi,
+    /// Claude profiles: the list, each one's sign-in, the edits.
+    profiles: profiles::ProfilesUi,
+    /// General's Claude Code card: the `claude` program found.
+    claude_code: claude_code::ClaudeCode,
     /// Gentle Tower: whether its web app is there, building it.
     tower: tower::Tower,
     /// Devices: the switches, what this machine has, an install running.
@@ -200,7 +206,7 @@ impl SettingsView {
                     if !query.trim().is_empty()
                         && let Some(page) = SettingsPage::ALL
                             .into_iter()
-                            .find(|page| page.matches_query(&query, &text))
+                            .find(|page| page.available() && page.matches_query(&query, &text))
                     {
                         this.navigate_to(page, cx);
                     }
@@ -312,6 +318,8 @@ impl SettingsView {
             maestro: maestro::Maestro::default(),
             music: music::Music::default(),
             kit: kit::KitUi::default(),
+            profiles: profiles::ProfilesUi::new(window, cx),
+            claude_code: claude_code::ClaudeCode::default(),
             tower: tower::Tower::default(),
             devices: devices::Devices::default(),
             browsers: browser::Browsers::default(),
@@ -350,6 +358,9 @@ impl SettingsView {
         this.refresh_devices(cx);
         this.refresh_browsers(cx);
         this.refresh_runs_on(cx);
+        if pi_rpc::claude::selected() {
+            this.watch_claude_code(cx);
+        }
         this
     }
 
@@ -369,6 +380,7 @@ impl SettingsView {
         self.fonts.refresh_placeholder(window, cx);
         self.keymap.refresh_placeholder(window, cx);
         self.bug_report.refresh_placeholder(window, cx);
+        self.profiles.refresh_placeholder(window, cx);
         cx.notify();
     }
 
@@ -434,6 +446,11 @@ impl SettingsView {
         self.tabs_sidebar_hidden
     }
 
+    /// Agents' Claude profiles page is shown.
+    pub fn shows_profiles(&self) -> bool {
+        self.page == SettingsPage::AgentsProfiles
+    }
+
     /// Open on Updates' app page, where this app's update is installed.
     pub fn show_updates(&mut self, cx: &mut Context<Self>) {
         self.navigate_to(SettingsPage::UpdatesApp, cx);
@@ -443,6 +460,12 @@ impl SettingsView {
     /// the default shortcut reference.
     pub(crate) fn show_hotkeys(&mut self, cx: &mut Context<Self>) {
         self.navigate_to(SettingsPage::KeyboardShortcuts, cx);
+    }
+
+    /// Signing in with Claude Code as the engine opens Agents' Claude
+    /// profiles page: each profile signs in on its own.
+    pub fn show_profiles(&mut self, cx: &mut Context<Self>) {
+        self.navigate_to(SettingsPage::AgentsProfiles, cx);
     }
 
     /// `/gentle:persona` opens Agents' Gentle AI page, where the persona is.
@@ -456,7 +479,9 @@ impl SettingsView {
     }
 
     /// Reuse a single navigation path for the sidebar, compact picker and search.
+    /// A page hidden with Claude Code as the engine opens the default page.
     fn navigate_to(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        let page = page.reachable_for(pi_rpc::claude::selected());
         self.compact_categories_open = false;
         self.keymap.cancel_capture();
         if self.page != page {
@@ -468,6 +493,9 @@ impl SettingsView {
         }
         if page == SettingsPage::AgentsKit {
             self.kit_opened(cx);
+        }
+        if page == SettingsPage::AgentsProfiles {
+            self.profiles_opened(cx);
         }
         self.page_opened(page, cx);
         cx.notify();
@@ -540,5 +568,10 @@ impl SettingsView {
         self.ask_background(cx);
         self.ask_telemetry(cx);
         self.start_load(!shell_updates, refresh_updates, cx);
+        // The Claude Code card's program, looked for again (the header's
+        // refresh included).
+        if pi_rpc::claude::selected() {
+            self.refresh_claude_code(cx);
+        }
     }
 }
