@@ -57,19 +57,24 @@ pub fn locate() -> Result<Kit, Missing> {
 }
 
 /// The kit that ships with the app at `exe`: `kit/batrix.ps1` next to it
-/// (an install), in `Contents/Resources/` of a macOS bundle, else, for a
-/// build in `target/` of a checkout, in the checkout's root: the nearest
-/// folder above it whose `Cargo.toml` is the workspace's. Never further up,
-/// where a folder such as `C:\kit` may be anyone's.
+/// (an install), in `Contents/Resources/` when `exe` sits in a macOS
+/// bundle's `Contents/MacOS/`, else, for a build in `target/` of a
+/// checkout, in the checkout's root: the nearest folder above it whose
+/// `Cargo.toml` is the workspace's. Never anywhere else above the exe, where
+/// a folder such as `C:\kit` or `C:\Resources\kit` may be anyone's.
 pub fn bundled(exe: &Path) -> Option<PathBuf> {
     let dir = exe.parent()?;
+    let named = |path: &Path, name: &str| path.file_name().is_some_and(|n| n == name);
+    let contents = dir
+        .parent()
+        .filter(|up| named(dir, "MacOS") && named(up, "Contents"));
     let checkout = dir.ancestors().find(|dir| {
         std::fs::read_to_string(dir.join("Cargo.toml"))
             .is_ok_and(|text| text.lines().any(|line| line.trim() == "[workspace]"))
     });
     [
         Some(dir.join("kit")),
-        dir.parent().map(|up| up.join("Resources").join("kit")),
+        contents.map(|up| up.join("Resources").join("kit")),
         checkout.map(|root| root.join("kit")),
     ]
     .into_iter()
@@ -155,15 +160,19 @@ impl Kit {
             .env("BATRIX_LANG", language)
             .env("NO_COLOR", "1")
             .env("PATH", pi_rpc::child_path());
-        // The machine's choices and update check stay in the app's data
-        // folder, never inside the app (a signed bundle, replaced on update).
-        if let Some(state) = crate::shared::data_dir::app().map(|dir| dir.join("kit")) {
-            command.env("BATRIX_STATE_DIR", state);
-        }
+        // The bundled kit keeps the machine's choices and update check in
+        // the app's data folder, never inside the app (a signed bundle,
+        // replaced on update). Any other kit is the user's own checkout,
+        // whose choices the terminal `batrix` shares, so it keeps them.
         if self.bundled {
             command.env("BATRIX_BUNDLED", "1");
+            match crate::shared::data_dir::app() {
+                Some(dir) => command.env("BATRIX_STATE_DIR", dir.join("kit")),
+                None => command.env_remove("BATRIX_STATE_DIR"),
+            };
         } else {
             command.env_remove("BATRIX_BUNDLED");
+            command.env_remove("BATRIX_STATE_DIR");
         }
         if let Some(dir) = self.script.parent() {
             command.current_dir(dir);
@@ -329,11 +338,32 @@ mod tests {
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         std::fs::write(checkout.join("Cargo.toml"), "[workspace]\n").unwrap();
         assert_eq!(bundled(&exe), None);
-        // A portable exe in no checkout looks only next to itself.
+        // A portable exe in no checkout looks only next to itself, not in
+        // a `Resources/kit` above it outside a macOS bundle.
         let portable = above.join("apps").join("tools").join("batrix-ai.exe");
         std::fs::create_dir_all(portable.parent().unwrap()).unwrap();
+        kit_at(&above.join("apps").join("Resources"));
         assert_eq!(bundled(&portable), None);
         let _ = std::fs::remove_dir_all(&above);
+    }
+
+    #[test]
+    fn only_the_bundled_kit_keeps_its_state_in_the_app_data_folder() {
+        let own = Kit {
+            pwsh: PathBuf::from("pwsh"),
+            script: PathBuf::from("batrix.ps1"),
+            bundled: false,
+        };
+        let command = own.command(&[], "en");
+        let env = |key: &str| {
+            command
+                .get_envs()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| value.map(|v| v.to_os_string()))
+        };
+        // Removed, so the user's checkout keeps its own float.local.json.
+        assert_eq!(env("BATRIX_STATE_DIR"), Some(None));
+        assert_eq!(env("BATRIX_BUNDLED"), Some(None));
     }
 
     #[test]
