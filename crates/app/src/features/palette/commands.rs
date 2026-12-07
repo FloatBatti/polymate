@@ -97,6 +97,12 @@ pub(super) fn screen_rows(tab_layout: TabLayout, claude: bool, cx: &App) -> Vec<
             PaletteAction::Settings,
         ),
         row(
+            IconName::Server,
+            t("workspace.machines.add"),
+            t("palette.commands.add_machine_why"),
+            PaletteAction::AddMachine,
+        ),
+        row(
             IconName::Settings,
             t("palette.commands.open_keymap"),
             t("palette.commands.open_keymap_why"),

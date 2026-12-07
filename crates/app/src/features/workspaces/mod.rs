@@ -48,6 +48,10 @@ pub struct SavedPane {
     /// that does not know `engine` never hands it to Gentle Shell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_transcript: Option<PathBuf>,
+    /// The session of this machine's server an agent pane ran in: the
+    /// pane follows it again when it still runs there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
