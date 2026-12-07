@@ -1,5 +1,5 @@
 //! The checks when Claude Code is the agent engine: Claude Code itself, a
-//! signed-in account and float-ai, which sets Claude Code up. None of them
+//! signed-in account and batrix, which sets Claude Code up. None of them
 //! installs unattended: each hands the person its own installer or command.
 
 use std::path::Path;
@@ -15,12 +15,12 @@ pub(super) fn installer() -> &'static str {
     }
 }
 
-/// float-ai's installer for this OS (its README).
-pub(super) fn float_ai_installer() -> &'static str {
+/// PowerShell 7's install command for this OS: the kit runs on it.
+pub(super) fn pwsh_installer() -> &'static str {
     if cfg!(windows) {
-        "irm https://raw.githubusercontent.com/FloatBatti/float-ai/main/install.ps1 | iex"
+        "winget install --id Microsoft.PowerShell --source winget"
     } else {
-        "curl -fsSL https://raw.githubusercontent.com/FloatBatti/float-ai/main/install.sh | bash"
+        "https://learn.microsoft.com/powershell/scripting/install/installing-powershell"
     }
 }
 
@@ -28,7 +28,7 @@ pub(super) fn float_ai_installer() -> &'static str {
 pub(super) const ORDER: [CheckId; 5] = [
     CheckId::Claude,
     CheckId::ClaudeLogin,
-    CheckId::FloatAi,
+    CheckId::Kit,
     CheckId::Git,
     CheckId::Engram,
 ];
@@ -60,14 +60,17 @@ pub(super) fn check_login(signed_in: Option<bool>, words: &Words) -> (Status, Fi
     }
 }
 
-/// float-ai is found the way its screen finds it.
-pub(super) fn check_float_ai(words: &Words) -> (Status, Fix) {
-    match crate::features::float_ai::locate() {
-        Ok(found) => (Status::Ok(found.script.display().to_string()), Fix::None),
-        Err(_) => (
+/// PowerShell 7 and the kit that ships with the app, found the way the
+/// kit's screen finds them.
+pub(super) fn check_kit(words: &Words) -> (Status, Fix) {
+    use crate::features::kit::{Missing, locate};
+    match locate() {
+        Ok(found) => (Status::Ok(found.pwsh.display().to_string()), Fix::None),
+        Err(Missing::Pwsh) => (
             Status::Missing(words.not_installed.clone()),
-            Fix::Terminal(float_ai_installer().into()),
+            Fix::Terminal(pwsh_installer().into()),
         ),
+        Err(Missing::Script) => (Status::Missing(words.kit_missing.clone()), Fix::None),
     }
 }
 

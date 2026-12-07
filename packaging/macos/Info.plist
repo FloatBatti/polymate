@@ -5,13 +5,13 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>float-ai-ui</string>
+	<string>batrix-ai</string>
 	<key>CFBundleName</key>
-	<string>float-ai-ui</string>
+	<string>batrix-ai</string>
 	<key>CFBundleExecutable</key>
-	<string>float-ai-ui</string>
+	<string>batrix-ai</string>
 	<key>CFBundleIdentifier</key>
-	<string>dev.floatbatti.float-ai-ui</string>
+	<string>dev.floatbatti.batrix-ai</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleInfoDictionaryVersion</key>

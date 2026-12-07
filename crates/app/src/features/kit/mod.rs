@@ -1,8 +1,8 @@
-//! float-ai, run from the app: finds its `float.ps1` and PowerShell 7, reads
-//! and saves the choices (`float-ai api state` / `api save`) and runs its
-//! actions with `FLOAT_EVENTS=json`, one event per output line. The models
-//! and parsing are `gentle_core::float_ai`; Configuration › Agents ›
-//! float-ai is the screen (`settings::float_ai`).
+//! batrix, run from the app: finds its `batrix.ps1` and PowerShell 7, reads
+//! and saves the choices (`batrix api state` / `api save`) and runs its
+//! actions with `BATRIX_EVENTS=json`, one event per output line. The models
+//! and parsing are `gentle_core::kit`; Configuration › Agents ›
+//! batrix is the screen (`settings::kit`).
 //!
 //! Every function here blocks: call them on the background executor.
 
@@ -10,54 +10,66 @@ use std::io::{BufRead as _, BufReader, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use gentle_core::float_ai::{self, Action, Choices, Event, State};
+use gentle_core::kit::{self, Action, Choices, Event, State};
 
-/// A `float.ps1` to run instead of the one the `float-ai` command opens.
-const SCRIPT_ENV: &str = "FLOAT_AI_SCRIPT";
+/// A `batrix.ps1` to run instead of the one the `batrix` command opens.
+const SCRIPT_ENV: &str = "BATRIX_SCRIPT";
 
-/// float-ai on this machine: PowerShell 7 and the script it runs.
+/// batrix on this machine: PowerShell 7 and the script it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FloatAi {
+pub struct Kit {
     pub pwsh: PathBuf,
     pub script: PathBuf,
 }
 
-/// What is missing when float-ai cannot run here.
+/// What is missing when batrix cannot run here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Missing {
-    /// No `float.ps1`: float-ai is not installed, or its command was not
-    /// added (`float-ai link`).
+    /// No `batrix.ps1`: batrix is not installed, or its command was not
+    /// added (`batrix link`).
     Script,
     /// No PowerShell 7 (`pwsh`).
     Pwsh,
 }
 
-/// Finds float-ai: `FLOAT_AI_SCRIPT`, else the script the `float-ai`
-/// command opens.
-pub fn locate() -> Result<FloatAi, Missing> {
+/// Finds the kit: `BATRIX_SCRIPT`, else the kit that ships with the app,
+/// else the script the `batrix` command opens.
+pub fn locate() -> Result<Kit, Missing> {
     let script = std::env::var_os(SCRIPT_ENV)
         .map(PathBuf::from)
         .filter(|path| path.is_file())
+        .or_else(|| std::env::current_exe().ok().and_then(|exe| bundled(&exe)))
         .or_else(script_from_command)
         .ok_or(Missing::Script)?;
     let pwsh = find_pwsh().ok_or(Missing::Pwsh)?;
-    Ok(FloatAi { pwsh, script })
+    Ok(Kit { pwsh, script })
 }
 
-/// The `float-ai` command float-ai's `link` writes: on the PATH, else where
+/// The kit that ships with the app at `exe`: `kit/batrix.ps1` next to it
+/// (an install), in `Resources/` of a macOS bundle, else in the nearest
+/// folder above it that has one (a build in `target/` of a checkout).
+pub fn bundled(exe: &Path) -> Option<PathBuf> {
+    exe.ancestors()
+        .skip(1)
+        .flat_map(|dir| [dir.join("kit"), dir.join("Resources").join("kit")])
+        .map(|kit| kit.join("batrix.ps1"))
+        .find(|script| script.is_file())
+}
+
+/// The `batrix` command the kit's `link` writes: on the PATH, else where
 /// `link` puts it by default.
 fn script_from_command() -> Option<PathBuf> {
     let name = if cfg!(windows) {
-        "float-ai.cmd"
+        "batrix.cmd"
     } else {
-        "float-ai"
+        "batrix"
     };
     let default = if cfg!(windows) {
-        dirs::data_local_dir().map(|dir| dir.join("float-ai").join("bin").join(name))
+        dirs::data_local_dir().map(|dir| dir.join("batrix").join("bin").join(name))
     } else {
         dirs::home_dir().map(|dir| dir.join(".local").join("bin").join(name))
     };
-    pi_rpc::find_program("float-ai")
+    pi_rpc::find_program("batrix")
         .into_iter()
         .chain(default)
         .filter_map(|command| std::fs::read_to_string(command).ok())
@@ -65,7 +77,7 @@ fn script_from_command() -> Option<PathBuf> {
         .filter(|path| path.is_file())
 }
 
-/// The `float.ps1` path inside a `float-ai` command file:
+/// The `batrix.ps1` path inside a `batrix` command file:
 /// `pwsh -NoProfile -File "<path>" %*` on Windows (`%` doubled),
 /// `exec pwsh -NoProfile -File '<path>' "$@"` elsewhere (`'` as `'\''`).
 pub fn script_in_command(text: &str) -> Option<PathBuf> {
@@ -109,16 +121,16 @@ fn find_pwsh() -> Option<PathBuf> {
     })
 }
 
-impl FloatAi {
-    /// float-ai with `args`, in the app's language, printing JSON events.
+impl Kit {
+    /// batrix with `args`, in the app's language, printing JSON events.
     fn command(&self, args: &[String], language: &str) -> Command {
         let mut command = pi_rpc::command(&self.pwsh);
         command
             .args(["-NoProfile", "-NonInteractive", "-File"])
             .arg(&self.script)
             .args(args)
-            .env("FLOAT_EVENTS", "json")
-            .env("FLOAT_LANG", language)
+            .env("BATRIX_EVENTS", "json")
+            .env("BATRIX_LANG", language)
             .env("NO_COLOR", "1")
             .env("PATH", pi_rpc::child_path());
         if let Some(dir) = self.script.parent() {
@@ -127,20 +139,19 @@ impl FloatAi {
         command
     }
 
-    /// `float-ai api state`.
+    /// `batrix api state`.
     pub fn state(&self, project: Option<&Path>, language: &str) -> Result<State, String> {
         let project = project.map(|p| p.to_string_lossy().into_owned());
         let output = self
-            .command(&float_ai::api_args("state", project.as_deref()), language)
+            .command(&kit::api_args("state", project.as_deref()), language)
             .stdin(Stdio::null())
             .output()
             .map_err(|e| e.to_string())?;
         let stdout = String::from_utf8_lossy(&output.stdout);
-        float_ai::parse_state(&stdout)
-            .map_err(|error| failure(&output.stderr, &stdout).unwrap_or(error))
+        kit::parse_state(&stdout).map_err(|error| failure(&output.stderr, &stdout).unwrap_or(error))
     }
 
-    /// `float-ai api save`, the choices on stdin.
+    /// `batrix api save`, the choices on stdin.
     pub fn save(
         &self,
         choices: &Choices,
@@ -149,7 +160,7 @@ impl FloatAi {
     ) -> Result<String, String> {
         let project = project.map(|p| p.to_string_lossy().into_owned());
         let mut child = self
-            .command(&float_ai::api_args("save", project.as_deref()), language)
+            .command(&kit::api_args("save", project.as_deref()), language)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -162,12 +173,11 @@ impl FloatAi {
         }
         let output = child.wait_with_output().map_err(|e| e.to_string())?;
         let stdout = String::from_utf8_lossy(&output.stdout);
-        float_ai::parse_save(&stdout)
-            .map_err(|error| failure(&output.stderr, &stdout).unwrap_or(error))
+        kit::parse_save(&stdout).map_err(|error| failure(&output.stderr, &stdout).unwrap_or(error))
     }
 
     /// Runs `action`, handing each event to `on_event` as it is printed.
-    /// An error says how it ended when float-ai failed.
+    /// An error says how it ended when batrix failed.
     pub fn run(
         &self,
         action: &Action,
@@ -203,19 +213,19 @@ impl FloatAi {
 
 fn pump(stream: impl Read, on_event: &(dyn Fn(Event) + Send + Sync)) {
     for line in BufReader::new(stream).lines().map_while(Result::ok) {
-        if let Some(event) = float_ai::parse_event(&line) {
+        if let Some(event) = kit::parse_event(&line) {
             on_event(event);
         }
     }
 }
 
-/// Why a JSON answer did not come: an `error` event float-ai printed, else
+/// Why a JSON answer did not come: an `error` event batrix printed, else
 /// the first line of stderr, else the start of what it printed.
 fn failure(stderr: &[u8], stdout: &str) -> Option<String> {
     stdout
         .lines()
-        .filter_map(float_ai::parse_event)
-        .find(|event| event.kind == float_ai::EventKind::Error)
+        .filter_map(kit::parse_event)
+        .find(|event| event.kind == kit::EventKind::Error)
         .map(|event| event.text)
         .or_else(|| {
             String::from_utf8_lossy(stderr)
@@ -234,27 +244,47 @@ fn failure(stderr: &[u8], stdout: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("batrix-kit-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_bundled_kit_is_found_next_to_the_app_or_above_its_build() {
+        let root = scratch("bundled");
+        let exe = root.join("target").join("debug").join("batrix-ai.exe");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        assert_eq!(bundled(&exe), None);
+        let script = root.join("kit").join("batrix.ps1");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, "").unwrap();
+        assert_eq!(bundled(&exe), Some(script));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn the_windows_command_names_its_script() {
         let text =
-            "@echo off\r\npwsh -NoProfile -File \"C:\\Users\\a b\\float-ai\\float.ps1\" %*\r\n";
+            "@echo off\r\npwsh -NoProfile -File \"C:\\Users\\a b\\batrix\\batrix.ps1\" %*\r\n";
         assert_eq!(
             script_in_command(text),
-            Some(PathBuf::from("C:\\Users\\a b\\float-ai\\float.ps1"))
+            Some(PathBuf::from("C:\\Users\\a b\\batrix\\batrix.ps1"))
         );
-        let percent = "pwsh -NoProfile -File \"C:\\100%%\\float.ps1\" %*";
+        let percent = "pwsh -NoProfile -File \"C:\\100%%\\batrix.ps1\" %*";
         assert_eq!(
             script_in_command(percent),
-            Some(PathBuf::from("C:\\100%\\float.ps1"))
+            Some(PathBuf::from("C:\\100%\\batrix.ps1"))
         );
     }
 
     #[test]
     fn the_unix_command_names_its_script() {
-        let text = "#!/bin/sh\nexec pwsh -NoProfile -File '/home/a/it'\\''s/float.ps1' \"$@\"\n";
+        let text = "#!/bin/sh\nexec pwsh -NoProfile -File '/home/a/it'\\''s/batrix.ps1' \"$@\"\n";
         assert_eq!(
             script_in_command(text),
-            Some(PathBuf::from("/home/a/it's/float.ps1"))
+            Some(PathBuf::from("/home/a/it's/batrix.ps1"))
         );
     }
 
@@ -279,17 +309,17 @@ mod tests {
     }
 }
 
-/// Runs against the float-ai installed on this machine (read-only:
-/// `api state` and `doctor`): `cargo test -p float-ai-ui --bin float-ai-ui
-/// float_ai::live -- --ignored`.
+/// Runs against the batrix installed on this machine (read-only:
+/// `api state` and `doctor`): `cargo test -p batrix-ai --bin batrix-ai
+/// kit::live -- --ignored`.
 #[cfg(test)]
 mod live {
     use super::*;
 
     #[test]
-    #[ignore = "needs float-ai and PowerShell 7 on this machine"]
+    #[ignore = "needs batrix and PowerShell 7 on this machine"]
     fn reads_the_state_and_streams_doctor() {
-        let found = locate().expect("float-ai is installed");
+        let found = locate().expect("batrix is installed");
         let state = found.state(None, "en").expect("api state answers");
         assert!(!state.options.personas.is_empty());
         assert!(!state.choices.persona.is_empty());
@@ -302,13 +332,9 @@ mod live {
         for event in events.iter().take(12) {
             eprintln!("  {:?} {}", event.kind, event.text);
         }
+        assert!(events.iter().any(|e| e.kind == kit::EventKind::Section));
         assert!(
-            events
-                .iter()
-                .any(|e| e.kind == float_ai::EventKind::Section)
-        );
-        assert!(
-            events.iter().all(|e| e.kind != float_ai::EventKind::Raw),
+            events.iter().all(|e| e.kind != kit::EventKind::Raw),
             "{events:?}"
         );
     }

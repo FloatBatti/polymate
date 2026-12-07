@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! GENTLE_SHELL_LIVE_LAUNCHER=/path/to/gentle-shell/bin/gentle-shell.mjs \
-//!   cargo test -p float-ai-ui --locked live_screen_reads -- --ignored --nocapture
+//!   cargo test -p batrix-ai --locked live_screen_reads -- --ignored --nocapture
 //! ```
 //!
 //! Against Gentle Shell `main` it lists (with a cursor), refuses a switch to

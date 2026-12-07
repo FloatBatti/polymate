@@ -176,7 +176,7 @@ pub(super) fn run_checks(choice: &Backend, words: &Words) -> Vec<Check> {
                 // Go builds Gentle AI on Windows itself; a backend's setup brings its own.
                 CheckId::Go => (Status::Ok(words.remote_go_not_needed.clone()), Fix::None),
                 // Claude Code runs on this computer only: never in this list.
-                CheckId::Claude | CheckId::ClaudeLogin | CheckId::FloatAi => {
+                CheckId::Claude | CheckId::ClaudeLogin | CheckId::Kit => {
                     (Status::Missing(words.not_installed.clone()), Fix::None)
                 }
             };

@@ -3,7 +3,7 @@
 //! password or an interactive login is handed to the user as a terminal
 //! command (`Fix::Terminal`).
 //!
-//! Toolchains it installs live in `<data dir>/float-ai-ui/toolchain/`
+//! Toolchains it installs live in `<data dir>/batrix-ai/toolchain/`
 //! (`node/`, `npm-global/`, `bin/`); `apply_toolchain_path` puts them first
 //! on pi-rpc's search PATH, so sessions find them on every launch.
 
@@ -42,7 +42,7 @@ pub enum CheckId {
     /// Claude Code, when it is the agent engine.
     Claude,
     ClaudeLogin,
-    FloatAi,
+    Kit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +106,7 @@ pub struct Words {
     claude_signed_out: String,
     claude_needed: String,
     in_terminal: String,
+    kit_missing: String,
     installed: String,
     installed_in: String,
     no_run: String,
@@ -351,6 +352,7 @@ impl Words {
             claude_signed_out: text("setup.claude.signed_out"),
             claude_needed: text("setup.claude.needed"),
             in_terminal: text("setup.claude.in_terminal"),
+            kit_missing: text("setup.claude.kit_missing"),
             installed: text("setup.installed"),
             installed_in: text("setup.installed_in"),
             no_run: text("setup.no_run"),
@@ -703,9 +705,9 @@ fn meta(id: CheckId) -> (&'static str, &'static str, Need) {
             "setup.check.claude_login.summary",
             Need::Required,
         ),
-        CheckId::FloatAi => (
-            "setup.check.float_ai.title",
-            "setup.check.float_ai.summary",
+        CheckId::Kit => (
+            "setup.check.kit.title",
+            "setup.check.kit.summary",
             Need::Recommended,
         ),
     }
@@ -752,7 +754,7 @@ pub fn run_checks(words: &Words) -> Vec<Check> {
                 CheckId::Engram => extras::check_engram(words),
                 CheckId::Claude => claude::check_claude(claude.as_deref(), words),
                 CheckId::ClaudeLogin => claude::check_login(signed_in, words),
-                CheckId::FloatAi => claude::check_float_ai(words),
+                CheckId::Kit => claude::check_kit(words),
             };
             let (status, fix) = if managed {
                 for_managed_install(id, status, fix, words)
@@ -782,7 +784,7 @@ fn claude_checks(words: &Words) -> Vec<Check> {
             let (status, fix) = match id {
                 CheckId::Claude => claude::check_claude(claude.as_deref(), words),
                 CheckId::ClaudeLogin => claude::check_login(signed_in, words),
-                CheckId::FloatAi => claude::check_float_ai(words),
+                CheckId::Kit => claude::check_kit(words),
                 CheckId::Git => extras::check_git(words),
                 _ => extras::check_engram(words),
             };
@@ -902,7 +904,7 @@ pub fn install(
         CheckId::Git => extras::install_git(log, words),
         CheckId::Engram => extras::install_engram(log, words),
         // Their installers run in a terminal (`Fix::Terminal`).
-        CheckId::Claude | CheckId::ClaudeLogin | CheckId::FloatAi => Err(words.in_terminal.clone()),
+        CheckId::Claude | CheckId::ClaudeLogin | CheckId::Kit => Err(words.in_terminal.clone()),
     };
     refresh_paths();
     crate::features::settings::forget_claude_auth();
@@ -930,7 +932,7 @@ pub fn mark_done() {
     };
     let value = json!({ "done": true, "version": env!("CARGO_PKG_VERSION") });
     if let Err(err) = crate::shared::themes::write_key(&path, "onboarding", value) {
-        eprintln!("float-ai-ui: could not save onboarding state: {err}");
+        eprintln!("batrix-ai: could not save onboarding state: {err}");
     }
 }
 

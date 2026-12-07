@@ -1,7 +1,7 @@
-//! float-ai, the Claude Code setup tool, as the app sees it: what
-//! `float-ai api state` answers, the choices `float-ai api save` takes, the
-//! JSON events its actions print under `FLOAT_EVENTS=json`, and the command
-//! line of each action. Running it is the app's (`features::float_ai`).
+//! batrix, the Claude Code setup tool, as the app sees it: what
+//! `batrix api state` answers, the choices `batrix api save` takes, the
+//! JSON events its actions print under `BATRIX_EVENTS=json`, and the command
+//! line of each action. Running it is the app's (`features::kit`).
 
 use std::collections::BTreeMap;
 
@@ -11,12 +11,12 @@ use serde_json::{Map, Value, json};
 /// The model preset whose models the person picks one by one.
 pub const CUSTOM_PRESET: &str = "custom";
 
-/// `float-ai api state`: the current choices, every option and the saved
+/// `batrix api state`: the current choices, every option and the saved
 /// update check.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct State {
-    /// float-ai's branch and commit, as "main @ 778a520"; empty outside a
+    /// batrix's branch and commit, as "main @ 778a520"; empty outside a
     /// git checkout.
     pub version: String,
     pub scope: Scope,
@@ -62,7 +62,7 @@ pub struct AgentModel {
     pub effort: String,
 }
 
-/// One value of a single choice, as float-ai words it in its language.
+/// One value of a single choice, as batrix words it in its language.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Choice {
@@ -84,7 +84,7 @@ pub struct PluginOption {
 #[serde(default)]
 pub struct SkillOption {
     pub name: String,
-    /// `repository` (kept in float-ai) or `catalog` (from its own repository).
+    /// `repository` (kept in batrix) or `catalog` (from its own repository).
     pub kind: String,
     pub description: String,
     pub repo: Option<String>,
@@ -100,7 +100,7 @@ pub struct ModelPreset {
     pub agents: BTreeMap<String, AgentModel>,
 }
 
-/// float-ai writes `null` where a preset has no models (the custom one).
+/// batrix writes `null` where a preset has no models (the custom one).
 fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -127,8 +127,10 @@ pub struct Options {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Updates {
-    /// Commits float-ai is behind its remote.
-    pub float_ai: Option<u32>,
+    /// Commits the kit is behind its remote (the kit's `floatAi` key, kept
+    /// so choices and caches written before the rename still read).
+    #[serde(rename = "floatAi")]
+    pub kit: Option<u32>,
     /// Tools with a newer version.
     pub tools: Option<Vec<String>>,
     /// Selected skills with a newer commit.
@@ -136,8 +138,8 @@ pub struct Updates {
 }
 
 impl Updates {
-    pub fn float_ai_behind(&self) -> bool {
-        self.float_ai.is_some_and(|behind| behind > 0)
+    pub fn kit_behind(&self) -> bool {
+        self.kit.is_some_and(|behind| behind > 0)
     }
 
     pub fn tools(&self) -> &[String] {
@@ -149,12 +151,12 @@ impl Updates {
     }
 }
 
-/// Reads `float-ai api state`'s output (PowerShell may start it with a BOM).
+/// Reads `batrix api state`'s output (PowerShell may start it with a BOM).
 pub fn parse_state(text: &str) -> Result<State, String> {
     serde_json::from_str(text.trim_start_matches('\u{feff}').trim()).map_err(|e| e.to_string())
 }
 
-/// What `float-ai api save` answers: the file it wrote, or why it refused.
+/// What `batrix api save` answers: the file it wrote, or why it refused.
 pub fn parse_save(text: &str) -> Result<String, String> {
     let value: Value = serde_json::from_str(text.trim_start_matches('\u{feff}').trim())
         .map_err(|_| text.trim().to_string())?;
@@ -172,7 +174,7 @@ pub fn parse_save(text: &str) -> Result<String, String> {
 }
 
 impl Choices {
-    /// The JSON `float-ai api save` takes: every choice the person can
+    /// The JSON `batrix api save` takes: every choice the person can
     /// change, the models only for the custom preset (any other preset
     /// names its own).
     pub fn to_save(&self) -> Value {
@@ -228,7 +230,7 @@ impl Choices {
     }
 }
 
-/// One line of an action's output under `FLOAT_EVENTS=json`.
+/// One line of an action's output under `BATRIX_EVENTS=json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventKind {
     Section,
@@ -243,7 +245,7 @@ pub enum EventKind {
     Update,
     Done,
     Error,
-    /// A line that is not a JSON event (a program float-ai does not wrap yet).
+    /// A line that is not a JSON event (a program batrix does not wrap yet).
     Raw,
 }
 
@@ -292,14 +294,14 @@ pub fn parse_event(line: &str) -> Option<Event> {
     })
 }
 
-/// What the float-ai screen can run.
+/// What the batrix screen can run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Brings the machine (or the project) to the saved choices.
     Install,
     /// Reports what differs, changing nothing.
     Doctor,
-    /// Pulls the newest float-ai and installs it.
+    /// Pulls the newest batrix and installs it.
     Upgrade,
     /// Updates these tools.
     UpdateTools(Vec<String>),
@@ -310,7 +312,7 @@ pub enum Action {
 }
 
 impl Action {
-    /// float-ai's arguments for it; `project` adds `-Project` where the
+    /// batrix's arguments for it; `project` adds `-Project` where the
     /// command takes one.
     pub fn args(&self, project: Option<&str>) -> Vec<String> {
         let mut args: Vec<String> = match self {
@@ -389,14 +391,14 @@ mod tests {
         assert_eq!(state.choices.models["odd-worker"].model, "opus");
         assert_eq!(state.options.skills[0].repo.as_deref(), Some("o/r"));
         assert!(state.options.model_presets[1].agents.is_empty());
-        assert!(state.updates.float_ai_behind());
+        assert!(state.updates.kit_behind());
         assert_eq!(state.updates.tools(), ["codegraph"]);
         assert!(state.updates.skills().is_empty());
     }
 
     #[test]
     fn state_rejects_text_that_is_not_json() {
-        assert!(parse_state("float-ai: unknown command").is_err());
+        assert!(parse_state("batrix: unknown command").is_err());
     }
 
     #[test]

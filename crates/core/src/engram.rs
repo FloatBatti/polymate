@@ -323,7 +323,7 @@ mod tests {
         // `/search` returns SearchResult = Observation + rank, flattened.
         let value = serde_json::json!([
             {"id": 7, "sync_id": "s", "session_id": "x", "type": "decision", "title": "Use GPUI", "content": "Because…",
-             "project": "float-ai-ui", "scope": "project", "topic_key": "arch/ui", "revision_count": 2,
+             "project": "batrix-ai", "scope": "project", "topic_key": "arch/ui", "revision_count": 2,
              "duplicate_count": 0, "created_at": "2026-11-06T10:00:00Z", "updated_at": "2026-11-06T10:05:00Z", "rank": -1.5},
             {"unexpected": true}
         ]);
@@ -371,8 +371,8 @@ mod tests {
             })
         };
         assert_eq!(
-            status_target("🧠 float-ai-ui · ✓ saved #42"),
-            target(Some("float-ai-ui"), Some(42))
+            status_target("🧠 batrix-ai · ✓ saved #42"),
+            target(Some("batrix-ai"), Some(42))
         );
         assert_eq!(
             status_target("🧠 app · ✓ updated #7"),

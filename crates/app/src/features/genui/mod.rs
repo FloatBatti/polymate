@@ -482,7 +482,7 @@ impl GenUi {
         };
         self.pins_for = Some(session.to_path_buf());
         if let Err(error) = store::set_pins(&dir, session, &self.pins) {
-            eprintln!("float-ai-ui: could not save pinned surfaces: {error}");
+            eprintln!("batrix-ai: could not save pinned surfaces: {error}");
         }
     }
 

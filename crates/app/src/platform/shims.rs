@@ -5,7 +5,7 @@
 //! desktop apps and looks at and uses their windows.
 //!
 //! They are generated shims next to the app, not more binaries: each runs
-//! `float-ai-ui` with a flag (`--open-url`, `--browser`, `--device`,
+//! `batrix-ai` with a flag (`--open-url`, `--browser`, `--device`,
 //! `--screen`); all but `gentle-screen` hand the request to the running app
 //! through the single-instance server.
 

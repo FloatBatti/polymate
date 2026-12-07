@@ -1,9 +1,9 @@
-; Windows installer for float-ai-ui (Inno Setup 6). Per-user: no admin rights,
-; installs into %LOCALAPPDATA%\Programs\float-ai-ui, so the in-app updater can
+; Windows installer for batrix-ai (Inno Setup 6). Per-user: no admin rights,
+; installs into %LOCALAPPDATA%\Programs\batrix-ai, so the in-app updater can
 ; replace the exe there. Built by the Release workflow:
-;   ISCC /DAppVersion=<version> /DSourceExe=<path to float-ai-ui.exe>
+;   ISCC /DAppVersion=<version> /DSourceExe=<path to batrix-ai.exe>
 ;        /DOutputDir=<dir> /DIconFile=<path to icon.ico> installer.iss
-; Output: float-ai-ui-<version>-windows-x86_64-setup.exe
+; Output: batrix-ai-<version>-windows-x86_64-setup.exe
 
 #ifndef AppVersion
   #error AppVersion is required (/DAppVersion=...)
@@ -11,31 +11,31 @@
 
 [Setup]
 ; Never change: Windows matches upgrades and the uninstaller by this id.
-; It is float-ai-ui's own id, distinct from upstream Gentle Shell's, so both
+; It is batrix-ai's own id, distinct from upstream Gentle Shell's, so both
 ; apps install side by side.
 AppId={{F9694CD2-D34D-4406-B48A-173382F5D437}
-AppName=float-ai-ui
+AppName=batrix-ai
 AppVersion={#AppVersion}
-AppVerName=float-ai-ui {#AppVersion}
+AppVerName=batrix-ai {#AppVersion}
 AppPublisher=FloatBatti
-AppPublisherURL=https://github.com/FloatBatti/float-ai-ui
-AppSupportURL=https://github.com/FloatBatti/float-ai-ui/issues
-AppUpdatesURL=https://github.com/FloatBatti/float-ai-ui/releases
+AppPublisherURL=https://github.com/FloatBatti/batrix-ai
+AppSupportURL=https://github.com/FloatBatti/batrix-ai/issues
+AppUpdatesURL=https://github.com/FloatBatti/batrix-ai/releases
 PrivilegesRequired=lowest
-DefaultDirName={localappdata}\Programs\float-ai-ui
+DefaultDirName={localappdata}\Programs\batrix-ai
 DisableProgramGroupPage=yes
 DisableDirPage=auto
 OutputDir={#OutputDir}
-OutputBaseFilename=float-ai-ui-{#AppVersion}-windows-x86_64-setup
+OutputBaseFilename=batrix-ai-{#AppVersion}-windows-x86_64-setup
 SetupIconFile={#IconFile}
-UninstallDisplayIcon={app}\float-ai-ui.exe
-UninstallDisplayName=float-ai-ui
+UninstallDisplayIcon={app}\batrix-ai.exe
+UninstallDisplayName=batrix-ai
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
-; Close a running float-ai-ui before replacing it, and start it again after.
+; Close a running batrix-ai before replacing it, and start it again after.
 CloseApplications=yes
 RestartApplications=yes
 ; `gsd` goes on the user PATH: tell running programs the environment changed.
@@ -46,19 +46,21 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
-; `gsd`: open float-ai-ui from any terminal folder (see crates/app/src/platform/gsd.rs).
+; `gsd`: open batrix-ai from any terminal folder (see crates/app/src/platform/gsd.rs).
 Source: "gsd.cmd"; DestDir: "{app}\bin"; Flags: ignoreversion
+; The batrix kit, found next to the app (crates/app/src/features/kit/mod.rs, `bundled`).
+Source: "..\..\kit\*"; DestDir: "{app}\kit"; Excludes: "tests\*,.github\*,.gitignore"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\float-ai-ui"; Filename: "{app}\float-ai-ui.exe"
-Name: "{autodesktop}\float-ai-ui"; Filename: "{app}\float-ai-ui.exe"; Tasks: desktopicon
+Name: "{autoprograms}\batrix-ai"; Filename: "{app}\batrix-ai.exe"
+Name: "{autodesktop}\batrix-ai"; Filename: "{app}\batrix-ai.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\float-ai-ui.exe"; Description: "{cm:LaunchProgram,float-ai-ui}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\batrix-ai.exe"; Description: "{cm:LaunchProgram,batrix-ai}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 ; The previous exe an in-app update leaves until the next start.
-Type: files; Name: "{app}\float-ai-ui.exe.old"
+Type: files; Name: "{app}\batrix-ai.exe.old"
 
 [Registry]
 ; Append {app}\bin to the user PATH once; the uninstaller takes it out again.

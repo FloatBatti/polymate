@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use crate::{Incoming, LaunchSpec, Response, UiMethod, UiRequest};
 
 /// Set to `claude` to run new tabs on Claude Code instead of Gentle Shell.
-pub const ENGINE_ENV: &str = "FLOAT_AI_UI_ENGINE";
+pub const ENGINE_ENV: &str = "BATRIX_AI_ENGINE";
 
 /// Whether new tabs run on Claude Code.
 pub fn selected() -> bool {

@@ -169,7 +169,7 @@ impl SettingsView {
             return;
         }
         if let Err(err) = backend::save(&choice) {
-            eprintln!("float-ai-ui: could not save where agents run: {err}");
+            eprintln!("batrix-ai: could not save where agents run: {err}");
         }
         self.runs_on.choice = choice;
         self.runs_on.found = None;

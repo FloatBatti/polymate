@@ -144,7 +144,7 @@ pub(super) fn replace_file(target: &Path, new: &Path) -> io::Result<()> {
     result
 }
 
-/// `float-ai-ui.exe` → `float-ai-ui.exe.old`.
+/// `batrix-ai.exe` → `batrix-ai.exe.old`.
 pub(super) fn old_exe(exe: &Path) -> PathBuf {
     let mut name = exe.file_name().unwrap_or_default().to_os_string();
     name.push(".old");
@@ -263,16 +263,16 @@ mod tests {
     #[test]
     fn finds_bundles_and_targets() {
         let words = Words::english();
-        let exe = Path::new("/Applications/float-ai-ui.app/Contents/MacOS/float-ai-ui");
+        let exe = Path::new("/Applications/batrix-ai.app/Contents/MacOS/batrix-ai");
         assert_eq!(
             bundle_of(exe).as_deref(),
-            Some(Path::new("/Applications/float-ai-ui.app"))
+            Some(Path::new("/Applications/batrix-ai.app"))
         );
         assert_eq!(
             install_target(exe, "macos", &words),
-            Ok(Target::Bundle("/Applications/float-ai-ui.app".into()))
+            Ok(Target::Bundle("/Applications/batrix-ai.app".into()))
         );
-        let dev = Path::new("/src/float-ai-ui/target/debug/float-ai-ui");
+        let dev = Path::new("/src/batrix-ai/target/debug/batrix-ai");
         assert_eq!(bundle_of(dev), None);
         let problem = install_target(dev, "macos", &words).unwrap_err();
         assert!(problem.message.contains("build directory"));
@@ -280,9 +280,9 @@ mod tests {
         assert!(install_target(dev, "linux", &words).is_err());
         // The packaging profile, plain and cross-compiled, is a build dir too.
         for build in [
-            "/src/g/target/dist/float-ai-ui",
-            "/src/g/target/x86_64-unknown-linux-gnu/dist/float-ai-ui",
-            "/src/g/target/x86_64-pc-windows-msvc/release/float-ai-ui.exe",
+            "/src/g/target/dist/batrix-ai",
+            "/src/g/target/x86_64-unknown-linux-gnu/dist/batrix-ai",
+            "/src/g/target/x86_64-pc-windows-msvc/release/batrix-ai.exe",
         ] {
             assert!(
                 install_target(Path::new(build), "linux", &words).is_err(),
@@ -291,10 +291,10 @@ mod tests {
         }
         assert!(bundle_of(Path::new("/x/App/Contents/MacOS/bin")).is_none());
         let translocated = Path::new(
-            "/private/var/folders/x/AppTranslocation/ABC/d/float-ai-ui.app/Contents/MacOS/float-ai-ui",
+            "/private/var/folders/x/AppTranslocation/ABC/d/batrix-ai.app/Contents/MacOS/batrix-ai",
         );
         assert!(install_target(translocated, "macos", &words).is_err());
-        let installed = Path::new("/opt/gentle/float-ai-ui");
+        let installed = Path::new("/opt/gentle/batrix-ai");
         assert_eq!(
             install_target(installed, "linux", &words),
             Ok(Target::Exe(installed.into()))
@@ -304,8 +304,8 @@ mod tests {
     #[test]
     fn swaps_bundles() {
         let dir = temp_dir("swap");
-        let old = fake_bundle(&dir, "float-ai-ui.app", "old");
-        let new = fake_bundle(&dir.join("download"), "float-ai-ui.app", "new");
+        let old = fake_bundle(&dir, "batrix-ai.app", "old");
+        let new = fake_bundle(&dir.join("download"), "batrix-ai.app", "new");
         let staged = stage_beside(&new, &old).unwrap();
         assert_eq!(staged.parent(), old.parent());
         swap_dir(&old, &staged).unwrap();
@@ -320,14 +320,14 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         left.sort();
-        assert_eq!(left, ["download", "float-ai-ui.app"]);
+        assert_eq!(left, ["batrix-ai.app", "download"]);
         fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn failed_swap_keeps_the_original() {
         let dir = temp_dir("swap-fail");
-        let old = fake_bundle(&dir, "float-ai-ui.app", "old");
+        let old = fake_bundle(&dir, "batrix-ai.app", "old");
         assert!(swap_dir(&old, &dir.join("missing.app")).is_err());
         assert_eq!(
             fs::read_to_string(old.join("Contents/MacOS").join(BINARY)).unwrap(),
@@ -366,14 +366,14 @@ mod tests {
     #[test]
     fn replaces_running_exe_via_old() {
         let dir = temp_dir("exe");
-        let target = dir.join("float-ai-ui.exe");
+        let target = dir.join("batrix-ai.exe");
         fs::write(&target, "old").unwrap();
         let new = dir.join("download.exe");
         fs::write(&new, "new").unwrap();
         replace_running_exe(&target, &new).unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "new");
         assert_eq!(fs::read_to_string(old_exe(&target)).unwrap(), "old");
-        assert_eq!(old_exe(&target), dir.join("float-ai-ui.exe.old"));
+        assert_eq!(old_exe(&target), dir.join("batrix-ai.exe.old"));
         // A missing download leaves the original in place.
         fs::remove_file(old_exe(&target)).unwrap();
         assert!(replace_running_exe(&target, &dir.join("missing.exe")).is_err());

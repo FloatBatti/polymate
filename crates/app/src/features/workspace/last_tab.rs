@@ -39,7 +39,7 @@ pub fn set_choice(choice: LastTabClose, cx: &mut App) {
         return;
     };
     if let Err(err) = themes::write_key(&path, LastTabClose::SETTINGS_KEY, choice.to_json()) {
-        eprintln!("float-ai-ui: could not save what closing the last tab does: {err}");
+        eprintln!("batrix-ai: could not save what closing the last tab does: {err}");
     }
 }
 
