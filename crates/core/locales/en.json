@@ -960,7 +960,7 @@
   "session.permissions.mode_normal_description.claude": "Asks before editing files and running most commands",
   "session.permissions.mode_yolo.claude": "Accept edits",
   "session.permissions.mode_plan.claude": "Plan",
-  "session.permissions.mode_plan_description.claude": "Explores and presents a plan before editing",
+  "session.permissions.mode_plan_description.claude": "Explores and presents a plan; pick another mode to carry it out",
   "session.permissions.mode_super_yolo.claude": "Bypass permissions",
   "session.permissions.mode_super_yolo_description.claude": "Runs every command without asking, even dangerous ones",
   "session.review.all_repositories": "All repositories",

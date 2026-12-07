@@ -45,12 +45,10 @@ pub fn args(resume: Option<&str>) -> Vec<String> {
         "--replay-user-messages",
         "--permission-prompts",
         "host",
-        // Bypass permissions can be picked; the session never starts in it
-        // unless the picker had it (`--permission-mode`).
-        "--allow-dangerously-skip-permissions",
     ]
     .map(String::from)
     .into();
+    args.extend(bypass_args(bypass_allowed()));
     if let Some(id) = resume {
         args.extend(["--resume".into(), id.into()]);
     }
@@ -91,10 +89,54 @@ pub fn program() -> Option<PathBuf> {
         .or_else(|| crate::find_program("claude"))
 }
 
+/// The flag that lets Bypass permissions be picked, where Claude Code
+/// accepts it (`allowed`). It does not start the session in it: the start
+/// mode is `--permission-mode`'s, else the Claude profile's settings'.
+fn bypass_args(allowed: bool) -> Vec<String> {
+    if allowed {
+        vec!["--allow-dangerously-skip-permissions".into()]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Whether Claude Code accepts its skip-permissions flags: not as `root`
+/// outside a sandbox (`IS_SANDBOX`), where it refuses to start at all.
+fn allows_bypass(root: bool, sandbox: bool) -> bool {
+    !root || sandbox
+}
+
+/// [`allows_bypass`] for this process.
+fn bypass_allowed() -> bool {
+    allows_bypass(running_as_root(), std::env::var_os("IS_SANDBOX").is_some())
+}
+
+#[cfg(unix)]
+fn running_as_root() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // `/proc/self` belongs to the process's user (Linux); elsewhere the
+    // login name says.
+    std::fs::metadata("/proc/self")
+        .map(|meta| meta.uid() == 0)
+        .unwrap_or_else(|_| std::env::var("USER").is_ok_and(|user| user == "root"))
+}
+
+#[cfg(not(unix))]
+fn running_as_root() -> bool {
+    false
+}
+
 /// The arguments that start Claude Code in the picker's `mode`; none for a
 /// mode it does not know.
 fn mode_args(mode: Option<&str>) -> Vec<String> {
+    mode_args_with(mode, bypass_allowed())
+}
+
+/// [`mode_args`] where Bypass permissions is `allowed` or not: a restart
+/// does not ask for a mode Claude Code would refuse to start in.
+fn mode_args_with(mode: Option<&str>, allowed: bool) -> Vec<String> {
     match mode.and_then(claude_mode) {
+        Some("bypassPermissions") if !allowed => Vec::new(),
         Some(mode) => vec!["--permission-mode".into(), mode.into()],
         None => Vec::new(),
     }
@@ -891,10 +933,12 @@ mod tests {
         }
         assert_eq!(args[args.len() - 2..], ["--resume", "abc"]);
         assert!(!super::args(None).contains(&"--resume".to_string()));
-        // Bypass permissions is a mode to pick, never the one it starts in.
-        assert!(
+        // Bypass permissions can be picked, where Claude Code allows it;
+        // nothing on the command line starts the session in it.
+        assert_eq!(
             args.iter()
-                .any(|a| a == "--allow-dangerously-skip-permissions")
+                .any(|a| a == "--allow-dangerously-skip-permissions"),
+            bypass_allowed()
         );
         assert!(!args.iter().any(|a| a == "--dangerously-skip-permissions"));
     }
@@ -1539,6 +1583,23 @@ go on"
         assert_eq!(engine.named_session_id().as_deref(), Some("s2"));
     }
 
+    /// Claude Code refuses its skip-permissions flags as root outside a
+    /// sandbox and would start no tab: there Bypass permissions is not
+    /// offered at launch, and a restart does not ask for it.
+    #[test]
+    fn bypass_permissions_is_allowed_unless_root_outside_a_sandbox() {
+        assert!(allows_bypass(false, false));
+        assert!(allows_bypass(true, true));
+        assert!(!allows_bypass(true, false));
+        assert_eq!(bypass_args(true), ["--allow-dangerously-skip-permissions"]);
+        assert!(bypass_args(false).is_empty());
+        assert!(mode_args_with(Some("super-yolo"), false).is_empty());
+        assert_eq!(
+            mode_args_with(Some("plan"), false),
+            ["--permission-mode", "plan"]
+        );
+    }
+
     #[test]
     fn a_restart_starts_claude_code_in_the_picked_mode() {
         assert_eq!(mode_args(Some("auto")), ["--permission-mode", "auto"]);
@@ -1548,9 +1609,9 @@ go on"
         );
         assert_eq!(mode_args(Some("normal")), ["--permission-mode", "default"]);
         assert_eq!(mode_args(Some("plan")), ["--permission-mode", "plan"]);
-        // Every tab launches allowing it, so a restart keeps it too.
+        // Where tabs launch allowing it, a restart keeps it too.
         assert_eq!(
-            mode_args(Some("super-yolo")),
+            mode_args_with(Some("super-yolo"), true),
             ["--permission-mode", "bypassPermissions"]
         );
         assert!(mode_args(Some("sideways")).is_empty());

@@ -90,10 +90,7 @@ impl SessionView {
             .appearance(false)
             .content(move |_, window, cx| {
                 // ↑/↓ from the mode in force, Enter picks it, as a click.
-                let start = modes
-                    .iter()
-                    .position(|mode| default == Some(*mode))
-                    .unwrap_or(0);
+                let start = picker_start(modes, default);
                 let keys = ui::PopoverKeys::new("mode-keys", start, window, cx);
                 let cursor = keys.cursor(cx);
                 let rows = modes.iter().copied().enumerate().map(|(i, mode)| {
@@ -203,6 +200,20 @@ impl SessionView {
     }
 }
 
+/// The row the picker opens on: the mode in force, else Manual (Normal),
+/// so Enter on a picker opened before a mode is known asks no less.
+fn picker_start(modes: &[PermissionMode], default: Option<PermissionMode>) -> usize {
+    modes
+        .iter()
+        .position(|mode| default == Some(*mode))
+        .or_else(|| {
+            modes
+                .iter()
+                .position(|mode| *mode == PermissionMode::Normal)
+        })
+        .unwrap_or(0)
+}
+
 fn mode_style(mode: Option<PermissionMode>) -> (IconName, Hsla) {
     match mode {
         Some(PermissionMode::Normal) => (IconName::Shield, ui::muted()),
@@ -217,6 +228,22 @@ fn mode_style(mode: Option<PermissionMode>) -> (IconName, Hsla) {
 #[cfg(test)]
 mod tests {
     use gentle_core::gentle_state::PermissionMode;
+
+    use super::picker_start;
+
+    /// The picker opens on the mode in force; before Claude Code reports
+    /// one, on Manual, never on a mode that asks less.
+    #[test]
+    fn the_picker_opens_on_the_mode_in_force_or_on_manual() {
+        let claude = PermissionMode::modes(true);
+        assert_eq!(claude[picker_start(claude, None)], PermissionMode::Normal);
+        assert_eq!(
+            claude[picker_start(claude, Some(PermissionMode::Plan))],
+            PermissionMode::Plan
+        );
+        let gentle = PermissionMode::modes(false);
+        assert_eq!(gentle[picker_start(gentle, None)], PermissionMode::Normal);
+    }
 
     /// Every mode the Claude Code picker offers, and the note a typed
     /// `/gentle:` command gets, read as text in every language.

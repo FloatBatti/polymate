@@ -17,6 +17,15 @@ pub enum PermissionMode {
 }
 
 impl PermissionMode {
+    /// Every mode, whichever engine has it.
+    pub const VARIANTS: [Self; 5] = [
+        Self::Normal,
+        Self::Auto,
+        Self::Yolo,
+        Self::Plan,
+        Self::SuperYolo,
+    ];
+
     /// Gentle Shell's modes.
     pub const ALL: [Self; 4] = [Self::Normal, Self::Auto, Self::Yolo, Self::SuperYolo];
 
@@ -105,7 +114,7 @@ impl PermissionMode {
             .strip_prefix("Permissions:")?
             .trim()
             .to_ascii_lowercase();
-        Self::CLAUDE.into_iter().find(|m| m.id() == mode)
+        Self::VARIANTS.into_iter().find(|m| m.id() == mode)
     }
 }
 
@@ -449,6 +458,11 @@ mod tests {
             PermissionMode::from_status("Permissions: PLAN"),
             Some(PermissionMode::Plan)
         );
+        // Every mode reads back from its own status, whatever the engine.
+        for mode in PermissionMode::VARIANTS {
+            let status = format!("Permissions: {}", mode.id().to_ascii_uppercase());
+            assert_eq!(PermissionMode::from_status(&status), Some(mode));
+        }
     }
 
     /// Claude Code tabs pick among Claude Code's own five modes, in its
