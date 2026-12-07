@@ -359,7 +359,7 @@ impl SessionView {
 
     pub(super) fn restart_backend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.backend.restart_pending = false;
-        self.remember_claude_session();
+        self.remember_claude_session(false);
         if let Some(path) = self.session_file() {
             self.backend.pending_session = Some(path);
         }
@@ -368,9 +368,20 @@ impl SessionView {
 
     /// Keep the Claude Code conversation the running backend holds, for the
     /// next start to resume.
-    pub(super) fn remember_claude_session(&mut self) {
-        if let Some(id) = self.process().and_then(|process| process.resume_id()) {
-            self.backend.claude_session = Some(id);
+    ///
+    /// A backend that `exited` leaves it only once Claude Code named it: a
+    /// resume that failed is not tried again, and the next start is fresh.
+    pub(super) fn remember_claude_session(&mut self, exited: bool) {
+        let process = self.process();
+        let id = process.as_ref().and_then(|process| {
+            if exited {
+                process.named_resume_id()
+            } else {
+                process.resume_id()
+            }
+        });
+        if id.is_some() || (exited && process.is_some()) {
+            self.backend.claude_session = id;
         }
     }
 
@@ -452,9 +463,11 @@ impl SessionView {
         // fresh, so it starts in the saved permission mode, while a switched
         // one starts in Normal.
         let resume = self.backend.pending_session.take();
-        let claude_resume = self.backend.claude_session.take();
-        // A launch that fails keeps it for the next try.
-        let unlaunched = claude_resume.clone();
+        // Kept until the new backend runs, which then holds it: a restart
+        // while this one starts, or a launch that fails, still resumes it.
+        let claude_resume = self.backend.claude_session.clone();
+        // The mode picked for the conversation it resumes.
+        let claude_mode = claude_resume.as_ref().and(self.mode.map(|mode| mode.id()));
         let launched = resume.clone();
         match &resume {
             Some(path) => self.preload_session(path.clone(), cx),
@@ -495,7 +508,11 @@ impl SessionView {
                     // Claude Code runs this tab, locally: on the conversation
                     // it held before a restart, else a new one.
                     if claude {
-                        let mut spec = pi_rpc::claude::launch_spec(&cwd, claude_resume.as_deref())?;
+                        let mut spec = pi_rpc::claude::launch_spec(
+                            &cwd,
+                            claude_resume.as_deref(),
+                            claude_mode,
+                        )?;
                         // Agent UI's mode, for the tab's gentle_ui server.
                         spec.env.extend(
                             env.iter()
@@ -541,6 +558,7 @@ impl SessionView {
                     };
                     let ok = this.update(cx, |this, cx| {
                         this.backend.status = BackendStatus::Ready(process);
+                        this.backend.claude_session = None;
                         this.backend.startup.spawned(resolved, spawned_at);
                         this.runs_on = Some(runs_on);
                         this.genui_mode = genui_mode;
@@ -567,7 +585,6 @@ impl SessionView {
                 Err(error) => {
                     let _ = this.update(cx, |this, cx| {
                         this.backend.status = BackendStatus::Failed(format!("{error:#}"));
-                        this.backend.claude_session = unlaunched;
                         cx.notify();
                     });
                     return;
@@ -992,6 +1009,35 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(watched.asked(), 5);
         assert_eq!(watched.starts.get(), 1);
+    }
+
+    /// A tab with no backend running yet (still starting, or failed to
+    /// launch) keeps the Claude Code conversation it was about to resume,
+    /// whether it restarts or its last backend's exit arrives.
+    #[gpui::test]
+    fn a_tab_without_a_backend_keeps_the_conversation_it_resumes(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let starts = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| cx.set_global(super::super::InertTestBackend(starts)));
+        let cwd = std::env::temp_dir();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            super::SessionView::new(cwd.clone(), None, window, cx, false)
+        });
+        view.update(cx, |view, _| {
+            view.backend.claude_session = Some("s1".into());
+            assert!(view.process().is_none());
+            view.remember_claude_session(false);
+            assert_eq!(
+                view.backend.claude_session.as_deref(),
+                Some("s1"),
+                "restart"
+            );
+            view.remember_claude_session(true);
+            assert_eq!(view.backend.claude_session.as_deref(), Some("s1"), "exit");
+        });
     }
 
     /// A tab with no models whose profile is already signed in would get

@@ -245,9 +245,17 @@ impl PiProcess {
     }
 
     /// The Claude Code conversation this backend holds, to `--resume` it
-    /// when the tab restarts; `None` for Pi and before Claude Code named it.
+    /// when the tab restarts; `None` for Pi and for a new conversation
+    /// Claude Code has not named yet.
     pub fn resume_id(&self) -> Option<String> {
         self.claude.as_ref()?.session_id()
+    }
+
+    /// [`Self::resume_id`] once Claude Code itself named the conversation:
+    /// what an exited backend leaves to resume, so a conversation it failed
+    /// to resume is not tried again.
+    pub fn named_resume_id(&self) -> Option<String> {
+        self.claude.as_ref()?.named_session_id()
     }
 
     /// When the backend's first stdout record arrived; `None` before it.

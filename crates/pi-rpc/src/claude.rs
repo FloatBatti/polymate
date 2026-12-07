@@ -88,14 +88,28 @@ pub fn program() -> Option<PathBuf> {
         .or_else(|| crate::find_program("claude"))
 }
 
-/// The launch of `claude` for a tab working in `cwd`.
-pub fn launch_spec(cwd: &Path, resume: Option<&str>) -> Result<LaunchSpec> {
+/// The arguments that start Claude Code in the picker's `mode` (`normal`,
+/// `auto`, `yolo`); none for a mode it cannot start in.
+fn mode_args(mode: Option<&str>) -> Vec<String> {
+    match mode.and_then(claude_mode) {
+        Some(mode) if mode != "bypassPermissions" => {
+            vec!["--permission-mode".into(), mode.into()]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The launch of `claude` for a tab working in `cwd`: on the conversation
+/// it `resume`s, if any, in the picker's `mode`, if one is known.
+pub fn launch_spec(cwd: &Path, resume: Option<&str>, mode: Option<&str>) -> Result<LaunchSpec> {
     let program = program()
         .ok_or_else(|| anyhow!("Claude Code is not installed: `claude` is not on PATH"))?;
+    let mut args = args(resume);
+    args.extend(mode_args(mode));
     Ok(LaunchSpec {
         launcher: program.clone(),
         program,
-        args: args(resume),
+        args,
         cwd: cwd.to_path_buf(),
         env: Vec::new(),
         bundled: None,
@@ -168,6 +182,8 @@ pub(crate) struct Engine {
     typed: Mutex<Vec<(String, String)>>,
     /// The permission mode last sent to the picker.
     shown_mode: Mutex<Option<String>>,
+    /// The conversation this process was launched to resume.
+    resumed: Mutex<Option<String>>,
 }
 
 impl Engine {
@@ -570,15 +586,22 @@ impl Engine {
         }))
     }
 
-    /// The conversation this engine's launch resumes: its id until Claude
-    /// Code names it again, so a restart before that still resumes it.
+    /// The conversation this engine's launch resumes: a restart before
+    /// Claude Code names it again still resumes it.
     pub(crate) fn resuming(&self, id: String) {
-        self.translator.lock().unwrap().session.id = Some(id);
+        *self.resumed.lock().unwrap() = Some(id);
     }
 
-    /// The conversation's id, once Claude Code named it (or the one its
-    /// launch resumes).
+    /// The conversation to resume after a restart: the one Claude Code
+    /// named, else the one its launch resumes.
     pub(crate) fn session_id(&self) -> Option<String> {
+        self.named_session_id()
+            .or_else(|| self.resumed.lock().unwrap().clone())
+    }
+
+    /// The conversation's id once Claude Code named it: a process that
+    /// exits before that may have failed to resume it.
+    pub(crate) fn named_session_id(&self) -> Option<String> {
         self.translator.lock().unwrap().session.id.clone()
     }
 
@@ -1492,12 +1515,32 @@ go on"
             Some("s1"),
             "a second restart resumes it too"
         );
+        assert_eq!(
+            engine.named_session_id(),
+            None,
+            "an exit before Claude Code names it does not resume it again"
+        );
         engine.line(&json!({"type": "system", "subtype": "init", "session_id": "s2"}));
         assert_eq!(
             engine.session_id().as_deref(),
             Some("s2"),
             "Claude Code's own id wins"
         );
+        assert_eq!(engine.named_session_id().as_deref(), Some("s2"));
+    }
+
+    #[test]
+    fn a_restart_starts_claude_code_in_the_picked_mode() {
+        assert_eq!(mode_args(Some("auto")), ["--permission-mode", "auto"]);
+        assert_eq!(
+            mode_args(Some("yolo")),
+            ["--permission-mode", "acceptEdits"]
+        );
+        assert_eq!(mode_args(Some("normal")), ["--permission-mode", "default"]);
+        // Claude Code refuses to start in bypassPermissions without its flag.
+        assert!(mode_args(Some("super-yolo")).is_empty());
+        assert!(mode_args(Some("sideways")).is_empty());
+        assert!(mode_args(None).is_empty());
     }
 
     #[test]
