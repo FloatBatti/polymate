@@ -31,6 +31,9 @@ impl SessionView {
         // until then.
         let current = self.mode;
         let default = self.default_mode.or(current);
+        // Claude Code tabs offer Claude Code's own modes, by its names.
+        let claude = pi_rpc::claude::selected();
+        let modes = PermissionMode::modes(claude);
         let pending = default.filter(|d| current.is_some_and(|c| c != *d));
         let (icon, color) = mode_style(current);
         let weak = cx.entity().downgrade();
@@ -38,17 +41,17 @@ impl SessionView {
         let label = match (current, pending) {
             (Some(live), Some(next)) => format!(
                 "{} → {}",
-                language::text(cx, live.label_key()),
-                language::text(cx, next.label_key())
+                language::text(cx, live.label_key_for(claude)),
+                language::text(cx, next.label_key_for(claude))
             ),
-            (Some(live), None) => language::text(cx, live.label_key()),
+            (Some(live), None) => language::text(cx, live.label_key_for(claude)),
             (None, _) => permissions.clone(),
         };
         let tooltip = match (current, pending) {
             (Some(_), Some(next)) => {
                 let switches = language::text(cx, "session.permissions.switch_soon");
                 let when = language::text(cx, "session.permissions.switch_when");
-                let next_name = language::text(cx, next.label_key());
+                let next_name = language::text(cx, next.label_key_for(claude));
                 format!("{label} · {switches} {next_name} {when}")
             }
             _ => {
@@ -87,75 +90,67 @@ impl SessionView {
             .appearance(false)
             .content(move |_, window, cx| {
                 // ↑/↓ from the mode in force, Enter picks it, as a click.
-                let start = PermissionMode::ALL
+                let start = modes
                     .iter()
                     .position(|mode| default == Some(*mode))
                     .unwrap_or(0);
                 let keys = ui::PopoverKeys::new("mode-keys", start, window, cx);
                 let cursor = keys.cursor(cx);
-                let rows = PermissionMode::ALL
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, mode)| {
-                        let (icon, color) = mode_style(Some(mode));
-                        let weak = weak.clone();
-                        let is_current = default == Some(mode);
-                        h_flex()
-                            .id(("mode", i))
-                            .relative()
-                            .w_full()
-                            .gap_3()
-                            .px_2()
-                            .py_2()
-                            .rounded(rems(ui::ISLAND_ROW / 16.))
-                            .cursor_pointer()
-                            .on_hover(keys.hover(i))
-                            .when(i == cursor, |this| this.bg(ui::surface_hover()))
-                            .child(
-                                div()
-                                    .size(rems(28. / 16.))
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_lg()
-                                    .bg(color.opacity(0.12))
-                                    .child(Icon::new(icon).small().text_color(color)),
-                            )
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_size(rems(13. / 16.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(ui::fg())
-                                            .child(language::text(cx, mode.label_key())),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(rems(12. / 16.))
-                                            .text_color(ui::muted())
-                                            .child(language::text(
-                                                cx,
-                                                mode_description(mode, pi_rpc::claude::selected()),
-                                            )),
-                                    ),
-                            )
-                            .when(is_current, |this| {
-                                this.child(
-                                    Icon::new(IconName::Check).small().text_color(ui::accent()),
+                let rows = modes.iter().copied().enumerate().map(|(i, mode)| {
+                    let (icon, color) = mode_style(Some(mode));
+                    let weak = weak.clone();
+                    let is_current = default == Some(mode);
+                    h_flex()
+                        .id(("mode", i))
+                        .relative()
+                        .w_full()
+                        .gap_3()
+                        .px_2()
+                        .py_2()
+                        .rounded(rems(ui::ISLAND_ROW / 16.))
+                        .cursor_pointer()
+                        .on_hover(keys.hover(i))
+                        .when(i == cursor, |this| this.bg(ui::surface_hover()))
+                        .child(
+                            div()
+                                .size(rems(28. / 16.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_lg()
+                                .bg(color.opacity(0.12))
+                                .child(Icon::new(icon).small().text_color(color)),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(rems(13. / 16.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(ui::fg())
+                                        .child(language::text(cx, mode.label_key_for(claude))),
                                 )
-                            })
-                            .on_click(cx.listener(
-                                move |state: &mut PopoverState, _, window, cx| {
-                                    state.dismiss(window, cx);
-                                    let _ = weak
-                                        .update(cx, |this, cx| this.choose_mode(mode, window, cx));
-                                },
-                            ))
-                    });
+                                .child(
+                                    div()
+                                        .text_size(rems(12. / 16.))
+                                        .text_color(ui::muted())
+                                        .child(language::text(
+                                            cx,
+                                            mode.description_key_for(claude),
+                                        )),
+                                ),
+                        )
+                        .when(is_current, |this| {
+                            this.child(Icon::new(IconName::Check).small().text_color(ui::accent()))
+                        })
+                        .on_click(cx.listener(move |state: &mut PopoverState, _, window, cx| {
+                            state.dismiss(window, cx);
+                            let _ = weak.update(cx, |this, cx| this.choose_mode(mode, window, cx));
+                        }))
+                });
                 let content = v_flex()
                     .w_full()
                     .p(rems(6. / 16.))
@@ -181,26 +176,22 @@ impl SessionView {
                                         language::text(cx, "session.permissions.switch_soon_start");
                                     let when =
                                         language::text(cx, "session.permissions.switch_when");
-                                    let next_name = language::text(cx, next.label_key());
+                                    let next_name = language::text(cx, next.label_key_for(claude));
                                     format!("{switches} {next_name} {when}.")
                                 }
                                 // Claude Code's switch is this conversation's.
-                                None if pi_rpc::claude::selected() => {
+                                None if claude => {
                                     language::text(cx, "session.permissions.applies_now.claude")
                                 }
                                 None => language::text(cx, "session.permissions.applies_now"),
                             }),
                     );
                 let pick = weak.clone();
-                let content = keys.list(
-                    content,
-                    PermissionMode::ALL.len(),
-                    move |i, state, window, cx| {
-                        state.dismiss(window, cx);
-                        let mode = PermissionMode::ALL[i];
-                        let _ = pick.update(cx, |this, cx| this.choose_mode(mode, window, cx));
-                    },
-                );
+                let content = keys.list(content, modes.len(), move |i, state, window, cx| {
+                    state.dismiss(window, cx);
+                    let mode = modes[i];
+                    let _ = pick.update(cx, |this, cx| this.choose_mode(mode, window, cx));
+                });
                 ui::island(cx)
                     .w_full()
                     .child(ui::popover_in(
@@ -217,17 +208,9 @@ fn mode_style(mode: Option<PermissionMode>) -> (IconName, Hsla) {
         Some(PermissionMode::Normal) => (IconName::Shield, ui::muted()),
         Some(PermissionMode::Auto) => (IconName::Sparkles, ui::info()),
         Some(PermissionMode::Yolo) => (IconName::Zap, ui::warning()),
+        Some(PermissionMode::Plan) => (IconName::ClipboardList, ui::info()),
         Some(PermissionMode::SuperYolo) => (IconName::Flame, ui::danger()),
         None => (IconName::Shield, ui::faint()),
-    }
-}
-
-/// What a mode does, for the picker: on Claude Code (`claude`) YOLO is
-/// Claude Code's `acceptEdits`, which still asks before shell commands.
-fn mode_description(mode: PermissionMode, claude: bool) -> &'static str {
-    match mode {
-        PermissionMode::Yolo if claude => "session.permissions.mode_yolo_description.claude",
-        mode => mode.description_key(),
     }
 }
 
@@ -235,28 +218,17 @@ fn mode_description(mode: PermissionMode, claude: bool) -> &'static str {
 mod tests {
     use gentle_core::gentle_state::PermissionMode;
 
-    use super::mode_description;
-
+    /// Every mode the Claude Code picker offers, and the note a typed
+    /// `/gentle:` command gets, read as text in every language.
     #[test]
-    fn yolo_says_what_it_does_on_claude_code() {
-        assert_eq!(
-            mode_description(PermissionMode::Yolo, true),
-            "session.permissions.mode_yolo_description.claude"
-        );
-        // Gentle Shell's text stays, and the other modes keep theirs.
-        assert_eq!(
-            mode_description(PermissionMode::Yolo, false),
-            PermissionMode::Yolo.description_key()
-        );
-        for mode in [PermissionMode::Normal, PermissionMode::Auto] {
-            assert_eq!(mode_description(mode, true), mode.description_key());
-        }
+    fn claude_code_modes_and_notes_are_named_in_every_language() {
         let catalog = gentle_core::locale::Catalog::builtin();
         for language in gentle_core::locale::LANGUAGES {
-            for key in [
-                "session.permissions.mode_yolo_description.claude",
-                "session.submit.gentle_only",
-            ] {
+            let mut keys = vec!["session.submit.gentle_only"];
+            for mode in PermissionMode::modes(true) {
+                keys.extend([mode.label_key_for(true), mode.description_key_for(true)]);
+            }
+            for key in keys {
                 assert_ne!(catalog.text(language.code(), key), key, "{key}");
             }
         }

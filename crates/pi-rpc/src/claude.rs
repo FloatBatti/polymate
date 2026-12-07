@@ -45,6 +45,9 @@ pub fn args(resume: Option<&str>) -> Vec<String> {
         "--replay-user-messages",
         "--permission-prompts",
         "host",
+        // Bypass permissions can be picked; the session never starts in it
+        // unless the picker had it (`--permission-mode`).
+        "--allow-dangerously-skip-permissions",
     ]
     .map(String::from)
     .into();
@@ -88,14 +91,12 @@ pub fn program() -> Option<PathBuf> {
         .or_else(|| crate::find_program("claude"))
 }
 
-/// The arguments that start Claude Code in the picker's `mode` (`normal`,
-/// `auto`, `yolo`); none for a mode it cannot start in.
+/// The arguments that start Claude Code in the picker's `mode`; none for a
+/// mode it does not know.
 fn mode_args(mode: Option<&str>) -> Vec<String> {
     match mode.and_then(claude_mode) {
-        Some(mode) if mode != "bypassPermissions" => {
-            vec!["--permission-mode".into(), mode.into()]
-        }
-        _ => Vec::new(),
+        Some(mode) => vec!["--permission-mode".into(), mode.into()],
+        None => Vec::new(),
     }
 }
 
@@ -762,25 +763,27 @@ fn session_stats(cost: f64, usage: Option<&Value>) -> Value {
     })
 }
 
-/// Claude Code's permission mode for the picker's: `normal`, `auto`, `yolo`
-/// and `super-yolo` (Gentle Shell's), as their nearest Claude Code modes.
+/// Claude Code's permission mode for the picker's: Manual (`normal`),
+/// Auto, Accept edits (`yolo`), Plan and Bypass permissions (`super-yolo`).
 fn claude_mode(picked: &str) -> Option<&'static str> {
     match picked {
         "normal" => Some("default"),
         "auto" => Some("auto"),
         "yolo" => Some("acceptEdits"),
+        "plan" => Some("plan"),
         "super-yolo" => Some("bypassPermissions"),
         _ => None,
     }
 }
 
 /// The picker's name for Claude Code's mode; a mode it has none for
-/// (`plan`, `dontAsk`) keeps its own and shows as no picker mode.
+/// (`dontAsk`) keeps its own and shows as no picker mode.
 fn picker_mode(mode: &str) -> String {
     match mode {
         "default" => "NORMAL".into(),
         "auto" => "AUTO".into(),
         "acceptEdits" => "YOLO".into(),
+        "plan" => "PLAN".into(),
         "bypassPermissions" => "SUPER-YOLO".into(),
         other => other.to_ascii_uppercase(),
     }
@@ -888,6 +891,12 @@ mod tests {
         }
         assert_eq!(args[args.len() - 2..], ["--resume", "abc"]);
         assert!(!super::args(None).contains(&"--resume".to_string()));
+        // Bypass permissions is a mode to pick, never the one it starts in.
+        assert!(
+            args.iter()
+                .any(|a| a == "--allow-dangerously-skip-permissions")
+        );
+        assert!(!args.iter().any(|a| a == "--dangerously-skip-permissions"));
     }
 
     #[test]
@@ -1451,7 +1460,7 @@ go on"
         let auto =
             engine.line(&json!({"type": "system", "subtype": "status", "permissionMode": "auto"}));
         assert_eq!(mode_shown(&auto).as_deref(), Some("Permissions: AUTO"));
-        // Plan mode keeps its own name, which the picker marks as no mode.
+        // Plan mode is a picker mode of its own.
         let plan =
             engine.line(&json!({"type": "system", "subtype": "status", "permissionMode": "plan"}));
         assert_eq!(mode_shown(&plan).as_deref(), Some("Permissions: PLAN"));
@@ -1464,6 +1473,7 @@ go on"
             ("normal", "default"),
             ("auto", "auto"),
             ("yolo", "acceptEdits"),
+            ("plan", "plan"),
             ("super-yolo", "bypassPermissions"),
         ] {
             let Plan::Control(request) =
@@ -1537,8 +1547,12 @@ go on"
             ["--permission-mode", "acceptEdits"]
         );
         assert_eq!(mode_args(Some("normal")), ["--permission-mode", "default"]);
-        // Claude Code refuses to start in bypassPermissions without its flag.
-        assert!(mode_args(Some("super-yolo")).is_empty());
+        assert_eq!(mode_args(Some("plan")), ["--permission-mode", "plan"]);
+        // Every tab launches allowing it, so a restart keeps it too.
+        assert_eq!(
+            mode_args(Some("super-yolo")),
+            ["--permission-mode", "bypassPermissions"]
+        );
         assert!(mode_args(Some("sideways")).is_empty());
         assert!(mode_args(None).is_empty());
     }

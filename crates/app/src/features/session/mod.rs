@@ -1197,7 +1197,9 @@ pub(in crate::features::session) fn to_desktop_mode(
     mode: gentle_core::gentle_state::PermissionMode,
 ) -> pi_rpc::desktop_rpc::PermissionMode {
     match mode {
-        gentle_core::gentle_state::PermissionMode::Normal => {
+        // Plan is Claude Code's; Gentle Shell's picker never offers it.
+        gentle_core::gentle_state::PermissionMode::Normal
+        | gentle_core::gentle_state::PermissionMode::Plan => {
             pi_rpc::desktop_rpc::PermissionMode::Normal
         }
         gentle_core::gentle_state::PermissionMode::Auto => {

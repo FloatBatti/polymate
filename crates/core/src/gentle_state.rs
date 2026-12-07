@@ -10,17 +10,37 @@ pub enum PermissionMode {
     Normal,
     Auto,
     Yolo,
+    /// Claude Code's `plan`: explores and presents a plan before editing.
+    /// Gentle Shell has no such mode.
+    Plan,
     SuperYolo,
 }
 
 impl PermissionMode {
+    /// Gentle Shell's modes.
     pub const ALL: [Self; 4] = [Self::Normal, Self::Auto, Self::Yolo, Self::SuperYolo];
+
+    /// Claude Code's modes, in its own order: `auto`, `default` (Manual),
+    /// `acceptEdits`, `plan` and `bypassPermissions`.
+    pub const CLAUDE: [Self; 5] = [
+        Self::Auto,
+        Self::Normal,
+        Self::Yolo,
+        Self::Plan,
+        Self::SuperYolo,
+    ];
+
+    /// The modes a picker offers with Claude Code (`claude`) or Gentle Shell.
+    pub fn modes(claude: bool) -> &'static [Self] {
+        if claude { &Self::CLAUDE } else { &Self::ALL }
+    }
 
     pub fn id(self) -> &'static str {
         match self {
             Self::Normal => "normal",
             Self::Auto => "auto",
             Self::Yolo => "yolo",
+            Self::Plan => "plan",
             Self::SuperYolo => "super-yolo",
         }
     }
@@ -31,7 +51,24 @@ impl PermissionMode {
             Self::Normal => "session.permissions.mode_normal",
             Self::Auto => "session.permissions.mode_auto",
             Self::Yolo => "session.permissions.mode_yolo",
+            Self::Plan => "session.permissions.mode_plan.claude",
             Self::SuperYolo => "session.permissions.mode_super_yolo",
+        }
+    }
+
+    /// The mode's name with Claude Code (`claude`), which names its modes
+    /// its own way (Manual, Accept edits, Bypass permissions), or Gentle
+    /// Shell.
+    pub fn label_key_for(self, claude: bool) -> &'static str {
+        if !claude {
+            return self.label_key();
+        }
+        match self {
+            Self::Normal => "session.permissions.mode_normal.claude",
+            Self::Auto => "session.permissions.mode_auto.claude",
+            Self::Yolo => "session.permissions.mode_yolo.claude",
+            Self::Plan => "session.permissions.mode_plan.claude",
+            Self::SuperYolo => "session.permissions.mode_super_yolo.claude",
         }
     }
 
@@ -41,7 +78,22 @@ impl PermissionMode {
             Self::Normal => "session.permissions.mode_normal_description",
             Self::Auto => "session.permissions.mode_auto_description",
             Self::Yolo => "session.permissions.mode_yolo_description",
+            Self::Plan => "session.permissions.mode_plan_description.claude",
             Self::SuperYolo => "session.permissions.mode_super_yolo_description",
+        }
+    }
+
+    /// What the mode does with Claude Code (`claude`) or Gentle Shell.
+    pub fn description_key_for(self, claude: bool) -> &'static str {
+        if !claude {
+            return self.description_key();
+        }
+        match self {
+            Self::Normal => "session.permissions.mode_normal_description.claude",
+            Self::Auto => "session.permissions.mode_auto_description.claude",
+            Self::Yolo => "session.permissions.mode_yolo_description.claude",
+            Self::Plan => "session.permissions.mode_plan_description.claude",
+            Self::SuperYolo => "session.permissions.mode_super_yolo_description.claude",
         }
     }
 
@@ -53,7 +105,7 @@ impl PermissionMode {
             .strip_prefix("Permissions:")?
             .trim()
             .to_ascii_lowercase();
-        Self::ALL.into_iter().find(|m| m.id() == mode)
+        Self::CLAUDE.into_iter().find(|m| m.id() == mode)
     }
 }
 
@@ -393,6 +445,35 @@ mod tests {
             Some(PermissionMode::Normal)
         );
         assert_eq!(PermissionMode::from_status("something else"), None);
+        assert_eq!(
+            PermissionMode::from_status("Permissions: PLAN"),
+            Some(PermissionMode::Plan)
+        );
+    }
+
+    /// Claude Code tabs pick among Claude Code's own five modes, in its
+    /// order; Gentle Shell keeps its four, without Plan.
+    #[test]
+    fn each_engine_picks_among_its_own_modes() {
+        use PermissionMode::*;
+        assert_eq!(
+            PermissionMode::modes(true),
+            [Auto, Normal, Yolo, Plan, SuperYolo]
+        );
+        assert_eq!(PermissionMode::modes(false), PermissionMode::ALL);
+        assert!(!PermissionMode::ALL.contains(&Plan));
+        // Gentle Shell's names stay; Claude Code's are its own.
+        for mode in PermissionMode::ALL {
+            assert_eq!(mode.label_key_for(false), mode.label_key());
+            assert_eq!(mode.description_key_for(false), mode.description_key());
+        }
+        for mode in PermissionMode::modes(true) {
+            assert!(mode.label_key_for(true).ends_with(".claude"), "{mode:?}");
+            assert!(
+                mode.description_key_for(true).ends_with(".claude"),
+                "{mode:?}"
+            );
+        }
     }
 
     #[test]
@@ -401,6 +482,11 @@ mod tests {
         for language in crate::locale::LANGUAGES {
             for mode in PermissionMode::ALL {
                 for text in [mode.label_key(), mode.description_key()] {
+                    assert_ne!(catalog.text(language.code(), text), text);
+                }
+            }
+            for mode in PermissionMode::modes(true) {
+                for text in [mode.label_key_for(true), mode.description_key_for(true)] {
                     assert_ne!(catalog.text(language.code(), text), text);
                 }
             }
