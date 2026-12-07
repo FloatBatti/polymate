@@ -121,6 +121,55 @@ fn pi_content(content: &Value) -> Value {
     }
 }
 
+/// The tags Claude Code echoes a slash command as, in place of the prompt.
+const COMMAND_TAGS: [&str; 3] = ["command-name", "command-message", "command-args"];
+
+/// A slash command's echo (`<command-name>/review</command-name>` with its
+/// `<command-message>` and `<command-args>`, as a string or text blocks) as
+/// the user typed it: `/review PR 12`. `None` for any other prompt, and for
+/// text that holds anything besides those tags.
+fn typed_command(content: &Value) -> Option<String> {
+    let text = match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => {
+            let mut text = String::new();
+            for block in blocks {
+                text.push_str(block["text"].as_str().filter(|_| block["type"] == "text")?);
+            }
+            text
+        }
+        _ => return None,
+    };
+    let mut rest = text;
+    let mut tags: Vec<(&str, String)> = Vec::new();
+    for tag in COMMAND_TAGS {
+        let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+        let Some(start) = rest.find(&open) else {
+            continue;
+        };
+        let inner = start + open.len();
+        let end = inner + rest[inner..].find(&close)?;
+        tags.push((tag, rest[inner..end].trim().to_string()));
+        rest.replace_range(start..end + close.len(), "");
+    }
+    let value = |name: &str| tags.iter().find(|(tag, _)| *tag == name).map(|(_, v)| v);
+    let name = value("command-name").filter(|name| !name.is_empty())?;
+    if !rest.trim().is_empty() {
+        return None;
+    }
+    let name = if name.starts_with('/') {
+        name.clone()
+    } else {
+        format!("/{name}")
+    };
+    Some(
+        match value("command-args").filter(|args| !args.is_empty()) {
+            Some(args) => format!("{name} {args}"),
+            None => name,
+        },
+    )
+}
+
 /// An assistant message's blocks as Pi's: `text`, `thinking`, and a
 /// `toolCall` placeholder that keeps the block indices.
 fn pi_blocks(content: &Value) -> Vec<Value> {
@@ -546,10 +595,16 @@ impl Translator {
             .filter(|block| block["type"] == "tool_result")
             .collect();
         if results.is_empty() {
+            // Claude Code's own messages to the model (a skill's
+            // instructions, a local command's caveat) are not the user's.
+            if record["isMeta"] == true {
+                return;
+            }
             // The prompt, echoed back by `--replay-user-messages`.
             self.start(out);
-            let content = match content {
-                Value::String(_) => content.clone(),
+            let content = match (content, typed_command(content)) {
+                (_, Some(typed)) => Value::String(typed),
+                (Value::String(_), None) => content.clone(),
                 _ => pi_content(content),
             };
             out.push(
@@ -762,6 +817,56 @@ mod tests {
             .unwrap();
         assert_eq!(end["message"]["usage"]["output"], 7);
         assert_eq!(end["message"]["stopReason"], "toolUse");
+    }
+
+    /// What the transcript shows as the user's prompts for `records`.
+    fn prompts(records: &[Value]) -> Vec<Value> {
+        feed(&mut Translator::default(), records)
+            .into_iter()
+            .filter(|e| e["type"] == "message_start" && e["message"]["role"] == "user")
+            .map(|e| e["message"]["content"].clone())
+            .collect()
+    }
+
+    fn echo(content: Value) -> Value {
+        json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user", "content": content}})
+    }
+
+    #[test]
+    fn a_slash_command_shows_as_typed_not_as_claude_codes_tags() {
+        let skill = echo(json!(
+            "<command-message>find-skills</command-message>\n<command-name>/find-skills</command-name>"
+        ));
+        assert_eq!(prompts(&[skill]), vec![json!("/find-skills")]);
+        // Its arguments follow it; the tags may come in any order.
+        let with_args = echo(json!(
+            "<command-name>/review</command-name>\n            <command-message>review</command-message>\n            <command-args>PR 12</command-args>"
+        ));
+        assert_eq!(prompts(&[with_args]), vec![json!("/review PR 12")]);
+        // As text blocks too.
+        let blocks = echo(
+            json!([{"type": "text", "text": "<command-name>/compact</command-name>\n<command-args></command-args>"}]),
+        );
+        assert_eq!(prompts(&[blocks]), vec![json!("/compact")]);
+    }
+
+    #[test]
+    fn a_prompt_that_only_mentions_the_tags_stays_as_typed() {
+        let text = "Why does <command-name>/x</command-name> show up raw?";
+        assert_eq!(prompts(&[echo(json!(text))]), vec![json!(text)]);
+    }
+
+    #[test]
+    fn claude_codes_own_messages_to_the_model_stay_out_of_the_transcript() {
+        // A skill's instructions and a local command's caveat are marked isMeta.
+        let mut skill_body =
+            echo(json!([{"type": "text", "text": "Base directory for this skill: ..."}]));
+        skill_body["isMeta"] = json!(true);
+        let mut caveat = echo(json!(
+            "<local-command-caveat>The command below was run directly in Claude Code.</local-command-caveat>"
+        ));
+        caveat["isMeta"] = json!(true);
+        assert!(prompts(&[skill_body, caveat]).is_empty());
     }
 
     #[test]
