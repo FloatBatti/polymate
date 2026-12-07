@@ -10,6 +10,21 @@ BeforeAll {
   $script:Check = [string] [char] 0x2713
 }
 
+Describe 'the manifest, for the app that runs Claude Code headless' {
+  It 'lists no Claude Code mod: batrix-ai does not show their panes' {
+    $settings = Read-TestJson (Join-Path $RepoRoot 'manifest/settings.json')
+    $mods = 'filetree', 'skins', 'reflect-mod', 'next-steps', 'recording-mode', 'flightdeck', 'blast-radius', 'replay-theater', 'secret-box', 'inventory', 'prompt-polish'
+    $plugins = @($settings['enabledPlugins'].Keys)
+    @($plugins | Where-Object { $mods -contains $_.Split('@')[0] }) | Should -BeNullOrEmpty
+    @(@($settings['pluginConfigs'].Keys) | Where-Object { $mods -contains $_.Split('@')[0] }) | Should -BeNullOrEmpty
+    # Every marketplace it adds serves a plugin it lists.
+    $used = @($plugins | ForEach-Object { $_.Split('@')[1] })
+    @(@($settings['extraKnownMarketplaces'].Keys) | Where-Object { $used -notcontains $_ }) | Should -BeNullOrEmpty
+    @((Read-TestJson (Join-Path $RepoRoot 'manifest/clones.json'))['clones']) | Should -BeNullOrEmpty
+    Join-Path $RepoRoot 'mods' | Should -Not -Exist
+  }
+}
+
 Describe 'install and doctor, global scope' {
   BeforeAll {
     $sb = New-BatrixSandbox (Join-Path $TestDrive 'global')
@@ -581,7 +596,7 @@ Describe 'the console output speaks the menu language' {
     $sb = New-BatrixSandbox (Join-Path $TestDrive 'spanish')
     $es = @{ BATRIX_LANG = 'es' }
     # The section names install, doctor and list print in English.
-    $english = @('Models', 'Files', 'Settings', 'MCP servers', 'Skills from their repositories', 'Not managed by batrix', 'Tools', 'Plugins and mods', 'Subagent models')
+    $english = @('Models', 'Files', 'Settings', 'MCP servers', 'Skills from their repositories', 'Not managed by batrix', 'Tools', 'Subagent models')
     function Get-Sections([string] $Text) { return @([regex]::Matches($Text, "(?m)^\s*$([char] 0x25C6) (.+?)\s*$") | ForEach-Object { $_.Groups[1].Value }) }
   }
 

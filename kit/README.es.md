@@ -6,7 +6,7 @@
 
 [Read in English](README.md)
 
-**Una configuración de Claude Code que puedes llevar a cualquier lado.** batrix guarda en un repositorio git todo lo que hace que Claude Code trabaje como te gusta (instrucciones, flujo de trabajo, subagentes, skills, plugins, mods, servidores MCP, ajustes) y lo instala en cualquier máquina con un solo comando.
+**Una configuración de Claude Code que puedes llevar a cualquier lado.** batrix guarda en un repositorio git todo lo que hace que Claude Code trabaje como te gusta (instrucciones, flujo de trabajo, subagentes, skills, plugins, servidores MCP, ajustes) y lo instala en cualquier máquina con un solo comando.
 
 Son archivos de texto y un script de PowerShell, solo para Claude Code: no hay binario que instalar ni hooks en segundo plano. Está inspirado en [gentle-ai](https://github.com/Gentleman-Programming/gentle-ai), con el que no tiene relación oficial; [NOTICE](NOTICE) detalla el material que reutiliza.
 
@@ -14,9 +14,7 @@ Son archivos de texto y un script de PowerShell, solo para Claude Code: no hay b
 
 - **Un flujo de trabajo en `CLAUDE.md`.** ODD dimensiona cada tarea, registra las grandes en un documento por funcionalidad, trabaja con los tests primero y cierra cada cambio con una línea de riesgo (Risk). Cuando un cambio toca algo delicado (datos, seguridad, contratos que usan otros, concurrencia, entrega), una revisión ciega de dos jueces lo controla antes de publicarlo.
 - **Subagentes con el modelo que elijas.** Un explorador, un ejecutor y un verificador para ODD, y dos jueces y un corrector para la revisión. Elige un preset (equilibrado, rendimiento, económico) o un modelo y un nivel de esfuerzo por agente desde el menú.
-- **Tus skills, plugins y mods, reproducibles.** Las skills escritas aquí se guardan en el repositorio. Las skills de terceros se instalan desde sus propios repositorios en un commit fijo, así que solo cambian cuando las actualizas. Los plugins y los marketplaces figuran en un manifiesto.
-- **`/inventory`**, un mod que lista todos tus mods, plugins y skills, explica cualquiera de ellos con Haiku, muestra versiones, y busca y aplica actualizaciones de skills.
-- **prompt-polish**, un mod con un botón **✦ Refine prompt** sobre el cuadro del prompt (y `/refine`) que reescribe un borrador en un prompt claro y estructurado antes de enviarlo, con opción de deshacer (**Undo**).
+- **Tus skills y plugins, reproducibles.** Las skills escritas aquí se guardan en el repositorio. Las skills de terceros se instalan desde sus propios repositorios en un commit fijo, así que solo cambian cuando las actualizas. Los plugins y los marketplaces figuran en un manifiesto.
 - **Copias de seguridad y simulación.** Nada se sobrescribe sin hacer antes una copia, y cada cambio se puede previsualizar. batrix conserva sus 10 copias más recientes y la primera, la de su primera ejecución: los archivos que esa ejecución cambió, tal como estaban antes.
 
 ## Cómo funciona el flujo de trabajo: ODD y RDD
@@ -87,7 +85,7 @@ Cada instalación agrega el comando `batrix` a tu PATH si falta, sin importar c�
 3. **Respuestas:** concisas (sin preámbulo ni resúmenes), normales o detalladas.
 4. **Componentes:** el flujo de trabajo, los temas y cada servidor MCP (memoria Engram, CodeGraph, Context7...).
 5. **Permisos:** preguntar antes de usar herramientas, o usarlas sin preguntar.
-6. **Plugins y mods** para instalar.
+6. **Plugins** para instalar.
 7. **Skills** para instalar.
 8. **Modelos de los subagentes:** un preset (equilibrado, rendimiento, económico) o un modelo y un nivel de esfuerzo por agente. Cada pantalla explica qué hace el agente, para que sepas dónde conviene un modelo potente.
 9. **Resumen:** instalar ahora, previsualizar lo que cambiaría o solo guardar las elecciones.
@@ -121,7 +119,6 @@ Este repositorio también es mi propia configuración: haz un fork para cambiar 
 | `batrix check-updates` | Guarda en `batrix.cache.json` qué tiene algo más nuevo entre batrix, sus herramientas y las skills seleccionadas. El menú lo ejecuta en segundo plano cuando la última respuesta tiene más de 6 horas, así que pocas veces hace falta a mano. `-Offline` consulta solo los repositorios de las skills; `BATRIX_NO_UPDATE_CHECK=1` evita que el menú lo ejecute. |
 | `./batrix.ps1 link` | Agrega el comando `batrix` a tu PATH. Cada instalación ya lo hace cuando falta. Termina con código 3 cuando escribió el comando pero su carpeta no está en tu PATH, y muestra la línea que tienes que agregar. |
 | `-Project <carpeta>` | Hace que `setup`, `models`, `install`, `doctor`, `list`, `skills` y `extras` trabajen sobre un proyecto en lugar de toda la máquina, por ejemplo `batrix install -Project .` |
-| `/inventory` | Dentro de Claude Code: recorre tus mods, plugins y skills, mira sus versiones, pregúntale a Haiku qué hace uno, y busca y aplica actualizaciones de skills. Teclas: `m` `p` `s` cambian de pestaña, `c` busca actualizaciones, `u` actualiza, `e` explica, `b` vuelve atrás. |
 | `/refine <borrador>` | Dentro de Claude Code: reescribe un borrador en un prompt claro y estructurado y lo pone en el cuadro del prompt para que lo revises. El botón **✦ Refine prompt** sobre el cuadro hace lo mismo con lo que escribiste; **Undo** te devuelve el borrador. |
 
 ## Cómo está organizado
@@ -136,7 +133,6 @@ Este repositorio también es mi propia configuración: haz un fork para cambiar 
 | `manifest/clones.json` | Marketplaces que se mantienen como clones locales de git |
 | `manifest/tools.json` | Los programas que la configuración espera: cómo leer su versión, dónde se publica la más nueva y cómo actualizarlos |
 | `install.ps1`, `install.sh`, `install.cmd` | Los instaladores de un solo paso |
-| `mods/` | Un marketplace de plugins con los mods hechos aquí: `inventory` y `prompt-polish` |
 | `locales/` | Traducciones del menú: `es.json` asocia cada texto en inglés con su versión en español |
 | `tests/` | Los tests de Pester para `batrix.ps1`, y `Compare-Output.ps1` |
 | `batrix.json` | Qué archivos y ajustes maneja batrix, y las descripciones que muestra el menú |

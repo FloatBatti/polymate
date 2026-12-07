@@ -11,7 +11,7 @@
     },
     {
       "name": "git",
-      "neededBy": "cloning the local marketplaces",
+      "neededBy": "the skills from their repositories",
       "install": "winget install Git.Git",
       "version": ["git", "--version"],
       "update": { "windows": ["git", "update-git-for-windows"] },

@@ -1,15 +1,3 @@
 {
-  "clones": [
-    {
-      "dir": "claude-code-playground",
-      "repo": "https://github.com/anthropics/claude-code-playground.git"
-    },
-    {
-      "dir": "ray-amjad-claude-code-mods",
-      "repo": "https://github.com/ray-amjad/claude-code-mods.git",
-      "marketplacePatch": {
-        "name": "ray-amjad-mods"
-      }
-    }
-  ]
+  "clones": []
 }
