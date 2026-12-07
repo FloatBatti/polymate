@@ -16,7 +16,7 @@ pub(super) fn is_ok(check: &Check) -> bool {
 /// required to chat but can wait: Providers and the chat's own "Sign in"
 /// take care of it later.
 pub(super) fn blocks(check: &Check) -> bool {
-    check.need == Need::Required && check.fix != Fix::SignIn
+    check.need == Need::Required && check.fix != Fix::SignIn && check.id != CheckId::ClaudeLogin
 }
 
 /// Every Required check that holds up Continue passes.
@@ -29,12 +29,18 @@ pub(super) fn all_set(checks: &[Check]) -> bool {
     checks.iter().all(is_ok)
 }
 
-/// gentle-shell can start: the launcher and what it runs on are in place
+/// The agent can start: Claude Code, or gentle-shell's launcher and what it
+/// runs on, are in place
 /// (setup and sign-in can still be pending; the launcher handles those).
 pub(super) fn usable(checks: &[Check]) -> bool {
     checks
         .iter()
-        .filter(|c| matches!(c.id, CheckId::Node | CheckId::Go | CheckId::GentleShell))
+        .filter(|c| {
+            matches!(
+                c.id,
+                CheckId::Node | CheckId::Go | CheckId::GentleShell | CheckId::Claude
+            )
+        })
         .all(is_ok)
 }
 

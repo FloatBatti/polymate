@@ -7,6 +7,7 @@
 //! (`node/`, `npm-global/`, `bin/`); `apply_toolchain_path` puts them first
 //! on pi-rpc's search PATH, so sessions find them on every launch.
 
+mod claude;
 pub mod devices;
 mod extras;
 mod fetch;
@@ -38,6 +39,10 @@ pub enum CheckId {
     Provider,
     Git,
     Engram,
+    /// Claude Code, when it is the agent engine.
+    Claude,
+    ClaudeLogin,
+    FloatAi,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +101,11 @@ pub struct Words {
     install_cant_move: String,
     // Wording shared by several results.
     not_installed: String,
+    // Claude Code as the engine.
+    claude_signed_in: String,
+    claude_signed_out: String,
+    claude_needed: String,
+    in_terminal: String,
     installed: String,
     installed_in: String,
     no_run: String,
@@ -337,6 +347,10 @@ impl Words {
             install_cant_replace: text("setup.install.cant_replace"),
             install_cant_move: text("setup.install.cant_move"),
             not_installed: text("setup.not_installed"),
+            claude_signed_in: text("setup.claude.signed_in"),
+            claude_signed_out: text("setup.claude.signed_out"),
+            claude_needed: text("setup.claude.needed"),
+            in_terminal: text("setup.claude.in_terminal"),
             installed: text("setup.installed"),
             installed_in: text("setup.installed_in"),
             no_run: text("setup.no_run"),
@@ -679,6 +693,21 @@ fn meta(id: CheckId) -> (&'static str, &'static str, Need) {
             "setup.check.engram.summary",
             Need::Recommended,
         ),
+        CheckId::Claude => (
+            "setup.check.claude.title",
+            "setup.check.claude.summary",
+            Need::Required,
+        ),
+        CheckId::ClaudeLogin => (
+            "setup.check.claude_login.title",
+            "setup.check.claude_login.summary",
+            Need::Required,
+        ),
+        CheckId::FloatAi => (
+            "setup.check.float_ai.title",
+            "setup.check.float_ai.summary",
+            Need::Recommended,
+        ),
     }
 }
 
@@ -696,6 +725,9 @@ fn check_order(os: &str) -> Vec<CheckId> {
 /// Blocking: probes every dependency relevant to this OS.
 pub fn run_checks(words: &Words) -> Vec<Check> {
     apply_toolchain_path();
+    if pi_rpc::claude::selected() {
+        return claude_checks(words);
+    }
     let choice = crate::features::backend::saved();
     if choice != gentle_core::backend::Backend::Local {
         return remote::run_checks(&choice, words);
@@ -718,11 +750,41 @@ pub fn run_checks(words: &Words) -> Vec<Check> {
                 CheckId::Provider => extras::check_provider(&agent, signed_in, words),
                 CheckId::Git => extras::check_git(words),
                 CheckId::Engram => extras::check_engram(words),
+                CheckId::Claude => claude::check_claude(claude.as_deref(), words),
+                CheckId::ClaudeLogin => claude::check_login(signed_in, words),
+                CheckId::FloatAi => claude::check_float_ai(words),
             };
             let (status, fix) = if managed {
                 for_managed_install(id, status, fix, words)
             } else {
                 (status, fix)
+            };
+            let (title, summary, need) = meta(id);
+            Check {
+                id,
+                title,
+                summary,
+                need,
+                status,
+                fix,
+            }
+        })
+        .collect()
+}
+
+/// Blocking: the checks with Claude Code as the engine (on this computer).
+fn claude_checks(words: &Words) -> Vec<Check> {
+    let claude = pi_rpc::find_program("claude");
+    let signed_in = claude.as_deref().and_then(gentle::claude_signed_in);
+    claude::ORDER
+        .into_iter()
+        .map(|id| {
+            let (status, fix) = match id {
+                CheckId::Claude => claude::check_claude(claude.as_deref(), words),
+                CheckId::ClaudeLogin => claude::check_login(signed_in, words),
+                CheckId::FloatAi => claude::check_float_ai(words),
+                CheckId::Git => extras::check_git(words),
+                _ => extras::check_engram(words),
             };
             let (title, summary, need) = meta(id);
             Check {
@@ -839,6 +901,8 @@ pub fn install(
         CheckId::Provider => Err(words.sign_in.clone()),
         CheckId::Git => extras::install_git(log, words),
         CheckId::Engram => extras::install_engram(log, words),
+        // Their installers run in a terminal (`Fix::Terminal`).
+        CheckId::Claude | CheckId::ClaudeLogin | CheckId::FloatAi => Err(words.in_terminal.clone()),
     };
     refresh_paths();
     crate::features::settings::forget_claude_auth();
