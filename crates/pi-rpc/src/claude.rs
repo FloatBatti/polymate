@@ -54,6 +54,12 @@ pub fn args(resume: Option<&str>) -> Vec<String> {
     args
 }
 
+/// The conversation a launch with these `args` resumes.
+pub(crate) fn resume_of(args: &[String]) -> Option<String> {
+    let at = args.iter().position(|arg| arg == "--resume")?;
+    args.get(at + 1).cloned()
+}
+
 /// Where Claude Code's own installer puts `claude` under `home`, newest
 /// first: `~/.local/bin` (install.ps1 / install.sh), then the older
 /// `~/.claude/local`. Those folders are often missing from the login PATH
@@ -564,7 +570,14 @@ impl Engine {
         }))
     }
 
-    /// The conversation's id, once Claude Code named it.
+    /// The conversation this engine's launch resumes: its id until Claude
+    /// Code names it again, so a restart before that still resumes it.
+    pub(crate) fn resuming(&self, id: String) {
+        self.translator.lock().unwrap().session.id = Some(id);
+    }
+
+    /// The conversation's id, once Claude Code named it (or the one its
+    /// launch resumes).
     pub(crate) fn session_id(&self) -> Option<String> {
         self.translator.lock().unwrap().session.id.clone()
     }
@@ -1415,7 +1428,7 @@ go on"
         let auto =
             engine.line(&json!({"type": "system", "subtype": "status", "permissionMode": "auto"}));
         assert_eq!(mode_shown(&auto).as_deref(), Some("Permissions: AUTO"));
-        // Plan mode has no place in the picker: it shows no mode of its own.
+        // Plan mode keeps its own name, which the picker marks as no mode.
         let plan =
             engine.line(&json!({"type": "system", "subtype": "status", "permissionMode": "plan"}));
         assert_eq!(mode_shown(&plan).as_deref(), Some("Permissions: PLAN"));
@@ -1466,6 +1479,25 @@ go on"
         engine.line(&json!({"type": "system", "subtype": "init", "session_id": "s1", "model": "claude-opus-5"}));
         assert_eq!(engine.session_id().as_deref(), Some("s1"));
         assert_eq!(args(Some("s1"))[args(None).len()..], ["--resume", "s1"]);
+    }
+
+    #[test]
+    fn a_resumed_launch_knows_its_conversation_before_claude_code_names_it() {
+        assert_eq!(resume_of(&args(Some("s1"))).as_deref(), Some("s1"));
+        assert_eq!(resume_of(&args(None)), None);
+        let engine = Engine::default();
+        engine.resuming("s1".into());
+        assert_eq!(
+            engine.session_id().as_deref(),
+            Some("s1"),
+            "a second restart resumes it too"
+        );
+        engine.line(&json!({"type": "system", "subtype": "init", "session_id": "s2"}));
+        assert_eq!(
+            engine.session_id().as_deref(),
+            Some("s2"),
+            "Claude Code's own id wins"
+        );
     }
 
     #[test]

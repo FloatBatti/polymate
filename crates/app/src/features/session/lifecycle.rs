@@ -366,8 +366,6 @@ impl SessionView {
         self.start(window, cx);
     }
 
-    /// Ask the backend to stop, without waiting for it; whether one was
-    /// running. The app quits with this, before any tab is released.
     /// Keep the Claude Code conversation the running backend holds, for the
     /// next start to resume.
     pub(super) fn remember_claude_session(&mut self) {
@@ -376,6 +374,8 @@ impl SessionView {
         }
     }
 
+    /// Ask the backend to stop, without waiting for it; whether one was
+    /// running. The app quits with this, before any tab is released.
     pub fn shutdown_backend(&self) -> bool {
         let BackendStatus::Ready(process) = &self.backend.status else {
             return false;
@@ -453,6 +453,8 @@ impl SessionView {
         // one starts in Normal.
         let resume = self.backend.pending_session.take();
         let claude_resume = self.backend.claude_session.take();
+        // A launch that fails keeps it for the next try.
+        let unlaunched = claude_resume.clone();
         let launched = resume.clone();
         match &resume {
             Some(path) => self.preload_session(path.clone(), cx),
@@ -565,6 +567,7 @@ impl SessionView {
                 Err(error) => {
                     let _ = this.update(cx, |this, cx| {
                         this.backend.status = BackendStatus::Failed(format!("{error:#}"));
+                        this.backend.claude_session = unlaunched;
                         cx.notify();
                     });
                     return;

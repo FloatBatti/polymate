@@ -104,6 +104,9 @@ impl PiProcess {
         spec: &LaunchSpec,
     ) -> Result<(Arc<Self>, async_channel::Receiver<Incoming>)> {
         let engine = Arc::new(claude::Engine::default());
+        if let Some(id) = claude::resume_of(&spec.args) {
+            engine.resuming(id);
+        }
         // Agent UI: the tab's gentle_ui server and its channel back, when
         // Node is there to run it and its files can be written. The token
         // stays out of the caller's spec and off the command line: only
