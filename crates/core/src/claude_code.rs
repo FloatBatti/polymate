@@ -12,6 +12,8 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
+mod helpers;
+
 /// The provider name the app shows for Claude Code's models.
 pub const PROVIDER: &str = "anthropic";
 
@@ -284,6 +286,8 @@ pub struct Translator {
     /// The gentle_ui call still waiting for its result (a review waiting
     /// for the user's decisions shows meanwhile).
     open_genui: Option<String>,
+    /// Subagents, for the Helpers chip and the Agents panel.
+    helpers: helpers::Helpers,
 }
 
 impl Translator {
@@ -295,6 +299,12 @@ impl Translator {
     /// The gentle_ui call still waiting for its result, if any.
     pub fn open_genui_call(&self) -> Option<String> {
         self.open_genui.clone()
+    }
+
+    /// The `gentle-agents` activity document (one widget line) when the
+    /// subagents changed since it was last taken.
+    pub fn take_helpers(&mut self) -> Option<String> {
+        self.helpers.take()
     }
 
     /// The Pi events for one Claude Code record. Control records are the
@@ -310,6 +320,12 @@ impl Translator {
                 self.assistant(&record["message"], &mut out)
             }
             Some("user") if record["parent_tool_use_id"].is_null() => self.user(record, &mut out),
+            // A subagent's own messages show in its thread, not the transcript.
+            Some("assistant" | "user") => {
+                if let Some(parent) = record["parent_tool_use_id"].as_str() {
+                    self.helpers.child(parent, record);
+                }
+            }
             Some("result") => {
                 if let Some(cost) = record["total_cost_usd"].as_f64() {
                     self.session.cost = cost;
@@ -375,6 +391,9 @@ impl Translator {
             })),
             Some("status") if record["status"] == "compacting" => {
                 out.push(json!({"type": "compaction_start"}))
+            }
+            Some("task_started" | "task_progress" | "task_updated" | "task_notification") => {
+                self.helpers.system(record)
             }
             Some("compact_boundary") => out.push(json!({
                 "type": "compaction_end",
@@ -755,6 +774,130 @@ mod tests {
             .collect();
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0]["message"]["content"][0]["text"], "hello");
+    }
+
+    /// The records Claude Code wrote for a real foreground subagent, in
+    /// order: started, its prompt, a progress line, one tool and its result,
+    /// its answer, then done.
+    fn subagent_run() -> Vec<Value> {
+        let child = |kind: &str, content: Value| json!({"type": kind, "parent_tool_use_id": "toolu_agent", "message": {"id": "msg_s1", "content": content}});
+        vec![
+            json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m1", "content": [
+                {"type": "tool_use", "id": "toolu_agent", "name": "Agent", "input": {"description": "List files", "subagent_type": "Explore", "prompt": "Count the files."}}
+            ]}}),
+            json!({"type": "system", "subtype": "task_started", "task_id": "a9ae", "tool_use_id": "toolu_agent", "description": "List files", "subagent_type": "Explore", "is_backgrounded": false, "task_type": "local_agent", "prompt": "Count the files."}),
+            child(
+                "user",
+                json!([{"type": "text", "text": "Count the files."}]),
+            ),
+            json!({"type": "system", "subtype": "task_progress", "task_id": "a9ae", "description": "Finding *", "usage": {"tool_uses": 1}, "last_tool_name": "Glob"}),
+            child(
+                "assistant",
+                json!([{"type": "tool_use", "id": "toolu_glob", "name": "Glob", "input": {"pattern": "*"}}]),
+            ),
+            child(
+                "user",
+                json!([{"type": "tool_result", "tool_use_id": "toolu_glob", "content": "a.rs\nb.rs"}]),
+            ),
+            json!({"type": "assistant", "parent_tool_use_id": "toolu_agent", "message": {"id": "msg_s2", "content": [{"type": "text", "text": "There are 2 files."}]}}),
+            json!({"type": "system", "subtype": "task_updated", "task_id": "a9ae", "patch": {"status": "completed", "end_time": 1796620790639_u64}}),
+            json!({"type": "system", "subtype": "task_notification", "task_id": "a9ae", "tool_use_id": "toolu_agent", "status": "completed", "summary": "There are 2 files."}),
+        ]
+    }
+
+    /// A subagent shows as a helper with its own thread, from the records
+    /// Claude Code writes, and its messages stay out of the transcript.
+    #[test]
+    fn a_subagent_becomes_a_helper_with_its_thread() {
+        let mut t = Translator::default();
+        let records = subagent_run();
+        let events = feed(&mut t, &records[..2]);
+        assert!(events.iter().all(|e| e["type"] != "message_end"));
+        let started = crate::activity::parse(&[t.take_helpers().expect("a document")]).unwrap();
+        let [task] = started.tasks.as_slice() else {
+            panic!("one helper: {started:?}")
+        };
+        assert_eq!(task.summary.id, "a9ae");
+        assert_eq!(task.summary.agent, "Explore");
+        assert_eq!(task.summary.label.as_deref(), Some("List files"));
+        assert_eq!(task.summary.prompt.as_deref(), Some("Count the files."));
+        assert_eq!(task.summary.status, "running");
+        assert!(task.summary.started_at.is_some());
+        assert_eq!(started.summary.running, 1);
+        assert!(t.take_helpers().is_none(), "nothing changed since");
+
+        // The subagent's messages never reach the transcript.
+        let events = feed(&mut t, &records[2..]);
+        assert!(
+            events
+                .iter()
+                .all(|e| e["type"] != "message_end" && e["type"] != "message_start"),
+            "{events:?}"
+        );
+        let done = crate::activity::parse(&[t.take_helpers().unwrap()]).unwrap();
+        let task = &done.tasks[0];
+        assert_eq!(task.summary.status, "completed");
+        assert_eq!(task.summary.ended_at, Some(1796620790639));
+        assert_eq!((task.summary.turns, task.summary.tool_calls), (2, 1));
+        assert_eq!(done.summary.finished, 1);
+        assert_eq!(done.summary.running, 0);
+        match task.thread.items.as_slice() {
+            [
+                crate::activity::ThreadItem::Tool {
+                    name,
+                    args,
+                    running,
+                    is_error,
+                    output,
+                },
+                crate::activity::ThreadItem::Text { text },
+            ] => {
+                assert_eq!(name, "Glob");
+                assert_eq!(args, r#"{"pattern":"*"}"#);
+                assert!(!running && !is_error);
+                assert_eq!(output.as_deref(), Some("a.rs\nb.rs"));
+                assert_eq!(text, "There are 2 files.");
+            }
+            other => panic!("tool then answer: {other:?}"),
+        }
+    }
+
+    /// A stopped subagent reads as cancelled, a failed one keeps why, and a
+    /// background shell command is no helper.
+    #[test]
+    fn a_helper_ends_stopped_or_failed_and_shell_tasks_stay_out() {
+        let mut t = Translator::default();
+        feed(
+            &mut t,
+            &[
+                json!({"type": "system", "subtype": "task_started", "task_id": "b1", "tool_use_id": "t1", "task_type": "local_bash", "description": "npm test"}),
+                json!({"type": "system", "subtype": "task_started", "task_id": "s1", "tool_use_id": "t2", "subagent_type": "worker", "task_type": "local_agent"}),
+                json!({"type": "system", "subtype": "task_started", "task_id": "f1", "tool_use_id": "t3", "subagent_type": "worker", "task_type": "local_agent"}),
+                json!({"type": "assistant", "parent_tool_use_id": "t2", "message": {"id": "x", "content": [{"type": "tool_use", "id": "long", "name": "Bash", "input": {"command": "sleep 99"}}]}}),
+                json!({"type": "system", "subtype": "task_notification", "task_id": "s1", "status": "stopped"}),
+                json!({"type": "system", "subtype": "task_notification", "task_id": "f1", "status": "failed", "summary": "API error"}),
+            ],
+        );
+        let activity = crate::activity::parse(&[t.take_helpers().unwrap()]).unwrap();
+        let ids: Vec<&str> = activity
+            .tasks
+            .iter()
+            .map(|t| t.summary.id.as_str())
+            .collect();
+        assert_eq!(ids, ["s1", "f1"]);
+        let stopped = &activity.tasks[0];
+        assert_eq!(stopped.summary.status, "cancelled");
+        assert!(stopped.summary.ended_at.is_some());
+        assert!(
+            matches!(
+                stopped.thread.items.as_slice(),
+                [crate::activity::ThreadItem::Tool { running: false, .. }]
+            ),
+            "a stopped helper's tool no longer runs"
+        );
+        let failed = &activity.tasks[1];
+        assert_eq!(failed.summary.status, "failed");
+        assert_eq!(failed.summary.error.as_deref(), Some("API error"));
     }
 
     /// A gentle_ui call through the app's MCP server shows as Pi's

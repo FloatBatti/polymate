@@ -5,6 +5,8 @@
 use serde::Deserialize;
 
 pub const SCHEMA: &str = "gentle-agents.activity/v1";
+/// The widget key the document is published under.
+pub const WIDGET: &str = "gentle-agents";
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct Activity {

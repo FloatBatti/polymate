@@ -387,6 +387,11 @@ impl Engine {
                     .map_or_else(|| Plan::Fail("empty prompt".into()), Plan::Write)
             }
             "abort" => Plan::Control(json!({"subtype": "interrupt"})),
+            // A helper's Stop, by the task id its widget entry carries.
+            "stop_subagent" => match command["id"].as_str() {
+                Some(id) => Plan::Control(json!({"subtype": "stop_task", "task_id": id})),
+                None => Plan::Fail("stop_subagent needs the helper's id".into()),
+            },
             "set_model" => Plan::Control(json!({
                 "subtype": "set_model",
                 "model": command["modelId"].as_str().or(command["model"].as_str()),
@@ -493,14 +498,28 @@ impl Engine {
             }
             Some("control_request") => self.asked(record).into_iter().collect(),
             Some("user") if self.quiet_echo(record) => Vec::new(),
-            _ => self
-                .translator
-                .lock()
-                .unwrap()
-                .record(record)
-                .into_iter()
-                .map(Incoming::Event)
-                .collect(),
+            _ => {
+                let mut translator = self.translator.lock().unwrap();
+                let mut out: Vec<Incoming> = translator
+                    .record(record)
+                    .into_iter()
+                    .map(Incoming::Event)
+                    .collect();
+                // Subagents reach the Helpers chip and the Agents panel as
+                // the `gentle-agents` widget Gentle Shell publishes for Pi.
+                if let Some(document) = translator.take_helpers() {
+                    out.push(Incoming::Ui(UiRequest {
+                        id: "cc-agents".into(),
+                        timeout: None,
+                        method: UiMethod::SetWidget {
+                            key: gentle_core::activity::WIDGET.into(),
+                            lines: Some(vec![document]),
+                            placement: None,
+                        },
+                    }));
+                }
+                out
+            }
         }
     }
 
@@ -1045,6 +1064,39 @@ go on"
         assert_eq!(event["toolCallId"], "call-9");
         assert_eq!(event["toolName"], gentle_core::genui::TOOL);
         assert_eq!(event["partialResult"]["details"]["kind"], "review");
+    }
+
+    /// A subagent's records publish the helpers widget; a Stop for it is
+    /// Claude Code's `stop_task`.
+    #[test]
+    fn subagents_show_as_helpers_and_stop_by_task_id() {
+        let engine = Engine::default();
+        let incoming = engine.line(&json!({"type": "system", "subtype": "task_started",
+            "task_id": "a1", "tool_use_id": "call-1", "subagent_type": "Explore", "task_type": "local_agent"}));
+        let [Incoming::Ui(request)] = incoming.as_slice() else {
+            panic!("{incoming:?}");
+        };
+        let UiMethod::SetWidget { key, lines, .. } = &request.method else {
+            panic!("{request:?}");
+        };
+        assert_eq!(key, "gentle-agents");
+        let activity = gentle_core::activity::parse(lines.as_deref().unwrap()).unwrap();
+        assert_eq!(activity.tasks[0].summary.id, "a1");
+        assert!(
+            engine
+                .line(&json!({"type": "system", "subtype": "task_progress", "task_id": "other"}))
+                .is_empty(),
+            "an unknown task changes nothing"
+        );
+
+        let Plan::Control(stop) = engine.plan(&json!({"type": "stop_subagent", "id": "a1"})) else {
+            panic!("a control request");
+        };
+        assert_eq!(stop, json!({"subtype": "stop_task", "task_id": "a1"}));
+        assert!(matches!(
+            engine.plan(&json!({"type": "stop_subagent"})),
+            Plan::Fail(_)
+        ));
     }
 
     #[test]
