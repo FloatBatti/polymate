@@ -1,0 +1,31 @@
+{
+  "comment": "What install takes from Gentle Shell, the app's other engine, so both engines run the same: its version of these skills (with the docs they link) and its Judgment Day agents, copied from the gentle-pi package in BATRIX_GENTLE_PACKAGE into the Claude Code folder. An agent's tools take Claude Code's names (tools: Gentle Shell's name -> Claude Code's); one with no Claude Code name is left out. mcpSkip: MCP servers install leaves out of Gentle Shell's mcp.json because Gentle Shell brings its own (engram comes with its companion setup, gentle-engram).",
+  "skills": [
+    "chained-pr",
+    "cognitive-doc-design",
+    "judgment-day",
+    "skill-creator",
+    "skill-improver",
+    "work-unit-commits"
+  ],
+  "docs": [
+    "docs/skill-style-guide.md"
+  ],
+  "agents": [
+    "jd-judge-a",
+    "jd-judge-b",
+    "jd-fix-agent"
+  ],
+  "tools": {
+    "read": "Read",
+    "grep": "Grep",
+    "find": "Glob",
+    "ls": "Glob",
+    "edit": "Edit",
+    "write": "Write",
+    "bash": "Bash"
+  },
+  "mcpSkip": [
+    "engram"
+  ]
+}

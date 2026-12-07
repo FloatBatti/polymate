@@ -1,5 +1,6 @@
 //! The checks when Claude Code is the agent engine: Claude Code itself, a
-//! signed-in account and batrix, which sets Claude Code up. None of them
+//! signed-in account and batrix, which sets Claude Code up (and Gentle
+//! Shell, whose checks show the Kit check too). None of them
 //! installs unattended: each hands the person its own installer or command.
 
 use std::path::Path;
@@ -17,10 +18,21 @@ pub(super) fn installer() -> &'static str {
 
 /// PowerShell 7's install command for this OS: the kit runs on it.
 pub(super) fn pwsh_installer() -> &'static str {
-    if cfg!(windows) {
-        "winget install --id Microsoft.PowerShell --source winget"
-    } else {
-        "https://learn.microsoft.com/powershell/scripting/install/installing-powershell"
+    pwsh_installer_for(std::env::consts::OS)
+}
+
+/// The command for `os` (`std::env::consts::OS`): winget on Windows; on
+/// macOS and Linux, where no package manager has it by default, a command
+/// that opens Microsoft's install page, as a terminal runs it.
+fn pwsh_installer_for(os: &str) -> &'static str {
+    match os {
+        "windows" => "winget install --id Microsoft.PowerShell --source winget",
+        "macos" => {
+            "open https://learn.microsoft.com/powershell/scripting/install/installing-powershell"
+        }
+        _ => {
+            "xdg-open https://learn.microsoft.com/powershell/scripting/install/installing-powershell"
+        }
     }
 }
 
@@ -61,7 +73,8 @@ pub(super) fn check_login(signed_in: Option<bool>, words: &Words) -> (Status, Fi
 }
 
 /// PowerShell 7 and the kit that ships with the app, found the way the
-/// kit's screen finds them.
+/// kit's screen finds them. Shared with Gentle Shell's checks
+/// (`check_order`): the kit sets up both engines.
 pub(super) fn check_kit(words: &Words) -> (Status, Fix) {
     use crate::features::kit::{Missing, locate};
     match locate() {
@@ -84,6 +97,18 @@ mod tests {
         let (status, fix) = check_claude(None, &words);
         assert_eq!(status, Status::Missing(words.not_installed.clone()));
         assert_eq!(fix, Fix::Terminal(installer().into()));
+    }
+
+    #[test]
+    fn the_powershell_fix_is_a_command_a_terminal_runs_on_every_os() {
+        for (os, program) in [
+            ("windows", "winget"),
+            ("macos", "open"),
+            ("linux", "xdg-open"),
+        ] {
+            let fix = pwsh_installer_for(os);
+            assert_eq!(fix.split_whitespace().next(), Some(program), "{os}: {fix}");
+        }
     }
 
     #[test]
@@ -110,5 +135,19 @@ mod tests {
         ] {
             assert!(!ORDER.contains(&gone), "{gone:?}");
         }
+    }
+
+    #[test]
+    fn the_engine_checks_keep_the_kit_after_the_sign_in() {
+        assert_eq!(
+            ORDER,
+            [
+                CheckId::Claude,
+                CheckId::ClaudeLogin,
+                CheckId::Kit,
+                CheckId::Git,
+                CheckId::Engram,
+            ]
+        );
     }
 }

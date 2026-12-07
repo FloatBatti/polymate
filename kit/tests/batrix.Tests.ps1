@@ -22,7 +22,7 @@ Describe 'install and doctor, global scope' {
 
   It 'copies the files under claude/ into the Claude Code home' {
     Join-Path $sb.Home 'CLAUDE.md' | Should -Exist
-    Join-Path $sb.Home 'skills/judgment-day/SKILL.md' | Should -Exist
+    Join-Path $sb.Home 'skills/own-one/SKILL.md' | Should -Exist
   }
 
   It 'installs a catalog skill at its pinned commit, with its source marker' {
@@ -448,7 +448,7 @@ Describe 'the console: header, update stars, live install and its summary' {
     (Invoke-Batrix $live @('install', '-SkipPlugins')).ExitCode | Should -Be 0
     Set-Content -LiteralPath (Join-Path $live.Home 'agents/stray.md') -Value 'stray'
     # A file install replaces (so a backup is made), and a plugin to install through claude.
-    Set-Content -LiteralPath (Join-Path $live.Home 'agents/jd-judge-a.md') -Value 'changed here'
+    Set-Content -LiteralPath (Join-Path $live.Home 'agents/odd-worker.md') -Value 'changed here'
     $settingsFile = Join-Path $live.Repo 'manifest/settings.json'
     $settings = Read-TestJson $settingsFile
     $settings['enabledPlugins']['new@m'] = $true
@@ -763,7 +763,7 @@ Describe 'extras: what batrix does not manage' {
     $run.Text | Should -Match 'plugin\s+extra@market'
     $run.Text | Should -Match 'mcp\s+higgsfield'
     $run.Text | Should -Match 'skill\s+mine'
-    foreach ($kept in 'synced', 'unity-mcp-skill', 'not-a-skill', 'demo', 'judgment-day', 'codegraph') { $run.Text | Should -Not -Match "\s$kept\b" }
+    foreach ($kept in 'synced', 'unity-mcp-skill', 'not-a-skill', 'demo', 'own-one', 'codegraph') { $run.Text | Should -Not -Match "\s$kept\b" }
   }
 
   It 'removes nothing with -DryRun' {
@@ -1148,7 +1148,7 @@ Describe 'skills made by hand and skills the repository dropped' {
   It 'records the repository and catalog skills it installs, and never one made by hand' {
     $first.ExitCode | Should -Be 0 -Because $first.Text
     $skills = @((Read-TestJson $local)['installed']['skills'])
-    foreach ($name in 'judgment-day', 'skill-improver', 'demo') { $skills | Should -Contain $name }
+    foreach ($name in 'own-one', 'own-two', 'demo') { $skills | Should -Contain $name }
     $skills | Should -Not -Contain 'mine'
     $skills | Should -Not -Contain 'notes'
     $skills | Should -Not -Contain '_shared'
@@ -1168,14 +1168,14 @@ Describe 'skills made by hand and skills the repository dropped' {
 
   It 'still points out and prunes a stray file among the files it manages' {
     Add-File 'agents/stray.md'
-    Add-File 'skills/judgment-day/stray.md'
+    Add-File 'skills/own-one/stray.md'
     $run = Invoke-Batrix $sb @('install')
     $run.Text | Should -Match 'only on this machine: agents/stray.md \(use -Prune to delete it\)'
-    $run.Text | Should -Match 'only on this machine: skills/judgment-day/stray.md \(use -Prune to delete it\)'
-    (Invoke-Batrix $sb @('doctor', '-Offline')).Text | Should -Match 'only on this machine: skills/judgment-day/stray.md'
+    $run.Text | Should -Match 'only on this machine: skills/own-one/stray.md \(use -Prune to delete it\)'
+    (Invoke-Batrix $sb @('doctor', '-Offline')).Text | Should -Match 'only on this machine: skills/own-one/stray.md'
     (Invoke-Batrix $sb @('install', '-Prune')).ExitCode | Should -Be 0
     Join-Path $sb.Home 'agents/stray.md' | Should -Not -Exist
-    Join-Path $sb.Home 'skills/judgment-day/stray.md' | Should -Not -Exist
+    Join-Path $sb.Home 'skills/own-one/stray.md' | Should -Not -Exist
   }
 
   It 'records a skill the repository adds once a record exists' {
@@ -1187,32 +1187,32 @@ Describe 'skills made by hand and skills the repository dropped' {
   }
 
   It 'points out the repository and catalog skills it installed that the repository dropped' {
-    Remove-Item -Recurse -Force -LiteralPath (Join-Path $sb.Repo 'claude/skills/skill-improver')
+    Remove-Item -Recurse -Force -LiteralPath (Join-Path $sb.Repo 'claude/skills/own-two')
     Write-TestJson (Join-Path $sb.Repo 'manifest/skills.json') ([ordered]@{ skills = @() })
     $run = Invoke-Batrix $sb @('install')
     $run.ExitCode | Should -Be 0 -Because $run.Text
-    $run.Text | Should -Match 'no longer in the repository: skill skill-improver \(use -Prune to remove it\)'
+    $run.Text | Should -Match 'no longer in the repository: skill own-two \(use -Prune to remove it\)'
     $run.Text | Should -Match 'no longer in the repository: skill demo \(use -Prune to remove it\)'
-    $run.Text | Should -Not -Match 'only on this machine: skills/skill-improver/'
+    $run.Text | Should -Not -Match 'only on this machine: skills/own-two/'
     $run.Text | Should -Not -Match 'no longer in the repository: skill mine'
-    Join-Path $sb.Home 'skills/skill-improver/SKILL.md' | Should -Exist
+    Join-Path $sb.Home 'skills/own-two/SKILL.md' | Should -Exist
     $doctor = Invoke-Batrix $sb @('doctor', '-Offline')
-    $doctor.Text | Should -Match 'no longer in the repository: skill skill-improver'
+    $doctor.Text | Should -Match 'no longer in the repository: skill own-two'
     $doctor.ExitCode | Should -Not -Be 0
   }
 
   It 'moves them to the backups with -Prune, and leaves the skills made by hand' {
     $run = Invoke-Batrix $sb @('install', '-Prune')
     $run.ExitCode | Should -Be 0 -Because $run.Text
-    foreach ($name in 'skill-improver', 'demo') {
+    foreach ($name in 'own-two', 'demo') {
       Join-Path $sb.Home "skills/$name" | Should -Not -Exist
       @(Get-ChildItem -Recurse -Force -Filter 'SKILL.md' (Join-Path $sb.Home 'backups') | Where-Object { $_.Directory.Name -eq $name }) | Should -Not -BeNullOrEmpty
     }
     Join-Path $sb.Home 'skills/mine/SKILL.md' | Should -Exist
     $skills = @((Read-TestJson $local)['installed']['skills'])
-    $skills | Should -Not -Contain 'skill-improver'
+    $skills | Should -Not -Contain 'own-two'
     $skills | Should -Not -Contain 'demo'
-    $skills | Should -Contain 'judgment-day'
+    $skills | Should -Contain 'own-one'
     (Invoke-Batrix $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
   }
 }
@@ -1256,7 +1256,7 @@ Describe 'the skills record: installing, removing by name, and a move that fails
   }
 
   It 'reports a skill it cannot move to the backups, goes on to the next one, and exits 1' {
-    foreach ($name in 'judgment-day', 'skill-improver') { Remove-Item -Recurse -Force -LiteralPath (Join-Path $sb.Repo "claude/skills/$name") }
+    foreach ($name in 'own-one', 'own-two') { Remove-Item -Recurse -Force -LiteralPath (Join-Path $sb.Repo "claude/skills/$name") }
     # A file where the backups' skills folder would go makes every move fail. The run's stamp
     # is not known in advance, so every second ahead is taken.
     $skills = Join-Path $sb.Home 'skills'
@@ -1274,12 +1274,12 @@ Describe 'the skills record: installing, removing by name, and a move that fails
     }
     $run = Invoke-Batrix $sb @('install', '-SkipPlugins', '-Prune')
     $run.ExitCode | Should -Be 1 -Because $run.Text
-    $run.Text | Should -Match 'could not move skill judgment-day to the backups'
-    $run.Text | Should -Match 'could not move skill skill-improver to the backups'
+    $run.Text | Should -Match 'could not move skill own-one to the backups'
+    $run.Text | Should -Match 'could not move skill own-two to the backups'
     # Said once each, and still recorded, so the next install -Prune tries again.
     $run.Text | Should -Not -Match 'is still here'
     $run.Text | Should -Not -Match 'removed skill'
-    foreach ($name in 'judgment-day', 'skill-improver') {
+    foreach ($name in 'own-one', 'own-two') {
       Join-Path $sb.Home "skills/$name/SKILL.md" | Should -Exist
       Get-Recorded | Should -Contain $name
     }
@@ -1755,5 +1755,254 @@ Describe 'other commands' {
     (Invoke-Batrix $sb @('link')).ExitCode | Should -Be 3
     $name = if ($IsWindows) { 'batrix.cmd' } else { 'batrix' }
     Join-Path $sb.Bin $name | Should -Exist
+  }
+}
+
+Describe 'Gentle Shell: the same skills and agents for both engines' {
+  BeforeAll {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'gentle')
+    $package = Join-Path $TestDrive 'gentle/gentle-pi'
+    New-GentlePackage $package
+    $gentle = Join-Path $TestDrive 'gentle/gentle-home'
+    # A context7 server set up in Gentle Shell by hand: install leaves it as it is.
+    Write-TestJson (Join-Path $gentle 'mcp.json') ([ordered]@{ mcpServers = [ordered]@{ context7 = [ordered]@{ command = 'npx'; args = @('mine') } } })
+    $vars = @{ BATRIX_GENTLE_PACKAGE = $package; BATRIX_GENTLE_DIR = $gentle }
+    $local = Join-Path $sb.Repo 'float.local.json'
+    $install = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars
+  }
+
+  It 'installs without errors' {
+    $install.ExitCode | Should -Be 0 -Because $install.Text
+  }
+
+  It "copies Gentle Shell's version of its skills into the Claude Code folder, each named as its folder, with what they link" {
+    foreach ($name in 'chained-pr', 'cognitive-doc-design', 'judgment-day', 'skill-creator', 'skill-improver', 'work-unit-commits') {
+      $text = Get-Content -Raw (Join-Path $sb.Home "skills/$name/SKILL.md")
+      $text | Should -Match "(?m)^name: $name$"
+      $text | Should -Match "Gentle Shell's $name\."
+    }
+    Get-Content -Raw (Join-Path $sb.Home 'skills/judgment-day/references/prompts-and-formats.md') | Should -Match 'Prompts'
+    Get-Content -Raw (Join-Path $sb.Home 'docs/skill-style-guide.md') | Should -Match 'Style guide'
+    Join-Path $sb.Home 'skills/skill-registry' | Should -Not -Exist
+    @((Read-TestJson $local)['installed']['skills']) | Should -Contain 'judgment-day'
+  }
+
+  It "turns Gentle Shell's Judgment Day agents into Claude Code agents, with Claude Code's tool names and this machine's model" {
+    $judge = Get-Content -Raw (Join-Path $sb.Home 'agents/jd-judge-a.md')
+    $judge | Should -Match '(?m)^name: jd-judge-a$'
+    $judge | Should -Match '(?m)^tools: Read, Grep, Glob, Bash$'
+    $judge | Should -Match '(?m)^model: opus$'
+    $judge | Should -Match '(?m)^effort: high$'
+    $judge | Should -Match 'You are jd-judge-a for Gentle AI\.'
+    $judge | Should -Not -Match '\*'
+    $fix = Get-Content -Raw (Join-Path $sb.Home 'agents/jd-fix-agent.md')
+    $fix | Should -Match '(?m)^tools: Read, Grep, Glob, Edit, Write, Bash$'
+    $fix | Should -Match '(?m)^model: sonnet$'
+    $fix | Should -Match '(?m)^effort: medium$'
+  }
+
+  It "puts the catalog skills in Gentle Shell's skills folder too, with their source marker" {
+    (Read-TestJson (Join-Path $gentle 'skills/demo/.float-source.json'))['ref'] | Should -Be $sb.Refs[0]
+    Get-Content -Raw (Join-Path $gentle 'skills/demo/SKILL.md') | Should -Match 'Version A'
+  }
+
+  It "adds the MCP servers to Gentle Shell's mcp.json without Claude Code's own keys, leaves one it already lists, and skips engram, which Gentle Shell brings" {
+    $servers = (Read-TestJson (Join-Path $gentle 'mcp.json'))['mcpServers']
+    $servers['context7']['args'] | Should -Be @('mine')
+    $servers['codegraph']['command'] | Should -Be 'codegraph'
+    $servers['codegraph']['args'] | Should -Be @('serve', '--mcp')
+    $servers['codegraph'].Contains('alwaysLoad') | Should -BeFalse
+    $servers.Contains('engram') | Should -BeFalse
+  }
+
+  It 'names the copied skills as the Claude Code folder does inside them too' {
+    $text = Get-Content -Raw (Join-Path $sb.Home 'skills/skill-improver/SKILL.md')
+    $text | Should -Match 'go through skill-creator\.'
+    $text | Should -Not -Match 'gentle-ai-'
+  }
+
+  It 'leaves nothing for doctor to report, and changes nothing when it runs again' {
+    $doctor = Invoke-Batrix $sb @('doctor', '-Offline') -Environment $vars
+    $doctor.ExitCode | Should -Be 0 -Because $doctor.Text
+    $again = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars
+    $again.ExitCode | Should -Be 0
+    $again.Text | Should -Not -Match ([regex]::Escape($Arrow))
+  }
+
+  It 'makes doctor report a copied skill edited by hand, and install put it back with a backup' {
+    Add-Content -LiteralPath (Join-Path $sb.Home 'skills/judgment-day/SKILL.md') -Value 'edited by hand'
+    $doctor = Invoke-Batrix $sb @('doctor', '-Offline') -Environment $vars
+    $doctor.ExitCode | Should -Be 1
+    $doctor.Text | Should -Match 'differs: skills/judgment-day'
+    (Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars).ExitCode | Should -Be 0
+    Get-Content -Raw (Join-Path $sb.Home 'skills/judgment-day/SKILL.md') | Should -Not -Match 'edited by hand'
+    @(Get-ChildItem -Recurse -Force -Filter 'SKILL.md' (Join-Path $sb.Home 'backups') | Where-Object { (Get-Content -Raw $_.FullName) -match 'edited by hand' }) | Should -Not -BeNullOrEmpty
+  }
+
+  It 'never reports the copied skills and agents as only on this machine, even with -Prune' {
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins', '-Prune') -Environment $vars
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $run.Text | Should -Not -Match 'only on this machine|no longer in the repository'
+    Join-Path $sb.Home 'skills/judgment-day/SKILL.md' | Should -Exist
+    Join-Path $sb.Home 'agents/jd-judge-a.md' | Should -Exist
+  }
+
+  It 'lists the skills it takes from Gentle Shell among the ones to choose, described by Gentle Shell' {
+    $state = (Invoke-Batrix $sb @('api', 'state') -Environment $vars).Text | ConvertFrom-Json -AsHashtable
+    $skill = @($state['options']['skills'] | Where-Object { $_['name'] -eq 'judgment-day' })
+    $skill.Count | Should -Be 1
+    $skill[0]['description'] | Should -Match "Gentle Shell's judgment-day"
+  }
+
+  It 'gives the agents the model preset chosen later' {
+    $choices = ((Invoke-Batrix $sb @('api', 'state') -Environment $vars).Text | ConvertFrom-Json -AsHashtable)['choices']
+    $choices['modelPreset'] = 'performance'
+    $file = Join-Path $TestDrive 'gentle/choices.json'
+    Write-TestJson $file $choices
+    $save = Invoke-Batrix $sb @('api', 'save', $file) -Environment $vars
+    $save.ExitCode | Should -Be 0 -Because $save.Text
+    (Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars).ExitCode | Should -Be 0
+    $fix = Get-Content -Raw (Join-Path $sb.Home 'agents/jd-fix-agent.md')
+    $fix | Should -Match '(?m)^model: opus$'
+    $fix | Should -Match '(?m)^effort: high$'
+  }
+}
+
+Describe 'Gentle Shell: a copied skill keeps what is yours' {
+  BeforeAll {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'gentle-yours')
+    $gentle = Join-Path $TestDrive 'gentle-yours/gentle-home'
+    $vars = @{ BATRIX_GENTLE_DIR = $gentle }
+    $skill = Join-Path $sb.Home 'skills/judgment-day'
+    $install = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars
+  }
+
+  It 'copies empty files too' {
+    $install.ExitCode | Should -Be 0 -Because $install.Text
+    (Get-Item -LiteralPath (Join-Path $skill 'references/empty.md')).Length | Should -Be 0
+    (Get-Item -LiteralPath (Join-Path $skill 'assets/.keep') -Force).Length | Should -Be 0
+    (Invoke-Batrix $sb @('doctor', '-Offline') -Environment $vars).ExitCode | Should -Be 0
+  }
+
+  It 'names a file of yours inside a copied skill without touching it, and ignores .DS_Store' {
+    Set-Content -LiteralPath (Join-Path $skill 'mine.md') -Value 'my notes'
+    Set-Content -LiteralPath (Join-Path $skill '.DS_Store') -Value 'finder'
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $run.Text | Should -Match 'only on this machine: skills/judgment-day/mine\.md \(use -Prune to delete it\)'
+    $run.Text | Should -Not -Match '\.DS_Store'
+    $run.Text | Should -Not -Match ([regex]::Escape($Arrow))
+    Join-Path $skill 'mine.md' | Should -Exist
+    $doctor = Invoke-Batrix $sb @('doctor', '-Offline') -Environment $vars
+    $doctor.ExitCode | Should -Be 1
+    $doctor.Text | Should -Match 'only on this machine: skills/judgment-day/mine\.md'
+    $doctor.Text | Should -Not -Match 'differs: skills/judgment-day|\.DS_Store'
+  }
+
+  It 'puts back an edited file of the skill and keeps the files of yours beside it' {
+    Add-Content -LiteralPath (Join-Path $skill 'SKILL.md') -Value 'edited by hand'
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    Get-Content -Raw (Join-Path $skill 'SKILL.md') | Should -Not -Match 'edited by hand'
+    Get-Content -Raw (Join-Path $skill 'mine.md') | Should -Match 'my notes'
+    Join-Path $skill '.DS_Store' | Should -Exist
+  }
+
+  It 'deletes a file of yours only with -Prune, after a backup' {
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins', '-Prune') -Environment $vars
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $run.Text | Should -Match 'delete skills/judgment-day/mine\.md'
+    Join-Path $skill 'mine.md' | Should -Not -Exist
+    Join-Path $skill 'SKILL.md' | Should -Exist
+    @(Get-ChildItem -Recurse -Force -Filter 'mine.md' (Join-Path $sb.Home 'backups')) | Should -Not -BeNullOrEmpty
+    (Invoke-Batrix $sb @('doctor', '-Offline') -Environment $vars).ExitCode | Should -Be 0
+  }
+
+  It "updates a catalog skill in Gentle Shell's folder too" {
+    (Read-TestJson (Join-Path $gentle 'skills/demo/.float-source.json'))['ref'] | Should -Be $sb.Refs[0]
+    $run = Invoke-Batrix $sb @('skills', 'demo') -Environment $vars
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    (Read-TestJson (Join-Path $sb.Home 'skills/demo/.float-source.json'))['ref'] | Should -Be $sb.Refs[2]
+    (Read-TestJson (Join-Path $gentle 'skills/demo/.float-source.json'))['ref'] | Should -Be $sb.Refs[2]
+  }
+
+  It "keeps the permissions of Gentle Shell's mcp.json" -Skip:$IsWindows {
+    $file = Join-Path $gentle 'mcp.json'
+    Write-TestJson $file ([ordered]@{ mcpServers = [ordered]@{} })
+    [IO.File]::SetUnixFileMode($file, [IO.UnixFileMode] 'UserRead, UserWrite')
+    (Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars).ExitCode | Should -Be 0
+    (Read-TestJson $file)['mcpServers'].Contains('codegraph') | Should -BeTrue
+    [IO.File]::GetUnixFileMode($file) | Should -Be ([IO.UnixFileMode] 'UserRead, UserWrite')
+  }
+}
+
+Describe 'Gentle Shell missing or out of scope' {
+  It 'copies nothing without a package, names what is missing, and keeps what an earlier install copied' {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'no-gentle')
+    New-Item -ItemType Directory -Force -Path (Join-Path $sb.Home 'skills/judgment-day') | Out-Null
+    Set-Content -LiteralPath (Join-Path $sb.Home 'skills/judgment-day/SKILL.md') -Value "---`nname: judgment-day`n---`nan earlier copy"
+    $none = @{ BATRIX_GENTLE_PACKAGE = $null }
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins', '-Prune') -Environment $none
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $run.Text | Should -Match 'Gentle Shell was not found, so these were not installed: skills/chained-pr, '
+    $run.Text | Should -Match 'agents/jd-fix-agent\.md'
+    $run.Text | Should -Not -Match 'not installed: [^\n]*skills/judgment-day'
+    $run.Text | Should -Not -Match 'only on this machine: skills/judgment-day'
+    Get-Content -Raw (Join-Path $sb.Home 'skills/judgment-day/SKILL.md') | Should -Match 'an earlier copy'
+    Join-Path $sb.Home 'agents/jd-judge-a.md' | Should -Not -Exist
+    (Invoke-Batrix $sb @('doctor', '-Offline') -Environment $none).Text | Should -Match 'Gentle Shell was not found, so these were not installed'
+  }
+
+  It "leaves a Gentle Shell mcp.json that is not valid JSON alone, with a warning, in install and doctor" {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'gentle-bad-mcp')
+    $gentle = Join-Path $TestDrive 'gentle-bad-mcp/gentle-home'
+    New-Item -ItemType Directory -Force -Path $gentle | Out-Null
+    Set-Content -LiteralPath (Join-Path $gentle 'mcp.json') -Value '{ bad' -NoNewline
+    $vars = @{ BATRIX_GENTLE_DIR = $gentle }
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $run.Text | Should -Match 'mcp\.json is not valid: its MCP servers were left as they are'
+    Get-Content -Raw (Join-Path $gentle 'mcp.json') | Should -Be '{ bad'
+    $doctor = Invoke-Batrix $sb @('doctor', '-Offline') -Environment $vars
+    $doctor.Text | Should -Match 'mcp\.json is not valid'
+  }
+
+  It 'converts an agent whatever the shape of its tools list, and leaves out one with no tool Claude Code knows' {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'gentle-agents')
+    $agents = Join-Path $sb.GentlePackage 'assets/agents'
+    # A list at column 0 with CRLF line endings, no tools key (every tool), and only unknown tools.
+    [IO.File]::WriteAllText((Join-Path $agents 'jd-judge-a.md'), "---`r`nname: jd-judge-a`r`ndescription: Judge.`r`ntools:`r`n- read`r`n- bash`r`n---`r`n`r`nBody.`r`n")
+    [IO.File]::WriteAllText((Join-Path $agents 'jd-judge-b.md'), "---`nname: jd-judge-b`ndescription: Judge.`n---`n`nBody.`n")
+    [IO.File]::WriteAllText((Join-Path $agents 'jd-fix-agent.md'), "---`nname: jd-fix-agent`ndescription: Fixer.`ntools: [codemode]`n---`n`nBody.`n")
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins')
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $a = [IO.File]::ReadAllText((Join-Path $sb.Home 'agents/jd-judge-a.md'))
+    $a | Should -Match '(?m)^tools: Read, Bash$'
+    $a | Should -Not -Match '(?m)^- '
+    $a.Contains("`r") | Should -BeFalse
+    $b = [IO.File]::ReadAllText((Join-Path $sb.Home 'agents/jd-judge-b.md'))
+    $b | Should -Not -Match '(?m)^tools:'
+    $b | Should -Match '(?m)^model: sonnet$'
+    Join-Path $sb.Home 'agents/jd-fix-agent.md' | Should -Not -Exist
+    $run.Text | Should -Match 'Gentle Shell has no agents/jd-fix-agent\.md that Claude Code can use'
+  }
+
+  It 'warns when the package it was given is not there' {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'gentle-gone')
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_PACKAGE = (Join-Path $TestDrive 'gentle-gone/nowhere') }
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $run.Text | Should -Match 'Gentle Shell was not found at'
+    Join-Path $sb.Home 'agents/jd-judge-a.md' | Should -Not -Exist
+  }
+
+  It "leaves Gentle Shell's folder alone for a project" {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'gentle-project')
+    $project = Join-Path $TestDrive 'gentle-project/app'
+    $gentle = Join-Path $TestDrive 'gentle-project/gentle-home'
+    New-Item -ItemType Directory -Force -Path $project, $gentle | Out-Null
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins', '-Project', $project) -Environment @{ BATRIX_GENTLE_DIR = $gentle }
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    Join-Path $gentle 'skills' | Should -Not -Exist
+    Join-Path $gentle 'mcp.json' | Should -Not -Exist
   }
 }

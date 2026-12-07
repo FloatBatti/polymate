@@ -48,13 +48,13 @@
     "checks finished risky work against your request": "revisa el trabajo riesgoso terminado contra tu pedido",
     "first blind reviewer of risky changes": "primer revisor a ciegas de los cambios riesgosos",
     "second blind reviewer": "segundo revisor a ciegas",
-    "applies only the fixes both judges agreed on": "aplica solo los arreglos en los que coinciden los dos jueces",
+    "applies only the severe fixes both judges confirmed": "aplica solo los arreglos graves que confirmaron los dos jueces",
     "Reads code and docs before a change and hands back a short map with file:line evidence. Runs when understanding a task needs more than a few lookups. Read-only, so a fast model is usually enough.": "Lee el código y la documentación antes de un cambio y devuelve un mapa corto con evidencia archivo:línea. Se usa cuando entender una tarea requiere más que unas pocas búsquedas. Solo lee, así que suele alcanzar con un modelo rápido.",
     "Writes one piece of a change (code, tests and docs) when the work is split into parallel parts. It does the heavy lifting, so it gains the most from a strong model.": "Escribe una parte de un cambio (código, tests y documentación) cuando el trabajo se divide en partes paralelas. Hace el trabajo pesado, así que es el que más gana con un modelo fuerte.",
     "Checks a finished feature against what you asked for, with fresh eyes, and reports pass or fail per requirement. Runs only for risky changes.": "Revisa una funcionalidad terminada contra lo que pediste, con ojos nuevos, y reporta si cumple o no cada requisito. Solo se usa en cambios riesgosos.",
-    "One of two blind reviewers that look for bugs, security and design problems in a risky change. A different model than judge B gives more varied findings.": "Uno de los dos revisores a ciegas que buscan errores, problemas de seguridad y de diseño en un cambio riesgoso. Usar un modelo distinto al del juez B da hallazgos más variados.",
-    "The second blind reviewer. Only problems both judges find get fixed, so a cheaper or different model here still adds a useful second opinion.": "El segundo revisor a ciegas. Solo se arreglan los problemas que encuentran los dos jueces, así que un modelo más barato o distinto igual aporta una segunda opinión útil.",
-    "Applies only the fixes both judges agreed on, and nothing else. Small, focused edits.": "Aplica solo los arreglos en los que coinciden los dos jueces, y nada más. Cambios chicos y precisos.",
+    "Gentle Shell's Judgment Day judge, the same on both engines: one of two blind reviewers that look for bugs, security and design problems in a risky change. A different model than judge B gives more varied findings.": "El juez de Judgment Day de Gentle Shell, el mismo en los dos motores: uno de los dos revisores a ciegas que buscan errores, problemas de seguridad y de diseño en un cambio riesgoso. Usar un modelo distinto al del juez B da hallazgos más variados.",
+    "The second blind reviewer. Only severe problems both judges find get fixed, and only after you approve, so a cheaper or different model here still adds a useful second opinion.": "El segundo revisor a ciegas. Solo se arreglan los problemas graves que encuentran los dos jueces, y solo después de que los apruebes, así que un modelo más barato o distinto igual aporta una segunda opinión útil.",
+    "Applies only the severe fixes both judges confirmed, after you approve them, and nothing else. Small, focused edits.": "Aplica solo los arreglos graves que confirmaron los dos jueces, después de que los apruebes, y nada más. Cambios chicos y precisos.",
     "Opus where judgment matters most, Sonnet for the rest": "Opus donde más importa el criterio, Sonnet para el resto",
     "Opus everywhere it helps, higher effort": "Opus donde ayuda, con más esfuerzo",
     "Sonnet and Haiku, lowest cost": "Sonnet y Haiku, el menor costo",
@@ -296,6 +296,7 @@
     "drop {0} (gone from this machine)": "quitar {0} (ya no está en esta máquina)",
     "ignore {0} in .git/info/exclude": "ignorar {0} en .git/info/exclude",
     "install skill {0} from {1} at {2}": "instalar la skill {0} desde {1} en {2}",
+    "install skill {0} from {1} at {2} into {3}": "instalar la skill {0} desde {1} en {2}, dentro de {3}",
     "keep skill {0} at {1}": "mantener la skill {0} en {1}",
     "marketplace '{0}' has a source this script does not know: add it by hand": "el marketplace '{0}' tiene un origen que este script no conoce: agrégalo a mano",
     "missing MCP server: {0}": "falta el servidor MCP: {0}",
@@ -354,7 +355,16 @@
     "{0} difference(s).": "{0} diferencia(s).",
     "'install' brings the machine to the repo; 'export' brings the repo to the machine.": "'install' lleva la máquina al repositorio; 'export' lleva el repositorio a la máquina.",
     "{0}: update available {1} {2} {3}": "{0}: actualización disponible {1} {2} {3}",
-    "skill {0}: update available {1} {2} {3}": "skill {0}: actualización disponible {1} {2} {3}"
+    "skill {0}: update available {1} {2} {3}": "skill {0}: actualización disponible {1} {2} {3}",
+    "From Gentle Shell": "Desde Gentle Shell",
+    "Gentle Shell": "Gentle Shell",
+    "Gentle Shell was not found at {0}: its skills ({1}) and the Judgment Day agents were not installed": "No se encontró Gentle Shell en {0}: no se instalaron sus skills ({1}) ni los agentes de Judgment Day",
+    "copy {0} from Gentle Shell": "copiar {0} desde Gentle Shell",
+    "MCP server {0}": "servidor MCP {0}",
+    "add MCP server {0} to {1}": "agregar el servidor MCP {0} a {1}",
+    "{0} is not valid: its MCP servers were left as they are": "{0} no es válido: sus servidores MCP quedaron como estaban",
+    "Gentle Shell was not found, so these were not installed: {0}": "No se encontró Gentle Shell, así que no se instaló esto: {0}",
+    "Gentle Shell has no {0} that Claude Code can use": "Gentle Shell no tiene {0} que Claude Code pueda usar"
   },
   "skills": {
     "anatomy": "Figuras SVG isométricas e interactivas que explican ideas técnicas",
@@ -368,6 +378,7 @@
     "judgment-day": "La revisión a ciegas con dos jueces para cambios riesgosos",
     "skill-creator": "Crear skills nuevas con un frontmatter válido",
     "skill-improver": "Auditar y mejorar skills existentes",
-    "work-unit-commits": "Planificar commits como unidades de trabajo revisables"
+    "work-unit-commits": "Planificar commits como unidades de trabajo revisables",
+    "architecture-docs": "Documentación de arquitectura como código: ADR, C4, modelo de datos y flujos, al día con el código"
   }
 }

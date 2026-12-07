@@ -8,14 +8,14 @@ Copyright (c) 2025 Gentleman Programming, used under the MIT License:
   claude/CLAUDE.md               ODD workflow and review rules, rewritten and shortened
   claude/output-styles/          the Gentleman output style
   claude/themes/                 the Gentleman themes
-  claude/agents/jd-*.md          judgment-day judges and fix agent, modified
   claude/skills/_shared/         shared references, modified
 
-The skills in claude/skills/ (chained-pr, cognitive-doc-design,
-judgment-day, skill-creator, skill-improver, work-unit-commits) come from
-gentle-ai and are licensed under the Apache License, Version 2.0, as stated in
-each SKILL.md; float-ai modified judgment-day, skill-creator and
-skill-improver. A copy of the Apache License 2.0 is available at
+float-ai does not ship gentle-ai's chained-pr, cognitive-doc-design,
+judgment-day, skill-creator, skill-improver and work-unit-commits skills or its
+Judgment Day agents. When Gentle Shell is installed, install copies them from
+its gentle-pi package on the user's machine, renamed and with Claude Code's
+tool names. The skills are licensed under the Apache License, Version 2.0, as
+stated in each SKILL.md. A copy of the Apache License 2.0 is available at
 https://www.apache.org/licenses/LICENSE-2.0.
 
 The MIT License text for gentle-ai:

@@ -713,14 +713,16 @@ fn meta(id: CheckId) -> (&'static str, &'static str, Need) {
     }
 }
 
-/// The checks shown on `os` (`std::env::consts::OS`), in display order.
+/// The checks shown on `os` (`std::env::consts::OS`), in display order,
+/// with Gentle Shell on this computer as the engine. The kit sets up
+/// Gentle Shell as well as Claude Code, so it is checked here too.
 fn check_order(os: &str) -> Vec<CheckId> {
     use CheckId::*;
     let mut ids = vec![Node];
     if os == "windows" {
         ids.push(Go);
     }
-    ids.extend([GentleShell, Setup, Provider, Git, Engram]);
+    ids.extend([GentleShell, Setup, Provider, Kit, Git, Engram]);
     ids
 }
 
@@ -944,12 +946,22 @@ mod tests {
 
     #[test]
     fn checks_per_os_in_display_order() {
-        let unix = vec![Node, GentleShell, Setup, Provider, Git, Engram];
+        let unix = vec![Node, GentleShell, Setup, Provider, Kit, Git, Engram];
         assert_eq!(check_order("macos"), unix);
         assert_eq!(check_order("linux"), unix);
         let windows = check_order("windows");
         assert_eq!(&windows[..3], &[Node, Go, GentleShell]);
         assert_eq!(windows.len(), unix.len() + 1);
+    }
+
+    #[test]
+    fn the_gentle_shell_checks_include_the_kit() {
+        for os in ["windows", "macos", "linux"] {
+            assert!(check_order(os).contains(&Kit), "{os}");
+        }
+        // Recommended, as with Claude Code: a missing PowerShell 7 never
+        // keeps Gentle Shell from starting.
+        assert_eq!(meta(Kit).2, Need::Recommended);
     }
 
     #[test]

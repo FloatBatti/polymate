@@ -720,7 +720,7 @@ Engram (`engram.rs`): the installed version from `engram version`, the latest fr
 
 ### Installers (`features/setup/`)
 
-`run_checks()` evaluates each `CheckId` in `check_order` order (Node, Go on Windows only, GentleShell, Setup, Provider, Git, Engram) with minimums `MIN_NODE` 22.19.0, `MIN_GO` 1.25.10, `MIN_PI` 1.2.0, `MIN_ENGRAM` 3.0.0. The app doesn't offer the Claude bridge; Provider still counts an already installed `pi-claude-bridge` with Claude Code signed in. Each `Check` carries a `Status` and a `Fix` (`Auto`, `Terminal(cmd)`, `SignIn`, `None`). `install(id, log)`:
+`run_checks()` evaluates each `CheckId` in `check_order` order (Node, Go on Windows only, GentleShell, Setup, Provider, Kit, Git, Engram; a WSL or SSH backend lists its own, without Kit) with minimums `MIN_NODE` 22.19.0, `MIN_GO` 1.25.10, `MIN_PI` 1.2.0, `MIN_ENGRAM` 3.0.0. The app doesn't offer the Claude bridge; Provider still counts an already installed `pi-claude-bridge` with Claude Code signed in. Each `Check` carries a `Status` and a `Fix` (`Auto`, `Terminal(cmd)`, `SignIn`, `None`). `install(id, log)`:
 
 | Check | Install |
 | --- | --- |

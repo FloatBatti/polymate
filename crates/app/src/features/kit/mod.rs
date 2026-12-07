@@ -4,6 +4,12 @@
 //! and parsing are `gentle_core::kit`; Configuration › Agents ›
 //! batrix is the screen (`settings::kit`).
 //!
+//! The kit sets up Claude Code and Gentle Shell together, whatever engine
+//! the tabs run: every run installs into a Claude profile
+//! (`claude_profile::kit_profile`), never `~/.claude`, and is told where
+//! Gentle Shell keeps its agent dir and its `gentle-pi` package
+//! (`BATRIX_GENTLE_DIR`, `BATRIX_GENTLE_PACKAGE`; see `GentlePaths`).
+//!
 //! Every function here blocks: call them on the background executor.
 
 use std::io::{BufRead as _, BufReader, Read, Write as _};
@@ -15,6 +21,13 @@ use gentle_core::kit::{self, Action, Choices, Event, State};
 /// A `batrix.ps1` to run instead of the one the `batrix` command opens.
 const SCRIPT_ENV: &str = "BATRIX_SCRIPT";
 
+/// Gentle Shell's agent dir, where the kit installs for Gentle Shell tabs.
+const GENTLE_DIR_ENV: &str = "BATRIX_GENTLE_DIR";
+
+/// The installed `gentle-pi` package, whose own skills and agents the kit
+/// copies for Claude Code tabs.
+const GENTLE_PACKAGE_ENV: &str = "BATRIX_GENTLE_PACKAGE";
+
 /// batrix on this machine: PowerShell 7 and the script it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kit {
@@ -23,10 +36,50 @@ pub struct Kit {
     /// The kit ships with the app (`bundled`): it updates with the app, so
     /// it is never told to pull its own folder.
     pub bundled: bool,
-    /// The Claude profile it installs into and keeps choices for, when
-    /// Claude Code is the engine (`claude_profile`); `locate` gives the
+    /// The Claude profile it installs into and keeps choices for, whatever
+    /// the engine (`claude_profile::kit_profile`); `locate` gives the
     /// default one, the Kit screen the one it shows.
     pub profile: Option<crate::features::claude_profile::Profile>,
+}
+
+/// Where Gentle Shell keeps what the kit sets up for it, each `None` when
+/// it is not found on this machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GentlePaths {
+    /// Gentle Shell's agent dir (`pi_rpc::resolve_homes().agent`), while it
+    /// exists: the kit never creates it for a Gentle Shell that was never
+    /// set up.
+    pub agent_dir: Option<PathBuf>,
+    /// The installed `gentle-pi` package folder.
+    pub package: Option<PathBuf>,
+}
+
+impl GentlePaths {
+    /// Looks both up, resolving the launcher from `cwd` as a tab in that
+    /// folder would. Blocking: it reads Gentle Shell's config and package.
+    pub fn find(cwd: &Path) -> Self {
+        Self {
+            agent_dir: Some(pi_rpc::resolve_homes().agent).filter(|dir| dir.is_dir()),
+            package: pi_rpc::resolve_backend(cwd)
+                .ok()
+                .and_then(|spec| pi_rpc::gentle_pi_root(&spec)),
+        }
+    }
+
+    /// Sets `BATRIX_GENTLE_DIR` and `BATRIX_GENTLE_PACKAGE` on `command`, or
+    /// removes the one not found, so a value the app inherited never
+    /// reaches the kit.
+    pub fn apply(&self, command: &mut Command) {
+        for (key, value) in [
+            (GENTLE_DIR_ENV, &self.agent_dir),
+            (GENTLE_PACKAGE_ENV, &self.package),
+        ] {
+            match value {
+                Some(path) => command.env(key, path),
+                None => command.env_remove(key),
+            };
+        }
+    }
 }
 
 /// What is missing when batrix cannot run here.
@@ -57,7 +110,9 @@ pub fn locate() -> Result<Kit, Missing> {
         pwsh,
         script,
         bundled,
-        profile: crate::features::claude_profile::default_profile(),
+        profile: crate::features::claude_profile::kit_profile(
+            crate::features::claude_profile::DEFAULT,
+        ),
     })
 }
 
@@ -155,7 +210,8 @@ fn find_pwsh() -> Option<PathBuf> {
 
 impl Kit {
     /// batrix with `args`, in the app's language, printing JSON events,
-    /// for the app's Claude profile when Claude Code is the engine.
+    /// for the kit's Claude profile and the Gentle Shell found here (looked
+    /// up from the kit's own folder, where it runs).
     fn command(&self, args: &[String], language: &str) -> Command {
         use crate::features::claude_profile::{DEFAULT, adopt_kit_choices};
         // The bundled kit kept the machine's choices in the app's data
@@ -166,16 +222,24 @@ impl Kit {
         {
             adopt_kit_choices(profile, &data.join("kit"));
         }
-        self.command_in(args, language, self.profile.as_ref())
+        let cwd = self
+            .script
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        let gentle = GentlePaths::find(&cwd);
+        self.command_in(args, language, self.profile.as_ref(), &gentle)
     }
 
-    /// `command` for `profile`: the kit installs into its Claude Code folder
-    /// and keeps its choices there, whatever kit it is.
+    /// `command` for `profile` and `gentle`: the kit installs into the
+    /// profile's Claude Code folder and keeps its choices there, whatever
+    /// kit it is, and into Gentle Shell's agent dir when one was found.
     fn command_in(
         &self,
         args: &[String],
         language: &str,
         profile: Option<&crate::features::claude_profile::Profile>,
+        gentle: &GentlePaths,
     ) -> Command {
         let mut command = pi_rpc::command(&self.pwsh);
         command
@@ -191,6 +255,7 @@ impl Kit {
         } else {
             command.env_remove("BATRIX_BUNDLED");
         }
+        gentle.apply(&mut command);
         // A profile's choices go with its own Claude Code folder. Without
         // one, the bundled kit keeps the machine's choices and update check
         // in the app's data folder, never inside the app (a signed bundle,
@@ -391,7 +456,7 @@ mod tests {
             bundled: false,
             profile: None,
         };
-        let command = own.command_in(&[], "en", None);
+        let command = own.command_in(&[], "en", None, &GentlePaths::default());
         let env = |key: &str| {
             command
                 .get_envs()
@@ -408,6 +473,10 @@ mod tests {
         let profiles =
             std::env::temp_dir().join(format!("batrix-kit-profile-{}", std::process::id()));
         let profile = crate::features::claude_profile::Profile::at(&profiles, "unity").unwrap();
+        let gentle = GentlePaths {
+            agent_dir: Some(PathBuf::from("gentle-agent")),
+            package: Some(PathBuf::from("gentle-pi")),
+        };
         for bundled in [false, true] {
             let kit = Kit {
                 pwsh: PathBuf::from("pwsh"),
@@ -415,7 +484,7 @@ mod tests {
                 bundled,
                 profile: None,
             };
-            let command = kit.command_in(&[], "en", Some(&profile));
+            let command = kit.command_in(&[], "en", Some(&profile), &gentle);
             let env = |key: &str| {
                 command
                     .get_envs()
@@ -424,8 +493,51 @@ mod tests {
             };
             assert_eq!(env("CLAUDE_CONFIG_DIR"), Some(profile.claude_dir()));
             assert_eq!(env("BATRIX_STATE_DIR"), Some(profile.kit_dir()));
+            assert_eq!(env("BATRIX_GENTLE_DIR"), gentle.agent_dir);
+            assert_eq!(env("BATRIX_GENTLE_PACKAGE"), gentle.package);
         }
         let _ = std::fs::remove_dir_all(&profiles);
+    }
+
+    #[test]
+    fn the_kit_is_told_where_gentle_shell_keeps_its_agent_and_package() {
+        let env = |command: &Command, key: &str| {
+            command
+                .get_envs()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| value.map(PathBuf::from))
+        };
+        let found = GentlePaths {
+            agent_dir: Some(PathBuf::from("agent")),
+            package: Some(PathBuf::from("package")),
+        };
+        let mut command = Command::new("pwsh");
+        found.apply(&mut command);
+        assert_eq!(
+            env(&command, "BATRIX_GENTLE_DIR"),
+            Some(Some(PathBuf::from("agent")))
+        );
+        assert_eq!(
+            env(&command, "BATRIX_GENTLE_PACKAGE"),
+            Some(Some(PathBuf::from("package")))
+        );
+        // Not found: removed, so a value the app inherited never reaches
+        // the kit.
+        let mut command = Command::new("pwsh");
+        GentlePaths::default().apply(&mut command);
+        assert_eq!(env(&command, "BATRIX_GENTLE_DIR"), Some(None));
+        assert_eq!(env(&command, "BATRIX_GENTLE_PACKAGE"), Some(None));
+        let mut command = Command::new("pwsh");
+        GentlePaths {
+            agent_dir: Some(PathBuf::from("agent")),
+            package: None,
+        }
+        .apply(&mut command);
+        assert_eq!(
+            env(&command, "BATRIX_GENTLE_DIR"),
+            Some(Some(PathBuf::from("agent")))
+        );
+        assert_eq!(env(&command, "BATRIX_GENTLE_PACKAGE"), Some(None));
     }
 
     #[test]

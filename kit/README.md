@@ -37,13 +37,20 @@ ODD is how the agent handles every request, without you asking for a workflow or
 
 ### RDD: Receipt-Driven Development
 
-RDD is gentle-ai's review of a finished change. It freezes the exact change before anyone reads it, chooses how deep to look from the change's risk, allows one bounded correction, and never commits, pushes or opens a pull request for you. gentle-ai runs it through its own program; batrix has no program, so it keeps the idea as the **Judgment Day** skill:
+RDD is gentle-ai's review of a finished change. It freezes the exact change before anyone reads it, chooses how deep to look from the change's risk, allows one bounded correction, and never commits, pushes or opens a pull request for you. gentle-ai runs it through its own program; batrix keeps the idea as the **Judgment Day** skill, in Gentle Shell's own version (see [Gentle Shell](#gentle-shell-the-apps-other-engine)):
 
 - **When:** the change's Risk line names a high-risk item (data, security, contracts others use, concurrency, delivery, or nothing that would catch a regression), or you ask for a review. Say "review off" to skip it for the rest of the session.
-- **How:** the change is frozen first: batrix checks out its commit in a temporary git worktree, so nothing you or another session edit meanwhile reaches the review. Two blind judges then read that copy, each on its own, through RDD's four lenses: risk, resilience, readability and reliability. Only critical problems both judges confirm are fixed, after asking you, in at most two rounds.
+- **How:** the change is frozen first: its commit is checked out in a temporary git worktree, so nothing you or another session edit meanwhile reaches the review. Two blind judges then read that copy, each on its own. Only severe problems (BLOCKER or CRITICAL) are fixed, after asking you, in at most two rounds.
 - **Result:** APPROVED or ESCALATED. It is information, not permission: commit, push and merge stay your decision.
 
-Compared with gentle-ai's RDD, Judgment Day has no middle level with a single lens (a change gets the full review or none), freezes the change with git instead of its own program, and allows two correction rounds instead of one.
+## Gentle Shell, the app's other engine
+
+batrix-ai runs Claude Code and Gentle Shell, and both should know the same skills and agents. When the app runs `install`, it names Gentle Shell's package and its agent folder (`BATRIX_GENTLE_PACKAGE`, `BATRIX_GENTLE_DIR`):
+
+- Gentle Shell's own version of chained-pr, cognitive-doc-design, judgment-day, skill-creator, skill-improver and work-unit-commits, the doc they link and its Judgment Day agents go to Claude Code. The agents get Claude Code's tool names and the model and effort you chose. The list is `manifest/gentle.json`. A file you add inside one of those skill folders stays: `install` names it and deletes it only with `-Prune`, after a backup.
+- The catalog skills and the MCP servers go to Gentle Shell too, except engram, which Gentle Shell brings itself; a server it already lists stays as it is. Updating a catalog skill updates Gentle Shell's copy too.
+
+Without Gentle Shell nothing is copied: what an earlier install copied stays, and `install` and `doctor` name what is missing.
 
 ## Get started
 

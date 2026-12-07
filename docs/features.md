@@ -10,7 +10,7 @@ Everything the Gentle Shell app does, screen by screen. The [README](../README.m
 | [Your workspace](#your-workspace) | Workspaces and tiling, vertical tabs, `gsd` and the folder explorer, terminals, files, Git, the command palette, sessions, instances and notifications. |
 | [The conversation](#the-conversation) | Start screen, streaming answers and tool cards, the composer, attachments, session chips, changed files and sounds. |
 | [Generative UI](#generative-ui) | Diagrams, panels, run plans, change review, sequence diagrams, data models, state machines, timelines and HTML pages. |
-| [Agents and control](#agents-and-control) | Agents, profiles, permissions, review mode, where agents run, providers, and usage. |
+| [Agents and control](#agents-and-control) | Agents, profiles, permissions, review mode, where agents run, providers, the kit, and usage. |
 | [Build, test and preview](#build-test-and-preview) | Gentle Design, the in-app browser, devices, Maestro and architecture docs. |
 | [Make it yours](#make-it-yours) | Configuration, themes, animated backgrounds, music and the water reminder. |
 | [Known gaps](#known-gaps) | What is missing or not tested yet. |
@@ -532,6 +532,12 @@ Sign in with a subscription (ChatGPT, Copilot, …) or an API key (Anthropic, De
 A running backend only reads credentials when it starts, so signing in or out restarts the open agent tabs and resumes their conversations (a tab mid-turn waits for the turn to end); the model picker then lists that provider's models.
 
 </details>
+
+---
+
+### Kit — Claude Code and Gentle Shell set up together
+
+Configuration › Agents › Kit runs the batrix kit that ships with the app (`kit/batrix.ps1`, on PowerShell 7): choose the persona, verbosity, permissions, plugins, skills and subagent models, then install, check and update, with the output shown as it runs. The page is there whichever engine the tabs run, and so is the setup screen's PowerShell 7 check, which finds the kit. The kit runs on this computer: with a WSL or SSH backend the setup screen leaves that check out, and setting up the backend's own Gentle Shell is not supported yet. Every run installs into a Claude profile, never into `~/.claude`: the one chosen at the top of the page, else the workspace's (the default profile unless the workspace picked another), so the terminal and Claude Code Desktop keep their own setup. The app also tells the kit where Gentle Shell keeps its agent dir and its installed `gentle-pi` package (`BATRIX_GENTLE_DIR` and `BATRIX_GENTLE_PACKAGE`, each left unset when not found), so one run sets up both engines.
 
 ---
 

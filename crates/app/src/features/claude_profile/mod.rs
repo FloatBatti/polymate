@@ -3,11 +3,14 @@
 //! app's data folder, `<data dir>/batrix-ai/profiles/<id>/`.
 //!
 //! When Claude Code is the engine, every `claude` the app starts (tabs, the
-//! sign-in check, the setup terminal through `terminal::with_env`) and every
-//! kit run gets the profile's folders; the user's other terminals do not. So
-//! nothing the app installs or signs in to touches `~/.claude`, which the
-//! terminal and Claude Code Desktop keep using. With Pi as the engine
-//! nothing changes: Pi's Claude bridge rides on `~/.claude`.
+//! sign-in check, the setup terminal through `terminal::with_env`) gets the
+//! profile's folders (`engine_profile`, `for_folder`). Every kit run gets
+//! them whatever the engine (`kit_profile`, `kit_folder_profile`): the kit
+//! sets up Claude Code and Gentle Shell together, so a Gentle Shell tab's
+//! kit run installs into a profile too. The user's other terminals get
+//! none. So nothing the app installs or signs in to touches `~/.claude`,
+//! which the terminal and Claude Code Desktop keep using. With Pi as the
+//! engine its tabs get no profile: Pi's Claude bridge rides on `~/.claude`.
 //!
 //! `CLAUDE_CONFIG_DIR` is Claude Code's own setting for its folder (and its
 //! `.claude.json`); `BATRIX_STATE_DIR` is where the kit keeps the profile's
@@ -246,6 +249,30 @@ pub fn for_folder_env(cwd: &Path) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+/// Profile `id` for the kit, whatever the engine: every kit run from the
+/// app installs into a Claude profile, never into `~/.claude`. `None`
+/// without a data folder or for a removed profile.
+pub fn kit_profile(id: &str) -> Option<Profile> {
+    existing(&profiles_dir()?, id)
+}
+
+/// The profile the kit sets up for work in `cwd` (see `id_for`), whatever
+/// the engine; `None` without a data folder.
+pub fn kit_folder_profile(cwd: &Path) -> Option<Profile> {
+    let profiles = profiles_dir()?;
+    let bindings = BINDINGS.read().unwrap_or_else(|e| e.into_inner());
+    kit_folder_profile_in(cwd, &bindings, &profiles)
+}
+
+/// `kit_folder_profile` with the bindings and profiles folder given.
+fn kit_folder_profile_in(
+    cwd: &Path,
+    bindings: &[(PathBuf, String)],
+    profiles: &Path,
+) -> Option<Profile> {
+    existing(profiles, &id_for(cwd, bindings, profiles))
+}
+
 /// The profile a workspace shows as chosen: the one saved for it (`saved`)
 /// while it still exists in `profiles`, else the default; the same one
 /// `id_for` gives its folder.
@@ -415,6 +442,33 @@ mod tests {
         // Two workspaces at `games`: the shown one's profile, wherever listed.
         assert_eq!(id(2, &games.join("tetris")), "unreal");
         assert_eq!(id(1, &games.join("tetris")), "unity");
+        let _ = std::fs::remove_dir_all(&profiles);
+    }
+
+    #[test]
+    fn the_kit_s_profile_does_not_depend_on_the_engine() {
+        let profiles = std::env::temp_dir().join(format!("batrix-kit-for-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&profiles);
+        std::fs::create_dir_all(profiles.join("unity")).unwrap();
+        let games = PathBuf::from("games");
+        let bindings = vec![
+            (games.clone(), "unity".to_string()),
+            (PathBuf::from("gone"), "removed".to_string()),
+        ];
+        let kit = |cwd: &Path| kit_folder_profile_in(cwd, &bindings, &profiles);
+        assert_eq!(kit(&games.join("tetris")), Profile::at(&profiles, "unity"));
+        // Outside every workspace, or on a removed profile: the default one.
+        assert_eq!(kit(Path::new("docs")), Profile::at(&profiles, DEFAULT));
+        assert_eq!(
+            kit(&PathBuf::from("gone").join("x")),
+            Profile::at(&profiles, DEFAULT)
+        );
+        // Tests run with Pi as the engine unless BATRIX_AI_ENGINE says
+        // otherwise: the engine's lookup then gives no profile, the kit's
+        // still does.
+        if !pi_rpc::claude::selected() {
+            assert_eq!(engine_profile(DEFAULT), None);
+        }
         let _ = std::fs::remove_dir_all(&profiles);
     }
 
