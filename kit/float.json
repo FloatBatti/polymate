@@ -1,0 +1,91 @@
+{
+  "claudeFiles": [
+    "CLAUDE.md",
+    "output-styles",
+    "themes",
+    "agents",
+    "skills"
+  ],
+  "exclude": [
+    "skills/synced",
+    "skills/unity-mcp-skill"
+  ],
+  "excludeSegments": [
+    "node_modules",
+    "__pycache__",
+    ".DS_Store"
+  ],
+  "settings": {
+    "replace": [
+      "permissions",
+      "hooks",
+      "outputStyle",
+      "modelSettings",
+      "autoUpdatesChannel",
+      "agentPushNotifEnabled",
+      "tui"
+    ],
+    "union": [
+      "enabledPlugins",
+      "extraKnownMarketplaces",
+      "pluginConfigs"
+    ],
+    "dropOnExport": {
+      "extraKnownMarketplaces": [
+        "local-mods",
+        "workspace-mods"
+      ],
+      "enabledPlugins": [
+        "inventory@workspace-mods"
+      ]
+    }
+  },
+  "descriptions": {
+    "mcp": {
+      "engram": "Memory that survives sessions",
+      "codegraph": "Code graph search for structural questions",
+      "context7": "Up-to-date library and framework docs"
+    },
+    "components": {
+      "workflow": "CLAUDE.md with ODD and the review, plus the ODD and review subagents",
+      "themes": "Gentleman color themes for Claude Code"
+    }
+  },
+  "verbosity": {
+    "default": "normal",
+    "variants": {
+      "concise": {
+        "label": "Concise",
+        "hint": "the minimum: no preamble, no recaps",
+        "text": [
+          "## Response length",
+          "",
+          "- Answer in as few words as the answer needs: no preamble, no restating the question, no closing summary or recap.",
+          "- Report results, not process: do not narrate what you are about to do or have just done.",
+          "- Prefer one short paragraph; use a list or table only when it is shorter than prose.",
+          "- Expand only when the user asks for detail. This overrides any tendency of the output style to elaborate."
+        ]
+      },
+      "normal": {
+        "label": "Normal",
+        "hint": "short by default, more when needed",
+        "text": [
+          "## Response length",
+          "",
+          "- Default to short answers. Start with the minimum useful response, and expand only when the user asks or the task genuinely needs it.",
+          "- If unsure about length or detail, choose the shorter response."
+        ]
+      },
+      "detailed": {
+        "label": "Detailed",
+        "hint": "explains the why, tradeoffs and examples",
+        "text": [
+          "## Response length",
+          "",
+          "- Lead with the answer, then explain the reasoning: the why, the tradeoffs, and an example when it helps.",
+          "- Spell out steps and assumptions so the user can follow and learn from them."
+        ]
+      }
+    }
+  }
+}

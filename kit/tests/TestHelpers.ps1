@@ -1,0 +1,210 @@
+# Helpers for the float.ps1 tests. Each sandbox holds a copy of the repository, a fake
+# Claude Code home, a claude shim and a git repository for a catalog skill, so a run never
+# touches the network, the real ~/.claude, the real claude CLI or the user's PATH.
+
+$script:RepoRoot = Split-Path -Parent $PSScriptRoot
+
+# The claude shim: logs every call and keeps `claude mcp add-json/remove --scope user`
+# in <CLAUDE_CONFIG_DIR>/.claude.json and `claude plugin install/uninstall` in
+# plugins/installed_plugins.json, as the real CLI does, so doctor can check the result.
+$script:ClaudeShim = @'
+$log = $env:FLOAT_TEST_CLAUDE_LOG
+if ($log) { Add-Content -LiteralPath $log -Value ($args -join ' ') }
+if ($args.Count -ge 1 -and $args[0] -eq '--version') { Write-Output '9.9.9 (Claude Code)'; exit 0 }
+if ($args.Count -ge 3 -and $args[0] -eq 'mcp') {
+  $file = Join-Path $env:CLAUDE_CONFIG_DIR '.claude.json'
+  $data = if (Test-Path -LiteralPath $file) { Get-Content -Raw -LiteralPath $file | ConvertFrom-Json -AsHashtable } else { [ordered]@{} }
+  if (-not $data.Contains('mcpServers')) { $data['mcpServers'] = [ordered]@{} }
+  switch ($args[1]) {
+    'add-json' { $data['mcpServers'][$args[2]] = $args[3] | ConvertFrom-Json -AsHashtable }
+    'remove' { $data['mcpServers'].Remove($args[2]) }
+  }
+  Set-Content -LiteralPath $file -Value ($data | ConvertTo-Json -Depth 100)
+}
+if ($args.Count -ge 3 -and $args[0] -eq 'plugin' -and $args[1] -eq 'install') {
+  $file = Join-Path $env:CLAUDE_CONFIG_DIR 'plugins/installed_plugins.json'
+  $data = if (Test-Path -LiteralPath $file) { Get-Content -Raw -LiteralPath $file | ConvertFrom-Json -AsHashtable } else { [ordered]@{ version = 2 } }
+  if (-not $data.Contains('plugins')) { $data['plugins'] = [ordered]@{} }
+  $data['plugins'][$args[2]] = @([ordered]@{ scope = 'user'; installPath = 'x' })
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $file) | Out-Null
+  Set-Content -LiteralPath $file -Value ($data | ConvertTo-Json -Depth 100)
+}
+# A plugin whose id starts with "stuck" cannot be uninstalled, as when the real CLI fails.
+if ($args.Count -ge 3 -and $args[0] -eq 'plugin' -and $args[1] -in @('uninstall', 'remove') -and $args[2] -like 'stuck*') { exit 1 }
+# claude -p: keeps the prompt it read from stdin and answers FLOAT_TEST_CLAUDE_REPLY.
+if ($args.Count -ge 1 -and $args[0] -eq '-p') {
+  if ($env:FLOAT_TEST_CLAUDE_PROMPT) { Set-Content -LiteralPath $env:FLOAT_TEST_CLAUDE_PROMPT -Value (@($input) -join "`n") }
+  if ($env:FLOAT_TEST_CLAUDE_FAIL) { exit 1 }
+  Write-Output $env:FLOAT_TEST_CLAUDE_REPLY
+  exit 0
+}
+if ($args.Count -ge 3 -and $args[0] -eq 'plugin' -and $args[1] -in @('uninstall', 'remove')) {
+  $file = Join-Path $env:CLAUDE_CONFIG_DIR 'plugins/installed_plugins.json'
+  if (Test-Path -LiteralPath $file) {
+    $data = Get-Content -Raw -LiteralPath $file | ConvertFrom-Json -AsHashtable
+    $data['plugins'].Remove($args[2])
+    Set-Content -LiteralPath $file -Value ($data | ConvertTo-Json -Depth 100)
+  }
+}
+exit 0
+'@
+
+function Read-TestJson([string] $Path) { return Get-Content -Raw -LiteralPath $Path | ConvertFrom-Json -AsHashtable }
+
+function Write-TestJson([string] $Path, $Value) {
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+  [IO.File]::WriteAllText($Path, ($Value | ConvertTo-Json -Depth 100) + "`n", [Text.UTF8Encoding]::new($false))
+}
+
+function Invoke-TestGit([string] $Dir, [string[]] $Arguments) {
+  $out = & git -C $Dir -c user.name=test -c user.email=test@example.com -c core.autocrlf=false @Arguments 2>&1
+  if ($LASTEXITCODE -ne 0) { throw "git $($Arguments -join ' ') failed: $out" }
+  return $out
+}
+
+# A skill repository with three commits. Returns their ids, oldest first.
+function New-SkillRepo([string] $Dir) {
+  New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+  Invoke-TestGit $Dir @('init', '-q') | Out-Null
+  $refs = foreach ($version in 'A', 'B', 'C') {
+    [IO.File]::WriteAllText((Join-Path $Dir 'SKILL.md'), "---`nname: demo`ndescription: demo skill`n---`nVersion $version`n")
+    Invoke-TestGit $Dir @('add', 'SKILL.md') | Out-Null
+    Invoke-TestGit $Dir @('commit', '-q', '-m', $version) | Out-Null
+    "$(Invoke-TestGit $Dir @('rev-parse', 'HEAD'))".Trim()
+  }
+  return , @($refs)
+}
+
+# A sandbox under $Path. The repository copy installs no plugins or clones (they would need
+# the network) and has one catalog skill, demo, pinned at its first commit. The copy is the
+# working tree, or the commit $Ref. $SkillFrom reuses another sandbox's skill repository, so
+# two sandboxes print the same commit ids.
+function New-FloatSandbox([string] $Path, [string] $Ref, $SkillFrom) {
+  $sb = [pscustomobject]@{
+    Root = $Path
+    Repo = Join-Path $Path 'repo'
+    Home = Join-Path $Path 'home/.claude'
+    Work = Join-Path $Path 'work'
+    Shim = Join-Path $Path 'shim'
+    Bin = Join-Path $Path 'bin'
+    Log = Join-Path $Path 'claude.log'
+    SkillRepo = Join-Path $Path 'skill-demo'
+    Refs = $null
+  }
+  New-Item -ItemType Directory -Force -Path $sb.Repo, $sb.Home, $sb.Work, $sb.Shim, $sb.Bin | Out-Null
+  if ($Ref) {
+    $archive = Join-Path $Path 'repo.zip'
+    & git -C $RepoRoot archive --format=zip -o $archive $Ref
+    if ($LASTEXITCODE -ne 0) { throw "git archive $Ref failed" }
+    Expand-Archive -LiteralPath $archive -DestinationPath $sb.Repo -Force
+    Remove-Item -LiteralPath $archive
+  } else {
+    # The working tree's files that git knows or would add; machine choices stay out.
+    $files = & git -C $RepoRoot ls-files --cached --others --exclude-standard
+    foreach ($file in $files) {
+      $source = Join-Path $RepoRoot $file
+      if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { continue }
+      $target = Join-Path $sb.Repo $file
+      New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+      Copy-Item -LiteralPath $source -Destination $target
+    }
+  }
+  $settings = Read-TestJson (Join-Path $sb.Repo 'manifest/settings.json')
+  $settings['enabledPlugins'] = [ordered]@{}
+  $settings['extraKnownMarketplaces'] = [ordered]@{}
+  Write-TestJson (Join-Path $sb.Repo 'manifest/settings.json') $settings
+  Write-TestJson (Join-Path $sb.Repo 'manifest/clones.json') ([ordered]@{ clones = @() })
+  # Only the tools every test machine has (claude is the shim), so doctor reads the same everywhere.
+  $tools = Read-TestJson (Join-Path $sb.Repo 'manifest/tools.json')
+  $tools['tools'] = @($tools['tools'] | Where-Object { $_['name'] -in @('claude', 'git') })
+  Write-TestJson (Join-Path $sb.Repo 'manifest/tools.json') $tools
+  if ($SkillFrom) { $sb.SkillRepo = $SkillFrom.SkillRepo; $sb.Refs = $SkillFrom.Refs } else { $sb.Refs = New-SkillRepo $sb.SkillRepo }
+  Set-SkillPin $sb $sb.Refs[0]
+  Set-Content -LiteralPath (Join-Path $sb.Shim 'claude.ps1') -Value $ClaudeShim
+  # A float-ai command on PATH, as after any install: menus then look the same on every machine.
+  Set-Content -LiteralPath (Join-Path $sb.Shim 'float-ai.ps1') -Value 'exit 0'
+  return $sb
+}
+
+# Pins the catalog skill demo at $Ref in the sandbox's manifest/skills.json.
+function Set-SkillPin($Sandbox, [string] $Ref) {
+  $repo = $Sandbox.SkillRepo.Replace('\', '/')
+  Write-TestJson (Join-Path $Sandbox.Repo 'manifest/skills.json') ([ordered]@{
+      skills = @([ordered]@{ name = 'demo'; description = 'Demo skill'; repo = $repo; path = ''; ref = $Ref; install = $true })
+    })
+}
+
+# Runs float.ps1 from the sandbox in a fresh pwsh. Returns the exit code and the output
+# without colors. $Environment adds or overrides variables (FLOAT_KEYS, FLOAT_LINES...).
+function Invoke-Float($Sandbox, [string[]] $Arguments = @(), [hashtable] $Environment = @{}, [string] $In, [switch] $PipedInput) {
+  $values = [ordered]@{
+    CLAUDE_CONFIG_DIR = $Sandbox.Home
+    FLOAT_AI_BIN = $Sandbox.Bin
+    FLOAT_LANG = 'en'
+    FLOAT_TEST_CLAUDE_LOG = $Sandbox.Log
+    FLOAT_KEYS = $null
+    FLOAT_LINES = $null
+    FLOAT_COLUMNS = $null
+    FLOAT_COLOR = $null
+    NO_COLOR = $null
+    PATH = $Sandbox.Shim + [IO.Path]::PathSeparator + $env:PATH
+  }
+  foreach ($key in $Environment.Keys) { $values[$key] = $Environment[$key] }
+  $saved = @{}
+  foreach ($key in $values.Keys) { $saved[$key] = [Environment]::GetEnvironmentVariable($key); [Environment]::SetEnvironmentVariable($key, $values[$key]) }
+  $encoding = [Console]::OutputEncoding
+  [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+  Push-Location -LiteralPath $(if ($In) { $In } else { $Sandbox.Work })
+  try {
+    # -PipedInput runs it with its input from a pipe, as a script or CI job would.
+    $out = if ($PipedInput) { '' | & pwsh -NoProfile -NonInteractive -File (Join-Path $Sandbox.Repo 'float.ps1') @Arguments 2>&1 | ForEach-Object { "$_" } }
+      else { & pwsh -NoProfile -NonInteractive -File (Join-Path $Sandbox.Repo 'float.ps1') @Arguments 2>&1 | ForEach-Object { "$_" } }
+    $code = $LASTEXITCODE
+  }
+  finally {
+    Pop-Location
+    [Console]::OutputEncoding = $encoding
+    foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key]) }
+  }
+  $text = (@($out) -join "`n") -replace "`e\[[0-9;?]*[A-Za-z]", ''
+  return [pscustomobject]@{ ExitCode = $code; Text = $text }
+}
+
+# The menu screens in a scripted run's output: each starts with a blank line and the header
+# (the logo or the one-line one) and holds a keys line. Pages, which may scroll, are left out.
+function Get-MenuFrames([string] $Text) {
+  $lines = $Text -split "`n"
+  $starts = @(for ($i = 1; $i -lt $lines.Count; $i++) {
+      if ($lines[$i - 1].Trim() -eq '' -and ($lines[$i].StartsWith("  $([char] 0x25C6) float-ai") -or $lines[$i].StartsWith("  $([char] 0x2554)"))) { $i - 1 }
+    }) + $lines.Count
+  $frames = [System.Collections.Generic.List[object]]::new()
+  for ($n = 0; $n -lt $starts.Count - 1; $n++) {
+    $frame = @($lines[$starts[$n]..($starts[$n + 1] - 1)])
+    # A menu ends with its keys line and the lines it wraps onto; what follows (such as
+    # the "back to the menu" pause) is not part of it.
+    $keys = [array]::FindIndex([string[]] $frame, [Predicate[string]] { param($line) $line.Contains("$([char] 0x2191)$([char] 0x2193)") })
+    if ($keys -lt 0) { continue }
+    while ($keys + 1 -lt $frame.Count -and $frame[$keys + 1].Trim() -ne '') { $keys++ }
+    $frames.Add([string[]] $frame[0..$keys])
+  }
+  return , $frames.ToArray()
+}
+
+# The keys for FLOAT_KEYS: names repeated, comma-joined. Keys 'Down' 3 'Enter' -> Down,Down,Down,Enter.
+function Join-Keys([object[]] $Steps) {
+  $keys = [System.Collections.Generic.List[string]]::new()
+  for ($i = 0; $i -lt $Steps.Count; $i++) {
+    $name = [string] $Steps[$i]
+    $count = 1
+    if ($i + 1 -lt $Steps.Count -and $Steps[$i + 1] -is [int]) { $count = $Steps[$i + 1]; $i++ }
+    for ($k = 0; $k -lt $count; $k++) { $keys.Add($name) }
+  }
+  return $keys -join ','
+}
+
+# Adds $Text inside float-ai's section of the CLAUDE.md at $Path, as a hand edit float-ai owns.
+function Edit-FloatSection([string] $Path, [string] $Text) {
+  $content = [IO.File]::ReadAllText($Path)
+  if (-not $content.Contains('<!-- float:end -->')) { throw "no float-ai section in $Path" }
+  [IO.File]::WriteAllText($Path, $content.Replace('<!-- float:end -->', "$Text`n<!-- float:end -->"), [Text.UTF8Encoding]::new($false))
+}

@@ -1,0 +1,45 @@
+{
+  "comment": "Programs the setup expects. version: the command that prints the installed version. latest: where the newest version is published (npm package or GitHub repository tags). update: the command that updates the program, per platform (windows, other); missing means it is updated by hand (updateHint).",
+  "tools": [
+    {
+      "name": "claude",
+      "neededBy": "everything",
+      "install": "https://code.claude.com/docs/en/setup",
+      "version": ["claude", "--version"],
+      "latest": { "npm": "@anthropic-ai/claude-code" },
+      "update": { "windows": ["claude", "update"], "other": ["claude", "update"] }
+    },
+    {
+      "name": "git",
+      "neededBy": "cloning the local marketplaces",
+      "install": "winget install Git.Git",
+      "version": ["git", "--version"],
+      "update": { "windows": ["git", "update-git-for-windows"] },
+      "updateHint": "use your package manager (brew upgrade git, apt upgrade git)"
+    },
+    {
+      "name": "engram",
+      "neededBy": "the engram MCP server (memory)",
+      "install": "https://github.com/Gentleman-Programming/engram",
+      "version": ["engram", "version"],
+      "latest": { "github": "Gentleman-Programming/engram" },
+      "updateHint": "download the new release from https://github.com/Gentleman-Programming/engram/releases"
+    },
+    {
+      "name": "codegraph",
+      "neededBy": "the codegraph MCP server and its prompt hook",
+      "install": "npm install -g @colbymchenry/codegraph",
+      "version": ["codegraph", "--version"],
+      "latest": { "npm": "@colbymchenry/codegraph" },
+      "update": { "windows": ["npm", "install", "-g", "@colbymchenry/codegraph@latest"], "other": ["npm", "install", "-g", "@colbymchenry/codegraph@latest"] }
+    },
+    {
+      "name": "node",
+      "neededBy": "the context7 MCP server (npx) and the archify skill",
+      "install": "winget install OpenJS.NodeJS.LTS",
+      "version": ["node", "--version"],
+      "update": { "windows": ["winget", "upgrade", "--id", "OpenJS.NodeJS.LTS", "-e"] },
+      "updateHint": "use your package manager or https://nodejs.org"
+    }
+  ]
+}

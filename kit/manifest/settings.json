@@ -1,0 +1,155 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__codegraph__*"
+    ],
+    "deny": [
+      "Bash(rm -rf /)",
+      "Bash(sudo rm -rf /)",
+      "Bash(rm -rf ~)",
+      "Bash(sudo rm -rf ~)",
+      "Read(.env)",
+      "Read(.env.*)",
+      "Edit(.env)",
+      "Edit(.env.*)",
+      "Read(~/.ssh/**)",
+      "Edit(~/.ssh/**)",
+      "Read(~/.credentials/**)",
+      "Edit(~/.credentials/**)",
+      "Read(~/Library/Keychains/**)",
+      "Edit(~/Library/Keychains/**)",
+      "Read(~/.aws/credentials)",
+      "Edit(~/.aws/credentials)",
+      "Read(~/.config/gh/hosts.yml)",
+      "Edit(~/.config/gh/hosts.yml)",
+      "Read(**/*.pem)",
+      "Edit(**/*.pem)",
+      "Read(**/*.key)",
+      "Edit(**/*.key)",
+      "Read(**/secrets/*)",
+      "Edit(**/secrets/*)"
+    ],
+    "ask": [],
+    "defaultMode": "bypassPermissions"
+  },
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "codegraph.cmd prompt-hook"
+          }
+        ]
+      }
+    ]
+  },
+  "outputStyle": "Gentleman",
+  "modelSettings": {
+    "claude-opus-5-5": {
+      "effortLevel": "medium",
+      "autoCompactWindow": 500000
+    }
+  },
+  "autoUpdatesChannel": "latest",
+  "agentPushNotifEnabled": true,
+  "tui": "fullscreen",
+  "enabledPlugins": {
+    "frontend-design@anthropic-plugin-directory": true,
+    "unreal-engine-skills-for-claude-code@claude-plugins-official": false,
+    "logo-design@logo-design-skill": true,
+    "playwright@claude-plugins-official": true,
+    "filetree@claude-code-filetree": true,
+    "skins@hellosverre-mods": true,
+    "reflect-mod@claude-reflect-marketplace": true,
+    "next-steps@claude-community": true,
+    "recording-mode@nateherk-mods": true,
+    "flightdeck@claude-flightdeck": true,
+    "blast-radius@claude-code-playground-mods": true,
+    "replay-theater@claude-code-playground-mods": true,
+    "secret-box@ray-amjad-mods": true,
+    "inventory@float-ai": true,
+    "prompt-polish@float-ai": true
+  },
+  "extraKnownMarketplaces": {
+    "claude-plugins-official": {
+      "source": {
+        "source": "github",
+        "repo": "anthropics/claude-plugins-official"
+      }
+    },
+    "logo-design-skill": {
+      "source": {
+        "source": "github",
+        "repo": "kaankiziltug/logo-design-skill"
+      }
+    },
+    "claude-code-filetree": {
+      "source": {
+        "source": "github",
+        "repo": "data-goblin/claude-code-filetree"
+      }
+    },
+    "hellosverre-mods": {
+      "source": {
+        "source": "github",
+        "repo": "hellosverre/claude-skins"
+      }
+    },
+    "claude-reflect-marketplace": {
+      "source": {
+        "source": "github",
+        "repo": "bayramannakov/claude-reflect"
+      }
+    },
+    "claude-community": {
+      "source": {
+        "source": "github",
+        "repo": "anthropics/claude-plugins-community"
+      }
+    },
+    "nateherk-mods": {
+      "source": {
+        "source": "github",
+        "repo": "nateherkai/claude-code-mods"
+      }
+    },
+    "claude-flightdeck": {
+      "source": {
+        "source": "github",
+        "repo": "scasella/claude-flightdeck"
+      }
+    },
+    "claude-code-playground-mods": {
+      "source": {
+        "source": "directory",
+        "path": "{{HOME}}/.claude/local-marketplaces/claude-code-playground/claude-code/mods"
+      }
+    },
+    "ray-amjad-mods": {
+      "source": {
+        "source": "directory",
+        "path": "{{HOME}}/.claude/local-marketplaces/ray-amjad-claude-code-mods"
+      }
+    },
+    "float-ai": {
+      "source": {
+        "source": "directory",
+        "path": "{{WORKSPACE}}/mods"
+      }
+    }
+  },
+  "pluginConfigs": {
+    "filetree@claude-code-filetree": {
+      "options": {
+        "hidden": "show"
+      }
+    },
+    "next-steps@claude-community": {
+      "options": {
+        "minAnswerChars": 600,
+        "suggestSkills": false
+      }
+    }
+  }
+}

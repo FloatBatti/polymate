@@ -1,0 +1,15 @@
+{
+  "name": "inventory",
+  "version": "0.2.0",
+  "description": "Browse your installed mods, plugins and skills in a pane, and ask Haiku to explain any of them.",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "language": {
+      "type": "string",
+      "title": "Explanation language",
+      "description": "The language Haiku writes its explanations in.",
+      "default": "Spanish"
+    }
+  },
+  "license": "MIT"
+}
