@@ -354,7 +354,15 @@
     "{0} difference(s).": "{0} diferencia(s).",
     "'install' brings the machine to the repo; 'export' brings the repo to the machine.": "'install' lleva la máquina al repositorio; 'export' lleva el repositorio a la máquina.",
     "{0}: update available {1} {2} {3}": "{0}: actualización disponible {1} {2} {3}",
-    "skill {0}: update available {1} {2} {3}": "skill {0}: actualización disponible {1} {2} {3}"
+    "skill {0}: update available {1} {2} {3}": "skill {0}: actualización disponible {1} {2} {3}",
+    "From Gentle Shell": "Desde Gentle Shell",
+    "Gentle Shell": "Gentle Shell",
+    "Gentle Shell was not found at {0}: its skills ({1}) and the Judgment Day agents were not installed": "No se encontró Gentle Shell en {0}: no se instalaron sus skills ({1}) ni los agentes de Judgment Day",
+    "Gentle Shell has no {0}": "Gentle Shell no tiene {0}",
+    "copy {0} from Gentle Shell": "copiar {0} desde Gentle Shell",
+    "MCP server {0}": "servidor MCP {0}",
+    "add MCP server {0} to {1}": "agregar el servidor MCP {0} a {1}",
+    "{0} is not valid: its MCP servers were left as they are": "{0} no es válido: sus servidores MCP quedaron como estaban"
   },
   "skills": {
     "anatomy": "Figuras SVG isométricas e interactivas que explican ideas técnicas",
@@ -368,6 +376,7 @@
     "judgment-day": "La revisión a ciegas con dos jueces para cambios riesgosos",
     "skill-creator": "Crear skills nuevas con un frontmatter válido",
     "skill-improver": "Auditar y mejorar skills existentes",
-    "work-unit-commits": "Planificar commits como unidades de trabajo revisables"
+    "work-unit-commits": "Planificar commits como unidades de trabajo revisables",
+    "architecture-docs": "Documentación de arquitectura como código: ADR, C4, modelo de datos y flujos, al día con el código"
   }
 }

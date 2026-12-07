@@ -66,6 +66,14 @@
            so upgrade and the update check leave its folder alone.
   link     Adds a batrix command to your PATH, so the menu opens from any folder.
 
+  Gentle Shell, the app's other engine, runs the same skills and agents. With
+  BATRIX_GENTLE_PACKAGE=<gentle-pi package folder>, install copies Gentle Shell's own
+  version of the skills and Judgment Day agents in manifest/gentle.json into the Claude
+  Code folder (an agent's tools take Claude Code's names, its model and effort are this
+  machine's), with the docs they link. With BATRIX_GENTLE_DIR=<Gentle Shell's agent folder>,
+  install also puts the catalog skills in its skills folder and adds the MCP servers to its
+  mcp.json, leaving a server it already lists as it is (whole machine only, not -Project).
+
   -Project <folder> works on one project instead of the whole machine: files go to
   <folder>/.claude, MCP servers to <folder>/.mcp.json, plugins are enabled for the
   project only, and the choices are kept in <folder>/.claude/float.local.json.
@@ -558,6 +566,17 @@ $Config = Read-Json (Join-Path $Root 'batrix.json')
 $Catalog = @((Read-Json (Join-Path $Root 'manifest/skills.json'))['skills'])
 $SourceMarker = '.float-source.json'
 
+# Gentle Shell, the app's other engine: what install takes from it (manifest/gentle.json),
+# the gentle-pi package it takes it from (BATRIX_GENTLE_PACKAGE) and Gentle Shell's agent
+# folder (BATRIX_GENTLE_DIR), which gets the catalog skills and the MCP servers too.
+$GentleManifest = Read-Json (Join-Path $Root 'manifest/gentle.json')
+$GentleSkills = @(if ($GentleManifest.Contains('skills')) { $GentleManifest['skills'] })
+$GentleAgents = @(if ($GentleManifest.Contains('agents')) { $GentleManifest['agents'] })
+$GentleDocs = @(if ($GentleManifest.Contains('docs')) { $GentleManifest['docs'] })
+$GentleTools = if ($GentleManifest.Contains('tools')) { $GentleManifest['tools'] } else { [ordered]@{} }
+$GentlePackage = if ($env:BATRIX_GENTLE_PACKAGE) { $env:BATRIX_GENTLE_PACKAGE } else { $null }
+$GentleDir = if ($env:BATRIX_GENTLE_DIR) { $env:BATRIX_GENTLE_DIR } else { $null }
+
 # ------------------------------------------------------------------ language
 # The menus speak English or Spanish. The language is this machine's, kept in the
 # repository's float.local.json whatever the scope; BATRIX_LANG overrides it.
@@ -873,9 +892,12 @@ function Get-SectionContent([string] $Text) {
   return $inner.TrimEnd() + "`n"
 }
 
+# The skills that come with batrix rather than from a catalog repository: its own under
+# claude/skills, and the ones it takes from Gentle Shell (manifest/gentle.json).
 function Get-RepoSkillNames {
-  return @(Get-ChildItem -LiteralPath (Join-Path $RepoClaude 'skills') -Directory |
+  $own = @(Get-ChildItem -LiteralPath (Join-Path $RepoClaude 'skills') -Directory |
       Where-Object { $_.Name -ne '_shared' } | ForEach-Object Name)
+  return @($own + @($GentleSkills | Where-Object { $own -notcontains $_ }))
 }
 
 function Test-SkillWanted($Skill) { return (Test-Chosen 'skills' $Skill.name ([bool] $Skill.install)) }
@@ -1050,6 +1072,13 @@ function Test-Excluded([string] $Relative) {
   # Catalog skills come from their own repositories, not from claude/.
   foreach ($skill in $Catalog) {
     if ($Relative.StartsWith("skills/$($skill.name)/")) { return $true }
+  }
+  # Gentle Shell's skills and agents come from its package (Install-FromGentle).
+  foreach ($name in $GentleSkills) {
+    if ($Relative.StartsWith("skills/$name/")) { return $true }
+  }
+  foreach ($name in $GentleAgents) {
+    if ($Relative -eq "agents/$name.md") { return $true }
   }
   foreach ($prefix in $Config.exclude) {
     if ($Relative -eq $prefix -or $Relative.StartsWith("$prefix/")) { return $true }
@@ -1399,6 +1428,8 @@ function Sync-Models {
   foreach ($name in @($models.Keys)) {
     $choice = $models[$name]
     if (-not (Test-ModelChoice $name $choice)) { continue }
+    # Gentle Shell's agents get their model when install copies them (Install-FromGentle).
+    if ($GentleAgents -contains $name) { continue }
     $path = Join-Path $RepoClaude "agents/$name.md"
     if (-not (Test-Path -LiteralPath $path)) { Warn (T "models.json names '{0}', but claude/agents/{0}.md does not exist" @($name)); continue }
     $text = Read-Text $path
@@ -1477,6 +1508,7 @@ function Install-Files([string] $Only = '') {
 function Install-Agents {
   if (-not $DryRun) { Say (T 'Backups go to {0}' @(Format-Home $BackupDir)) }
   Install-Files 'agents/'
+  Install-FromGentle -AgentsOnly
   Done 'Done. Restart Claude Code so it reads the new models.'
 }
 
@@ -1686,8 +1718,9 @@ function Export-All {
 
 # ------------------------------------------------------------------ catalog skills
 
-function Get-SkillState($Skill) {
-  $dir = Join-Path $ClaudeDir "skills/$($Skill.name)"
+# $Base: the skills folder it goes to, the Claude Code folder's unless given.
+function Get-SkillState($Skill, [string] $Base = (Join-Path $ClaudeDir 'skills')) {
+  $dir = Join-Path $Base $Skill.name
   if (-not (Test-Path -LiteralPath $dir)) { return 'missing' }
   $marker = Read-Json (Join-Path $dir $SourceMarker)
   if ($marker.Count -eq 0) { return 'untracked' }
@@ -1726,8 +1759,12 @@ function Get-LatestRef([string] $Repo) {
   return $ref
 }
 
-function Install-Skill($Skill) {
-  $target = Join-Path $ClaudeDir "skills/$($Skill.name)"
+# Into the skills folder $Base, the Claude Code folder's unless given; only that one is
+# recorded as installed (the install record describes the Claude Code folder).
+function Install-Skill($Skill, [string] $Base = '') {
+  $own = -not $Base
+  if ($own) { $Base = Join-Path $ClaudeDir 'skills' }
+  $target = Join-Path $Base $Skill.name
   Step (T 'install skill {0} from {1} at {2}' @($Skill.name, $Skill.repo, $Skill.ref.Substring(0, 7)))
   if ($DryRun) { return }
   $checkout = Get-Checkout $Skill.repo $Skill.ref
@@ -1744,7 +1781,7 @@ function Install-Skill($Skill) {
   Get-ChildItem -LiteralPath $source -Force | Where-Object { $_.Name -ne '.git' } |
     Copy-Item -Destination $target -Recurse -Force
   Write-Marker $target $Skill
-  Add-InstalledRecord 'skills' $Skill.name
+  if ($own) { Add-InstalledRecord 'skills' $Skill.name }
 }
 
 function Install-Skills {
@@ -1760,6 +1797,221 @@ function Install-Skills {
       continue
     }
     Install-Skill $skill
+  }
+}
+
+# ------------------------------------------------------------------ Gentle Shell
+# The app runs two engines, Claude Code and Gentle Shell, and both should run the same
+# skills and agents. Gentle Shell's own version of some skills and of the Judgment Day
+# agents (manifest/gentle.json) comes from its gentle-pi package (BATRIX_GENTLE_PACKAGE)
+# into the Claude Code folder; the catalog skills and the MCP servers go to Gentle Shell's
+# agent folder (BATRIX_GENTLE_DIR) too.
+
+function Test-GentlePackage { return [bool] $GentlePackage -and (Test-Path -LiteralPath (Join-Path $GentlePackage 'package.json')) }
+
+# $Text with its frontmatter's name set to $Name: Gentle Shell calls its skills
+# gentle-ai-<name>, and in the Claude Code folder each keeps the name of its folder.
+function Set-SkillName([string] $Text, [string] $Name) {
+  $match = [regex]::Match($Text, $FrontmatterPattern)
+  if (-not $match.Success) { return $Text }
+  $front = $match.Groups[1]
+  $renamed = [regex]::Replace($front.Value, '(?m)^name:[^\r\n]*', "name: $Name")
+  return $Text.Substring(0, $front.Index) + $renamed + $Text.Substring($front.Index + $front.Length)
+}
+
+# The files Gentle Shell's skill $Name should have in a skills folder (relative path ->
+# bytes), or $null when the package has no such skill.
+function Get-GentleSkillFiles([string] $Name) {
+  $source = Join-Path $GentlePackage "skills/$Name"
+  if (-not (Test-Path -LiteralPath (Join-Path $source 'SKILL.md') -PathType Leaf)) { return $null }
+  $files = [ordered]@{}
+  foreach ($file in Get-ChildItem -LiteralPath $source -Recurse -File -Force | Sort-Object FullName) {
+    $relative = [IO.Path]::GetRelativePath($source, $file.FullName).Replace('\', '/')
+    if (@($relative.Split('/') | Where-Object { $Config.excludeSegments -contains $_ }).Count -gt 0) { continue }
+    $files[$relative] = if ($relative -eq 'SKILL.md') { [Text.UTF8Encoding]::new($false).GetBytes((Set-SkillName (Read-Text $file.FullName) $Name)) }
+      else { [IO.File]::ReadAllBytes($file.FullName) }
+  }
+  return $files
+}
+
+# Whether the folder $Dir holds exactly $Files.
+function Test-FolderMatches([string] $Dir, $Files) {
+  if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { return $false }
+  $have = @(Get-ChildItem -LiteralPath $Dir -Recurse -File -Force)
+  if ($have.Count -ne $Files.Count) { return $false }
+  foreach ($relative in @($Files.Keys)) {
+    $path = Join-Path $Dir $relative
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
+    if (-not [Linq.Enumerable]::SequenceEqual([byte[]] [IO.File]::ReadAllBytes($path), [byte[]] $Files[$relative])) { return $false }
+  }
+  return $true
+}
+
+# Replaces the folder $Dir with $Files; the folder it replaces goes to the backups.
+function Write-Folder([string] $Dir, $Files) {
+  if (Test-Path -LiteralPath $Dir) {
+    $backup = (Get-BackupCopies (Get-BackupPath $Dir) -Folder).Next
+    New-Item -ItemType Directory -Path (Split-Path -Parent $backup) -Force | Out-Null
+    Move-Item -LiteralPath $Dir -Destination $backup -Force
+  }
+  foreach ($relative in @($Files.Keys)) {
+    $path = Join-Path $Dir $relative
+    New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
+    [IO.File]::WriteAllBytes($path, [byte[]] $Files[$relative])
+  }
+}
+
+# Gentle Shell's agent $Name as a Claude Code agent, or $null when the package has none:
+# its tools by Claude Code's names (manifest/gentle.json; one with no such name is left
+# out), and the model and effort this machine chose for it (manifest/models.json, setup).
+function Get-GentleAgentText([string] $Name) {
+  $path = Join-Path $GentlePackage "assets/agents/$Name.md"
+  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+  $text = Read-Text $path
+  $match = [regex]::Match($text, $FrontmatterPattern)
+  if (-not $match.Success) { return $null }
+  $lines = [System.Collections.Generic.List[string]]::new()
+  $tools = [System.Collections.Generic.List[string]]::new()
+  $add = { param([string] $Item) $Item = $Item.Trim().Trim('"', "'"); if ($GentleTools.Contains($Item) -and $tools -notcontains $GentleTools[$Item]) { $tools.Add($GentleTools[$Item]) } }
+  $inTools = $false
+  foreach ($line in $match.Groups[1].Value -split '\r?\n') {
+    if ($inTools -and $line -match '^\s+-\s*(.*)$') { & $add $Matches[1]; continue }
+    $inTools = $false
+    if ($line -match '^tools:\s*(.*)$') {
+      $inline = $Matches[1].Trim()
+      if ($inline) { foreach ($item in ($inline.Trim('[', ']') -split ',')) { & $add $item } } else { $inTools = $true }
+      continue
+    }
+    if ($line -match '^(model|effort):') { continue }
+    $lines.Add($line)
+  }
+  $lines.Add("tools: $($tools -join ', ')")
+  $converted = "---`n" + ($lines -join "`n") + "`n---" + $text.Substring($match.Length)
+  $models = Get-WantedModels
+  if (-not $models.Contains($Name) -or -not (Test-ModelChoice $Name $models[$Name])) { return $converted }
+  return Format-AgentFrontmatter $converted $models[$Name].model (Get-Effort $models[$Name])
+}
+
+# What Gentle Shell brings to the Claude Code folder: each item's label, its target and
+# whether the target already matches; Text, Files or Source is what goes there. $null
+# when the package was not given or not found.
+function Get-GentleItems([switch] $AgentsOnly) {
+  if (-not (Test-GentlePackage)) { return $null }
+  $items = [System.Collections.Generic.List[object]]::new()
+  if (-not $AgentsOnly) {
+    foreach ($name in $GentleSkills) {
+      if (-not (Test-Chosen 'skills' $name)) { continue }
+      $target = Join-Path $ClaudeDir "skills/$name"
+      $files = Get-GentleSkillFiles $name
+      $items.Add([pscustomobject]@{ Kind = 'skill'; Name = $name; Label = "skills/$name"; Target = $target; Files = $files; Text = $null; Source = $null; Ok = $null -ne $files -and (Test-FolderMatches $target $files) })
+    }
+    foreach ($doc in $GentleDocs) {
+      $source = Join-Path $GentlePackage $doc
+      $target = Join-Path $ClaudeDir $doc
+      $found = Test-Path -LiteralPath $source -PathType Leaf
+      $items.Add([pscustomobject]@{ Kind = 'doc'; Name = $doc; Label = $doc; Target = $target; Files = $null; Text = $null; Source = $(if ($found) { $source }); Ok = $found -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Get-Hash $source) -eq (Get-Hash $target) })
+    }
+  }
+  # The agents belong to the workflow, as batrix's own do.
+  if (Test-Chosen 'components' 'workflow') {
+    foreach ($name in $GentleAgents) {
+      $target = Join-Path $ClaudeDir "agents/$name.md"
+      $text = Get-GentleAgentText $name
+      $items.Add([pscustomobject]@{ Kind = 'agent'; Name = $name; Label = "agents/$name.md"; Target = $target; Files = $null; Text = $text; Source = $null; Ok = $null -ne $text -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Read-Text $target) -ceq $text })
+    }
+  }
+  return , $items.ToArray()
+}
+
+# Whether $Item was found in the package.
+function Test-GentleFound($Item) { return $null -ne $Item.Files -or $null -ne $Item.Text -or $null -ne $Item.Source }
+
+# Without BATRIX_GENTLE_PACKAGE (no Gentle Shell here) there is nothing to copy; what an
+# earlier install copied stays.
+function Install-FromGentle([switch] $AgentsOnly) {
+  if (-not $GentlePackage) { return }
+  Section 'From Gentle Shell'
+  $items = Get-GentleItems -AgentsOnly:$AgentsOnly
+  if ($null -eq $items) { Warn (T 'Gentle Shell was not found at {0}: its skills ({1}) and the Judgment Day agents were not installed' @($GentlePackage, ($GentleSkills -join ', '))); return }
+  foreach ($item in $items) {
+    if (-not (Test-GentleFound $item)) { Warn (T 'Gentle Shell has no {0}' @($item.Label)); continue }
+    if ($item.Ok) { Ok $item.Label; continue }
+    Step (T 'copy {0} from Gentle Shell' @($item.Label))
+    if ($DryRun) { continue }
+    switch ($item.Kind) {
+      'skill' { Write-Folder $item.Target $item.Files; Add-InstalledRecord 'skills' $item.Name }
+      'doc' { Backup $item.Target; New-Item -ItemType Directory -Path (Split-Path -Parent $item.Target) -Force | Out-Null; Copy-Item -LiteralPath $item.Source -Destination $item.Target -Force }
+      'agent' { Backup $item.Target; Write-Text $item.Target $item.Text }
+    }
+  }
+}
+
+# A server as Gentle Shell's mcp.json takes it: Claude Code's own keys left out.
+function ConvertTo-GentleMcp($Server) {
+  $out = Copy-Dict $Server
+  foreach ($key in 'alwaysLoad') { if ($out.Contains($key)) { $out.Remove($key) } }
+  return $out
+}
+
+# The catalog skills and the MCP servers, for Gentle Shell: into its agent folder. A server
+# Gentle Shell already lists is left as it is. Only for the whole machine, not a project.
+function Install-ForGentle {
+  if ($script:ProjectDir -or -not $GentleDir) { return }
+  Section 'Gentle Shell'
+  $base = Join-Path $GentleDir 'skills'
+  foreach ($entry in $Catalog) {
+    $skill = Resolve-Skill $entry
+    if (-not (Test-SkillWanted $skill)) { continue }
+    if ((Get-SkillState $skill $base) -eq 'ok') { Ok "skills/$($skill.name)"; continue }
+    Install-Skill $skill $base
+  }
+  $file = Join-Path $GentleDir 'mcp.json'
+  $json = Read-Json $file
+  if ($json.Contains('mcpServers') -and $json['mcpServers'] -isnot [System.Collections.IDictionary]) { Warn (T '{0} is not valid: its MCP servers were left as they are' @(Format-Home $file)); return }
+  $servers = if ($json.Contains('mcpServers')) { Copy-Dict $json['mcpServers'] } else { [ordered]@{} }
+  $wanted = Get-WantedMcp
+  $machine = Get-MachineMcp
+  $added = $false
+  foreach ($name in @($wanted.Keys)) {
+    if ($servers.Contains($name)) { Ok (T 'MCP server {0}' @($name)); continue }
+    # A secret Claude Code's copy holds fills Gentle Shell's too.
+    $server = Resolve-Mcp $name $wanted[$name] $(if ($machine.Contains($name)) { $machine[$name] } else { $null })
+    if ($null -eq $server) { continue }
+    Step (T 'add MCP server {0} to {1}' @($name, (Format-Home $file)))
+    $servers[$name] = ConvertTo-GentleMcp $server
+    $added = $true
+  }
+  if (-not $added -or $DryRun) { return }
+  Backup $file
+  $json['mcpServers'] = $servers
+  Write-Json $file $json
+}
+
+# Doctor's part: what differs from what install would bring from and to Gentle Shell.
+function Test-Gentle {
+  $items = Get-GentleItems
+  if ($null -ne $items) {
+    Section 'From Gentle Shell'
+    foreach ($item in $items) {
+      if (-not (Test-GentleFound $item)) { Warn (T 'Gentle Shell has no {0}' @($item.Label)) }
+      elseif (-not (Test-Path -LiteralPath $item.Target)) { Drift-Note (T 'missing on this machine: {0}' @($item.Label)) }
+      elseif (-not $item.Ok) { Drift-Note (T 'differs: {0}' @($item.Label)) }
+      else { Ok $item.Label }
+    }
+  }
+  if ($script:ProjectDir -or -not $GentleDir) { return }
+  Section 'Gentle Shell'
+  $base = Join-Path $GentleDir 'skills'
+  foreach ($entry in $Catalog) {
+    $skill = Resolve-Skill $entry
+    if (-not (Test-SkillWanted $skill)) { continue }
+    $state = Get-SkillState $skill $base
+    if ($state -ne 'ok') { Drift-Note (T 'skill {0}: {1}' @($skill.name, (T $state))) } else { Ok "skills/$($skill.name)" }
+  }
+  $json = Read-Json (Join-Path $GentleDir 'mcp.json')
+  $servers = if ($json.Contains('mcpServers') -and $json['mcpServers'] -is [System.Collections.IDictionary]) { $json['mcpServers'] } else { [ordered]@{} }
+  foreach ($name in @((Get-WantedMcp).Keys)) {
+    if ($servers.Contains($name)) { Ok (T 'MCP server {0}' @($name)) } else { Drift-Note (T 'missing MCP server: {0}' @($name)) }
   }
 }
 
@@ -2397,6 +2649,8 @@ function Test-All {
     else { Ok (T '{0} (latest)' @($skill.name)) }
   }
 
+  Test-Gentle
+
   Section 'Plugins'
   foreach ($id in @($repo.enabledPlugins.Keys)) {
     if (-not $repo.enabledPlugins[$id]) { continue }
@@ -3016,6 +3270,8 @@ function Wait-Menu {
 function Get-SkillDescription([string] $Name) {
   if ($script:SkillText.Contains($Name)) { return [string] $script:SkillText[$Name] }
   $path = Join-Path $RepoClaude "skills/$Name/SKILL.md"
+  # A skill batrix takes from Gentle Shell is described by Gentle Shell's copy.
+  if (-not (Test-Path -LiteralPath $path) -and $GentleSkills -contains $Name -and (Test-GentlePackage)) { $path = Join-Path $GentlePackage "skills/$Name/SKILL.md" }
   if (-not (Test-Path -LiteralPath $path)) { return '' }
   $text = Read-Text $path
   $line = [regex]::Match($text, '(?m)^description:\s*"?(.*?)"?\s*$').Groups[1].Value
@@ -3564,7 +3820,10 @@ function Invoke-Install([switch] $Preview) {
     if (Test-LiveWanted) {
       $sections = @('Models', 'Files', 'Settings')
       if (-not $SkipPlugins) { $sections += @('Local marketplaces', 'Marketplaces and plugins') }
-      $sections += @('Skills from their repositories', 'MCP servers')
+      $sections += 'Skills from their repositories'
+      if ($GentlePackage) { $sections += 'From Gentle Shell' }
+      $sections += 'MCP servers'
+      if ($GentleDir -and -not $script:ProjectDir) { $sections += 'Gentle Shell' }
       Start-Live $(if ($DryRun) { T 'Previewing the install' } else { T 'Installing' }) $sections
     }
     if (-not $DryRun) { Say (T 'Backups go to {0}' @(Format-Home $BackupDir)) }
@@ -3574,7 +3833,9 @@ function Invoke-Install([switch] $Preview) {
     Protect-LocalFiles
     if (-not $SkipPlugins) { Install-Clones; Install-Plugins }
     Install-Skills
+    Install-FromGentle
     Install-Mcp
+    Install-ForGentle
     Resolve-Dropped
     Save-InstalledRecord
     Install-LinkIfMissing

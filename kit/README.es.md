@@ -37,13 +37,20 @@ ODD es la forma en que el agente atiende cada pedido, sin que tengas que pedirle
 
 ### RDD: Receipt-Driven Development
 
-RDD es la revisión de gentle-ai para un cambio terminado. Congela el cambio exacto antes de que nadie lo lea, decide qué tan a fondo revisarlo según su riesgo, admite una sola corrección acotada y nunca hace commit, push ni abre un pull request por ti. gentle-ai lo ejecuta con su propio programa; batrix no tiene programa, así que conserva la idea como la skill **Judgment Day**:
+RDD es la revisión de gentle-ai para un cambio terminado. Congela el cambio exacto antes de que nadie lo lea, decide qué tan a fondo revisarlo según su riesgo, admite una sola corrección acotada y nunca hace commit, push ni abre un pull request por ti. gentle-ai lo ejecuta con su propio programa; batrix conserva la idea como la skill **Judgment Day**, en la versión propia de Gentle Shell (ver [Gentle Shell](#gentle-shell-el-otro-motor-de-la-app)):
 
 - **Cuándo:** la línea de riesgo del cambio nombra un punto de alto riesgo (datos, seguridad, contratos que usan otros, concurrencia, entrega, o que nada detectaría una regresión), o pides una revisión. Di "review off" para omitirla durante el resto de la sesión.
-- **Cómo:** primero se congela el cambio: batrix extrae su commit en un worktree temporal de git, así nada de lo que tú u otra sesión editen mientras tanto llega a la revisión. Después, dos jueces ciegos leen esa copia, cada uno por su cuenta, con las cuatro lentes de RDD: riesgo, resiliencia, legibilidad y confiabilidad. Solo se corrigen los problemas críticos que confirman los dos jueces, después de preguntarte, en un máximo de dos rondas.
+- **Cómo:** primero se congela el cambio: su commit se extrae en un worktree temporal de git, así nada de lo que tú u otra sesión editen mientras tanto llega a la revisión. Después, dos jueces ciegos leen esa copia, cada uno por su cuenta. Solo se corrigen los problemas graves (BLOCKER o CRITICAL), después de preguntarte, en un máximo de dos rondas.
 - **Resultado:** APPROVED o ESCALATED. Es información, no un permiso: el commit, el push y el merge siguen siendo decisión tuya.
 
-Comparado con el RDD de gentle-ai, Judgment Day no tiene un nivel intermedio con una sola lente (un cambio recibe la revisión completa o ninguna), congela el cambio con git en lugar de con un programa propio, y admite dos rondas de corrección en lugar de una.
+## Gentle Shell, el otro motor de la app
+
+batrix-ai usa Claude Code y Gentle Shell, y los dos deberían conocer las mismas skills y los mismos agentes. Cuando la app ejecuta `install`, le indica el paquete de Gentle Shell y su carpeta de agente (`BATRIX_GENTLE_PACKAGE`, `BATRIX_GENTLE_DIR`):
+
+- La versión propia de Gentle Shell de chained-pr, cognitive-doc-design, judgment-day, skill-creator, skill-improver y work-unit-commits, el documento que enlazan y sus agentes de Judgment Day van a Claude Code. Los agentes reciben los nombres de herramientas de Claude Code y el modelo y el esfuerzo que elegiste. La lista está en `manifest/gentle.json`.
+- Las skills del catálogo y los servidores MCP van también a Gentle Shell; un servidor que ya tenga queda como está.
+
+Sin Gentle Shell no se copia nada, y lo que copió una instalación anterior se queda.
 
 ## Primeros pasos
 

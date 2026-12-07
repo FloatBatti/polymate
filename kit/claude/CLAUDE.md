@@ -85,7 +85,7 @@ Their model and effort live in the batrix-ai repository, `kit/manifest/models.js
 Review is an outside look at a change for the cases where a mistake costs the most.
 
 - **When:** the user asks for a review, or a change you finished has a Risk line naming a high-risk item. Not for `Risk: none` or passive docs, and not when the user said to skip it for that change. "Sin review" or "review off" from the user turns it off for the rest of the session.
-- **How:** load the `judgment-day` skill and run it on that change: one commit or one PR slice, never the whole accumulated branch, frozen in a temporary git worktree the judges read instead of the live folder. Two blind judges look through four lenses (risk, resilience, readability, reliability). Only findings both judges confirm get fixed, after asking, by `jd-fix-agent`, with at most two fix rounds.
+- **How:** load the `judgment-day` skill (Gentle Shell's, the same on both of the app's engines) and follow it on that change: one commit or one PR slice, never the whole accumulated branch, frozen in a temporary git worktree the judges read instead of the live folder. Two blind judges (`jd-judge-a`, `jd-judge-b`) review it; only severe findings (BLOCKER or CRITICAL) get fixed, after asking, by `jd-fix-agent`, with at most two fix rounds.
 - **Order:** the change's own tests and checks run first. On a tracked feature, `odd-verify` runs before the review.
 - **Outcome:** `APPROVED` or `ESCALATED`. A verdict is information: commit, push, PR and release stay the user's decisions.
 

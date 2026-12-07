@@ -47,6 +47,14 @@
       "path": "archify-pr",
       "ref": "a6bc02e150bc12c9394433d16fb063d03a046769",
       "install": true
+    },
+    {
+      "name": "architecture-docs",
+      "description": "Architecture docs as code: ADRs, C4, data model, flows, kept in sync with the code",
+      "repo": "https://github.com/ismaelosuna7824/gentle-architecture-docs.git",
+      "path": "skills/architecture-docs",
+      "ref": "2a017f7a3fc6654199636887c0e51258d117384d",
+      "install": true
     }
   ]
 }

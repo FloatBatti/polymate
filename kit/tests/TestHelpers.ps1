@@ -118,12 +118,39 @@ function New-BatrixSandbox([string] $Path, [string] $Ref, $SkillFrom) {
   $tools = Read-TestJson (Join-Path $sb.Repo 'manifest/tools.json')
   $tools['tools'] = @($tools['tools'] | Where-Object { $_['name'] -in @('claude', 'git') })
   Write-TestJson (Join-Path $sb.Repo 'manifest/tools.json') $tools
+  # Two skills of batrix's own under claude/skills, so the tests of those have some to work
+  # with (the skills batrix ships come from Gentle Shell: New-GentlePackage).
+  foreach ($name in 'own-one', 'own-two') {
+    $skill = Join-Path $sb.Repo "claude/skills/$name"
+    New-Item -ItemType Directory -Force -Path (Join-Path $skill 'references') | Out-Null
+    [IO.File]::WriteAllText((Join-Path $skill 'SKILL.md'), "---`nname: $name`ndescription: Skill $name`n---`nSkill $name.`n")
+    [IO.File]::WriteAllText((Join-Path $skill 'references/notes.md'), "Notes on $name.`n")
+  }
   if ($SkillFrom) { $sb.SkillRepo = $SkillFrom.SkillRepo; $sb.Refs = $SkillFrom.Refs } else { $sb.Refs = New-SkillRepo $sb.SkillRepo }
   Set-SkillPin $sb $sb.Refs[0]
   Set-Content -LiteralPath (Join-Path $sb.Shim 'claude.ps1') -Value $ClaudeShim
   # A batrix command on PATH, as after any install: menus then look the same on every machine.
   Set-Content -LiteralPath (Join-Path $sb.Shim 'batrix.ps1') -Value 'exit 0'
   return $sb
+}
+
+# A gentle-pi package as Gentle Shell 5.1 ships it, with what batrix takes from it
+# (manifest/gentle.json): its skills, named gentle-ai-<name>, one of them with a reference
+# file, the doc they link, and the Judgment Day agents with Gentle Shell's tool names.
+function New-GentlePackage([string] $Dir) {
+  Write-TestJson (Join-Path $Dir 'package.json') ([ordered]@{ name = 'gentle-pi'; version = '5.1.0' })
+  foreach ($name in 'chained-pr', 'cognitive-doc-design', 'judgment-day', 'skill-creator', 'skill-improver', 'work-unit-commits', 'skill-registry') {
+    $skill = Join-Path $Dir "skills/$name"
+    New-Item -ItemType Directory -Force -Path $skill | Out-Null
+    [IO.File]::WriteAllText((Join-Path $skill 'SKILL.md'), "---`nname: gentle-ai-$name`ndescription: `"Trigger: $name. Gentle Shell's $name.`"`n---`n`nGentle Shell's $name.`n")
+  }
+  New-Item -ItemType Directory -Force -Path (Join-Path $Dir 'skills/judgment-day/references'), (Join-Path $Dir 'docs'), (Join-Path $Dir 'assets/agents') | Out-Null
+  [IO.File]::WriteAllText((Join-Path $Dir 'skills/judgment-day/references/prompts-and-formats.md'), "Prompts.`n")
+  [IO.File]::WriteAllText((Join-Path $Dir 'docs/skill-style-guide.md'), "Style guide.`n")
+  foreach ($name in 'jd-judge-a', 'jd-judge-b') {
+    [IO.File]::WriteAllText((Join-Path $Dir "assets/agents/$name.md"), "---`nname: $name`ndescription: Judge.`ntools:`n  - `"*`": false`n  - read`n  - grep`n  - find`n  - bash`n---`n`nYou are $name for Gentle AI.`n")
+  }
+  [IO.File]::WriteAllText((Join-Path $Dir 'assets/agents/jd-fix-agent.md'), "---`nname: jd-fix-agent`ndescription: Fixer.`ntools:`n  - read`n  - grep`n  - find`n  - edit`n  - write`n  - bash`n  - codemode`n---`n`nYou are the fix agent.`n")
 }
 
 # Pins the catalog skill demo at $Ref in the sandbox's manifest/skills.json.
@@ -145,6 +172,8 @@ function Invoke-Batrix($Sandbox, [string[]] $Arguments = @(), [hashtable] $Envir
     BATRIX_KEYS = $null
     BATRIX_STATE_DIR = $null
     BATRIX_BUNDLED = $null
+    BATRIX_GENTLE_DIR = $null
+    BATRIX_GENTLE_PACKAGE = $null
     BATRIX_LINES = $null
     BATRIX_COLUMNS = $null
     BATRIX_COLOR = $null
