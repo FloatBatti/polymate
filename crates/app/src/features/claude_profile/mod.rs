@@ -3,10 +3,11 @@
 //! app's data folder, `<data dir>/batrix-ai/profiles/<id>/`.
 //!
 //! When Claude Code is the engine, every `claude` the app starts (tabs, the
-//! sign-in check, the app's terminals) and every kit run gets the profile's
-//! folders, so nothing the app installs or signs in to touches `~/.claude`,
-//! which the terminal and Claude Code Desktop keep using. With Pi as the
-//! engine nothing changes: Pi's Claude bridge rides on `~/.claude`.
+//! sign-in check, the setup terminal through `terminal::with_env`) and every
+//! kit run gets the profile's folders; the user's other terminals do not. So
+//! nothing the app installs or signs in to touches `~/.claude`, which the
+//! terminal and Claude Code Desktop keep using. With Pi as the engine
+//! nothing changes: Pi's Claude bridge rides on `~/.claude`.
 //!
 //! `CLAUDE_CONFIG_DIR` is Claude Code's own setting for its folder (and its
 //! `.claude.json`); `BATRIX_STATE_DIR` is where the kit keeps the profile's
