@@ -10,6 +10,7 @@ pub mod backend;
 pub mod browser;
 pub mod canvas;
 pub mod chat_width;
+pub mod claude_code;
 pub mod command_key;
 pub mod commands;
 pub mod contrast;
