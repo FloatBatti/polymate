@@ -1032,8 +1032,19 @@ impl SessionView {
                     self.usage.context_tokens = None;
                     self.usage.context_estimated = false;
                 }
+                // Without a session feed (Claude Code tabs) the stats also
+                // say the tokens and the window; a feed's lead where it runs.
+                if self.desktop.sections().context().is_none() {
+                    let context = &stats["contextUsage"];
+                    self.usage.context_tokens = context["tokens"].as_u64();
+                    if let Some(window) = context["contextWindow"].as_u64().filter(|w| *w > 0) {
+                        self.usage.context_window = Some(window);
+                    }
+                }
                 self.set_context_percent(percent, cx);
             }
+            // The cost and the ring's number are drawn.
+            cx.notify();
         }
     }
 

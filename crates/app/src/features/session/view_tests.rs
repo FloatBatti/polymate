@@ -1714,6 +1714,15 @@ fn context_feed_updates_exact_usage_and_clears_it(cx: &mut TestAppContext) {
             ),
             (Some(61.0), Some(122000), Some(200000))
         );
+        // The feed's tokens and window lead; the stats' do not replace them.
+        view.apply_stats(
+            Ok(json!({"contextUsage": {"percent": 61.0, "tokens": 1, "contextWindow": 2}})),
+            cx,
+        );
+        assert_eq!(
+            (view.usage.context_tokens, view.usage.context_window),
+            (Some(122000), Some(200000))
+        );
 
         let event = |seq, sections| {
             widget(json!({
@@ -2242,6 +2251,30 @@ fn post_compaction_estimate_preserves_normal_stats(cx: &mut TestAppContext) {
     });
     click(cx, "context-ring");
     assert!(drawn(cx, "context-ring-usage-61%"));
+}
+
+/// Claude Code tabs have no session feed: the stats fill the whole ring.
+#[gpui::test]
+fn stats_fill_the_ring_where_no_feed_reports_the_context(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    view.update(cx, |view, cx| {
+        view.apply_stats(
+            Ok(json!({"cost": 0.25, "contextUsage": {
+                "tokens": 48079, "contextWindow": 400000, "percent": 12.02,
+            }})),
+            cx,
+        );
+        assert_eq!(view.usage.context_percent, Some(12.02));
+        assert_eq!(view.usage.context_tokens, Some(48079));
+        assert_eq!(view.usage.context_window, Some(400000));
+    });
+    assert!(
+        drawn(cx, "context-ring-label-12%"),
+        "the number sits by the ring"
+    );
+    click(cx, "context-ring");
+    assert!(drawn(cx, "context-ring-usage-12%"));
+    assert!(drawn(cx, "context-ring-used-tokens-48.1k"));
 }
 
 #[gpui::test]

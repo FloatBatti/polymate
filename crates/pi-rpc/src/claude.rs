@@ -477,7 +477,8 @@ impl Engine {
                     json!({"levels": if levels.is_empty() { vec!["off".to_string()] } else { levels.to_vec() }}),
                 )
             }
-            "get_session_stats" => Plan::Reply(json!({"cost": session.cost})),
+            // The context use comes from Claude Code; the cost from its results.
+            "get_session_stats" => Plan::Control(json!({"subtype": "get_context_usage"})),
             "get_last_assistant_text" => Plan::Reply(json!({"text": null})),
             _ => Plan::Fail(format!("`{kind}` is not available on Claude Code yet")),
         }
@@ -572,8 +573,14 @@ impl Engine {
         let Some((command, request, reply)) = self.control.lock().unwrap().remove(id) else {
             return;
         };
-        let success = response["subtype"] == "success";
-        let data = response["response"].clone();
+        let mut success = response["subtype"] == "success";
+        let mut data = response["response"].clone();
+        if command == "get_session_stats" {
+            // A Claude Code without `get_context_usage` still has the cost.
+            let cost = self.translator.lock().unwrap().session.cost;
+            data = session_stats(cost, success.then_some(&data));
+            success = true;
+        }
         if success {
             let mut translator = self.translator.lock().unwrap();
             match command.as_str() {
@@ -652,6 +659,24 @@ fn thinking_level(session: &gentle_core::claude_code::Session) -> String {
         Some(effort) if !levels.is_empty() => effort.clone(),
         _ => "off".to_string(),
     }
+}
+
+/// Pi's session stats from the session's cost and Claude Code's
+/// `get_context_usage` answer: the tokens in context, of the window it
+/// compacts at, as Claude Code's `/context` counts them.
+fn session_stats(cost: f64, usage: Option<&Value>) -> Value {
+    let tokens = usage.and_then(|usage| usage["totalTokens"].as_u64());
+    let window = usage
+        .and_then(|usage| usage["maxTokens"].as_u64())
+        .filter(|window| *window > 0);
+    let percent = match (tokens, window) {
+        (Some(tokens), Some(window)) => Some(tokens as f64 * 100.0 / window as f64),
+        _ => usage.and_then(|usage| usage["percentage"].as_f64()),
+    };
+    json!({
+        "cost": cost,
+        "contextUsage": {"tokens": tokens, "contextWindow": window, "percent": percent},
+    })
 }
 
 /// What a permission dialog says the tool will do.
@@ -1273,9 +1298,42 @@ go on"
         let engine = Engine::default();
         let events = engine.line(&json!({"type": "result", "subtype": "success", "is_error": false, "total_cost_usd": 0.5}));
         assert!(events.is_empty(), "nothing was running");
-        let Plan::Reply(stats) = engine.plan(&json!({"type": "get_session_stats"})) else {
-            panic!();
+        let stats = stats_answered(&engine, json!({"subtype": "error", "error": "unknown"}));
+        assert!(stats.success, "the cost still answers");
+        assert_eq!(stats.data["cost"], 0.5);
+        assert!(stats.data["contextUsage"]["percent"].is_null());
+    }
+
+    /// The session stats Claude Code's `get_context_usage` `response` makes.
+    fn stats_answered(engine: &Engine, response: Value) -> Response {
+        let Plan::Control(request) = engine.plan(&json!({"type": "get_session_stats"})) else {
+            panic!("the stats ask Claude Code");
         };
-        assert_eq!(stats["cost"], 0.5);
+        assert_eq!(request["subtype"], "get_context_usage");
+        let (tx, rx) = async_channel::bounded(1);
+        let record = engine.control("get_session_stats", request, Some(tx));
+        let mut response = response;
+        response["request_id"] = record["request_id"].clone();
+        engine.line(&json!({"type": "control_response", "response": response}));
+        rx.try_recv().unwrap()
+    }
+
+    #[test]
+    fn session_stats_carry_the_context_use() {
+        let engine = Engine::default();
+        engine.line(&json!({"type": "result", "subtype": "success", "is_error": false, "total_cost_usd": 0.25}));
+        let stats = stats_answered(
+            &engine,
+            json!({"subtype": "success", "response": {
+                "totalTokens": 48079, "maxTokens": 400000, "rawMaxTokens": 1000000, "percentage": 12,
+            }}),
+        );
+        assert!(stats.success);
+        assert_eq!(stats.data["cost"], 0.25);
+        let context = &stats.data["contextUsage"];
+        assert_eq!(context["tokens"], 48079);
+        assert_eq!(context["contextWindow"], 400000);
+        let percent = context["percent"].as_f64().unwrap();
+        assert!((percent - 12.019_75).abs() < 1e-6, "{percent}");
     }
 }
