@@ -216,13 +216,16 @@ const OFF_RULE: &str = "The user turned Agent UI off: gentle_ui is unavailable. 
 
 /// The system prompt's addition for Agent UI in `mode`.
 pub fn prompt(mode: &str) -> String {
-    let policy: Vec<&str> = match mode {
-        "off" => return OFF_RULE.to_string(),
-        "asked" => vec![ASKED],
-        _ => PROACTIVE.to_vec(),
+    // The rules are the extension's own words; the tool goes by the name
+    // Claude Code knows it by.
+    let named = |rule: &str| rule.replace(gentle_core::genui::TOOL, TOOL);
+    let policy: Vec<String> = match mode {
+        "off" => return named(OFF_RULE),
+        "asked" => vec![named(ASKED)],
+        _ => PROACTIVE.iter().map(|rule| named(rule)).collect(),
     };
     format!(
-        "The user works in the batrix-ai desktop app, which can show interactive panels in the conversation: diagrams, sequence diagrams, data models, state machines, timelines, tables, forms, checklists, kanban boards, charts, change reviews and html pages. Its tool is gentle_ui (`{TOOL}`; load it with ToolSearch before its first use, its description says how to use it).\n{}",
+        "The user works in the batrix-ai desktop app, which can show interactive panels in the conversation: diagrams, sequence diagrams, data models, state machines, timelines, tables, forms, checklists, kanban boards, charts, change reviews and html pages. Its tool is `{TOOL}` (load it with ToolSearch before its first use; its description says how to use it).\n{}",
         policy.join("\n")
     )
 }
@@ -369,10 +372,20 @@ mod tests {
 
     #[test]
     fn each_mode_tells_the_model_its_policy() {
-        assert!(prompt("proactive").contains(PROACTIVE[0]));
-        assert!(prompt("proactive").contains(TOOL));
-        assert!(prompt("asked").contains(ASKED) && !prompt("asked").contains(PROACTIVE[0]));
-        assert_eq!(prompt("off"), OFF_RULE);
+        let named = |rule: &str| rule.replace("gentle_ui", TOOL);
+        assert!(prompt("proactive").contains(&named(PROACTIVE[0])));
+        assert!(prompt("asked").contains(&named(ASKED)));
+        assert!(!prompt("asked").contains(&named(PROACTIVE[0])));
+        assert_eq!(prompt("off"), named(OFF_RULE));
+        // The model only ever reads the name Claude Code gives the tool.
+        for mode in ["proactive", "asked", "off"] {
+            let text = prompt(mode);
+            assert!(text.contains(TOOL), "{mode}");
+            assert!(
+                !text.replace(TOOL, "").contains("gentle_ui"),
+                "{mode}: {text}"
+            );
+        }
     }
 
     /// A fresh folder outside the repository for a test's files.
@@ -440,7 +453,10 @@ mod tests {
         let off = launch(&server, &other, "off", Path::new("elsewhere")).unwrap();
         assert_eq!(off.args[1], args[1]);
         assert_eq!(std::fs::read_to_string(&off.args[1]).unwrap(), text);
-        assert_eq!(std::fs::read_to_string(&off.args[5]).unwrap(), OFF_RULE);
+        assert_eq!(
+            std::fs::read_to_string(&off.args[5]).unwrap(),
+            prompt("off")
+        );
         assert_eq!(
             env_of(&off, "BATRIX_GENUI_TOKEN"),
             Some(other.token.as_str())
@@ -531,11 +547,19 @@ mod tests {
         };
 
         let listed = call(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
-        assert_eq!(listed["result"]["tools"][0]["name"], "gentle_ui");
+        let listed_tool = &listed["result"]["tools"][0];
+        // Served as `ui`, and its description names it as Claude Code does.
+        assert_eq!(listed_tool["name"], "ui");
+        let description = listed_tool["description"].as_str().unwrap();
+        assert!(description.contains(TOOL), "{description}");
+        assert!(
+            !description.replace(TOOL, "").contains("gentle_ui"),
+            "{description}"
+        );
         let spec = json!({"columns": [{"id": "todo", "label": "To do"}, {"id": "done", "label": "Done"}],
             "cards": [{"id": "login", "title": "Login", "column": "todo"}]});
         let shown = call(
-            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "gentle_ui",
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "ui",
             "arguments": {"action": "show", "id": "sprint", "kind": "kanban", "title": "Sprint", "spec": spec}}}),
         );
         let details = &shown["result"]["_meta"]["batrix"]["details"];
@@ -573,6 +597,10 @@ mod tests {
                 .contains("Moved Login to Done"),
             "{message}"
         );
+        assert!(
+            !message["content"].as_str().unwrap().contains("gentle_ui"),
+            "the model reads the served name: {message}"
+        );
         assert_eq!(message["details"]["version"], 2);
         assert_eq!(message["trigger"], true);
         let outcome: Value =
@@ -584,7 +612,7 @@ mod tests {
 
         // The agent's next update builds on the user's version.
         let updated = call(
-            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "gentle_ui",
+            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "ui",
             "arguments": {"action": "update", "id": "sprint", "patch": {"cards": [{"id": "tests", "title": "Tests", "column": "todo"}]}}}}),
         );
         let details = &updated["result"]["_meta"]["batrix"]["details"];

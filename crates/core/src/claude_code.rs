@@ -17,9 +17,10 @@ mod helpers;
 /// The provider name the app shows for Claude Code's models.
 pub const PROVIDER: &str = "anthropic";
 
-/// The app's `gentle_ui` tool as Claude Code names it: served to each tab by
-/// the app's MCP server `batrix`. It shows as `gentle_ui`, Pi's name.
-pub const GENUI_TOOL: &str = "mcp__batrix__gentle_ui";
+/// The app's `gentle_ui` tool as Claude Code names it: served to each tab as
+/// `ui` by the app's MCP server `batrix`. The transcript shows it under Pi's
+/// name, `gentle_ui`, so both engines draw the same panels.
+pub const GENUI_TOOL: &str = "mcp__batrix__ui";
 
 /// Claude Code's stdin line for the app's `prompt` command
 /// (`{"type":"prompt","message":…,"images":[{"type":"image","data":…,"mimeType":…}]}`).

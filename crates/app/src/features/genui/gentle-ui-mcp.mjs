@@ -60,7 +60,19 @@ const hooks = `
 `;
 register(shimUrl(hooks));
 
+// The extension's tool, served under the app's own name: Claude Code calls
+// it `mcp__batrix__ui`. Every text the model reads (the description, results,
+// errors, panel events) names it that way, so the model never looks for a
+// `gentle_ui` it does not have. The app keys panels by `details`, untouched.
 const TOOL = "gentle_ui";
+const SERVED = "ui";
+const SHOWN = `mcp__batrix__${SERVED}`;
+const forModel = (text) =>
+	typeof text === "string"
+		? text.replace(/\bgentle_ui\b/g, SHOWN).replaceAll("the Gentle Shell desktop app", "the batrix-ai desktop app")
+		: text;
+const contentForModel = (content) =>
+	Array.isArray(content) ? content.map((block) => (block?.type === "text" ? { ...block, text: forModel(block.text) } : block)) : content;
 const EVENT_COMMAND = "gentle-ui:event";
 const extensionPath = process.argv[2];
 if (!extensionPath) {
@@ -96,7 +108,7 @@ const pi = {
 	},
 	sendMessage(message, options = {}) {
 		collected?.messages.push({
-			content: typeof message.content === "string" ? message.content : JSON.stringify(message.content),
+			content: forModel(typeof message.content === "string" ? message.content : JSON.stringify(message.content)),
 			details: message.details ?? null,
 			trigger: options.triggerTurn === true,
 			steer: options.deliverAs === "steer",
@@ -132,7 +144,7 @@ function toolList() {
 	if (!tool || !active.includes(TOOL)) return [];
 	const rules = Array.isArray(tool.promptGuidelines) ? tool.promptGuidelines : [];
 	const description = rules.length === 0 ? tool.description : `${tool.description}\n\nHow to use it:\n${rules.map((rule) => `- ${rule}`).join("\n")}`;
-	return [{ name: TOOL, description, inputSchema: tool.parameters }];
+	return [{ name: SERVED, description: forModel(description), inputSchema: tool.parameters }];
 }
 
 // Calls in flight, by request id, so `notifications/cancelled` can stop a
@@ -141,7 +153,7 @@ const running = new Map();
 let calls = 0;
 
 async function callTool(id, params) {
-	if (params?.name !== TOOL || !tool || !active.includes(TOOL)) {
+	if (params?.name !== SERVED || !tool || !active.includes(TOOL)) {
 		return { content: [{ type: "text", text: `Unknown tool: ${params?.name}` }], isError: true };
 	}
 	const controller = new AbortController();
@@ -152,9 +164,9 @@ async function callTool(id, params) {
 		if (!["show", "update", "close"].includes(args?.action)) throw new Error("gentle_ui: action must be show, update or close");
 		const onUpdate = (partial) => channel.send({ type: "update", details: partial?.details ?? null });
 		const result = await tool.execute(`mcp-${++calls}`, args, controller.signal, onUpdate, context());
-		return { content: result.content, _meta: { batrix: { details: result.details ?? null } } };
+		return { content: contentForModel(result.content), _meta: { batrix: { details: result.details ?? null } } };
 	} catch (error) {
-		return { content: [{ type: "text", text: error?.message ?? String(error) }], isError: true };
+		return { content: [{ type: "text", text: forModel(error?.message ?? String(error)) }], isError: true };
 	} finally {
 		running.delete(id);
 	}
