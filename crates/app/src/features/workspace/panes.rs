@@ -2228,8 +2228,24 @@ mod tests {
             session: Some(session.clone()),
             ..pane(Some(pi_rpc::Engine::Claude))
         };
+        // A pane that follows a server session runs Gentle Shell, whatever
+        // engine it was saved with, and resumes its Gentle Shell session.
+        let served = SavedPane {
+            served: Some("served-1".into()),
+            claude_transcript: Some(transcript.clone()),
+            session: Some(session.clone()),
+            ..pane(Some(pi_rpc::Engine::Claude))
+        };
         let space = Space::new("shop".into(), root.clone());
         with_workspace(cx, vec![space], 0, move |workspace, window, cx| {
+            let id = workspace
+                .restore_pane_in_space(0, &served, window, cx)
+                .unwrap();
+            let back = workspace.saved_pane(id, cx).unwrap();
+            assert_eq!(back.engine, Some(pi_rpc::Engine::Gentle));
+            assert_eq!(back.served.as_deref(), Some("served-1"));
+            assert_eq!(back.session.as_ref(), Some(&session));
+            assert_eq!(back.claude_transcript, None);
             let id = workspace
                 .restore_pane_in_space(0, &mixed, window, cx)
                 .unwrap();

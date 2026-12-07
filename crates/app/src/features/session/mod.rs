@@ -647,9 +647,15 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::new(cwd, None, window, cx, false);
-        this.set_engine(pi_rpc::Engine::Gentle);
-        this.remote = Some(at);
+        this.follow_remote_session(at);
         this
+    }
+
+    /// Follow another machine's session `at`: its server runs Gentle
+    /// Shell, so the tab does too; set before the tab first starts.
+    pub fn follow_remote_session(&mut self, at: crate::features::remote::SessionRef) {
+        self.set_engine(pi_rpc::Engine::Gentle);
+        self.remote = Some(at);
     }
 
     /// A local tab for the session `id` already running in this machine's

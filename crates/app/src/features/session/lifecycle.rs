@@ -1230,7 +1230,8 @@ mod tests {
     }
 
     /// Only a Gentle Shell tab on this computer runs in this machine's
-    /// server: a Claude Code tab never does, wherever it runs.
+    /// server: a Claude Code tab never does, wherever it runs. (`start`
+    /// launches a Claude Code tab from the app before it asks this.)
     #[test]
     fn claude_code_tabs_never_run_in_this_machine_s_server() {
         use super::runs_in_server;
@@ -1292,9 +1293,22 @@ mod tests {
             title: "work".into(),
         };
         let remote = cx.update(|window, cx| {
-            cx.new(|cx| super::SessionView::new_remote(cwd.clone(), at, window, cx))
+            cx.new(|cx| super::SessionView::new_remote(cwd.clone(), at.clone(), window, cx))
         });
         remote.read_with(cx, |view, _| {
+            assert_eq!(view.engine(), pi_rpc::Engine::Gentle);
+            assert!(view.is_remote());
+        });
+        // What `new_remote` does, on a tab that new tabs started on Claude.
+        let followed = cx.update(|window, cx| {
+            cx.new(|cx| {
+                let mut view = super::SessionView::new(cwd.clone(), None, window, cx, false);
+                view.set_engine(pi_rpc::Engine::Claude);
+                view.follow_remote_session(at);
+                view
+            })
+        });
+        followed.read_with(cx, |view, _| {
             assert_eq!(view.engine(), pi_rpc::Engine::Gentle);
             assert!(view.is_remote());
         });
