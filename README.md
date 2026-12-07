@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="packaging/icons/icon-512.png" width="160" alt="float-ai-ui's float emblem">
+  <img src="packaging/icons/icon-512.png" width="160" alt="float-ai-ui's braces emblem">
 </div>
 
 <h1 align="center">float-ai-ui</h1>
