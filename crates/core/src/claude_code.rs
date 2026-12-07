@@ -862,6 +862,24 @@ mod tests {
         }
     }
 
+    /// Claude Code often sends a subagent's answer only in its final
+    /// notice: it ends the thread then.
+    #[test]
+    fn a_helpers_answer_from_its_final_notice_ends_its_thread() {
+        let mut t = Translator::default();
+        let mut records = subagent_run();
+        records.remove(6);
+        feed(&mut t, &records);
+        let activity = crate::activity::parse(&[t.take_helpers().unwrap()]).unwrap();
+        match activity.tasks[0].thread.items.as_slice() {
+            [
+                crate::activity::ThreadItem::Tool { .. },
+                crate::activity::ThreadItem::Text { text },
+            ] => assert_eq!(text, "There are 2 files."),
+            other => panic!("tool then answer: {other:?}"),
+        }
+    }
+
     /// A stopped subagent reads as cancelled, a failed one keeps why, and a
     /// background shell command is no helper.
     #[test]

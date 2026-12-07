@@ -197,8 +197,19 @@ impl Helpers {
                 let Some(task) = self.task(id) else { return };
                 let raw = record["status"].as_str().unwrap_or("completed");
                 task.end(raw, None);
+                let summary = record["summary"].as_str().filter(|s| !s.trim().is_empty());
                 if task.status == "failed" && task.error.is_none() {
-                    task.error = record["summary"].as_str().map(str::to_string);
+                    task.error = summary.map(str::to_string);
+                }
+                // A subagent's last answer often arrives only here: it ends
+                // the thread unless the thread already ends with it.
+                if let Some(summary) = summary
+                    && task.status == "completed"
+                    && task.items.last().is_none_or(|last| {
+                        last["kind"] != "text" || last["text"].as_str() != Some(summary)
+                    })
+                {
+                    task.push(json!({"kind": "text", "text": summary}));
                 }
                 task.last_activity_at = now;
             }
