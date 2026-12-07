@@ -371,6 +371,9 @@ impl SessionView {
     ///
     /// A backend that `exited` leaves it only once Claude Code named it: a
     /// resume that failed is not tried again, and the next start is fresh.
+    /// Nor is it tried from the transcript the tab saved: the tab forgets
+    /// that file, so neither a restart nor the window's next opening
+    /// resumes it.
     pub(super) fn remember_claude_session(&mut self, exited: bool) {
         let process = self.process();
         let id = process.as_ref().and_then(|process| {
@@ -381,6 +384,9 @@ impl SessionView {
             }
         });
         if id.is_some() || (exited && process.is_some()) {
+            if id.is_none() && self.claude() {
+                self.session_file = None;
+            }
             self.backend.claude_session = id;
         }
     }
@@ -412,7 +418,7 @@ impl SessionView {
                 .backend
                 .pending_session
                 .as_deref()
-                .and_then(claude_conversation);
+                .and_then(pi_rpc::claude::conversation_id);
         }
         #[cfg(test)]
         if let Some(inert) = cx.try_global::<super::InertTestBackend>() {
@@ -898,16 +904,6 @@ fn mode_switch(cx: &App, mode: gentle_core::gentle_state::PermissionMode) -> Str
     )
 }
 
-/// The Claude Code conversation a saved transcript (`<id>.jsonl`) holds.
-fn claude_conversation(file: &std::path::Path) -> Option<String> {
-    if file.extension()? != "jsonl" {
-        return None;
-    }
-    let id = file.file_stem()?.to_str()?;
-    (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
-        .then(|| id.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use pi_rpc::desktop_rpc::{AuthStatus, DesktopErrorInfo, DesktopRpcError, ReloadCredentials};
@@ -1097,6 +1093,62 @@ mod tests {
                 assert_eq!(view.backend.claude_session.as_deref(), resumed, "{file:?}");
             });
         }
+    }
+
+    /// A Claude Code backend that exits before it names the conversation
+    /// it was launched to resume (the resume failed) leaves the tab on no
+    /// conversation: its transcript is forgotten too, so neither a restart
+    /// nor the window's next opening tries that resume again.
+    #[gpui::test]
+    fn a_failed_claude_resume_forgets_the_transcript_it_came_from(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let starts = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| cx.set_global(super::super::InertTestBackend(starts)));
+        let cwd = std::env::temp_dir();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = super::SessionView::new(cwd.clone(), None, window, cx, false);
+            view.set_engine(pi_rpc::Engine::Claude);
+            view
+        });
+        // A process launched to resume `s1` that never names a conversation.
+        let (program, wait) = if cfg!(windows) {
+            ("cmd.exe", "ping -n 6 127.0.0.1 > NUL & rem")
+        } else {
+            ("/bin/sh", "sleep 5 #")
+        };
+        let spec = pi_rpc::LaunchSpec {
+            program: program.into(),
+            args: if cfg!(windows) {
+                vec!["/C".into(), wait.into(), "--resume".into(), "s1".into()]
+            } else {
+                vec!["-c".into(), wait.into(), "--resume".into(), "s1".into()]
+            },
+            cwd: cwd.clone(),
+            env: Vec::new(),
+            launcher: program.into(),
+            bundled: None,
+        };
+        let (process, _incoming) = pi_rpc::PiProcess::spawn_claude(&spec).expect("spawn");
+        assert_eq!(process.resume_id().as_deref(), Some("s1"));
+        let transcript = cwd.join("s1.jsonl");
+        view.update(cx, |view, _| {
+            view.backend.status = super::BackendStatus::Ready(process);
+            view.session_file = Some(transcript.clone());
+            view.remember_claude_session(false);
+            assert_eq!(
+                view.backend.claude_session.as_deref(),
+                Some("s1"),
+                "restart"
+            );
+            assert_eq!(view.session_file(), Some(transcript.clone()));
+            view.remember_claude_session(true);
+            assert_eq!(view.backend.claude_session, None, "exit");
+            assert_eq!(view.session_file(), None, "the transcript is forgotten");
+            view.shutdown_backend();
+        });
     }
 
     /// A tab with no backend running yet (still starting, or failed to

@@ -42,6 +42,12 @@ pub struct SavedPane {
     /// before tabs kept their own starts as new tabs do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<pi_rpc::Engine>,
+    /// The transcript Claude Code saved for a Claude Code pane's
+    /// conversation, resumed when it still exists. Kept apart from
+    /// `session`, which is only ever a Gentle Shell session file: a build
+    /// that does not know `engine` never hands it to Gentle Shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_transcript: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

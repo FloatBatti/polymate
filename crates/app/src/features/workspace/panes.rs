@@ -621,7 +621,14 @@ impl Workspace {
         let id = match saved.kind {
             PaneKind::Browser => return None,
             PaneKind::Agent => {
-                let resume = saved.session.clone().filter(|path| {
+                let engine = saved.engine.unwrap_or_else(pi_rpc::Engine::for_new_tabs);
+                // A Claude Code tab resumes from the transcript Claude Code
+                // saved; a Gentle Shell tab, from its session file.
+                let resume = match engine {
+                    pi_rpc::Engine::Claude => saved.claude_transcript.clone(),
+                    pi_rpc::Engine::Gentle => saved.session.clone(),
+                };
+                let resume = resume.filter(|path| {
                     // WSL reports a distro path, not a path Windows can check.
                     matches!(
                         crate::features::backend::for_tab(&saved.cwd),
@@ -629,7 +636,6 @@ impl Workspace {
                     ) || path.exists()
                 });
                 // Started once its tab is shown (see `start_shown`).
-                let engine = saved.engine.unwrap_or_else(pi_rpc::Engine::for_new_tabs);
                 let id =
                     self.new_agent_pane(saved.cwd.clone(), None, resume, engine, false, window, cx);
                 if let Some(session) = self.panes.get(&id).and_then(|p| p.session.clone()) {
@@ -704,6 +710,24 @@ impl Workspace {
             return;
         };
         self.push_pane_tab(pane, window, cx);
+    }
+
+    /// [`Self::open_tab`] for an agent on `engine`, whatever the active
+    /// tab runs (a Gentle Shell conversation opens on Gentle Shell).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn open_tab_on(
+        &mut self,
+        engine: pi_rpc::Engine,
+        kind: PaneKind,
+        target: PathBuf,
+        prompt: Option<String>,
+        resume: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.next_engine = Some(engine);
+        self.open_tab(kind, target, prompt, resume, window, cx);
+        self.next_engine = None;
     }
 
     /// Build tab `tab_index` of workspace `space_index` if it is still an
@@ -1741,6 +1765,7 @@ mod tests {
                 stamps: Default::default(),
                 layout: PaneTree::Leaf(SavedPane {
                     engine: None,
+                    claude_transcript: None,
                     kind: PaneKind::Terminal,
                     cwd: root.clone(),
                     path: None,
@@ -2003,6 +2028,7 @@ mod tests {
         let root = std::env::temp_dir();
         let pane = |engine| SavedPane {
             engine,
+            claude_transcript: None,
             kind: PaneKind::Agent,
             cwd: root.clone(),
             path: None,
@@ -2012,9 +2038,33 @@ mod tests {
         let claude = pane(Some(pi_rpc::Engine::Claude));
         let gentle = pane(Some(pi_rpc::Engine::Gentle));
         let older = pane(None);
+        // Each engine's conversation, saved in its own field.
+        let files = root.join(format!("gs-engine-files-{}", std::process::id()));
+        std::fs::create_dir_all(&files).unwrap();
+        let transcript = files.join("4101518f-899d-4c0a-a6f8-ebf23c162a12.jsonl");
+        let session = files.join("2026-12-07T10-00-00-000Z_4101518f.jsonl");
+        std::fs::write(&transcript, "").unwrap();
+        std::fs::write(&session, "").unwrap();
+        let claude_resumed = SavedPane {
+            claude_transcript: Some(transcript.clone()),
+            ..pane(Some(pi_rpc::Engine::Claude))
+        };
+        let gentle_resumed = SavedPane {
+            session: Some(session.clone()),
+            ..pane(Some(pi_rpc::Engine::Gentle))
+        };
+        // A Claude Code pane never resumes a Gentle Shell session file.
+        let mixed = SavedPane {
+            session: Some(session.clone()),
+            ..pane(Some(pi_rpc::Engine::Claude))
+        };
         let space = Space::new("shop".into(), root.clone());
         with_workspace(cx, vec![space], 0, move |workspace, window, cx| {
-            for saved in [&claude, &gentle] {
+            let id = workspace
+                .restore_pane_in_space(0, &mixed, window, cx)
+                .unwrap();
+            assert_eq!(workspace.saved_pane(id, cx).as_ref(), Some(&claude));
+            for saved in [&claude, &gentle, &claude_resumed, &gentle_resumed] {
                 let id = workspace
                     .restore_pane_in_space(0, saved, window, cx)
                     .unwrap();
@@ -2028,6 +2078,7 @@ mod tests {
                 Some(pi_rpc::Engine::for_new_tabs())
             );
         });
+        let _ = std::fs::remove_dir_all(&files);
     }
 
     /// The new-tab menu names the engine; a new tab from the keyboard takes
@@ -2064,6 +2115,7 @@ mod tests {
         assert!(!conversation.exists());
         let saved = SavedPane {
             engine: Some(pi_rpc::Engine::Gentle),
+            claude_transcript: None,
             kind: PaneKind::Agent,
             cwd: PathBuf::from(r"\\wsl.localhost\Ubuntu\home\shop"),
             path: None,
@@ -2091,6 +2143,7 @@ mod tests {
         std::fs::write(&conversation, "").unwrap();
         let saved = SavedPane {
             engine: Some(pi_rpc::Engine::Gentle),
+            claude_transcript: None,
             kind: PaneKind::Agent,
             cwd: root.join("shop.worktrees").join("restore-me"),
             path: None,

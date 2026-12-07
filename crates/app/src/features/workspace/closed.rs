@@ -411,6 +411,7 @@ mod tests {
             stamps: Default::default(),
             layout: PaneTree::Leaf(SavedPane {
                 engine: None,
+                claude_transcript: None,
                 kind,
                 cwd,
                 path,
@@ -643,6 +644,7 @@ mod tests {
                 .insert(3, inert_pane(&root, PaneKind::Terminal, cx));
             let saved = SavedPane {
                 engine: None,
+                claude_transcript: None,
                 kind: PaneKind::Terminal,
                 cwd: root.clone(),
                 path: None,
@@ -768,6 +770,7 @@ mod tests {
     fn saved(kind: PaneKind, cwd: &std::path::Path) -> SavedPane {
         SavedPane {
             engine: None,
+            claude_transcript: None,
             kind,
             cwd: cwd.to_path_buf(),
             path: None,

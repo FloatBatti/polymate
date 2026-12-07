@@ -646,8 +646,9 @@ fn update(event: Value) -> Value {
 /// one record a line) as the Pi messages `get_messages` answers, so a tab
 /// that resumes it shows what was said: the user's prompts as typed, the
 /// assistant's text, thinking and tool calls, and each tool's result.
-/// Claude Code's own messages to the model, helpers' threads and the
-/// file's other records stay out; a line that is not JSON is skipped.
+/// Claude Code's own messages to the model, the summary a compaction
+/// leaves (the messages before it stay in the file), helpers' threads and
+/// the file's other records stay out; a line that is not JSON is skipped.
 pub fn transcript_messages(text: &str) -> Vec<Value> {
     let mut messages: Vec<Value> = Vec::new();
     // Each tool call by id: its Claude Code name and input.
@@ -658,7 +659,11 @@ pub fn transcript_messages(text: &str) -> Vec<Value> {
         let Ok(record) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        if record["isSidechain"] == true || !record["parent_tool_use_id"].is_null() {
+        if record["isSidechain"] == true
+            || !record["parent_tool_use_id"].is_null()
+            || record["isCompactSummary"] == true
+            || record["isVisibleInTranscriptOnly"] == true
+        {
             continue;
         }
         let message = &record["message"];
@@ -1267,6 +1272,9 @@ mod tests {
 <command-name>/review</command-name>
 <command-args>PR 12</command-args>"}}),
             json!({"type": "user", "message": {"role": "user", "content": "Edit the file"}}),
+            json!({"type": "user", "isCompactSummary": true, "isVisibleInTranscriptOnly": true,
+                "message": {"role": "user", "content": "This session is being continued"}}),
+            json!({"type": "system", "subtype": "local_command", "content": "<local-command-stdout>x</local-command-stdout>"}),
             json!({"type": "assistant", "message": {"id": "m1", "content": [{"type": "thinking", "thinking": "", "signature": "x"}]}}),
             json!({"type": "assistant", "message": {"id": "m1", "content": [{"type": "text", "text": "On it."}]}}),
             json!({"type": "assistant", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "t1", "name": "Edit", "input": {"file_path": "a.rs", "old_string": "a", "new_string": "b"}}], "usage": {"input_tokens": 3, "output_tokens": 4}}}),

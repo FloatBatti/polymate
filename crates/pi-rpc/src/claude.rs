@@ -60,13 +60,12 @@ pub fn args(resume: Option<&str>) -> Vec<String> {
     args
 }
 
-/// The conversation a launch with these `args` resumes.
 /// The transcript Claude Code saved for conversation `id` under `config`:
 /// `projects/<folder>/<id>.jsonl`, whichever folder (named after the
 /// conversation's working folder) holds it. An id that is not a plain
 /// conversation id (letters, digits and dashes) names no file.
 pub(crate) fn transcript_file(config: &Path, id: &str) -> Option<PathBuf> {
-    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+    if !is_conversation_id(id) {
         return None;
     }
     let name = format!("{id}.jsonl");
@@ -77,6 +76,22 @@ pub(crate) fn transcript_file(config: &Path, id: &str) -> Option<PathBuf> {
         .find(|file| file.is_file())
 }
 
+/// Whether `id` can name a Claude Code conversation: letters, digits and
+/// dashes, as its ids are (never a path).
+fn is_conversation_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// The Claude Code conversation a saved transcript (`<id>.jsonl`) holds.
+pub fn conversation_id(file: &Path) -> Option<String> {
+    if file.extension()? != "jsonl" {
+        return None;
+    }
+    let id = file.file_stem()?.to_str()?;
+    is_conversation_id(id).then(|| id.to_string())
+}
+
+/// The conversation a launch with these `args` resumes.
 pub(crate) fn resume_of(args: &[String]) -> Option<String> {
     let at = args.iter().position(|arg| arg == "--resume")?;
     args.get(at + 1).cloned()
@@ -194,6 +209,10 @@ pub(crate) enum Plan {
     /// A panel event (`/gentle-ui:event <args>`) for the tab's gentle_ui
     /// server ([`crate::genui`]); answered once it is sent.
     GenUi(String),
+    /// The saved conversation (`get_messages`): read and parsed off the
+    /// caller's thread, as a long transcript takes a while
+    /// ([`Engine::saved_messages`]).
+    Saved,
 }
 
 /// A control request still waiting: the app command it answers, the
@@ -251,6 +270,9 @@ pub(crate) struct Engine {
     /// Claude Code's folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`): its
     /// `projects` hold each conversation's transcript.
     config: std::sync::OnceLock<PathBuf>,
+    /// The transcript last found, by conversation id: asked after every
+    /// turn, it is looked up once per conversation.
+    found: Mutex<Option<(String, PathBuf)>>,
 }
 
 impl Engine {
@@ -484,7 +506,7 @@ impl Engine {
             let (success, data, error) = match self.plan(&command) {
                 Plan::Reply(data) => (true, data, None),
                 Plan::Fail(error) => (false, Value::Null, Some(error)),
-                Plan::Write(_) | Plan::Control(_) | Plan::GenUi(_) => continue,
+                Plan::Write(_) | Plan::Control(_) | Plan::GenUi(_) | Plan::Saved => continue,
             };
             let _ = reply.send_blocking(Response {
                 id: None,
@@ -498,11 +520,11 @@ impl Engine {
 
     pub(crate) fn plan(&self, command: &Value) -> Plan {
         let kind = command["type"].as_str().unwrap_or_default();
-        // Read before the translator is held: the file may be long, and
-        // the conversation's id is the translator's.
         if kind == "get_messages" {
-            return Plan::Reply(json!({"messages": self.saved_messages()}));
+            return Plan::Saved;
         }
+        // Found before the translator is held: the conversation's id is
+        // the translator's.
         let transcript = (kind == "get_state").then(|| self.transcript()).flatten();
         let translator = self.translator.lock().unwrap();
         let session = &translator.session;
@@ -672,12 +694,21 @@ impl Engine {
     /// The saved transcript of this engine's conversation
     /// (`<config>/projects/<folder>/<id>.jsonl`), once there is one.
     pub(crate) fn transcript(&self) -> Option<PathBuf> {
-        transcript_file(self.config.get()?, &self.session_id()?)
+        let id = self.session_id()?;
+        let mut found = self.found.lock().unwrap();
+        if let Some((known, file)) = found.as_ref()
+            && *known == id
+        {
+            return Some(file.clone());
+        }
+        let file = transcript_file(self.config.get()?, &id)?;
+        *found = Some((id, file.clone()));
+        Some(file)
     }
 
     /// What the saved transcript holds, as Pi messages: none while there is
     /// no transcript, or it cannot be read.
-    fn saved_messages(&self) -> Vec<Value> {
+    pub(crate) fn saved_messages(&self) -> Vec<Value> {
         self.transcript()
             .and_then(|file| std::fs::read_to_string(file).ok())
             .map(|text| gentle_core::claude_code::transcript_messages(&text))
@@ -1038,12 +1069,12 @@ mod tests {
 
         let fresh = Engine::default();
         fresh.set_config(config.clone());
-        let Plan::Reply(messages) = fresh.plan(&json!({"type": "get_messages"})) else {
-            panic!("messages are a reply");
-        };
-        assert_eq!(
-            messages["messages"],
-            json!([]),
+        assert!(matches!(
+            fresh.plan(&json!({"type": "get_messages"})),
+            Plan::Saved
+        ));
+        assert!(
+            fresh.saved_messages().is_empty(),
             "a new conversation has none"
         );
 
@@ -1051,15 +1082,8 @@ mod tests {
         engine.set_config(config.clone());
         engine.resuming(id.into());
         assert_eq!(engine.transcript(), Some(file.clone()));
-        let Plan::Reply(messages) = engine.plan(&json!({"type": "get_messages"})) else {
-            panic!("messages are a reply");
-        };
-        let roles: Vec<&str> = messages["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|m| m["role"].as_str())
-            .collect();
+        let messages = engine.saved_messages();
+        let roles: Vec<&str> = messages.iter().filter_map(|m| m["role"].as_str()).collect();
         assert_eq!(roles, ["user", "assistant"]);
         let Plan::Reply(state) = engine.plan(&json!({"type": "get_state"})) else {
             panic!("state is a reply");
@@ -1068,6 +1092,12 @@ mod tests {
 
         assert_eq!(transcript_file(&config, "../etc"), None, "not an id");
         assert_eq!(transcript_file(&config, "missing"), None);
+        assert_eq!(conversation_id(&file).as_deref(), Some(id));
+        assert_eq!(
+            conversation_id(Path::new("2026-12-07T10-00_ab.jsonl")),
+            None
+        );
+        assert_eq!(conversation_id(Path::new("s1.json")), None);
         let _ = std::fs::remove_dir_all(&config);
     }
 

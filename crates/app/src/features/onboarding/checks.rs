@@ -38,18 +38,18 @@ pub(super) fn needs_sign_in(checks: &[Check], claude: bool) -> bool {
         .any(|c| (c.fix == Fix::SignIn || (claude && c.id == CheckId::ClaudeLogin)) && !is_ok(c))
 }
 
-/// The agent can start: gentle-shell's launcher and what it runs on are in
-/// place (setup and sign-in can still be pending; the launcher handles
-/// those). Claude Code only runs Claude agent tabs: it counts only in a list
-/// without Gentle Shell.
+/// The agent can start: the engine new tabs start on is in place, with
+/// what it runs on (setup and sign-in can still be pending; the launcher
+/// handles those). That engine's programs are the required ones: Node, Go
+/// and gentle-shell's launcher, or Claude Code with new tabs on it.
 pub(super) fn usable(checks: &[Check]) -> bool {
-    let gentle = checks.iter().any(|c| c.id == CheckId::GentleShell);
     checks
         .iter()
-        .filter(|c| match c.id {
-            CheckId::Node | CheckId::Go | CheckId::GentleShell => true,
-            CheckId::Claude => !gentle,
-            _ => false,
+        .filter(|c| {
+            matches!(
+                c.id,
+                CheckId::Node | CheckId::Go | CheckId::GentleShell | CheckId::Claude
+            ) && c.need == Need::Required
         })
         .all(is_ok)
 }
@@ -219,7 +219,13 @@ mod tests {
         assert!(usable(&checks));
         // Never installed unasked: its fix is a terminal you open yourself.
         assert!(install_plan(&checks).is_empty());
-        assert!(!usable(&[missing_claude]));
+        // With new tabs on Claude Code, it is what they need.
+        let required = Check {
+            need: Need::Required,
+            ..missing_claude
+        };
+        let checks = vec![ok(CheckId::Node, Need::Recommended), required];
+        assert!(!usable(&checks));
     }
 
     #[test]

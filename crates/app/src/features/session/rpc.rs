@@ -919,17 +919,21 @@ impl SessionView {
     }
 
     /// Claude Code names a new conversation, and saves its transcript, once
-    /// its first turn runs: the tab learns the file then, so the window
-    /// saves it and resumes the conversation when it opens again.
+    /// its first turn runs, and names another after `/clear`: after each
+    /// turn the tab learns the file, so the window saves it and resumes
+    /// that conversation when it opens again.
     pub(super) fn follow_claude_transcript(&mut self, cx: &mut Context<Self>) {
-        if !self.claude() || self.session_file.is_some() {
+        if !self.claude() {
             return;
         }
         self.request(json!({"type": "get_state"}), cx, |this, result, _| {
             if let Some(state) = this.report(result)
                 && let Some(file) = state["sessionFile"].as_str()
             {
-                this.session_file = Some(PathBuf::from(file));
+                let file = PathBuf::from(file);
+                if this.session_file.as_ref() != Some(&file) {
+                    this.session_file = Some(file);
+                }
             }
         });
     }

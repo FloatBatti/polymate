@@ -1422,6 +1422,7 @@ pub(super) mod tests {
                         stamps: Default::default(),
                         layout: PaneTree::Leaf(SavedPane {
                             engine: None,
+                            claude_transcript: None,
                             kind: PaneKind::Terminal,
                             cwd: std::env::temp_dir(),
                             path: None,

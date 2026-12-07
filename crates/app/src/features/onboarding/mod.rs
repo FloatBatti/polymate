@@ -224,7 +224,7 @@ impl OnboardingView {
     pub fn needs_sign_in(&self) -> bool {
         self.checks
             .as_deref()
-            .is_some_and(|checks| needs_sign_in(checks, false))
+            .is_some_and(|checks| needs_sign_in(checks, pi_rpc::Engine::for_new_tabs().is_claude()))
     }
 
     /// Claude Code's version as the last look found it: `None` while the

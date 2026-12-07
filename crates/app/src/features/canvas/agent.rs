@@ -218,6 +218,11 @@ impl CanvasView {
                 let session = cx.new(|cx| {
                     let mut session = SessionView::new(cwd, None, window, cx, false);
                     session.set_canvas(canvas);
+                    // The conversation it resumes is Gentle Shell's (the
+                    // window saves no other for a canvas): its engine too.
+                    if resume.is_some() {
+                        session.set_engine(pi_rpc::Engine::Gentle);
+                    }
                     if let Some(path) = resume {
                         session.resume_when_ready(path, cx);
                     }

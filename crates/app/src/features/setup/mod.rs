@@ -715,6 +715,22 @@ fn meta(id: CheckId) -> (&'static str, &'static str, Need) {
     }
 }
 
+/// What a check takes when new tabs start on `engine`: with Claude Code
+/// (`BATRIX_AI_ENGINE=claude`), Claude Code and its sign-in are what the
+/// first tab needs, and Gentle Shell's own checks are only recommended.
+fn need_for_new_tabs(id: CheckId, need: Need, engine: pi_rpc::Engine) -> Need {
+    if !engine.is_claude() {
+        return need;
+    }
+    match id {
+        CheckId::Claude | CheckId::ClaudeLogin => Need::Required,
+        CheckId::Node | CheckId::Go | CheckId::GentleShell | CheckId::Setup | CheckId::Provider => {
+            Need::Recommended
+        }
+        _ => need,
+    }
+}
+
 /// The checks shown on `os` (`std::env::consts::OS`), in display order,
 /// with Gentle Shell on this computer: Gentle Shell's, then Claude Code's
 /// (the engine of Claude subscription tabs, after the provider: never a
@@ -774,6 +790,7 @@ pub fn run_checks(words: &Words) -> Vec<Check> {
                 (status, fix)
             };
             let (title, summary, need) = meta(id);
+            let need = need_for_new_tabs(id, need, pi_rpc::Engine::for_new_tabs());
             Check {
                 id,
                 title,
@@ -966,6 +983,20 @@ mod tests {
         }
         assert_eq!(meta(Claude).2, Need::Recommended);
         assert_eq!(meta(ClaudeLogin).2, Need::Recommended);
+    }
+
+    #[test]
+    fn with_new_tabs_on_claude_code_claude_code_is_required_and_gentle_shell_recommended() {
+        let need = |id| need_for_new_tabs(id, meta(id).2, pi_rpc::Engine::Claude);
+        assert_eq!(need(Claude), Need::Required);
+        assert_eq!(need(ClaudeLogin), Need::Required);
+        for id in [Node, Go, GentleShell, Setup, Provider, Kit, Git, Engram] {
+            assert_eq!(need(id), Need::Recommended, "{id:?}");
+        }
+        for id in [Node, Claude, Provider, Git] {
+            let gentle = need_for_new_tabs(id, meta(id).2, pi_rpc::Engine::Gentle);
+            assert_eq!(gentle, meta(id).2, "{id:?}");
+        }
     }
 
     #[test]
