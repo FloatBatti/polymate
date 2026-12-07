@@ -405,6 +405,15 @@ impl SessionView {
         self.shutdown_backend();
         self.backend.started = true;
         self.backend.status = BackendStatus::Starting;
+        // A Claude Code tab restored with the window resumes the conversation
+        // its saved transcript names.
+        if self.claude() && self.backend.claude_session.is_none() {
+            self.backend.claude_session = self
+                .backend
+                .pending_session
+                .as_deref()
+                .and_then(claude_conversation);
+        }
         #[cfg(test)]
         if let Some(inert) = cx.try_global::<super::InertTestBackend>() {
             inert.0.set(inert.0.get() + 1);
@@ -419,8 +428,9 @@ impl SessionView {
         // Desktop answers and event numbering are gone.
         self.desktop.reset();
         self.permission.reset(self.desktop.session());
-        // A Claude Code conversation the tab resumes keeps showing: Claude
-        // Code does not hand its messages back.
+        let claude = self.claude();
+        // A Claude Code conversation the tab resumes keeps showing until
+        // the backend hands its saved messages back.
         if self.backend.claude_session.is_none() {
             self.transcript = Transcript::default();
             self.markdown.clear();
@@ -470,8 +480,10 @@ impl SessionView {
         let claude_mode = claude_resume.as_ref().and(self.mode.map(|mode| mode.id()));
         let launched = resume.clone();
         match &resume {
-            Some(path) => self.preload_session(path.clone(), cx),
-            None => {
+            // Claude Code's transcript is read by its backend (`get_messages`),
+            // not as a Gentle Shell session file.
+            Some(path) if !claude => self.preload_session(path.clone(), cx),
+            _ => {
                 self.backend.preload = Preload::Off;
                 self._preload = Task::ready(());
             }
@@ -493,7 +505,6 @@ impl SessionView {
         // The backend chosen when the tab first started: a restart resumes
         // its conversation there, wherever new tabs go now.
         let runs_on = self.runs_on.clone();
-        let claude = self.claude();
         self._io = cx.spawn_in(window, async move |this, cx| {
             let spawned = cx
                 .background_executor()
@@ -887,6 +898,16 @@ fn mode_switch(cx: &App, mode: gentle_core::gentle_state::PermissionMode) -> Str
     )
 }
 
+/// The Claude Code conversation a saved transcript (`<id>.jsonl`) holds.
+fn claude_conversation(file: &std::path::Path) -> Option<String> {
+    if file.extension()? != "jsonl" {
+        return None;
+    }
+    let id = file.file_stem()?.to_str()?;
+    (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .then(|| id.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use pi_rpc::desktop_rpc::{AuthStatus, DesktopErrorInfo, DesktopRpcError, ReloadCredentials};
@@ -1032,6 +1053,50 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(watched.asked(), 5);
         assert_eq!(watched.starts.get(), 1);
+    }
+
+    /// A Claude Code tab restored with the window resumes the conversation
+    /// its saved transcript names; a Gentle Shell tab's session file, or a
+    /// file that names no conversation, resumes none.
+    #[gpui::test]
+    fn a_restored_claude_tab_resumes_the_conversation_its_transcript_names(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let starts = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| cx.set_global(super::super::InertTestBackend(starts)));
+        let cwd = std::env::temp_dir();
+        let id = "4101518f-899d-4c0a-a6f8-ebf23c162a12";
+        let saved = cwd
+            .join("projects")
+            .join("C--work")
+            .join(format!("{id}.jsonl"));
+        for (engine, file, resumed) in [
+            (pi_rpc::Engine::Claude, saved.clone(), Some(id)),
+            (pi_rpc::Engine::Gentle, saved.clone(), None),
+            (
+                pi_rpc::Engine::Claude,
+                cwd.join("2026-12-07T10-00-00_ab.jsonl"),
+                None,
+            ),
+            (pi_rpc::Engine::Claude, cwd.join(format!("{id}.json")), None),
+        ] {
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                let mut view = super::SessionView::new(cwd.clone(), None, window, cx, false);
+                view.set_engine(engine);
+                view
+            });
+            view.update_in(cx, |view, window, cx| {
+                view.backend.pending_session = Some(file.clone());
+                view.start(window, cx);
+            });
+            view.read_with(cx, |view, _| {
+                assert_eq!(view.backend.claude_session.as_deref(), resumed, "{file:?}");
+            });
+        }
     }
 
     /// A tab with no backend running yet (still starting, or failed to

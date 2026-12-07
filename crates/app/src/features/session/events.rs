@@ -176,6 +176,7 @@ impl SessionView {
             self.activity.phase = None;
             self.activity.queued = 0;
             self.refresh_stats(cx);
+            self.follow_claude_transcript(cx);
             // A stopped turn needs no alert: the user just stopped it.
             if event["aborted"] != true {
                 cx.emit(SessionEvent::Activity);

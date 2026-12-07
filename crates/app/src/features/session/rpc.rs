@@ -918,6 +918,22 @@ impl SessionView {
         self.refresh_model_default(cx);
     }
 
+    /// Claude Code names a new conversation, and saves its transcript, once
+    /// its first turn runs: the tab learns the file then, so the window
+    /// saves it and resumes the conversation when it opens again.
+    pub(super) fn follow_claude_transcript(&mut self, cx: &mut Context<Self>) {
+        if !self.claude() || self.session_file.is_some() {
+            return;
+        }
+        self.request(json!({"type": "get_state"}), cx, |this, result, _| {
+            if let Some(state) = this.report(result)
+                && let Some(file) = state["sessionFile"].as_str()
+            {
+                this.session_file = Some(PathBuf::from(file));
+            }
+        });
+    }
+
     /// The backend answered `get_messages` with `messages`, while `shown`
     /// held the session file's conversation, if it did. The same one stays
     /// as it is (reloading it would clear the list and its Markdown for a

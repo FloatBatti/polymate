@@ -111,6 +111,15 @@ impl PiProcess {
         if let Some(id) = claude::resume_of(&spec.args) {
             engine.resuming(id);
         }
+        // Where Claude Code saves its conversations: the folder the launch
+        // names, else its own default.
+        engine.set_config(
+            spec.env
+                .iter()
+                .find(|(key, _)| key == claude::CONFIG_ENV)
+                .map(|(_, dir)| std::path::PathBuf::from(dir))
+                .unwrap_or_else(|| home::home_dir().join(".claude")),
+        );
         // Agent UI: the tab's gentle_ui server and its channel back, when
         // Node is there to run it and its files can be written. The token
         // stays out of the caller's spec and off the command line: only

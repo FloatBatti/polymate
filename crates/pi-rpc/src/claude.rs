@@ -28,6 +28,9 @@ use crate::{Incoming, LaunchSpec, Response, UiMethod, UiRequest};
 /// which engine they take (a tab opened from no other one, a canvas agent).
 pub const ENGINE_ENV: &str = "BATRIX_AI_ENGINE";
 
+/// Claude Code's own setting for its folder, where it saves conversations.
+pub const CONFIG_ENV: &str = "CLAUDE_CONFIG_DIR";
+
 /// Whether tabs with nothing else to go by start on Claude Code (see
 /// [`crate::Engine::for_new_tabs`]).
 pub fn selected() -> bool {
@@ -58,6 +61,22 @@ pub fn args(resume: Option<&str>) -> Vec<String> {
 }
 
 /// The conversation a launch with these `args` resumes.
+/// The transcript Claude Code saved for conversation `id` under `config`:
+/// `projects/<folder>/<id>.jsonl`, whichever folder (named after the
+/// conversation's working folder) holds it. An id that is not a plain
+/// conversation id (letters, digits and dashes) names no file.
+pub(crate) fn transcript_file(config: &Path, id: &str) -> Option<PathBuf> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return None;
+    }
+    let name = format!("{id}.jsonl");
+    std::fs::read_dir(config.join("projects"))
+        .ok()?
+        .flatten()
+        .map(|folder| folder.path().join(&name))
+        .find(|file| file.is_file())
+}
+
 pub(crate) fn resume_of(args: &[String]) -> Option<String> {
     let at = args.iter().position(|arg| arg == "--resume")?;
     args.get(at + 1).cloned()
@@ -229,6 +248,9 @@ pub(crate) struct Engine {
     shown_mode: Mutex<Option<String>>,
     /// The conversation this process was launched to resume.
     resumed: Mutex<Option<String>>,
+    /// Claude Code's folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`): its
+    /// `projects` hold each conversation's transcript.
+    config: std::sync::OnceLock<PathBuf>,
 }
 
 impl Engine {
@@ -476,6 +498,12 @@ impl Engine {
 
     pub(crate) fn plan(&self, command: &Value) -> Plan {
         let kind = command["type"].as_str().unwrap_or_default();
+        // Read before the translator is held: the file may be long, and
+        // the conversation's id is the translator's.
+        if kind == "get_messages" {
+            return Plan::Reply(json!({"messages": self.saved_messages()}));
+        }
+        let transcript = (kind == "get_state").then(|| self.transcript()).flatten();
         let translator = self.translator.lock().unwrap();
         let session = &translator.session;
         match kind {
@@ -520,11 +548,10 @@ impl Engine {
                 "model": session.model_info(),
                 "thinkingLevel": thinking_level(session),
                 "sessionName": null,
-                "sessionFile": null,
+                "sessionFile": transcript,
                 "sessionId": session.id,
                 "autoCompactionEnabled": true,
             })),
-            "get_messages" => Plan::Reply(json!({"messages": []})),
             "get_commands" => Plan::Reply(json!({
                 "commands": session.commands.iter().map(|(name, description)| {
                     json!({"name": name, "description": description, "source": "extension"})
@@ -635,6 +662,26 @@ impl Engine {
     /// Claude Code names it again still resumes it.
     pub(crate) fn resuming(&self, id: String) {
         *self.resumed.lock().unwrap() = Some(id);
+    }
+
+    /// Claude Code's folder, where it saves its conversations.
+    pub(crate) fn set_config(&self, dir: PathBuf) {
+        let _ = self.config.set(dir);
+    }
+
+    /// The saved transcript of this engine's conversation
+    /// (`<config>/projects/<folder>/<id>.jsonl`), once there is one.
+    pub(crate) fn transcript(&self) -> Option<PathBuf> {
+        transcript_file(self.config.get()?, &self.session_id()?)
+    }
+
+    /// What the saved transcript holds, as Pi messages: none while there is
+    /// no transcript, or it cannot be read.
+    fn saved_messages(&self) -> Vec<Value> {
+        self.transcript()
+            .and_then(|file| std::fs::read_to_string(file).ok())
+            .map(|text| gentle_core::claude_code::transcript_messages(&text))
+            .unwrap_or_default()
     }
 
     /// The conversation to resume after a restart: the one Claude Code
@@ -964,6 +1011,64 @@ mod tests {
             engine.plan(&json!({"type": "fork"})),
             Plan::Fail(_)
         ));
+    }
+
+    #[test]
+    fn a_resumed_conversation_reports_its_transcript_and_messages() {
+        let config =
+            std::env::temp_dir().join(format!("pi-rpc-claude-saved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&config);
+        let folder = config.join("projects").join("C--work");
+        std::fs::create_dir_all(&folder).unwrap();
+        let id = "4101518f-899d-4c0a-a6f8-ebf23c162a12";
+        let file = folder.join(format!("{id}.jsonl"));
+        let lines = [
+            json!({"type": "user", "message": {"role": "user", "content": "hola"}}),
+            json!({"type": "assistant", "message": {"id": "m1", "content": [{"type": "text", "text": "¡Hola!"}]}}),
+        ];
+        let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+        std::fs::write(
+            &file,
+            text.join(
+                "
+",
+            ),
+        )
+        .unwrap();
+
+        let fresh = Engine::default();
+        fresh.set_config(config.clone());
+        let Plan::Reply(messages) = fresh.plan(&json!({"type": "get_messages"})) else {
+            panic!("messages are a reply");
+        };
+        assert_eq!(
+            messages["messages"],
+            json!([]),
+            "a new conversation has none"
+        );
+
+        let engine = Engine::default();
+        engine.set_config(config.clone());
+        engine.resuming(id.into());
+        assert_eq!(engine.transcript(), Some(file.clone()));
+        let Plan::Reply(messages) = engine.plan(&json!({"type": "get_messages"})) else {
+            panic!("messages are a reply");
+        };
+        let roles: Vec<&str> = messages["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["role"].as_str())
+            .collect();
+        assert_eq!(roles, ["user", "assistant"]);
+        let Plan::Reply(state) = engine.plan(&json!({"type": "get_state"})) else {
+            panic!("state is a reply");
+        };
+        assert_eq!(state["sessionFile"], json!(file));
+
+        assert_eq!(transcript_file(&config, "../etc"), None, "not an id");
+        assert_eq!(transcript_file(&config, "missing"), None);
+        let _ = std::fs::remove_dir_all(&config);
     }
 
     #[test]
