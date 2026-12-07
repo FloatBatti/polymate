@@ -12,19 +12,24 @@ use gentle_core::commands::SlashCommand;
 
 impl SessionView {
     /// The commands the `/` menu offers for the composer's text, in
-    /// [`SessionView::commands`]' order (hidden ones left out). Empty when
-    /// the text isn't a bare `/name` being typed.
-    fn slash_matches(&self, text: &str) -> Vec<SlashCommand> {
+    /// [`SessionView::commands`]' order (hidden ones left out), the one
+    /// typed in full first. Empty when the text isn't a bare `/name` being
+    /// typed.
+    pub(in crate::features::session) fn slash_matches(&self, text: &str) -> Vec<SlashCommand> {
         let Some(query) = text.strip_prefix('/') else {
             return Vec::new();
         };
         if query.contains(char::is_whitespace) {
             return Vec::new();
         }
-        self.commands()
+        let mut matches: Vec<SlashCommand> = self
+            .commands()
             .into_iter()
             .filter(|command| command.name.contains(query))
-            .collect()
+            .collect();
+        // Stable: the rest keep their order.
+        matches.sort_by_key(|command| command.name != query);
+        matches
     }
 
     /// The highlighted row of the `/` menu showing `count` rows for `text`.

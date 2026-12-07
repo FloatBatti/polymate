@@ -28,6 +28,7 @@ pub(super) const BUILTINS: &[(&str, &str)] = &[
     ("gentle:persona", "session.builtins.gentle_persona"),
     ("gentle:status", "session.builtins.gentle_status"),
     ("gentle:mode", "session.builtins.gentle_mode"),
+    ("mode", "session.builtins.gentle_mode"),
     ("gentle:yolo", "session.builtins.gentle_yolo"),
     ("gentle:review-mode", "session.builtins.gentle_review_mode"),
     ("gentle:music", "session.builtins.gentle_music"),
@@ -65,13 +66,13 @@ pub(crate) fn description_key_for(name: &str, claude: bool) -> Option<&'static s
 
 /// The built-ins the `/` menu and the palette leave out for the engine:
 /// with Claude Code (`claude`) every Gentle Shell command (`/gentle:…`), the
-/// app's player going by `/music`; with Gentle Shell, `/music`, which it
-/// names `/gentle:music`.
+/// app's player going by `/music` and its permission picker by `/mode`; with
+/// Gentle Shell, those two, which it names `/gentle:music` and `/gentle:mode`.
 pub(crate) fn left_out(name: &str, claude: bool) -> bool {
     if claude {
         name.starts_with("gentle:")
     } else {
-        name == "music"
+        matches!(name, "music" | "mode")
     }
 }
 
@@ -209,10 +210,15 @@ mod tests {
             ]
         );
         assert!(!left_out("music", true), "Claude Code tabs play /music");
+        assert!(
+            !left_out("mode", true),
+            "Claude Code tabs pick a mode by /mode"
+        );
         assert!(!left_out("reload", true));
         assert!(!left_out("compact", true));
         // Gentle Shell keeps its /gentle:… names, /gentle:music included.
         assert!(left_out("music", false));
+        assert!(left_out("mode", false));
         assert!(!left_out("gentle:music", false));
         assert!(!left_out("gentle:mode", false));
         // With Pi every description stays; with Claude Code only /reload's

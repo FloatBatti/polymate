@@ -114,6 +114,7 @@ impl SessionView {
                     | "gentle:persona"
                     | "gentle:status"
                     | "gentle:mode"
+                    | "mode"
                     | "gentle:yolo"
                     | "gentle:review-mode"
             )

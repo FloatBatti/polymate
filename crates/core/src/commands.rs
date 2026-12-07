@@ -94,7 +94,7 @@ pub fn route(text: &str) -> Option<Screen> {
         "history" if args.is_empty() => Screen::PromptHistory,
         "gentle:persona" if args.is_empty() => Screen::Persona,
         "gentle:status" if args.is_empty() => Screen::Status,
-        "gentle:mode" | "gentle:yolo" if args.is_empty() => Screen::Permission,
+        "gentle:mode" | "gentle:yolo" | "mode" if args.is_empty() => Screen::Permission,
         "gentle:review-mode" if args.is_empty() => Screen::ReviewMode,
         _ => return None,
     })
@@ -513,6 +513,7 @@ mod tests {
             ("gentle:persona", Screen::Persona),
             ("gentle:status", Screen::Status),
             ("gentle:mode", Screen::Permission),
+            ("mode", Screen::Permission),
             ("gentle:yolo", Screen::Permission),
             ("gentle:review-mode", Screen::ReviewMode),
         ] {
