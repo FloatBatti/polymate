@@ -612,6 +612,7 @@
   "settings.agents.agent_ui.hint_when_asked": "Only when you ask for one (\"draw it\", \"as a table\", \"let me review the changes first\"), or to update one already shown.",
   "settings.agents.agent_ui.hint_off": "The agent has no gentle_ui tool. UIs already in a conversation stay and your edits still reach it, but it can't change them; Insert UI template still works.",
   "settings.agents.agent_ui.saved": "Every agent tab follows it from its next turn. Saved in the app's settings.json (genuiMode).",
+  "settings.agents.agent_ui.saved_claude": "Claude Code tabs turn the tool on or off from their next turn; what the agent is told about when to use it changes when the tab restarts. Needs Node.js 22.6 or later. Saved in the app's settings.json (genuiMode).",
   "settings.appearance.reading_desk.section": "Reading desk",
   "settings.appearance.reading_desk.previewing": "Previewing · click or Enter to apply",
   "settings.appearance.reading_desk.live": "Live preview",

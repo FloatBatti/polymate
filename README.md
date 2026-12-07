@@ -10,10 +10,29 @@ batrix-ai is a fork of [gentle-shell-gpui](https://github.com/Gentleman-Programm
 
 ## What it adds
 
-- **Claude Code as the engine** (`BATRIX_AI_ENGINE=claude`, while it replaces Gentle Shell): agent tabs run `claude -p` and the first-run screen asks for Claude Code, a signed-in Claude account and PowerShell 7 instead of Node.js, Go and Gentle Shell. Everything the app starts for Claude Code (agent tabs, the sign-in check, the setup terminal, the kit) uses the app's own Claude profile, `<data dir>/batrix-ai/profiles/default/` (`CLAUDE_CONFIG_DIR` and `BATRIX_STATE_DIR`): its own sign-in, skills, plugins, MCP servers, mods and conversations, so `~/.claude`, the terminal and Claude Code Desktop are left as they are. More profiles (say, one set up for Unity and another for Unreal) are made in Configuration › Agents › Claude profiles, each with its own sign-in, and every workspace picks the one its agents use from its menu (right-click it). With Claude Code as the engine, Providers and `/login` open Claude profiles, Configuration › General shows Claude Code (the `claude` the app runs, its version and the profiles folder), and the pages only Gentle Shell fills (where agents run, Gentle AI, generative UI, Models, MCP servers, Gentle Tower, Gentle Shell updates) are hidden.
+- **Claude Code as the engine** (`BATRIX_AI_ENGINE=claude`, while it replaces Gentle Shell): agent tabs run `claude -p` and the first-run screen asks for Claude Code, a signed-in Claude account and PowerShell 7 instead of Node.js, Go and Gentle Shell. Everything the app starts for Claude Code (agent tabs, the sign-in check, the setup terminal, the kit) uses the app's own Claude profile, `<data dir>/batrix-ai/profiles/default/` (`CLAUDE_CONFIG_DIR` and `BATRIX_STATE_DIR`): its own sign-in, skills, plugins, MCP servers, mods and conversations, so `~/.claude`, the terminal and Claude Code Desktop are left as they are. More profiles (say, one set up for Unity and another for Unreal) are made in Configuration › Agents › Claude profiles, each with its own sign-in, and every workspace picks the one its agents use from its menu (right-click it). With Claude Code as the engine, Providers and `/login` open Claude profiles, Configuration › General shows Claude Code (the `claude` the app runs, its version and the profiles folder), and the pages only Gentle Shell fills (where agents run, Gentle AI, Models, MCP servers, Gentle Tower, Gentle Shell updates) are hidden. Claude Code tabs get the same panels as Gentle Shell's (`gentle_ui`: kanban, diagrams, tables, forms, checklists, charts, review and the rest) through a small MCP server the app passes to each tab, which needs Node.js 22.6 or later, and their subagents show in the Helpers chip and the Agents panel, where Stop ends them.
 - **The batrix kit in the app** (Configuration › Agents › Kit): choose your persona, verbosity, permissions, plugins, skills and subagent models, then install, check and update, with the output shown as it runs. The screen runs `kit/batrix.ps1 api` and reads its JSON events, so the app and the kit's terminal menu (`batrix`) always agree. The kit's own guide is [kit/README.md](kit/README.md).
 
 Everything else, from agent tabs and workspaces to generative UI, music and the in-app browser, comes from upstream: the [features guide](docs/features.md) describes it, and [docs/upstream-README.md](docs/upstream-README.md) is the original README.
+
+## Panels and UI templates
+
+Agents can answer with an interactive panel instead of text: a diagram, kanban board, checklist, table, form, chart, sequence diagram, data model (ERD), state machine, timeline, change review or a small html page. You don't open these yourself, the way you open the Canvas: ask the agent ("show me a kanban board for the login feature", "draw the architecture as a diagram") and it picks the kind. In Proactive mode (Configuration › Agent UI) it also shows one on its own when a panel says it better than prose.
+
+A panel is two-way. Move cards, check items, edit cells or fill in a form; your edits collect as changes, and **Send to agent** (with an optional note) tells the agent exactly what changed, so it carries on from your version. The panel's toolbar also has:
+
+- **Pin**: keeps the panel in a side panel of the tab while you scroll, still updating live.
+- **Expand**, **Undo** and **+** (add a card, row or item).
+- **Export**: copy or save it (Markdown, CSV, Mermaid, PNG…), ask the agent to add it to the docs, or **Save as template**.
+
+**UI templates** let you reuse a panel you already built in another conversation. There are no built-in templates: the list holds only the panels you saved.
+
+1. Ask the agent for a panel and shape it the way you want.
+2. In its toolbar, open **Export › Save as template**. It is saved under the panel's title (a notice says which).
+3. In any agent tab, type `/ui-template <name>` (for example `/ui-template Login feature`; the name ignores case) to insert it. The agent sees it and can keep working with it.
+4. `/ui-template` with no name opens the templates manager, where you insert, rename or delete them.
+
+Templates are saved in the app's data folder (`genui-templates`) and work in every agent tab, also with Agent UI set to Off. On Claude Code tabs the panels tool is called `mcp__batrix__ui` and needs Node.js 22.6 or later; Gentle Shell tabs call it `gentle_ui`.
 
 ## Build from source
 

@@ -144,14 +144,20 @@ impl<'a> Helper<'a> {
         }
     }
 
-    /// Its model and effort (`model · effort`), from the structured channel.
+    /// Its model and effort (`model · effort`), from the structured channel;
+    /// a widget entry names only its model (Claude Code's subagents), as
+    /// people say it (`Haiku 4.5`).
     pub(super) fn model_effort(&self) -> Option<String> {
         match self {
             Self::Structured(agent, _) => gentle_core::activity::model_effort(
                 agent.model.as_deref(),
                 agent.thinking.as_deref(),
             ),
-            Self::Legacy(_) => None,
+            Self::Legacy(task) => task
+                .summary
+                .model
+                .as_deref()
+                .map(gentle_core::activity::model_label),
         }
     }
 
@@ -159,18 +165,31 @@ impl<'a> Helper<'a> {
     pub(super) fn figures(&self, now: u64) -> String {
         let tokens = match self {
             Self::Structured(agent, _) => Some(agent.usage.total),
-            Self::Legacy(_) => None,
+            Self::Legacy(task) => task.summary.tokens,
         };
         let elapsed = self.elapsed_ms(now).map(ui::format_duration);
         gentle_core::activity::agent_figures(tokens, self.cost(), elapsed.as_deref())
     }
 
-    /// The model Gentle Shell routed this helper to; the legacy widget does
-    /// not carry one.
+    /// The model Gentle Shell routed this helper to, or the one a widget
+    /// entry names (Gentle Shell's carries none; Claude Code's subagents do).
     pub(super) fn model(&self) -> Option<&str> {
         match self {
             Self::Structured(agent, _) => agent.model.as_deref(),
-            Self::Legacy(_) => None,
+            Self::Legacy(task) => task.summary.model.as_deref(),
+        }
+    }
+
+    /// The model as the panel names it: Gentle Shell's id as it routed it,
+    /// a Claude Code subagent's as people say it (`Haiku 4.5`).
+    pub(super) fn shown_model(&self) -> Option<String> {
+        match self {
+            Self::Structured(agent, _) => agent.model.clone(),
+            Self::Legacy(task) => task
+                .summary
+                .model
+                .as_deref()
+                .map(gentle_core::activity::model_label),
         }
     }
 
@@ -1046,6 +1065,14 @@ impl SessionView {
     /// Stop one helper over `cancel_subagent`; the legacy prompt stays only for
     /// a peer that genuinely does not offer the method.
     pub(super) fn stop_agent(&mut self, id: &str, cx: &mut Context<Self>) {
+        // Claude Code stops its own subagents by task id (`stop_task`).
+        if pi_rpc::claude::selected() {
+            let command = serde_json::json!({"type": "stop_subagent", "id": id});
+            self.request(command, cx, |this, result, _| {
+                this.report(result);
+            });
+            return;
+        }
         let applied = self.desktop.cancel_subagent(id.to_string());
         match applied.report.as_ref() {
             Some(desktop::supervision::Report::Unsupported) => self.ask_to_stop_agent(id, cx),
@@ -1349,7 +1376,7 @@ impl SessionView {
                     let rpc = selected.is_some_and(|h| {
                         matches!(h, Helper::Structured(..))
                             && self.desktop.cancel_subagent_supported()
-                    });
+                    }) || pi_rpc::claude::selected();
                     if rpc {
                         d.child(
                             ActionButton::new("agents-stop")
@@ -1604,7 +1631,7 @@ impl SessionView {
                                 .overflow_hidden()
                                 .gap_1()
                                 .when_some(kind, |d, kind| d.child(kind_chip(kind)))
-                                .when_some(helper.model().map(str::to_string), |d, model| {
+                                .when_some(helper.shown_model(), |d, model| {
                                     d.child(
                                         div()
                                             .flex_1()
@@ -1816,6 +1843,24 @@ impl SessionView {
                                 s.tool_calls.to_string(),
                             )),
                     )
+                    .when_some(
+                        s.model.as_deref().map(gentle_core::activity::model_label),
+                        |d, model| {
+                            d.child(field(
+                                language::text(cx, "session.agents.detail.model"),
+                                model,
+                                true,
+                            ))
+                        },
+                    )
+                    // Claude Code counts a subagent's tokens.
+                    .when_some(s.tokens, |d, tokens| {
+                        d.child(field(
+                            language::text(cx, "session.agents.usage.tokens"),
+                            format_tokens(tokens),
+                            true,
+                        ))
+                    })
                     .when_some(s.error.clone(), |d, error| {
                         d.child(
                             v_flex()
@@ -2116,6 +2161,37 @@ mod tests {
             active_tool: None,
             usage,
         }
+    }
+
+    /// A widget entry with a model and tokens (a Claude Code subagent) shows
+    /// them; one without (Gentle Shell's widget) shows neither, as before.
+    #[test]
+    fn a_widget_helper_shows_the_model_and_tokens_it_carries() {
+        use gentle_core::activity::{AgentTask, TaskSummary, Thread};
+        let task = |model: Option<&str>, tokens: Option<u64>| AgentTask {
+            summary: TaskSummary {
+                id: "a9ae".into(),
+                agent: "Explore".into(),
+                status: "running".into(),
+                model: model.map(str::to_string),
+                tokens,
+                ..TaskSummary::default()
+            },
+            thread: Thread::default(),
+        };
+        let claude = task(Some("claude-haiku-4-5-20251001"), Some(41124));
+        let helper = super::Helper::Legacy(&claude);
+        assert_eq!(helper.model_effort().as_deref(), Some("Haiku 4.5"));
+        assert_eq!(helper.model(), Some("claude-haiku-4-5-20251001"));
+        assert_eq!(helper.figures(0), "41.1k");
+        assert_eq!(helper.shown_model().as_deref(), Some("Haiku 4.5"));
+
+        let gentle = task(None, None);
+        let helper = super::Helper::Legacy(&gentle);
+        assert_eq!(helper.model_effort(), None);
+        assert_eq!(helper.model(), None);
+        assert_eq!(helper.figures(0), "");
+        assert_eq!(helper.shown_model(), None);
     }
 
     #[gpui::test]

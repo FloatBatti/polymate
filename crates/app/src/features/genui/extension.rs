@@ -1,11 +1,14 @@
 //! The Pi extension behind generative UI: the `gentle_ui` tool the agent
 //! shows diagrams with and the `gentle-ui:event` command the app sends the
 //! user's edits through. Shipped inside the app and written to its data
-//! folder, where every agent tab loads it with `--extension`.
+//! folder, where every Pi agent tab loads it with `--extension`. Claude Code
+//! tabs run the same file through `gentle-ui-mcp.mjs`, an MCP server under
+//! Node written next to it (`pi_rpc::genui`).
 
 use std::path::{Path, PathBuf};
 
 const SOURCE: &str = include_str!("gentle-ui.ts");
+const MCP_SOURCE: &str = include_str!("gentle-ui-mcp.mjs");
 
 /// Write the extension to the app's data folder; its path, or `None` when it
 /// can't be written.
@@ -14,6 +17,11 @@ pub fn install() -> Option<PathBuf> {
         .join("extensions")
         .join("gentle-ui.ts");
     write_if_changed(&path, SOURCE)?;
+    // Claude Code tabs: the MCP server that runs it, next to it.
+    let server = path.with_file_name("gentle-ui-mcp.mjs");
+    if write_if_changed(&server, MCP_SOURCE).is_some() {
+        pi_rpc::genui::set_scripts(server, path.clone());
+    }
     Some(path)
 }
 

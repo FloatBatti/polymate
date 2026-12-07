@@ -12,8 +12,15 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
+mod helpers;
+
 /// The provider name the app shows for Claude Code's models.
 pub const PROVIDER: &str = "anthropic";
+
+/// The app's `gentle_ui` tool as Claude Code names it: served to each tab as
+/// `ui` by the app's MCP server `batrix`. The transcript shows it under Pi's
+/// name, `gentle_ui`, so both engines draw the same panels.
+pub const GENUI_TOOL: &str = "mcp__batrix__ui";
 
 /// Claude Code's stdin line for the app's `prompt` command
 /// (`{"type":"prompt","message":…,"images":[{"type":"image","data":…,"mimeType":…}]}`).
@@ -59,6 +66,7 @@ pub fn user_input(command: &Value) -> Option<Value> {
 pub fn tool_call(name: &str, input: &Value) -> (String, Value) {
     let path = || input["file_path"].clone();
     match name {
+        GENUI_TOOL => (crate::genui::TOOL.into(), input.clone()),
         "Bash" => (
             "bash".into(),
             json!({"command": input["command"], "description": input["description"]}),
@@ -276,9 +284,30 @@ pub struct Translator {
     streamed: Vec<String>,
     /// Each tool call's Claude Code name and input, for its result.
     calls: HashMap<String, (String, Value)>,
+    /// The gentle_ui call still waiting for its result (a review waiting
+    /// for the user's decisions shows meanwhile).
+    open_genui: Option<String>,
+    /// Subagents, for the Helpers chip and the Agents panel.
+    helpers: helpers::Helpers,
 }
 
 impl Translator {
+    /// Whether a turn is running.
+    pub fn running(&self) -> bool {
+        self.running
+    }
+
+    /// The gentle_ui call still waiting for its result, if any.
+    pub fn open_genui_call(&self) -> Option<String> {
+        self.open_genui.clone()
+    }
+
+    /// The `gentle-agents` activity document (one widget line) when the
+    /// subagents changed since it was last taken.
+    pub fn take_helpers(&mut self) -> Option<String> {
+        self.helpers.take()
+    }
+
     /// The Pi events for one Claude Code record. Control records are the
     /// transport's business and give none.
     pub fn record(&mut self, record: &Value) -> Vec<Value> {
@@ -291,8 +320,12 @@ impl Translator {
             Some("assistant") if record["parent_tool_use_id"].is_null() => {
                 self.assistant(&record["message"], &mut out)
             }
-            Some("user") if record["parent_tool_use_id"].is_null() => {
-                self.user(&record["message"], &mut out)
+            Some("user") if record["parent_tool_use_id"].is_null() => self.user(record, &mut out),
+            // A subagent's own messages show in its thread, not the transcript.
+            Some("assistant" | "user") => {
+                if let Some(parent) = record["parent_tool_use_id"].as_str() {
+                    self.helpers.child(parent, record);
+                }
             }
             Some("result") => {
                 if let Some(cost) = record["total_cost_usd"].as_f64() {
@@ -359,6 +392,9 @@ impl Translator {
             })),
             Some("status") if record["status"] == "compacting" => {
                 out.push(json!({"type": "compaction_start"}))
+            }
+            Some("task_started" | "task_progress" | "task_updated" | "task_notification") => {
+                self.helpers.system(record)
             }
             Some("compact_boundary") => out.push(json!({
                 "type": "compaction_end",
@@ -479,6 +515,9 @@ impl Translator {
                 continue;
             }
             let name = block["name"].as_str().unwrap_or_default();
+            if name == GENUI_TOOL {
+                self.open_genui = Some(call_id.to_string());
+            }
             let (pi_name, args) = tool_call(name, &block["input"]);
             self.calls.insert(
                 call_id.to_string(),
@@ -493,8 +532,8 @@ impl Translator {
         }
     }
 
-    fn user(&mut self, message: &Value, out: &mut Vec<Value>) {
-        let content = &message["content"];
+    fn user(&mut self, record: &Value, out: &mut Vec<Value>) {
+        let content = &record["message"]["content"];
         let results: Vec<&Value> = content
             .as_array()
             .into_iter()
@@ -518,6 +557,14 @@ impl Translator {
             let details = match self.calls.get(call_id) {
                 Some((name, input)) if name == "Edit" => {
                     edit_diff(input).map_or(Value::Null, |diff| json!({"diff": diff}))
+                }
+                // The surface, from the server's `_meta` (the model never
+                // sees it); the panel is drawn from it.
+                Some((name, _)) if name == GENUI_TOOL => {
+                    if self.open_genui.as_deref() == Some(call_id) {
+                        self.open_genui = None;
+                    }
+                    record["tool_use_result"]["_meta"]["batrix"]["details"].clone()
                 }
                 _ => Value::Null,
             };
@@ -728,6 +775,197 @@ mod tests {
             .collect();
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0]["message"]["content"][0]["text"], "hello");
+    }
+
+    /// The records Claude Code wrote for a real foreground subagent, in
+    /// order: started, its prompt, a progress line, one tool and its result,
+    /// its answer, then done.
+    fn subagent_run() -> Vec<Value> {
+        let child = |kind: &str, content: Value| json!({"type": kind, "parent_tool_use_id": "toolu_agent", "message": {"id": "msg_s1", "model": "claude-haiku-4-5-20251001", "content": content}});
+        vec![
+            json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m1", "content": [
+                {"type": "tool_use", "id": "toolu_agent", "name": "Agent", "input": {"description": "List files", "subagent_type": "Explore", "prompt": "Count the files."}}
+            ]}}),
+            json!({"type": "system", "subtype": "task_started", "task_id": "a9ae", "tool_use_id": "toolu_agent", "description": "List files", "subagent_type": "Explore", "is_backgrounded": false, "task_type": "local_agent", "prompt": "Count the files."}),
+            child(
+                "user",
+                json!([{"type": "text", "text": "Count the files."}]),
+            ),
+            json!({"type": "system", "subtype": "task_progress", "task_id": "a9ae", "description": "Finding *", "usage": {"total_tokens": 41124, "tool_uses": 1}, "last_tool_name": "Glob"}),
+            child(
+                "assistant",
+                json!([{"type": "tool_use", "id": "toolu_glob", "name": "Glob", "input": {"pattern": "*"}}]),
+            ),
+            child(
+                "user",
+                json!([{"type": "tool_result", "tool_use_id": "toolu_glob", "content": "a.rs\nb.rs"}]),
+            ),
+            json!({"type": "assistant", "parent_tool_use_id": "toolu_agent", "message": {"id": "msg_s2", "content": [{"type": "text", "text": "There are 2 files."}]}}),
+            json!({"type": "system", "subtype": "task_updated", "task_id": "a9ae", "patch": {"status": "completed", "end_time": 1796620790639_u64}}),
+            json!({"type": "system", "subtype": "task_notification", "task_id": "a9ae", "tool_use_id": "toolu_agent", "status": "completed", "summary": "There are 2 files."}),
+        ]
+    }
+
+    /// A subagent shows as a helper with its own thread, from the records
+    /// Claude Code writes, and its messages stay out of the transcript.
+    #[test]
+    fn a_subagent_becomes_a_helper_with_its_thread() {
+        let mut t = Translator::default();
+        let records = subagent_run();
+        let events = feed(&mut t, &records[..2]);
+        assert!(events.iter().all(|e| e["type"] != "message_end"));
+        let started = crate::activity::parse(&[t.take_helpers().expect("a document")]).unwrap();
+        let [task] = started.tasks.as_slice() else {
+            panic!("one helper: {started:?}")
+        };
+        assert_eq!(task.summary.id, "a9ae");
+        assert_eq!(task.summary.agent, "Explore");
+        assert_eq!(task.summary.label.as_deref(), Some("List files"));
+        assert_eq!(task.summary.prompt.as_deref(), Some("Count the files."));
+        assert_eq!(task.summary.status, "running");
+        assert!(task.summary.started_at.is_some());
+        assert_eq!(started.summary.running, 1);
+        assert!(t.take_helpers().is_none(), "nothing changed since");
+
+        // The subagent's messages never reach the transcript.
+        let events = feed(&mut t, &records[2..]);
+        assert!(
+            events
+                .iter()
+                .all(|e| e["type"] != "message_end" && e["type"] != "message_start"),
+            "{events:?}"
+        );
+        let done = crate::activity::parse(&[t.take_helpers().unwrap()]).unwrap();
+        let task = &done.tasks[0];
+        assert_eq!(task.summary.status, "completed");
+        assert_eq!(task.summary.ended_at, Some(1796620790639));
+        assert_eq!((task.summary.turns, task.summary.tool_calls), (2, 1));
+        // The model its messages name, and the tokens its progress counted.
+        assert_eq!(
+            task.summary.model.as_deref(),
+            Some("claude-haiku-4-5-20251001")
+        );
+        assert_eq!(task.summary.tokens, Some(41124));
+        assert_eq!(done.summary.finished, 1);
+        assert_eq!(done.summary.running, 0);
+        match task.thread.items.as_slice() {
+            [
+                crate::activity::ThreadItem::Tool {
+                    name,
+                    args,
+                    running,
+                    is_error,
+                    output,
+                },
+                crate::activity::ThreadItem::Text { text },
+            ] => {
+                assert_eq!(name, "Glob");
+                assert_eq!(args, r#"{"pattern":"*"}"#);
+                assert!(!running && !is_error);
+                assert_eq!(output.as_deref(), Some("a.rs\nb.rs"));
+                assert_eq!(text, "There are 2 files.");
+            }
+            other => panic!("tool then answer: {other:?}"),
+        }
+    }
+
+    /// Claude Code often sends a subagent's answer only in its final
+    /// notice: it ends the thread then.
+    #[test]
+    fn a_helpers_answer_from_its_final_notice_ends_its_thread() {
+        let mut t = Translator::default();
+        let mut records = subagent_run();
+        records.remove(6);
+        feed(&mut t, &records);
+        let activity = crate::activity::parse(&[t.take_helpers().unwrap()]).unwrap();
+        match activity.tasks[0].thread.items.as_slice() {
+            [
+                crate::activity::ThreadItem::Tool { .. },
+                crate::activity::ThreadItem::Text { text },
+            ] => assert_eq!(text, "There are 2 files."),
+            other => panic!("tool then answer: {other:?}"),
+        }
+    }
+
+    /// A stopped subagent reads as cancelled, a failed one keeps why, and a
+    /// background shell command is no helper.
+    #[test]
+    fn a_helper_ends_stopped_or_failed_and_shell_tasks_stay_out() {
+        let mut t = Translator::default();
+        feed(
+            &mut t,
+            &[
+                json!({"type": "system", "subtype": "task_started", "task_id": "b1", "tool_use_id": "t1", "task_type": "local_bash", "description": "npm test"}),
+                json!({"type": "system", "subtype": "task_started", "task_id": "s1", "tool_use_id": "t2", "subagent_type": "worker", "task_type": "local_agent"}),
+                json!({"type": "system", "subtype": "task_started", "task_id": "f1", "tool_use_id": "t3", "subagent_type": "worker", "task_type": "local_agent"}),
+                json!({"type": "assistant", "parent_tool_use_id": "t2", "message": {"id": "x", "content": [{"type": "tool_use", "id": "long", "name": "Bash", "input": {"command": "sleep 99"}}]}}),
+                json!({"type": "system", "subtype": "task_notification", "task_id": "s1", "status": "stopped"}),
+                json!({"type": "system", "subtype": "task_notification", "task_id": "f1", "status": "failed", "summary": "API error"}),
+            ],
+        );
+        let activity = crate::activity::parse(&[t.take_helpers().unwrap()]).unwrap();
+        let ids: Vec<&str> = activity
+            .tasks
+            .iter()
+            .map(|t| t.summary.id.as_str())
+            .collect();
+        assert_eq!(ids, ["s1", "f1"]);
+        let stopped = &activity.tasks[0];
+        assert_eq!(stopped.summary.status, "cancelled");
+        assert!(stopped.summary.ended_at.is_some());
+        assert!(
+            matches!(
+                stopped.thread.items.as_slice(),
+                [crate::activity::ThreadItem::Tool { running: false, .. }]
+            ),
+            "a stopped helper's tool no longer runs"
+        );
+        let failed = &activity.tasks[1];
+        assert_eq!(failed.summary.status, "failed");
+        assert_eq!(failed.summary.error.as_deref(), Some("API error"));
+    }
+
+    /// A gentle_ui call through the app's MCP server shows as Pi's
+    /// `gentle_ui` call, and its result's `_meta` (which the model never
+    /// sees) carries the surface the panel is drawn from.
+    #[test]
+    fn a_gentle_ui_call_by_mcp_becomes_a_panel() {
+        let mut t = Translator::default();
+        let mut transcript = Transcript::default();
+        let input = json!({"action": "show", "id": "sprint", "kind": "kanban", "spec": {"columns": [], "cards": []}});
+        let surface = json!({"id": "sprint", "version": 1, "kind": "kanban", "title": "Sprint",
+            "spec": {"columns": [{"id": "todo", "label": "To do"}], "cards": []}});
+        let start = t.record(&json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m",
+            "content": [{"type": "tool_use", "id": "call-1", "name": GENUI_TOOL, "input": input}]}}));
+        let started = start
+            .iter()
+            .find(|e| e["type"] == "tool_execution_start")
+            .unwrap();
+        assert_eq!(started["toolName"], crate::genui::TOOL);
+        assert_eq!(started["args"], input);
+        assert_eq!(t.open_genui_call().as_deref(), Some("call-1"));
+
+        let end = t.record(&json!({"type": "user", "parent_tool_use_id": null,
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call-1",
+                "content": [{"type": "text", "text": "Board \"Sprint\" (sprint, v1) is shown"}]}]},
+            "tool_use_result": {"content": "Board", "_meta": {"batrix": {"details": surface}}}}));
+        assert_eq!(end[0]["result"]["details"], surface);
+        assert_eq!(t.open_genui_call(), None);
+
+        for event in start.iter().chain(&end) {
+            transcript.apply(event);
+        }
+        let panel = transcript.items.iter().find_map(|item| match item {
+            crate::transcript::Item::Tool { name, details, .. } if name == crate::genui::TOOL => {
+                crate::genui::snapshot(details)
+            }
+            _ => None,
+        });
+        let panel = panel.expect("the transcript holds the panel");
+        assert_eq!(
+            (panel.id.as_str(), panel.kind.as_str(), panel.version),
+            ("sprint", "kanban", 1)
+        );
     }
 
     /// A real turn recorded from Claude Code 2.1.337 (Haiku, one Bash call),
