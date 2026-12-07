@@ -256,6 +256,9 @@ impl PiProcess {
     ) -> Result<async_channel::Receiver<Response>> {
         let kind = command["type"].as_str().unwrap_or_default().to_string();
         let (tx, rx) = async_channel::bounded(1);
+        let Some(tx) = engine.hold(command, tx) else {
+            return Ok(rx);
+        };
         let reply = |success: bool, data: Value, error: Option<String>| Response {
             id: None,
             command: kind.clone(),

@@ -114,6 +114,13 @@ pub(crate) enum Plan {
 /// `initialize`).
 type Waiting = (String, Value, Option<async_channel::Sender<Response>>);
 
+/// The app's reads answered from what Claude Code's `initialize` answer
+/// told (its models, commands and permission mode).
+const INITIALIZE_READS: [&str; 3] = ["get_available_models", "get_commands", "get_state"];
+
+/// A read asked before `initialize` answered, and where its answer goes.
+type Held = (Value, async_channel::Sender<Response>);
+
 /// The Claude Code side of a running [`crate::PiProcess`].
 #[derive(Default)]
 pub(crate) struct Engine {
@@ -123,9 +130,55 @@ pub(crate) struct Engine {
     control: Mutex<HashMap<String, Waiting>>,
     /// Each permission dialog shown: its control request and the tool input.
     prompts: Mutex<HashMap<String, (String, Value)>>,
+    /// While `initialize` is unanswered (`Some`), the `INITIALIZE_READS`
+    /// asked meanwhile; answered once it is (`release`).
+    held: Mutex<Option<Vec<Held>>>,
 }
 
 impl Engine {
+    /// `reply` to answer `command` now, or `None` when `command` reads what
+    /// `initialize` tells and that has not answered yet: then it is
+    /// answered once it has, so a tab that asks for its models right after
+    /// starting gets them instead of an empty list.
+    pub(crate) fn hold(
+        &self,
+        command: &Value,
+        reply: async_channel::Sender<Response>,
+    ) -> Option<async_channel::Sender<Response>> {
+        let kind = command["type"].as_str().unwrap_or_default();
+        if !INITIALIZE_READS.contains(&kind) {
+            return Some(reply);
+        }
+        match self.held.lock().unwrap().as_mut() {
+            Some(held) => {
+                held.push((command.clone(), reply));
+                None
+            }
+            None => Some(reply),
+        }
+    }
+
+    /// Answer every read `hold` kept, from what the session knows now, and
+    /// stop holding.
+    fn release(&self) {
+        let held = self.held.lock().unwrap().take().unwrap_or_default();
+        for (command, reply) in held {
+            let kind = command["type"].as_str().unwrap_or_default().to_string();
+            let (success, data, error) = match self.plan(&command) {
+                Plan::Reply(data) => (true, data, None),
+                Plan::Fail(error) => (false, Value::Null, Some(error)),
+                Plan::Write(_) | Plan::Control(_) => continue,
+            };
+            let _ = reply.send_blocking(Response {
+                id: None,
+                command: kind,
+                success,
+                data,
+                error,
+            });
+        }
+    }
+
     pub(crate) fn plan(&self, command: &Value) -> Plan {
         let kind = command["type"].as_str().unwrap_or_default();
         let translator = self.translator.lock().unwrap();
@@ -185,6 +238,9 @@ impl Engine {
         reply: Option<async_channel::Sender<Response>>,
     ) -> Value {
         let id = format!("fa-{}", self.next.fetch_add(1, Ordering::Relaxed));
+        if command == "initialize" {
+            self.held.lock().unwrap().get_or_insert_with(Vec::new);
+        }
         self.control
             .lock()
             .unwrap()
@@ -192,10 +248,14 @@ impl Engine {
         json!({"type": "control_request", "request_id": id, "request": request})
     }
 
-    /// Forget a control request that could not be written.
+    /// Forget a control request that could not be written; reads held for
+    /// an `initialize` that will never answer are answered now.
     pub(crate) fn forget(&self, record: &Value) {
         if let Some(id) = record["request_id"].as_str() {
-            self.control.lock().unwrap().remove(id);
+            let forgotten = self.control.lock().unwrap().remove(id);
+            if forgotten.is_some_and(|(command, _, _)| command == "initialize") {
+                self.release();
+            }
         }
     }
 
@@ -236,6 +296,11 @@ impl Engine {
                 }
                 _ => {}
             }
+        }
+        // Failed or not, `initialize` has answered: the reads it held get
+        // what the session knows.
+        if command == "initialize" {
+            self.release();
         }
         if let Some(reply) = reply {
             let _ = reply.send_blocking(Response {
@@ -437,6 +502,68 @@ mod tests {
             panic!();
         };
         assert_eq!(commands["commands"][0]["name"], "review");
+    }
+
+    /// A tab asks for its models right after starting: asked before
+    /// `initialize` answered, the read waits and gets the models, not the
+    /// empty list it would have had then.
+    #[test]
+    fn reads_asked_before_initialize_answers_wait_for_it() {
+        let engine = Engine::default();
+        let init = engine.control("initialize", json!({"subtype": "initialize"}), None);
+        let (tx, rx) = async_channel::bounded(1);
+        assert!(
+            engine
+                .hold(&json!({"type": "get_available_models"}), tx)
+                .is_none()
+        );
+        // Other commands never wait.
+        let (other, _) = async_channel::bounded(1);
+        assert!(engine.hold(&json!({"type": "abort"}), other).is_some());
+        assert!(rx.try_recv().is_err(), "answered before initialize did");
+
+        engine.line(&json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": init["request_id"],
+                "response": {"models": [{"value": "opus", "displayName": "Opus"}]},
+            },
+        }));
+        let answer = rx.try_recv().unwrap();
+        assert!(answer.success);
+        assert_eq!(answer.command, "get_available_models");
+        assert_eq!(answer.data["models"][0]["id"], "opus");
+
+        // Once it answered, reads are answered at once.
+        let (tx, _) = async_channel::bounded(1);
+        assert!(engine.hold(&json!({"type": "get_state"}), tx).is_some());
+    }
+
+    /// An `initialize` that failed, or could not be written, still lets the
+    /// reads it held through, with what the session knows.
+    #[test]
+    fn held_reads_are_answered_when_initialize_fails_or_is_forgotten() {
+        let engine = Engine::default();
+        let init = engine.control("initialize", json!({"subtype": "initialize"}), None);
+        let (tx, rx) = async_channel::bounded(1);
+        assert!(engine.hold(&json!({"type": "get_commands"}), tx).is_none());
+        engine.line(&json!({
+            "type": "control_response",
+            "response": {"subtype": "error", "request_id": init["request_id"], "error": "no"},
+        }));
+        assert_eq!(rx.try_recv().unwrap().data["commands"], json!([]));
+
+        let engine = Engine::default();
+        let init = engine.control("initialize", json!({"subtype": "initialize"}), None);
+        let (tx, rx) = async_channel::bounded(1);
+        assert!(
+            engine
+                .hold(&json!({"type": "get_available_models"}), tx)
+                .is_none()
+        );
+        engine.forget(&init);
+        assert_eq!(rx.try_recv().unwrap().data["models"], json!([]));
     }
 
     #[test]

@@ -692,7 +692,10 @@ impl SessionView {
     /// Code reads a sign-in only when it starts. While that lasts, ask the
     /// tab's profile every `SIGN_IN_POLL` whether it is signed in now (from
     /// the setup terminal, the Claude profiles page or any terminal), and
-    /// restart the tab once it is. Any other tab stops asking.
+    /// restart the tab once it is. A profile already signed in at the first
+    /// ask is not why the tab has no models: a restart would not bring any,
+    /// so the tab stops asking instead of restarting over and over. Any
+    /// other tab stops asking too.
     pub(super) fn watch_sign_in(&mut self, cx: &mut Context<Self>) {
         let waiting = waits_for_sign_in(
             pi_rpc::claude::selected(),
@@ -719,16 +722,19 @@ impl SessionView {
     ) {
         let signed_in = std::sync::Arc::new(signed_in);
         self._sign_in_watch = cx.spawn(async move |this, cx| {
+            let mut signed_out = false;
             loop {
-                cx.background_executor().timer(SIGN_IN_POLL).await;
                 let (ask, profile) = (signed_in.clone(), profile.clone());
                 let answer = cx
                     .background_executor()
                     .spawn(async move { ask(&profile) })
                     .await;
-                if answer {
-                    break;
+                match (answer, signed_out) {
+                    (true, true) => break,
+                    (true, false) => return,
+                    (false, _) => signed_out = true,
                 }
+                cx.background_executor().timer(SIGN_IN_POLL).await;
             }
             let _ = this.update(cx, |this, cx| {
                 this.in_window(cx, |this, window, cx| this.reload_models(window, cx))
@@ -864,10 +870,32 @@ mod tests {
         assert!(!waits_for_sign_in(false, true, 0));
     }
 
-    /// A Claude Code tab that started signed out restarts once, by itself,
-    /// when its profile signs in, and not before.
-    #[gpui::test]
-    fn a_signed_out_claude_tab_restarts_once_its_profile_signs_in(cx: &mut gpui::TestAppContext) {
+    /// What a sign-in watch test reads: whether the profile is signed in
+    /// (set by the test), how often it was asked, and how often the tab
+    /// started.
+    struct Watched {
+        signed_in: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        starts: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl Watched {
+        fn asked(&self) -> usize {
+            self.asked.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn sign_in(&self) {
+            self.signed_in
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// A headless tab (its backend inert, counting starts) watching profile
+    /// `unity`, signed in from the start or not.
+    fn watched_tab(
+        signed_in: bool,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Watched, &mut gpui::VisualTestContext) {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -885,12 +913,13 @@ mod tests {
         });
         let profile =
             crate::features::claude_profile::Profile::at(&cwd.join("profiles"), "unity").unwrap();
-        let (signed_in, asked) = (
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicUsize::new(0)),
-        );
+        let watched = Watched {
+            signed_in: Arc::new(AtomicBool::new(signed_in)),
+            asked: Arc::new(AtomicUsize::new(0)),
+            starts,
+        };
         view.update(cx, |view, cx| {
-            let (signed_in, asked) = (signed_in.clone(), asked.clone());
+            let (signed_in, asked) = (watched.signed_in.clone(), watched.asked.clone());
             view.watch_sign_in_with(
                 profile,
                 move |profile| {
@@ -901,24 +930,44 @@ mod tests {
                 cx,
             )
         });
+        cx.run_until_parked();
+        (watched, cx)
+    }
 
+    /// A Claude Code tab that started signed out restarts once, by itself,
+    /// when its profile signs in, and not before.
+    #[gpui::test]
+    fn a_signed_out_claude_tab_restarts_once_its_profile_signs_in(cx: &mut gpui::TestAppContext) {
+        let (watched, cx) = watched_tab(false, cx);
+        assert_eq!(watched.asked(), 1, "the profile is asked at once");
         for _ in 0..3 {
             cx.executor().advance_clock(super::SIGN_IN_POLL);
             cx.run_until_parked();
         }
-        assert_eq!(asked.load(Ordering::SeqCst), 3);
-        assert_eq!(starts.get(), 0, "restarted while still signed out");
+        assert_eq!(watched.asked(), 4);
+        assert_eq!(watched.starts.get(), 0, "restarted while still signed out");
 
-        signed_in.store(true, Ordering::SeqCst);
+        watched.sign_in();
         cx.executor().advance_clock(super::SIGN_IN_POLL);
         cx.run_until_parked();
-        assert_eq!(starts.get(), 1, "did not restart once signed in");
+        assert_eq!(watched.starts.get(), 1, "did not restart once signed in");
 
         // It stops asking after the restart.
         cx.executor().advance_clock(super::SIGN_IN_POLL * 3);
         cx.run_until_parked();
-        assert_eq!(asked.load(Ordering::SeqCst), 4);
-        assert_eq!(starts.get(), 1);
+        assert_eq!(watched.asked(), 5);
+        assert_eq!(watched.starts.get(), 1);
+    }
+
+    /// A tab with no models whose profile is already signed in would get
+    /// none from a restart either: it never restarts, and stops asking.
+    #[gpui::test]
+    fn a_signed_in_tab_with_no_models_does_not_restart_in_a_loop(cx: &mut gpui::TestAppContext) {
+        let (watched, cx) = watched_tab(true, cx);
+        cx.executor().advance_clock(super::SIGN_IN_POLL * 5);
+        cx.run_until_parked();
+        assert_eq!(watched.asked(), 1);
+        assert_eq!(watched.starts.get(), 0);
     }
     use super::{ReadFailure, ReadOutcome, Report, Settled, credentials_settled};
 
