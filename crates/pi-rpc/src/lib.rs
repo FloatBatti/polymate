@@ -105,22 +105,28 @@ impl PiProcess {
     ) -> Result<(Arc<Self>, async_channel::Receiver<Incoming>)> {
         let engine = Arc::new(claude::Engine::default());
         // Agent UI: the tab's gentle_ui server and its channel back, when
-        // Node is there to run it. The token stays out of the caller's spec.
-        let genui = genui::server().and_then(|server| Some((server, genui::Channel::open().ok()?)));
+        // Node is there to run it and its files can be written. The token
+        // stays out of the caller's spec and off the command line: only
+        // `launch`'s environment carries it.
+        let mode = spec
+            .env
+            .iter()
+            .find(|(key, _)| key == gentle_core::genui::mode::ENV)
+            .and_then(|(_, value)| value.to_str())
+            .unwrap_or("proactive");
+        let genui = genui::server().and_then(|server| {
+            let channel = genui::Channel::open().ok()?;
+            let extra = genui::launch(&server, &channel, mode, &spec.cwd).ok()?;
+            Some((channel, extra))
+        });
         let mut launch = spec.clone();
-        if let Some((server, channel)) = &genui {
-            let mode = spec
-                .env
-                .iter()
-                .find(|(key, _)| key == gentle_core::genui::mode::ENV)
-                .and_then(|(_, value)| value.to_str())
-                .unwrap_or("proactive");
-            launch
-                .args
-                .extend(genui::args(server, channel, mode, &spec.cwd));
-        }
+        let genui = genui.map(|(channel, extra)| {
+            launch.args.extend(extra.args);
+            launch.env.extend(extra.env);
+            channel
+        });
         let (process, rx) = Self::start(&launch, Some(engine.clone()))?;
-        if let Some((_, channel)) = genui {
+        if let Some(channel) = genui {
             let (engine, process) = (engine.clone(), Arc::downgrade(&process));
             std::thread::Builder::new()
                 .name("gentle-ui".into())

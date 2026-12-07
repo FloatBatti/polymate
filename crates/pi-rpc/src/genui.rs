@@ -2,7 +2,10 @@
 //! extension; Claude Code takes tools only from MCP servers, so each Claude
 //! Code tab gets `gentle-ui-mcp.mjs`, a small MCP server that runs the same
 //! extension under Node, passed with `--mcp-config` (nothing is written to
-//! Claude Code's folders). Its results carry the surface in
+//! Claude Code's folders). The config and the model's prompt are files
+//! next to the server, and the tab's channel is in Claude Code's
+//! environment, which the server inherits: the command line carries no
+//! JSON, line break or token. Its results carry the surface in
 //! `_meta.batrix.details`, which the app reads and the model never sees.
 //!
 //! What the user does in a panel goes back through a local channel: the app
@@ -10,9 +13,11 @@
 //! tab's token, and each `/gentle-ui:event` the app sends runs the
 //! extension's command, whose messages the engine writes to Claude Code.
 
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::ffi::OsString;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -29,6 +34,15 @@ pub const TOOL: &str = gentle_core::claude_code::GENUI_TOOL;
 
 /// How long a tab waits for its server to connect back.
 const CONNECT_WITHIN: Duration = Duration::from_secs(60);
+
+/// How long one connection has to send its token line.
+const PROOF_WITHIN: Duration = Duration::from_secs(5);
+
+/// The longest token line taken: `{"token":"<32 hex>"}` is 44 bytes.
+const PROOF_BYTES: usize = 256;
+
+/// The MCP config, written next to the server and the same for every tab.
+const CONFIG_FILE: &str = "gentle-ui-mcp.json";
 
 /// The two files the app writes: the MCP server and the extension it runs.
 static SCRIPTS: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
@@ -100,30 +114,94 @@ fn token() -> String {
     )
 }
 
-/// Claude Code's arguments for a tab in `cwd` whose Agent UI is `mode`
+/// What a Claude Code tab's launch gains for Agent UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    /// Claude Code's arguments: file paths only, so no newline and no JSON
+    /// go through `claude.cmd` on Windows.
+    pub args: Vec<String>,
+    /// Claude Code's environment, which the server it starts inherits: the
+    /// tab's mode, folder, port and token, kept off the command line.
+    pub env: Vec<(String, OsString)>,
+}
+
+/// Claude Code's launch for a tab in `cwd` whose Agent UI is `mode`
 /// (`proactive`, `asked` or `off`): the server, the tool allowed without a
 /// prompt (it only shows things in the app), and what the model is told.
-pub fn args(server: &Server, channel: &Channel, mode: &str, cwd: &Path) -> Vec<String> {
+/// The config and the prompt are files written next to the server; an
+/// error means they could not be written (the tab then has no panels).
+pub fn launch(
+    server: &Server,
+    channel: &Channel,
+    mode: &str,
+    cwd: &Path,
+) -> std::io::Result<Launch> {
+    let dir = server
+        .adapter
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .ok_or_else(|| std::io::Error::other("the server has no folder"))?;
     let text = |path: &Path| path.to_string_lossy().into_owned();
     let config = json!({"mcpServers": {(SERVER): {
         "type": "stdio",
         "command": text(&server.node),
         "args": ["--experimental-strip-types", "--no-warnings", text(&server.adapter), text(&server.extension)],
-        "env": {
-            (gentle_core::genui::mode::ENV): mode,
-            "BATRIX_GENUI_CWD": text(cwd),
-            "BATRIX_GENUI_PORT": channel.port.to_string(),
-            "BATRIX_GENUI_TOKEN": channel.token,
-        },
     }}});
-    vec![
+    let config_path = dir.join(CONFIG_FILE);
+    write_atomic(&config_path, &config.to_string())?;
+    let policy = match mode {
+        "off" | "asked" => mode,
+        _ => "proactive",
+    };
+    let prompt_path = dir.join(format!("gentle-ui-prompt-{policy}.md"));
+    write_atomic(&prompt_path, &prompt(mode))?;
+    let args = vec![
         "--mcp-config".into(),
-        config.to_string(),
+        text(&config_path),
         "--allowedTools".into(),
         TOOL.into(),
-        "--append-system-prompt".into(),
-        prompt(mode),
-    ]
+        "--append-system-prompt-file".into(),
+        text(&prompt_path),
+    ];
+    if args.iter().any(|arg| arg.contains(['\n', '\r'])) {
+        return Err(std::io::Error::other("a path holds a line break"));
+    }
+    Ok(Launch {
+        args,
+        env: vec![
+            (gentle_core::genui::mode::ENV.into(), mode.into()),
+            ("BATRIX_GENUI_CWD".into(), cwd.as_os_str().to_owned()),
+            ("BATRIX_GENUI_PORT".into(), channel.port.to_string().into()),
+            ("BATRIX_GENUI_TOKEN".into(), channel.token.clone().into()),
+        ],
+    })
+}
+
+/// Write `content` to `path` unless it is there already, through a
+/// temporary file in the same folder renamed over it: tabs launching at the
+/// same time never read half a file.
+fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
+    let current = || std::fs::read(path).is_ok_and(|old| old == content.as_bytes());
+    if current() {
+        return Ok(());
+    }
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temp = path.with_file_name(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = std::fs::write(&temp, content).and_then(|()| std::fs::rename(&temp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+        // Another tab may have just written the same (Windows refuses to
+        // replace a file someone has open).
+        if current() {
+            return Ok(());
+        }
+    }
+    written
 }
 
 /// What `gentle-ui.ts` puts first among the tool's rules in each mode
@@ -183,12 +261,20 @@ pub(crate) fn serve(channel: Channel, engine: Arc<Engine>, process: Weak<PiProce
 /// The first connection that proves it is the tab's server, within
 /// `CONNECT_WITHIN`; others are dropped.
 fn accept(channel: &Channel) -> Option<TcpStream> {
+    accept_within(channel, CONNECT_WITHIN, PROOF_WITHIN)
+}
+
+/// [`accept`] within `within`, giving each connection at most `proof`
+/// (never past `within`) to send its token line, so no client holds the
+/// loop.
+fn accept_within(channel: &Channel, within: Duration, proof: Duration) -> Option<TcpStream> {
     channel.listener.set_nonblocking(true).ok()?;
-    let deadline = Instant::now() + CONNECT_WITHIN;
+    let deadline = Instant::now() + within;
     while Instant::now() < deadline {
         match channel.listener.accept() {
             Ok((stream, _)) => {
-                if proves(&stream, &channel.token) {
+                let until = (Instant::now() + proof).min(deadline);
+                if proves(&stream, &channel.token, until) {
                     return Some(stream);
                 }
             }
@@ -201,19 +287,29 @@ fn accept(channel: &Channel) -> Option<TcpStream> {
     None
 }
 
-/// Whether `stream`'s first line is `{"token": token}`, read within 5 s.
-fn proves(stream: &TcpStream, token: &str) -> bool {
-    let ready = stream.set_nonblocking(false).is_ok()
-        && stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .is_ok();
-    let mut line = String::new();
-    let read = ready
-        && stream
-            .try_clone()
-            .is_ok_and(|clone| BufReader::new(clone).read_line(&mut line).is_ok());
-    let proved =
-        read && serde_json::from_str::<Value>(&line).is_ok_and(|hello| hello["token"] == token);
+/// Whether `stream`'s first line is `{"token": token}`, at most
+/// `PROOF_BYTES` long and read by `until`. Read a byte at a time, so
+/// nothing after the line is taken from the stream.
+fn proves(stream: &TcpStream, token: &str, until: Instant) -> bool {
+    if stream.set_nonblocking(false).is_err() {
+        return false;
+    }
+    let mut reader = stream;
+    let mut line = Vec::with_capacity(64);
+    let mut byte = [0u8; 1];
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            return false;
+        }
+        match reader.read(&mut byte) {
+            Ok(1) if byte[0] == b'\n' => break,
+            Ok(1) if line.len() < PROOF_BYTES => line.push(byte[0]),
+            // Closed, failed, timed out or too long.
+            _ => return false,
+        }
+    }
+    let proved = serde_json::from_slice::<Value>(&line).is_ok_and(|hello| hello["token"] == token);
     proved && stream.set_read_timeout(None).is_ok()
 }
 
@@ -279,31 +375,87 @@ mod tests {
         assert_eq!(prompt("off"), OFF_RULE);
     }
 
+    /// A fresh folder outside the repository for a test's files.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "pi-rpc-genui-{name}-{}-{}",
+            std::process::id(),
+            token()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The value of `key` in a launch's environment.
+    fn env_of<'a>(launch: &'a Launch, key: &str) -> Option<&'a str> {
+        launch
+            .env
+            .iter()
+            .find(|(name, _)| name == key)
+            .and_then(|(_, value)| value.to_str())
+    }
+
     #[test]
     fn the_server_is_passed_to_claude_code_with_its_channel() {
+        let dir = scratch("launch");
         let channel = Channel::open().unwrap();
         let server = Server {
             node: PathBuf::from("node"),
-            adapter: PathBuf::from("gentle-ui-mcp.mjs"),
-            extension: PathBuf::from("gentle-ui.ts"),
+            adapter: dir.join("gentle-ui-mcp.mjs"),
+            extension: dir.join("gentle-ui.ts"),
         };
-        let args = args(&server, &channel, "asked", Path::new("project"));
+        let tab = launch(&server, &channel, "asked", Path::new("project")).unwrap();
+        let args = &tab.args;
         assert_eq!(args[0], "--mcp-config");
-        let config: Value = serde_json::from_str(&args[1]).unwrap();
+        assert_eq!(Path::new(&args[1]), dir.join(CONFIG_FILE));
+        let text = std::fs::read_to_string(&args[1]).unwrap();
+        let config: Value = serde_json::from_str(&text).unwrap();
         let entry = &config["mcpServers"][SERVER];
         assert_eq!(entry["command"], "node");
-        assert_eq!(entry["args"][2], "gentle-ui-mcp.mjs");
-        assert_eq!(entry["args"][3], "gentle-ui.ts");
-        assert_eq!(entry["env"]["GENTLE_UI_MODE"], "asked");
-        assert_eq!(entry["env"]["BATRIX_GENUI_CWD"], "project");
-        assert_eq!(entry["env"]["BATRIX_GENUI_PORT"], channel.port.to_string());
-        assert_eq!(entry["env"]["BATRIX_GENUI_TOKEN"], channel.token.as_str());
+        assert_eq!(entry["args"][2], server.adapter.to_str().unwrap());
+        assert_eq!(entry["args"][3], server.extension.to_str().unwrap());
+        // Nothing of the tab's is in the config: no environment, port or token.
+        assert_eq!(entry.get("env"), None);
+        assert!(!text.contains(&channel.token) && !text.contains("BATRIX_GENUI"));
         assert_eq!(&args[2..4], ["--allowedTools", TOOL]);
-        assert_eq!(args[4], "--append-system-prompt");
-        assert_eq!(args[5], prompt("asked"));
+        assert_eq!(args[4], "--append-system-prompt-file");
+        assert_eq!(std::fs::read_to_string(&args[5]).unwrap(), prompt("asked"));
+        // The command line has no line break, JSON or token for `claude.cmd`.
+        for arg in args {
+            assert!(!arg.contains(['\n', '\r', '{', '"']), "{arg}");
+            assert!(!arg.contains(&channel.token), "{arg}");
+        }
+        // The tab's channel is in Claude Code's environment.
+        assert_eq!(env_of(&tab, "GENTLE_UI_MODE"), Some("asked"));
+        assert_eq!(env_of(&tab, "BATRIX_GENUI_CWD"), Some("project"));
+        let port = channel.port.to_string();
+        assert_eq!(env_of(&tab, "BATRIX_GENUI_PORT"), Some(port.as_str()));
+        assert_eq!(
+            env_of(&tab, "BATRIX_GENUI_TOKEN"),
+            Some(channel.token.as_str())
+        );
+
+        // Another tab shares the config, with its own prompt and token.
+        let other = Channel::open().unwrap();
+        let off = launch(&server, &other, "off", Path::new("elsewhere")).unwrap();
+        assert_eq!(off.args[1], args[1]);
+        assert_eq!(std::fs::read_to_string(&off.args[1]).unwrap(), text);
+        assert_eq!(std::fs::read_to_string(&off.args[5]).unwrap(), OFF_RULE);
+        assert_eq!(
+            env_of(&off, "BATRIX_GENUI_TOKEN"),
+            Some(other.token.as_str())
+        );
         // Tokens are fresh per tab.
-        assert_ne!(Channel::open().unwrap().token, channel.token);
+        assert_ne!(other.token, channel.token);
         assert_eq!(channel.token.len(), 32);
+
+        // Without a folder for the files there is no launch (and no panels).
+        let nowhere = Server {
+            adapter: PathBuf::from("gentle-ui-mcp.mjs"),
+            ..server
+        };
+        assert!(launch(&nowhere, &channel, "asked", Path::new("project")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Node 22.6 or later on this machine's PATH, else `None` (the test
@@ -332,16 +484,38 @@ mod tests {
             eprintln!("skipped: Node.js 22.6+ is not on PATH");
             return;
         };
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/src/features/genui");
+        // The app writes both files to its own folder; a scratch one here.
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/src/features/genui");
+        let dir = scratch("node");
+        for file in ["gentle-ui-mcp.mjs", "gentle-ui.ts"] {
+            std::fs::copy(source.join(file), dir.join(file)).unwrap();
+        }
         let channel = Channel::open().unwrap();
-        let mut server = Command::new(node)
-            .args(["--experimental-strip-types", "--no-warnings"])
-            .arg(dir.join("gentle-ui-mcp.mjs"))
-            .arg(dir.join("gentle-ui.ts"))
-            .env("GENTLE_UI_MODE", "proactive")
-            .env("BATRIX_GENUI_CWD", env!("CARGO_MANIFEST_DIR"))
-            .env("BATRIX_GENUI_PORT", channel.port.to_string())
-            .env("BATRIX_GENUI_TOKEN", &channel.token)
+        let tab = launch(
+            &Server {
+                node,
+                adapter: dir.join("gentle-ui-mcp.mjs"),
+                extension: dir.join("gentle-ui.ts"),
+            },
+            &channel,
+            "proactive",
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .unwrap();
+        // Run it as Claude Code does: the config's command, with Claude
+        // Code's environment.
+        let config: Value =
+            serde_json::from_str(&std::fs::read_to_string(&tab.args[1]).unwrap()).unwrap();
+        let entry = &config["mcpServers"][SERVER];
+        let mut server = Command::new(entry["command"].as_str().unwrap())
+            .args(
+                entry["args"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|arg| arg.as_str().unwrap()),
+            )
+            .envs(tab.env.iter().map(|(key, value)| (key, value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -428,6 +602,7 @@ mod tests {
 
         drop(stdin);
         let _ = server.wait();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Only a connection that sends the tab's token is the server.
@@ -444,5 +619,57 @@ mod tests {
             .write_all(format!("{{\"token\":\"{token}\"}}\n").as_bytes())
             .unwrap();
         assert!(accepted.join().unwrap());
+    }
+
+    /// A line longer than a token's is refused as soon as it passes the
+    /// cap, without waiting for a newline.
+    #[test]
+    fn an_over_long_token_line_is_refused() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client.write_all(&[b'a'; 4 * PROOF_BYTES]).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let started = Instant::now();
+        assert!(!proves(&stream, "token", started + Duration::from_secs(10)));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        drop(client);
+    }
+
+    /// A client that sends nothing holds the loop only for its proof time,
+    /// and never past the deadline.
+    #[test]
+    fn a_silent_client_does_not_hold_the_channel() {
+        let channel = Channel::open().unwrap();
+        let port = channel.port;
+        let token = channel.token.clone();
+        let silent = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let started = Instant::now();
+        let accepted = std::thread::spawn(move || {
+            accept_within(&channel, Duration::from_secs(5), Duration::from_millis(300)).is_some()
+        });
+        let mut server = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        server
+            .write_all(format!("{{\"token\":\"{token}\"}}\n").as_bytes())
+            .unwrap();
+        assert!(accepted.join().unwrap());
+        assert!(started.elapsed() < Duration::from_secs(3));
+        drop(silent);
+
+        // Alone, a silent client is dropped at the deadline, not after its
+        // whole proof time.
+        let channel = Channel::open().unwrap();
+        let silent = TcpStream::connect(("127.0.0.1", channel.port)).unwrap();
+        let started = Instant::now();
+        assert!(
+            accept_within(
+                &channel,
+                Duration::from_millis(300),
+                Duration::from_secs(10)
+            )
+            .is_none()
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+        drop(silent);
     }
 }

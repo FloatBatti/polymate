@@ -6,7 +6,8 @@
 //
 // Run as: node --experimental-strip-types gentle-ui-mcp.mjs <gentle-ui.ts>
 //
-// Environment (set by the app in the MCP config):
+// Environment (set by the app on Claude Code, whose MCP servers inherit it;
+// the MCP config file holds no per-tab data):
 //   GENTLE_UI_MODE        proactive | asked | off (the extension reads it)
 //   BATRIX_GENUI_CWD      the tab's folder (refs are checked against it)
 //   BATRIX_GENUI_PORT     the app's local port for panel events, and
