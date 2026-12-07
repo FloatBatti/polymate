@@ -1174,12 +1174,16 @@ pub(super) fn chip_popover(
             .trigger_style(StyleRefinement::default().w_full())
     } else if let Some((percent, style, session, open, hovered, compacting)) = ring {
         let hover_session = session.downgrade();
+        // The use as a number by the ring, once it is known.
+        let shown = (label.as_ref() != "–").then(|| label.clone());
         popover.trigger(
             Button::new("context-ring-trigger")
                 .custom(style)
                 .xsmall()
-                .size(rems(25. / 16.))
+                .h(rems(25. / 16.))
                 .p_0()
+                .when(shown.is_none(), |ring| ring.w(rems(25. / 16.)))
+                .when(shown.is_some(), |ring| ring.pr_1p5().gap_1())
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1217,7 +1221,17 @@ pub(super) fn chip_popover(
                             hovered && !compacting,
                             rems(25. / 16.),
                         )),
-                ),
+                )
+                .when_some(shown, |ring, text| {
+                    let selector: SharedString = format!("context-ring-label-{text}").into();
+                    ring.child(
+                        div()
+                            .debug_selector(move || selector.to_string())
+                            .text_size(rems(11. / 16.))
+                            .text_color(ui::muted())
+                            .child(text),
+                    )
+                }),
         )
     } else {
         popover.trigger(chip_button(&id, icon, color, label, mono))
