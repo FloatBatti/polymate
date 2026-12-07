@@ -978,6 +978,7 @@ impl Workspace {
                     let (command, env) = crate::features::claude_profile::sign_in(&profile);
                     this.open_setup_terminal(home, command, env, window, cx);
                 }
+                SettingsEvent::ProfileRemoved(id) => this.forget_profile(id, cx),
                 SettingsEvent::ShellCommand(text) => {
                     let view = view.downgrade();
                     let report = move |result: Result<(), String>, cx: &mut App| {

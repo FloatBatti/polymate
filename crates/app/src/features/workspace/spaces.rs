@@ -18,7 +18,7 @@ impl Workspace {
         };
         if space.claude_profile != id {
             space.claude_profile = id;
-            crate::features::claude_profile::bind(profile_bindings(&self.spaces));
+            // Rebinds the profiles too.
             self.schedule_save(cx);
             cx.notify();
         }
@@ -88,6 +88,8 @@ impl Workspace {
             None => self.current,
         };
         self.current = target;
+        // The shown workspace wins a shared folder: before any tab starts.
+        self.rebind();
         if let Some(prompt) = prompt {
             let root = self.spaces[target].root.clone();
             self.open_tab(PaneKind::Agent, root, Some(prompt), None, window, cx);
@@ -145,6 +147,9 @@ impl Workspace {
         self.finish_workspace_rename(true, window, cx);
         let changed = index != self.current;
         self.current = index;
+        // The shown workspace wins a shared folder: before activating starts
+        // any of its tabs.
+        self.rebind();
         if !self.spaces[index].tabs.is_empty() {
             let active = self.spaces[index].active;
             self.activate(active, window, cx);
@@ -244,8 +249,9 @@ impl Workspace {
             return;
         }
         space.root = root.clone();
-        cx.emit(WorkspaceEvent::RootChanged(root));
+        // Rebinds the profiles before anyone hears of the new root.
         self.schedule_save(cx);
+        cx.emit(WorkspaceEvent::RootChanged(root));
         cx.notify();
     }
 
@@ -322,7 +328,9 @@ impl Workspace {
     }
 
     /// Move the sidebar, the focused `canvas` pane (where its agent starts)
-    /// and `agent` to `root`.
+    /// and `agent` to `root`. The workspace's root (and with it the profile
+    /// bindings) moves first, so the agent restarts in `root` with its
+    /// workspace's Claude profile.
     fn commit_root(
         &mut self,
         root: PathBuf,
@@ -331,6 +339,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.set_root(root.clone(), cx);
         if let Some((id, view)) = canvas {
             view.update(cx, |view, _| view.set_cwd(root.clone()));
             if let Some(pane) = self.panes.get_mut(&id) {
@@ -340,9 +349,19 @@ impl Workspace {
             self.schedule_save(cx);
         }
         if let Some(agent) = agent {
-            agent.update(cx, |agent, cx| agent.change_cwd(root.clone(), window, cx));
+            agent.update(cx, |agent, cx| agent.change_cwd(root, window, cx));
         }
-        self.set_root(root, cx);
+    }
+
+    /// Claude profile `id` was removed: the workspaces that used it go back
+    /// to the default profile, so a profile made later with the same name
+    /// does not take them over.
+    pub(super) fn forget_profile(&mut self, id: &str, cx: &mut Context<Self>) {
+        if clear_profile(&mut self.spaces, id) {
+            // Rebinds the profiles too.
+            self.schedule_save(cx);
+            cx.notify();
+        }
     }
 
     pub(super) fn rename_workspace(&mut self, index: usize, name: String, cx: &mut Context<Self>) {
@@ -558,6 +577,20 @@ impl Workspace {
     // ── Panes ───────────────────────────────────────────────────────────────
 }
 
+/// Every workspace in `spaces` on Claude profile `id` goes back to the
+/// default one; whether any did.
+fn clear_profile(spaces: &mut [Space], id: &str) -> bool {
+    let mut cleared = false;
+    for space in spaces
+        .iter_mut()
+        .filter(|space| space.claude_profile.as_deref() == Some(id))
+    {
+        space.claude_profile = None;
+        cleared = true;
+    }
+    cleared
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -570,8 +603,15 @@ mod tests {
     use super::{
         ExplorerEvent, NewTab, NewTerminalTab, NextAgent, NextWorkspace, Overlay, PaneKind,
         PaneTree, PrevAgent, PrevWorkspace, SavedPane, SavedTab, Space, Tab, TabState, Workspace,
-        WorkspaceEvent, workspaces,
+        WorkspaceEvent, clear_profile, workspaces,
     };
+    use crate::features::claude_profile::{DEFAULT, bound_here};
+
+    fn on_profile(name: &str, root: PathBuf, profile: Option<&str>) -> Space {
+        let mut space = Space::new(name.into(), root);
+        space.claude_profile = profile.map(str::to_string);
+        space
+    }
 
     /// A folder of its own under the system temp dir, removed when dropped.
     struct Folder(PathBuf);
@@ -948,6 +988,75 @@ mod tests {
             ws.on_next_agent(&NextAgent, window, cx);
             ws.on_prev_agent(&PrevAgent, window, cx);
             assert_eq!((ws.current, ws.spaces[0].active), (0, 4));
+        });
+    }
+
+    /// A new root is bound to its workspace's Claude profile at once, not
+    /// when the save runs: a tab started right after gets that profile.
+    #[gpui::test]
+    fn a_new_root_takes_its_workspace_s_profile_at_once(cx: &mut TestAppContext) {
+        let (old, new) = (Folder::new("profile-old"), Folder::new("profile-new"));
+        let space = on_profile("game", old.0.clone(), Some("unity"));
+        let root = new.0.clone();
+        with_workspace(cx, vec![space], 0, move |ws, _, cx| {
+            ws.set_root(root.clone(), cx);
+            assert_eq!(bound_here(), Some(vec![(root, "unity".to_string())]));
+        });
+    }
+
+    /// Two workspaces at one folder: once one is shown, its profile is the
+    /// folder's, before any of its tabs starts.
+    #[gpui::test]
+    fn the_shown_workspace_wins_a_shared_folder(cx: &mut TestAppContext) {
+        let folder = Folder::new("profile-shared");
+        let root = folder.0.clone();
+        let spaces = vec![
+            on_profile("unity", root.clone(), Some("unity")),
+            on_profile("unreal", root.clone(), Some("unreal")),
+            on_profile("plain", root.join("plain"), None),
+        ];
+        with_workspace(cx, spaces, 0, move |ws, window, cx| {
+            ws.switch_workspace(1, window, cx);
+            assert_eq!(
+                bound_here(),
+                Some(vec![
+                    (root.clone(), "unreal".to_string()),
+                    (root.clone(), "unity".to_string()),
+                    (root.join("plain"), DEFAULT.to_string()),
+                ])
+            );
+        });
+    }
+
+    /// A removed profile's workspaces go back to the default one, and
+    /// only those.
+    #[test]
+    fn removing_a_profile_returns_its_workspaces_to_the_default() {
+        let mut spaces = vec![
+            on_profile("a", PathBuf::from("a"), Some("unity")),
+            on_profile("b", PathBuf::from("b"), Some("unreal")),
+            on_profile("c", PathBuf::from("c"), None),
+            on_profile("d", PathBuf::from("d"), Some("unity")),
+        ];
+        assert!(clear_profile(&mut spaces, "unity"));
+        let chosen: Vec<_> = spaces.iter().map(|s| s.claude_profile.as_deref()).collect();
+        assert_eq!(chosen, [None, Some("unreal"), None, None]);
+        assert!(
+            !clear_profile(&mut spaces, "unity"),
+            "nothing left to clear"
+        );
+    }
+
+    /// Forgetting a removed profile rebinds at once.
+    #[gpui::test]
+    fn forgetting_a_profile_rebinds_its_workspaces(cx: &mut TestAppContext) {
+        let folder = Folder::new("profile-forget");
+        let root = folder.0.clone();
+        let space = on_profile("game", root.clone(), Some("unity"));
+        with_workspace(cx, vec![space], 0, move |ws, _, cx| {
+            ws.forget_profile("unity", cx);
+            assert_eq!(ws.spaces[0].claude_profile, None);
+            assert_eq!(bound_here(), Some(vec![(root, DEFAULT.to_string())]));
         });
     }
 }

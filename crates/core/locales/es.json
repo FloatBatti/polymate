@@ -442,6 +442,7 @@
   "settings.kit.update_skills": "Actualizar skills",
   "settings.kit.check_updates": "Buscar actualizaciones",
   "settings.kit.save_first": "Guarda o descarta tus cambios antes de instalar.",
+  "settings.kit.no_profile": "El perfil de Claude elegido ya no existe. Elige un perfil arriba.",
   "settings.kit.finished": "terminó.",
   "settings.kit.failed": "falló",
   "settings.kit.saved": "Elecciones guardadas. Instalar las aplica.",

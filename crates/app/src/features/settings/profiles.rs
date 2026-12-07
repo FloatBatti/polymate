@@ -239,6 +239,7 @@ impl SettingsView {
                         true,
                     ));
                     self.reload_profiles();
+                    cx.emit(SettingsEvent::ProfileRemoved(id));
                 }
                 Err(error) => self.profiles_failed("settings.profiles.remove_failed", error, cx),
             }

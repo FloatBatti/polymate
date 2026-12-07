@@ -61,11 +61,15 @@ impl Profile {
     }
 
     /// The variables a process needs to use this profile. Creates both
-    /// folders first (best effort), so the kit can write its files there.
+    /// folders first (best effort), so the kit can write its files there,
+    /// but only for the default profile or one whose folder exists: a
+    /// profile removed meanwhile is never brought back.
     pub fn env(&self) -> Vec<(String, String)> {
         let (claude, kit) = (self.claude_dir(), self.kit_dir());
-        for dir in [&claude, &kit] {
-            let _ = std::fs::create_dir_all(dir);
+        if self.id() == DEFAULT || self.root.is_dir() {
+            for dir in [&claude, &kit] {
+                let _ = std::fs::create_dir_all(dir);
+            }
         }
         vec![
             (
@@ -149,33 +153,82 @@ pub fn removed_dir() -> Option<PathBuf> {
 /// which profile its folder uses.
 static BINDINGS: RwLock<Vec<(PathBuf, String)>> = RwLock::new(Vec::new());
 
-/// Record the profile chosen for each workspace folder; a folder left out
-/// uses the default profile.
+#[cfg(test)]
+thread_local! {
+    /// The last bindings recorded from this thread, so a test can tell what
+    /// its own workspace bound without racing other tests on `BINDINGS`.
+    static BOUND_HERE: std::cell::RefCell<Option<Vec<(PathBuf, String)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Record the profile chosen for each workspace folder (see `bindings`); a
+/// folder under none of them uses the default profile.
 pub fn bind(bindings: Vec<(PathBuf, String)>) {
+    #[cfg(test)]
+    BOUND_HERE.with(|bound| *bound.borrow_mut() = Some(bindings.clone()));
     *BINDINGS.write().unwrap_or_else(|e| e.into_inner()) = bindings;
 }
 
+/// What `bind` last recorded from this thread.
+#[cfg(test)]
+pub fn bound_here() -> Option<Vec<(PathBuf, String)>> {
+    BOUND_HERE.with(|bound| bound.borrow().clone())
+}
+
+/// What `bind` takes from the workspaces, given as each one's folder and
+/// saved profile (`None`: the default one): every workspace, the ones on
+/// the default profile bound to `DEFAULT` too, so a workspace inside
+/// another one keeps its own choice. The shown workspace (`current`) comes
+/// first, so it wins over others at the same folder (see `id_for`).
+pub fn bindings<'a>(
+    spaces: impl IntoIterator<Item = (&'a Path, Option<&'a str>)>,
+    current: usize,
+) -> Vec<(PathBuf, String)> {
+    let mut all: Vec<(PathBuf, String)> = spaces
+        .into_iter()
+        .map(|(root, id)| (root.to_path_buf(), id.unwrap_or(DEFAULT).to_string()))
+        .collect();
+    if current < all.len() {
+        let shown = all.remove(current);
+        all.insert(0, shown);
+    }
+    all
+}
+
 /// The id of the profile for work in `cwd`: the one chosen for the
-/// innermost workspace folder holding `cwd`, when it still exists in
-/// `profiles`; else the default.
+/// innermost workspace folder holding `cwd`; when several bindings share
+/// that folder, the first one listed wins. A profile that no longer exists
+/// in `profiles` gives the default.
 pub fn id_for(cwd: &Path, bindings: &[(PathBuf, String)], profiles: &Path) -> String {
-    bindings
-        .iter()
-        .filter(|(root, _)| cwd.starts_with(root))
-        .max_by_key(|(root, _)| root.components().count())
-        .map(|(_, id)| id.as_str())
+    let mut innermost: Option<(usize, &str)> = None;
+    for (root, id) in bindings.iter().filter(|(root, _)| cwd.starts_with(root)) {
+        let depth = root.components().count();
+        // Strictly deeper only: a tie keeps the one listed first.
+        if innermost.is_none_or(|(best, _)| depth > best) {
+            innermost = Some((depth, id.as_str()));
+        }
+    }
+    innermost
+        .map(|(_, id)| id)
         .filter(|id| store::exists(profiles, id))
         .unwrap_or(DEFAULT)
         .to_string()
 }
 
-/// Profile `id` when Claude Code is the engine; `None` with Pi as the
-/// engine or without a data folder, and then nothing is set.
+/// Profile `id` under `profiles` while it exists (the default one always
+/// does); `None` for a removed one, so nothing points at its folder.
+pub fn existing(profiles: &Path, id: &str) -> Option<Profile> {
+    Profile::at(profiles, id).filter(|_| store::exists(profiles, id))
+}
+
+/// Profile `id` when Claude Code is the engine and the profile exists;
+/// `None` with Pi as the engine, without a data folder or for a removed
+/// profile, and then nothing is set.
 pub fn engine_profile(id: &str) -> Option<Profile> {
     if !pi_rpc::claude::selected() {
         return None;
     }
-    Profile::at(&profiles_dir()?, id)
+    existing(&profiles_dir()?, id)
 }
 
 /// The profile for work in `cwd` (see `id_for`), when Claude Code is the
@@ -251,6 +304,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&profiles);
         let profile = Profile::at(&profiles, "unity").unwrap();
         let root = profiles.join("unity");
+        std::fs::create_dir_all(&root).unwrap();
         let env = profile.env();
         assert_eq!(
             env,
@@ -291,6 +345,76 @@ mod tests {
         assert_eq!(id(PathBuf::from("docs")), DEFAULT);
         // A profile removed since it was chosen falls back to the default.
         assert_eq!(id(PathBuf::from("gone").join("x")), DEFAULT);
+        let _ = std::fs::remove_dir_all(&profiles);
+    }
+
+    #[test]
+    fn a_removed_profile_is_never_brought_back() {
+        let profiles = std::env::temp_dir().join(format!("batrix-revive-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&profiles);
+        // Its folder is gone: the variables name it, nothing is created.
+        let removed = Profile::at(&profiles, "unity").unwrap();
+        assert_eq!(removed.env().len(), 2);
+        assert!(!profiles.join("unity").exists());
+        assert_eq!(existing(&profiles, "unity"), None);
+        // The default profile always exists and gets its folders.
+        let default = existing(&profiles, DEFAULT).unwrap();
+        default.env();
+        assert!(default.claude_dir().is_dir() && default.kit_dir().is_dir());
+        std::fs::create_dir_all(profiles.join("unity")).unwrap();
+        assert_eq!(existing(&profiles, "unity"), Some(removed));
+        assert_eq!(existing(&profiles, "../unity"), None);
+        let _ = std::fs::remove_dir_all(&profiles);
+    }
+
+    #[test]
+    fn every_workspace_is_bound_and_the_shown_one_comes_first() {
+        let (games, ue) = (PathBuf::from("games"), PathBuf::from("games").join("ue"));
+        let spaces = [
+            (games.as_path(), Some("unity")),
+            (ue.as_path(), None),
+            (games.as_path(), Some("unreal")),
+        ];
+        assert_eq!(
+            bindings(spaces, 0),
+            vec![
+                (games.clone(), "unity".to_string()),
+                (ue.clone(), DEFAULT.to_string()),
+                (games.clone(), "unreal".to_string()),
+            ]
+        );
+        assert_eq!(
+            bindings(spaces, 2),
+            vec![
+                (games.clone(), "unreal".to_string()),
+                (games.clone(), "unity".to_string()),
+                (ue.clone(), DEFAULT.to_string()),
+            ]
+        );
+        // No workspace shown (none yet): the order stays.
+        assert_eq!(bindings(spaces, 9).len(), 3);
+    }
+
+    #[test]
+    fn a_default_workspace_inside_another_and_shared_folders_resolve_as_chosen() {
+        let profiles = std::env::temp_dir().join(format!("batrix-nested-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&profiles);
+        for id in ["unity", "unreal"] {
+            std::fs::create_dir_all(profiles.join(id)).unwrap();
+        }
+        let (games, ue) = (PathBuf::from("games"), PathBuf::from("games").join("ue"));
+        let spaces = [
+            (games.as_path(), Some("unity")),
+            (ue.as_path(), None),
+            (games.as_path(), Some("unreal")),
+        ];
+        let id = |current: usize, cwd: &Path| id_for(cwd, &bindings(spaces, current), &profiles);
+        // The default workspace inside `games` keeps the default profile.
+        assert_eq!(id(0, &ue.join("shooter")), DEFAULT);
+        assert_eq!(id(0, &games.join("tetris")), "unity");
+        // Two workspaces at `games`: the shown one's profile, wherever listed.
+        assert_eq!(id(2, &games.join("tetris")), "unreal");
+        assert_eq!(id(1, &games.join("tetris")), "unity");
         let _ = std::fs::remove_dir_all(&profiles);
     }
 

@@ -34,4 +34,7 @@ pub enum SettingsEvent {
     /// Sign Claude profile `id` in: a terminal with the profile's folders
     /// and Claude Code's login typed (`claude_profile::sign_in`).
     SignInProfile(String),
+    /// Claude profile `id` was removed: the workspaces that used it go
+    /// back to the default profile.
+    ProfileRemoved(String),
 }

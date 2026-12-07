@@ -401,12 +401,15 @@ impl Tab {
 }
 
 /// Each workspace folder with the Claude profile chosen for it, for
-/// `claude_profile::bind`; a workspace on the default profile is left out.
-fn profile_bindings(spaces: &[Space]) -> Vec<(PathBuf, String)> {
-    spaces
-        .iter()
-        .filter_map(|space| Some((space.root.clone(), space.claude_profile.clone()?)))
-        .collect()
+/// `claude_profile::bind`: every workspace, the shown one (`current`)
+/// first (`claude_profile::bindings`).
+fn profile_bindings(spaces: &[Space], current: usize) -> Vec<(PathBuf, String)> {
+    crate::features::claude_profile::bindings(
+        spaces
+            .iter()
+            .map(|space| (space.root.as_path(), space.claude_profile.as_deref())),
+        current,
+    )
 }
 
 /// One named workspace.
@@ -709,7 +712,10 @@ impl Workspace {
                 }
             })
             .collect();
-        crate::features::claude_profile::bind(profile_bindings(&spaces));
+        crate::features::claude_profile::bind(profile_bindings(
+            &spaces,
+            saved.current.min(spaces.len().saturating_sub(1)),
+        ));
         let tab_search = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(language::text(cx, "workspace.tabs.search_placeholder"))

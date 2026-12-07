@@ -92,10 +92,17 @@ impl Workspace {
         })
     }
 
+    /// Tell `claude_profile` the workspaces' folders and profiles now, on the
+    /// UI thread, so a tab starting off it right after a change (a root, a
+    /// workspace added, removed or shown, a profile chosen) gets its
+    /// workspace's profile. Every change that is saved passes here through
+    /// `schedule_save` or `save_now`; a change that starts an agent itself
+    /// calls it before starting it.
+    pub(super) fn rebind(&self) {
+        crate::features::claude_profile::bind(super::profile_bindings(&self.spaces, self.current));
+    }
+
     pub(super) fn snapshot(&self, cx: &App) -> SavedState {
-        // Every change that is saved passes here: tabs starting off the UI
-        // thread see the profile chosen for their workspace's folder.
-        crate::features::claude_profile::bind(super::profile_bindings(&self.spaces));
         let workspaces = self
             .spaces
             .iter()
@@ -169,6 +176,7 @@ impl Workspace {
 
     pub(super) fn save_now(&mut self, cx: &App) {
         self.save_task = None;
+        self.rebind();
         if let Err(err) = workspaces::save(&self.snapshot(cx)) {
             eprintln!("batrix-ai: could not save workspaces: {err}");
         }
@@ -176,6 +184,8 @@ impl Workspace {
 
     /// Save soon, at most once per half second.
     pub(super) fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        // Now, not when the save runs: the profiles must not wait for it.
+        self.rebind();
         if self.save_task.is_some() {
             return;
         }
