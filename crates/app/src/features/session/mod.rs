@@ -195,6 +195,9 @@ pub struct SessionView {
     /// Where this tab's agent runs (`features::backend`), fixed when it
     /// first starts so a restart resumes its conversation in the same place.
     runs_on: Option<gentle_core::backend::Backend>,
+    /// What runs this tab's agent, Gentle Shell or Claude Code: set before
+    /// it first starts, then kept, a restart included.
+    engine: pi_rpc::Engine,
     /// This conversation is on screen with nothing over the window (the
     /// workspace says so): its web views may show.
     web_shown: bool,
@@ -511,6 +514,7 @@ impl SessionView {
             genui_mode: crate::features::genui::mode::mode(cx),
             canvas: None,
             runs_on: None,
+            engine: pi_rpc::Engine::for_new_tabs(),
             web_shown: false,
             composer,
             composer_focused: false,
@@ -530,7 +534,7 @@ impl SessionView {
             agents_panel: AgentsPanel::default(),
             agents_dock: agents::AgentsDockState::default(),
             mode: None,
-            default_mode: picker_default(pi_rpc::claude::selected(), || {
+            default_mode: picker_default(pi_rpc::Engine::for_new_tabs().is_claude(), || {
                 crate::shared::gentle_state::read_default_mode(&pi_rpc::resolve_homes().config)
             }),
             _agents_ticker: Task::ready(()),
@@ -667,6 +671,28 @@ impl SessionView {
         }
     }
 
+    /// What runs this tab's agent.
+    pub fn engine(&self) -> pi_rpc::Engine {
+        self.engine
+    }
+
+    /// Whether Claude Code runs this tab.
+    pub(crate) fn claude(&self) -> bool {
+        self.engine.is_claude()
+    }
+
+    /// Sets what runs this tab's agent, before its backend first starts;
+    /// a started tab keeps its own.
+    pub fn set_engine(&mut self, engine: pi_rpc::Engine) {
+        if self.backend.started || self.engine == engine {
+            return;
+        }
+        self.engine = engine;
+        self.default_mode = picker_default(engine.is_claude(), || {
+            crate::shared::gentle_state::read_default_mode(&pi_rpc::resolve_homes().config)
+        });
+    }
+
     /// Pairs this agent with a canvas; set before its backend starts.
     pub fn set_canvas(&mut self, path: PathBuf) {
         self.canvas = Some(path);
@@ -744,7 +770,7 @@ impl SessionView {
         );
         // Claude Code runs no Gentle Shell command; each engine names the
         // app's player its own way.
-        let claude = pi_rpc::claude::selected();
+        let claude = self.claude();
         rows.retain(|row| !builtins::left_out(&row.name, claude));
         // Every skill row says where it comes from, or that Pi did not say.
         for row in rows.iter_mut().filter(|row| row.name.starts_with("skill:")) {

@@ -838,7 +838,7 @@ impl SessionView {
                     // `permission-mode.json` default and the legacy switch.
                     this.permission.without_desktop();
                     // Claude Code never has Gentle Desktop: nothing to update.
-                    if pi_rpc::claude::selected() {
+                    if this.claude() {
                         applied.report = None;
                     }
                 }
@@ -916,6 +916,26 @@ impl SessionView {
         });
         self.refresh_stats(cx);
         self.refresh_model_default(cx);
+    }
+
+    /// Claude Code names a new conversation, and saves its transcript, once
+    /// its first turn runs, and names another after `/clear`: after each
+    /// turn the tab learns the file, so the window saves it and resumes
+    /// that conversation when it opens again.
+    pub(super) fn follow_claude_transcript(&mut self, cx: &mut Context<Self>) {
+        if !self.claude() {
+            return;
+        }
+        self.request(json!({"type": "get_state"}), cx, |this, result, _| {
+            if let Some(state) = this.report(result)
+                && let Some(file) = state["sessionFile"].as_str()
+            {
+                let file = PathBuf::from(file);
+                if this.session_file.as_ref() != Some(&file) {
+                    this.session_file = Some(file);
+                }
+            }
+        });
     }
 
     /// The backend answered `get_messages` with `messages`, while `shown`

@@ -80,7 +80,7 @@ impl SessionView {
         // Claude Code runs no Gentle Shell command (`/gentle:…`): said here
         // instead of opening its screen or sending it.
         if let Some((name, _)) = builtins::split_command(&typed)
-            && pi_rpc::claude::selected()
+            && self.claude()
             && builtins::left_out(name, true)
         {
             let refused = command_note(name, "session.submit.gentle_only", cx);

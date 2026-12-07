@@ -32,7 +32,7 @@ impl SessionView {
         let current = self.mode;
         let default = self.default_mode.or(current);
         // Claude Code tabs offer Claude Code's own modes, by its names.
-        let claude = pi_rpc::claude::selected();
+        let claude = self.claude();
         let modes = PermissionMode::modes(claude);
         let pending = default.filter(|d| current.is_some_and(|c| c != *d));
         let (icon, color) = mode_style(current);

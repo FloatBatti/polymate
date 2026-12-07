@@ -267,6 +267,9 @@ pub struct PaletteInput {
     pub tab_layout: TabLayout,
     /// The browser card with the keyboard: its commands come first.
     pub browser_card: Option<BrowserCard>,
+    /// The active tab runs on Claude Code: its rows and names are Claude
+    /// Code's.
+    pub claude: bool,
 }
 
 #[derive(Clone)]
@@ -335,12 +338,12 @@ impl PaletteView {
             .browser_card
             .map(|card| card_rows(card, cx))
             .unwrap_or_default();
-        commands.extend(screen_rows(input.tab_layout, cx));
+        commands.extend(screen_rows(input.tab_layout, input.claude, cx));
         commands.extend(
             input
                 .commands
                 .into_iter()
-                .filter_map(|command| command_row(command, cx)),
+                .filter_map(|command| command_row(command, input.claude, cx)),
         );
 
         let root = input.root.clone();

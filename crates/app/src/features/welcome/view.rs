@@ -83,7 +83,7 @@ impl WelcomeView {
                     .text_color(ui::muted())
                     .child(language::text(
                         cx,
-                        crate::features::onboarding::engine_key(line, pi_rpc::claude::selected()),
+                        crate::features::onboarding::engine_key(line, false),
                     )),
             );
         let delay = if self.intro_done {

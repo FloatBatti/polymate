@@ -501,7 +501,7 @@ impl Workspace {
             LayoutTool::Profiles => matches!(self.overlay, Some((Overlay::Profiles(_), _))),
             LayoutTool::Sessions => matches!(self.overlay, Some((Overlay::Sessions(_), _))),
             LayoutTool::Providers => providers_selected(
-                pi_rpc::claude::selected(),
+                self.active_engine(cx).is_claude(),
                 matches!(self.overlay, Some((Overlay::Providers(_), _))),
                 matches!(
                     &self.overlay,

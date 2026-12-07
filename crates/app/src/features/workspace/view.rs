@@ -693,16 +693,14 @@ impl Workspace {
                                 ui::action_keys(&OpenSettings, None, cx),
                                 |this, window, cx| this.open_settings(window, cx),
                             ))
-                            // Gentle Shell's model profiles: none with Claude Code.
-                            .when(!pi_rpc::claude::selected(), |menu| {
-                                menu.item(entry(
-                                    IconName::Route,
-                                    language::text(cx, "workspace.screens.profiles"),
-                                    language::text(cx, "workspace.screens.profiles_why"),
-                                    None,
-                                    |this, window, cx| this.open_profiles(window, cx),
-                                ))
-                            })
+                            // Gentle Shell's model profiles.
+                            .item(entry(
+                                IconName::Route,
+                                language::text(cx, "workspace.screens.profiles"),
+                                language::text(cx, "workspace.screens.profiles_why"),
+                                None,
+                                |this, window, cx| this.open_profiles(window, cx),
+                            ))
                             .item(entry(
                                 IconName::Brain,
                                 language::text(cx, "workspace.screens.memory"),
@@ -1103,8 +1101,8 @@ pub(super) fn title_button(id: &'static str, icon: IconName) -> ActionButton {
     ActionButton::new(id).ghost().xsmall().icon(Icon::new(icon))
 }
 
-/// The new-tab menu (Agent, Terminal, Canvas, Tower), shared by the title
-/// bar's + and the vertical navigator's.
+/// The new-tab menu (Agent on Gentle Shell, Agent on Claude Code, Terminal,
+/// Canvas, Tower), shared by the title bar's + and the vertical navigator's.
 pub(super) fn new_tab_menu(
     menu: PopupMenu,
     weak: WeakEntity<Workspace>,
@@ -1116,27 +1114,34 @@ pub(super) fn new_tab_menu(
             menu_row(icon, label.clone(), detail.clone(), keys.clone())
         })
     };
-    use gpui_kit::prelude::FluentBuilder as _;
-    let (agent, terminal, canvas, tower) = (weak.clone(), weak.clone(), weak.clone(), weak);
-    // Claude Code tabs: no Gentle Tower, and the agent is Claude Code.
-    let claude = pi_rpc::claude::selected();
+    let (agent, claude, terminal, canvas, tower) =
+        (weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak);
     menu.min_w(rems(260. / 16.).to_pixels(window.rem_size()))
         .item(
             item(
                 IconName::Bot,
                 language::text(cx, "workspace.new_tab.agent"),
-                language::text(
-                    cx,
-                    if claude {
-                        "workspace.new_tab.agent_why_claude"
-                    } else {
-                        "workspace.new_tab.agent_why"
-                    },
-                ),
-                ui::action_keys(&NewTab, None, cx),
+                language::text(cx, "workspace.new_tab.agent_why"),
+                None,
             )
             .on_click(move |_, window, cx| {
-                let _ = agent.update(cx, |this, cx| this.on_new_tab(&NewTab, window, cx));
+                let _ = agent.update(cx, |this, cx| {
+                    this.new_agent_tab_on(pi_rpc::Engine::Gentle, window, cx)
+                });
+            }),
+        )
+        // The user's own Claude subscription runs on Claude Code.
+        .item(
+            item(
+                IconName::Sparkles,
+                language::text(cx, "workspace.new_tab.claude_agent"),
+                language::text(cx, "workspace.new_tab.agent_why_claude"),
+                None,
+            )
+            .on_click(move |_, window, cx| {
+                let _ = claude.update(cx, |this, cx| {
+                    this.new_agent_tab_on(pi_rpc::Engine::Claude, window, cx)
+                });
             }),
         )
         .item(
@@ -1165,19 +1170,17 @@ pub(super) fn new_tab_menu(
                 });
             }),
         )
-        .when(!claude, |menu| {
-            menu.item(
-                item(
-                    IconName::Building2,
-                    language::text(cx, "workspace.new_tab.tower"),
-                    language::text(cx, "workspace.new_tab.tower_why"),
-                    None,
-                )
-                .on_click(move |_, window, cx| {
-                    let _ = tower.update(cx, |this, cx| this.open_tower(window, cx));
-                }),
+        .item(
+            item(
+                IconName::Building2,
+                language::text(cx, "workspace.new_tab.tower"),
+                language::text(cx, "workspace.new_tab.tower_why"),
+                None,
             )
-        })
+            .on_click(move |_, window, cx| {
+                let _ = tower.update(cx, |this, cx| this.open_tower(window, cx));
+            }),
+        )
 }
 
 /// A two-line menu entry: icon, label, muted description, the keys bound to
@@ -1342,6 +1345,7 @@ pub(super) mod tests {
                         browser_dock_drag: None,
                         browser_dock_room: Default::default(),
                         resume_welcome: None,
+                        next_engine: None,
                         drop_hint: None,
                         pane_mode: false,
                         pane_mode_focus: cx.focus_handle(),
@@ -1417,6 +1421,8 @@ pub(super) mod tests {
                     state: TabState::Unbuilt(SavedTab {
                         stamps: Default::default(),
                         layout: PaneTree::Leaf(SavedPane {
+                            engine: None,
+                            claude_transcript: None,
                             kind: PaneKind::Terminal,
                             cwd: std::env::temp_dir(),
                             path: None,
@@ -2146,6 +2152,7 @@ pub(super) mod tests {
                             browser_dock_drag: None,
                             browser_dock_room: Default::default(),
                             resume_welcome: None,
+                            next_engine: None,
                             drop_hint: None,
                             closed: Vec::new(),
                             music: cx.new(|cx| Music::new(window, cx)),

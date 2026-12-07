@@ -60,6 +60,14 @@ impl Workspace {
         }
     }
 
+    /// The engine of [`Self::active_session`]; with no agent, the one tabs
+    /// start on when nothing else says (see `Engine::for_new_tabs`).
+    pub(super) fn active_engine(&self, cx: &App) -> pi_rpc::Engine {
+        self.active_session()
+            .map(|session| session.read(cx).engine())
+            .unwrap_or_else(pi_rpc::Engine::for_new_tabs)
+    }
+
     pub(super) fn sessions(&self) -> Vec<Entity<SessionView>> {
         self.panes
             .values()
@@ -75,16 +83,28 @@ impl Workspace {
         if pane.item.kind == PaneKind::Browser {
             return None;
         }
+        let engine = pane
+            .session
+            .as_ref()
+            .map(|session| session.read(cx).engine());
+        // A canvas keeps its floating agent's conversation, when Gentle
+        // Shell's: a Claude Code transcript only goes back to Claude Code.
+        let conversation = match &pane.session {
+            Some(session) => session.read(cx).session_file(),
+            None if pane.item.kind == PaneKind::Canvas => pane
+                .session_file
+                .clone()
+                .filter(|file| pi_rpc::claude::conversation_id(file).is_none()),
+            None => None,
+        };
+        let claude = engine.is_some_and(pi_rpc::Engine::is_claude);
         Some(SavedPane {
+            engine,
+            claude_transcript: conversation.clone().filter(|_| claude),
             kind: pane.item.kind,
             cwd: self.pane_cwd(pane, cx),
             path: pane.path.clone(),
-            // A canvas keeps its floating agent's conversation.
-            session: match &pane.session {
-                Some(session) => session.read(cx).session_file(),
-                None if pane.item.kind == PaneKind::Canvas => pane.session_file.clone(),
-                None => None,
-            },
+            session: conversation.filter(|_| !claude),
             title: pane
                 .session
                 .as_ref()
@@ -240,6 +260,8 @@ mod tests {
 
     fn pane(kind: PaneKind, folder: &str) -> SavedPane {
         SavedPane {
+            engine: None,
+            claude_transcript: None,
             kind,
             cwd: PathBuf::from(folder),
             path: None,

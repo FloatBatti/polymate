@@ -235,7 +235,7 @@ impl SessionView {
             self.backend.restart_pending = true;
             let note = language::text(
                 cx,
-                if pi_rpc::claude::selected() {
+                if self.claude() {
                     "session.lifecycle.reload_claude"
                 } else {
                     "session.lifecycle.reload"
@@ -261,7 +261,7 @@ impl SessionView {
     ) {
         // Claude Code switches its live mode itself; the picker follows the
         // mode it then reports.
-        if pi_rpc::claude::selected() {
+        if self.claude() {
             let command = serde_json::json!({"type": "set_permission_mode", "mode": mode.id()});
             self.request(command, cx, |this, result, cx| {
                 if this.report(result).is_none() {
@@ -371,6 +371,9 @@ impl SessionView {
     ///
     /// A backend that `exited` leaves it only once Claude Code named it: a
     /// resume that failed is not tried again, and the next start is fresh.
+    /// Nor is it tried from the transcript the tab saved: the tab forgets
+    /// that file, so neither a restart nor the window's next opening
+    /// resumes it.
     pub(super) fn remember_claude_session(&mut self, exited: bool) {
         let process = self.process();
         let id = process.as_ref().and_then(|process| {
@@ -381,6 +384,9 @@ impl SessionView {
             }
         });
         if id.is_some() || (exited && process.is_some()) {
+            if id.is_none() && self.claude() {
+                self.session_file = None;
+            }
             self.backend.claude_session = id;
         }
     }
@@ -405,6 +411,15 @@ impl SessionView {
         self.shutdown_backend();
         self.backend.started = true;
         self.backend.status = BackendStatus::Starting;
+        // A Claude Code tab restored with the window resumes the conversation
+        // its saved transcript names.
+        if self.claude() && self.backend.claude_session.is_none() {
+            self.backend.claude_session = self
+                .backend
+                .pending_session
+                .as_deref()
+                .and_then(pi_rpc::claude::conversation_id);
+        }
         #[cfg(test)]
         if let Some(inert) = cx.try_global::<super::InertTestBackend>() {
             inert.0.set(inert.0.get() + 1);
@@ -419,8 +434,9 @@ impl SessionView {
         // Desktop answers and event numbering are gone.
         self.desktop.reset();
         self.permission.reset(self.desktop.session());
-        // A Claude Code conversation the tab resumes keeps showing: Claude
-        // Code does not hand its messages back.
+        let claude = self.claude();
+        // A Claude Code conversation the tab resumes keeps showing until
+        // the backend hands its saved messages back.
         if self.backend.claude_session.is_none() {
             self.transcript = Transcript::default();
             self.markdown.clear();
@@ -470,8 +486,10 @@ impl SessionView {
         let claude_mode = claude_resume.as_ref().and(self.mode.map(|mode| mode.id()));
         let launched = resume.clone();
         match &resume {
-            Some(path) => self.preload_session(path.clone(), cx),
-            None => {
+            // Claude Code's transcript is read by its backend (`get_messages`),
+            // not as a Gentle Shell session file.
+            Some(path) if !claude => self.preload_session(path.clone(), cx),
+            _ => {
                 self.backend.preload = Preload::Off;
                 self._preload = Task::ready(());
             }
@@ -497,7 +515,6 @@ impl SessionView {
             let spawned = cx
                 .background_executor()
                 .spawn(async move {
-                    let claude = pi_rpc::claude::selected();
                     let runs_on = tab_runs_on(claude, runs_on, &cwd);
                     // The canvas this agent works on: its extension's tools.
                     let files: Vec<(String, &std::path::Path)> = canvas
@@ -750,7 +767,7 @@ impl SessionView {
     /// other tab stops asking too.
     pub(super) fn watch_sign_in(&mut self, cx: &mut Context<Self>) {
         let waiting = waits_for_sign_in(
-            pi_rpc::claude::selected(),
+            self.claude(),
             self.models.loaded,
             self.models.available.len(),
         );
@@ -986,6 +1003,29 @@ mod tests {
         (watched, cx)
     }
 
+    /// A tab takes its engine before it first starts; once started it keeps
+    /// it, a restart included.
+    #[gpui::test]
+    fn a_tab_keeps_the_engine_it_started_on(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        cx.update(|cx| cx.set_global(super::super::InertTestBackend(Default::default())));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = super::SessionView::new(std::env::temp_dir(), None, window, cx, false);
+            assert_eq!(view.engine(), pi_rpc::Engine::for_new_tabs());
+            view.set_engine(pi_rpc::Engine::Claude);
+            view
+        });
+        view.update(cx, |view, _| {
+            assert!(view.claude());
+            view.backend.started = true;
+            view.set_engine(pi_rpc::Engine::Gentle);
+            assert_eq!(view.engine(), pi_rpc::Engine::Claude);
+        });
+    }
+
     /// A Claude Code tab that started signed out restarts once, by itself,
     /// when its profile signs in, and not before.
     #[gpui::test]
@@ -1009,6 +1049,106 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(watched.asked(), 5);
         assert_eq!(watched.starts.get(), 1);
+    }
+
+    /// A Claude Code tab restored with the window resumes the conversation
+    /// its saved transcript names; a Gentle Shell tab's session file, or a
+    /// file that names no conversation, resumes none.
+    #[gpui::test]
+    fn a_restored_claude_tab_resumes_the_conversation_its_transcript_names(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let starts = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| cx.set_global(super::super::InertTestBackend(starts)));
+        let cwd = std::env::temp_dir();
+        let id = "4101518f-899d-4c0a-a6f8-ebf23c162a12";
+        let saved = cwd
+            .join("projects")
+            .join("C--work")
+            .join(format!("{id}.jsonl"));
+        for (engine, file, resumed) in [
+            (pi_rpc::Engine::Claude, saved.clone(), Some(id)),
+            (pi_rpc::Engine::Gentle, saved.clone(), None),
+            (
+                pi_rpc::Engine::Claude,
+                cwd.join("2026-12-07T10-00-00_ab.jsonl"),
+                None,
+            ),
+            (pi_rpc::Engine::Claude, cwd.join(format!("{id}.json")), None),
+        ] {
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                let mut view = super::SessionView::new(cwd.clone(), None, window, cx, false);
+                view.set_engine(engine);
+                view
+            });
+            view.update_in(cx, |view, window, cx| {
+                view.backend.pending_session = Some(file.clone());
+                view.start(window, cx);
+            });
+            view.read_with(cx, |view, _| {
+                assert_eq!(view.backend.claude_session.as_deref(), resumed, "{file:?}");
+            });
+        }
+    }
+
+    /// A Claude Code backend that exits before it names the conversation
+    /// it was launched to resume (the resume failed) leaves the tab on no
+    /// conversation: its transcript is forgotten too, so neither a restart
+    /// nor the window's next opening tries that resume again.
+    #[gpui::test]
+    fn a_failed_claude_resume_forgets_the_transcript_it_came_from(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let starts = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| cx.set_global(super::super::InertTestBackend(starts)));
+        let cwd = std::env::temp_dir();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = super::SessionView::new(cwd.clone(), None, window, cx, false);
+            view.set_engine(pi_rpc::Engine::Claude);
+            view
+        });
+        // A process launched to resume `s1` that never names a conversation.
+        let (program, wait) = if cfg!(windows) {
+            ("cmd.exe", "ping -n 6 127.0.0.1 > NUL & rem")
+        } else {
+            ("/bin/sh", "sleep 5 #")
+        };
+        let spec = pi_rpc::LaunchSpec {
+            program: program.into(),
+            args: if cfg!(windows) {
+                vec!["/C".into(), wait.into(), "--resume".into(), "s1".into()]
+            } else {
+                vec!["-c".into(), wait.into(), "--resume".into(), "s1".into()]
+            },
+            cwd: cwd.clone(),
+            env: Vec::new(),
+            launcher: program.into(),
+            bundled: None,
+        };
+        let (process, _incoming) = pi_rpc::PiProcess::spawn_claude(&spec).expect("spawn");
+        assert_eq!(process.resume_id().as_deref(), Some("s1"));
+        let transcript = cwd.join("s1.jsonl");
+        view.update(cx, |view, _| {
+            view.backend.status = super::BackendStatus::Ready(process);
+            view.session_file = Some(transcript.clone());
+            view.remember_claude_session(false);
+            assert_eq!(
+                view.backend.claude_session.as_deref(),
+                Some("s1"),
+                "restart"
+            );
+            assert_eq!(view.session_file(), Some(transcript.clone()));
+            view.remember_claude_session(true);
+            assert_eq!(view.backend.claude_session, None, "exit");
+            assert_eq!(view.session_file(), None, "the transcript is forgotten");
+            view.shutdown_backend();
+        });
     }
 
     /// A tab with no backend running yet (still starting, or failed to

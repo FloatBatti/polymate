@@ -34,17 +34,10 @@ impl SettingsView {
         // scoped to the selected configuration section.
         let page_ = v_flex().gap_3();
         let sections: Option<Div> = match page {
-            // Claude Code's card reads nothing of Gentle Shell's: no wait.
-            SettingsPage::GeneralShell if pi_rpc::claude::selected() => {
-                Some(general::claude_code(self, cx))
-            }
             SettingsPage::GeneralShell => snapshot.map(|s| general::shell(self, s, cx)),
             SettingsPage::GeneralBackend => Some(page_.child(self.runs_on_section(cx))),
             SettingsPage::GeneralWorkspaces => Some(page_.child(self.workspaces_section(cx))),
-            // The telemetry consent is gentle-ai's: none with Claude Code.
-            SettingsPage::GeneralDiagnostics if pi_rpc::claude::selected() => {
-                Some(page_.child(self.diagnostics_section(cx)))
-            }
+            // The telemetry consent is gentle-ai's, for Gentle Shell's tabs.
             SettingsPage::GeneralDiagnostics => Some(
                 page_
                     .child(self.diagnostics_section(cx))
@@ -129,10 +122,7 @@ fn reading_configuration(cx: &App) -> AnyElement {
         .text_sm()
         .text_color(ui::muted())
         .child(Spinner::new().small().color(ui::accent()))
-        .child(language::text(
-            cx,
-            engine_key("settings.reading", pi_rpc::claude::selected()),
-        ))
+        .child(language::text(cx, engine_key("settings.reading", false)))
         .into_any_element()
 }
 

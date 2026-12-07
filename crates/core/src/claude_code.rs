@@ -642,6 +642,141 @@ fn update(event: Value) -> Value {
     json!({"type": "message_update", "assistantMessageEvent": event})
 }
 
+/// A saved Claude Code conversation (`<config>/projects/<folder>/<id>.jsonl`,
+/// one record a line) as the Pi messages `get_messages` answers, so a tab
+/// that resumes it shows what was said: the user's prompts as typed, the
+/// assistant's text, thinking and tool calls, and each tool's result.
+/// Claude Code's own messages to the model, the summary a compaction
+/// leaves (the messages before it stay in the file), helpers' threads and
+/// the file's other records stay out; a line that is not JSON is skipped.
+pub fn transcript_messages(text: &str) -> Vec<Value> {
+    let mut messages: Vec<Value> = Vec::new();
+    // Each tool call by id: its Claude Code name and input.
+    let mut calls: HashMap<String, (String, Value)> = HashMap::new();
+    // The assistant message the last records added to, by its id.
+    let mut open: Option<String> = None;
+    for line in text.lines() {
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if record["isSidechain"] == true
+            || !record["parent_tool_use_id"].is_null()
+            || record["isCompactSummary"] == true
+            || record["isVisibleInTranscriptOnly"] == true
+        {
+            continue;
+        }
+        let message = &record["message"];
+        match record["type"].as_str() {
+            Some("assistant") => {
+                let id = message["id"].as_str().map(str::to_string);
+                let blocks = transcript_blocks(&message["content"], &mut calls);
+                let continues = id.is_some() && id == open;
+                match messages.last_mut() {
+                    Some(last) if continues => {
+                        if let Some(content) = last["content"].as_array_mut() {
+                            content.extend(blocks);
+                        }
+                        last["usage"] = pi_usage(&message["usage"]);
+                    }
+                    _ => {
+                        messages.push(json!({
+                            "role": "assistant",
+                            "content": blocks,
+                            "usage": pi_usage(&message["usage"]),
+                            "stopReason": "stop",
+                        }));
+                        open = id;
+                    }
+                }
+            }
+            Some("user") => {
+                open = None;
+                let content = &message["content"];
+                let results: Vec<&Value> = content
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|block| block["type"] == "tool_result")
+                    .collect();
+                if results.is_empty() {
+                    if record["isMeta"] == true {
+                        continue;
+                    }
+                    let content = match (content, typed_command(content)) {
+                        (_, Some(typed)) => Value::String(typed),
+                        (Value::String(_), None) => content.clone(),
+                        _ => pi_content(content),
+                    };
+                    messages.push(json!({"role": "user", "content": content}));
+                    continue;
+                }
+                for result in results {
+                    let call_id = result["tool_use_id"].as_str().unwrap_or_default();
+                    let call = calls.get(call_id);
+                    let details = match call {
+                        Some((name, input)) if name == "Edit" => {
+                            edit_diff(input).map_or(Value::Null, |diff| json!({"diff": diff}))
+                        }
+                        Some((name, _)) if name == GENUI_TOOL => {
+                            let saved = &record["toolUseResult"]["_meta"]["batrix"]["details"];
+                            if saved.is_null() {
+                                record["tool_use_result"]["_meta"]["batrix"]["details"].clone()
+                            } else {
+                                saved.clone()
+                            }
+                        }
+                        _ => Value::Null,
+                    };
+                    let tool_name =
+                        call.map_or_else(String::new, |(name, input)| tool_call(name, input).0);
+                    messages.push(json!({
+                        "role": "toolResult",
+                        "toolCallId": call_id,
+                        "toolName": tool_name,
+                        "isError": result["is_error"].as_bool().unwrap_or(false),
+                        "content": pi_content(&result["content"]),
+                        "details": details,
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+    messages
+}
+
+/// An assistant record's blocks as Pi's saved ones: `text`, non-empty
+/// `thinking`, and each `tool_use` as a `toolCall` with Pi's name and
+/// arguments ([`tool_call`]), kept in `calls` for its result.
+fn transcript_blocks(content: &Value, calls: &mut HashMap<String, (String, Value)>) -> Vec<Value> {
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|block| match block["type"].as_str() {
+            Some("text") => Some(json!({"type": "text", "text": block["text"]})),
+            Some("thinking") => block["thinking"]
+                .as_str()
+                .filter(|thinking| !thinking.is_empty())
+                .map(|thinking| json!({"type": "thinking", "thinking": thinking})),
+            Some("tool_use") => {
+                let id = block["id"].as_str()?;
+                let name = block["name"].as_str().unwrap_or_default();
+                calls.insert(id.to_string(), (name.to_string(), block["input"].clone()));
+                let (pi_name, arguments) = tool_call(name, &block["input"]);
+                Some(json!({
+                    "type": "toolCall",
+                    "id": id,
+                    "name": pi_name,
+                    "arguments": arguments,
+                }))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1115,5 +1250,101 @@ mod tests {
         assert_eq!(events[0]["message"]["content"], "Interrupted");
         assert_eq!(events[1]["message"]["stopReason"], "aborted");
         assert_eq!(events[2]["type"], "agent_settled");
+    }
+
+    fn saved(records: &[Value]) -> String {
+        records
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            )
+    }
+
+    #[test]
+    fn a_saved_conversation_reads_back_as_pi_messages() {
+        let text = saved(&[
+            json!({"type": "session-owner", "sessionId": "s1"}),
+            json!({"type": "user", "isMeta": true, "message": {"role": "user", "content": "<local-command-caveat>x</local-command-caveat>"}}),
+            json!({"type": "user", "message": {"role": "user", "content": "<command-message>review</command-message>
+<command-name>/review</command-name>
+<command-args>PR 12</command-args>"}}),
+            json!({"type": "user", "message": {"role": "user", "content": "Edit the file"}}),
+            json!({"type": "user", "isCompactSummary": true, "isVisibleInTranscriptOnly": true,
+                "message": {"role": "user", "content": "This session is being continued"}}),
+            json!({"type": "system", "subtype": "local_command", "content": "<local-command-stdout>x</local-command-stdout>"}),
+            json!({"type": "assistant", "message": {"id": "m1", "content": [{"type": "thinking", "thinking": "", "signature": "x"}]}}),
+            json!({"type": "assistant", "message": {"id": "m1", "content": [{"type": "text", "text": "On it."}]}}),
+            json!({"type": "assistant", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "t1", "name": "Edit", "input": {"file_path": "a.rs", "old_string": "a", "new_string": "b"}}], "usage": {"input_tokens": 3, "output_tokens": 4}}}),
+            json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "Updated", "is_error": false}]}, "toolUseResult": {}}),
+            json!({"type": "assistant", "isSidechain": true, "message": {"id": "h1", "content": [{"type": "text", "text": "helper"}]}}),
+            json!({"type": "assistant", "message": {"id": "m2", "content": [{"type": "text", "text": "Done."}]}}),
+            "not json".into(),
+        ]);
+        let messages = transcript_messages(&text);
+        let roles: Vec<&str> = messages.iter().filter_map(|m| m["role"].as_str()).collect();
+        assert_eq!(
+            roles,
+            ["user", "user", "assistant", "toolResult", "assistant"]
+        );
+        assert_eq!(messages[0]["content"], "/review PR 12");
+        assert_eq!(messages[1]["content"], "Edit the file");
+        assert_eq!(
+            messages[2]["content"],
+            json!([
+                {"type": "text", "text": "On it."},
+                {"type": "toolCall", "id": "t1", "name": "edit", "arguments": {"path": "a.rs"}},
+            ])
+        );
+        assert_eq!(messages[2]["usage"]["output"], 4);
+        assert_eq!(messages[3]["toolCallId"], "t1");
+        assert_eq!(messages[3]["toolName"], "edit");
+        assert_eq!(
+            messages[3]["details"]["diff"],
+            "-a
++b"
+        );
+        assert_eq!(messages[4]["content"][0]["text"], "Done.");
+
+        let mut transcript = crate::transcript::Transcript::default();
+        transcript.load_messages(&messages);
+        let items = format!("{:?}", transcript.items);
+        assert!(
+            items.contains("Edit the file") && items.contains("Done."),
+            "{items}"
+        );
+        assert!(items.contains("Done") && items.contains("a.rs"), "{items}");
+        assert!(!items.contains("helper"), "{items}");
+    }
+
+    #[test]
+    fn a_saved_gentle_ui_call_keeps_its_panel_and_a_missing_result_fails() {
+        let text = saved(&[
+            json!({"type": "assistant", "message": {"id": "m1", "content": [
+                {"type": "tool_use", "id": "g1", "name": GENUI_TOOL, "input": {"title": "T"}},
+                {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "ls"}},
+            ]}}),
+            json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "g1", "content": [{"type": "text", "text": "shown"}]}]},
+                "toolUseResult": {"_meta": {"batrix": {"details": {"surface": 1}}}}}),
+        ]);
+        let messages = transcript_messages(&text);
+        assert_eq!(messages[0]["content"][0]["name"], crate::genui::TOOL);
+        assert_eq!(messages[0]["content"][1]["name"], "bash");
+        assert_eq!(messages[1]["details"], json!({"surface": 1}));
+        assert_eq!(messages.len(), 2, "the Bash call has no result");
+    }
+
+    #[test]
+    fn an_empty_or_unreadable_file_has_no_messages() {
+        assert!(transcript_messages("").is_empty());
+        assert!(
+            transcript_messages(
+                "{\"type\": \"summary\"}
+nope"
+            )
+            .is_empty()
+        );
     }
 }

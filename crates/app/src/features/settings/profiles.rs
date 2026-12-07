@@ -253,12 +253,6 @@ impl SettingsView {
             language::text(cx, "settings.nav.agents.profiles"),
             language::text(cx, "settings.profiles.description"),
         );
-        if !pi_rpc::claude::selected() {
-            return head.child(note(
-                Tone::Info,
-                language::text(cx, "settings.profiles.claude_only"),
-            ));
-        }
         let ui_state = &self.profiles;
         let mut list = v_flex().pt_2();
         for (index, profile) in ui_state.list.iter().enumerate() {

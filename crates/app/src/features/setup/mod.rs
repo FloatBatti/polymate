@@ -695,15 +695,17 @@ fn meta(id: CheckId) -> (&'static str, &'static str, Need) {
             "setup.check.engram.summary",
             Need::Recommended,
         ),
+        // Claude Code runs the tabs of the user's own Claude subscription:
+        // never needed to chat through Gentle Shell's providers.
         CheckId::Claude => (
             "setup.check.claude.title",
             "setup.check.claude.summary",
-            Need::Required,
+            Need::Recommended,
         ),
         CheckId::ClaudeLogin => (
             "setup.check.claude_login.title",
             "setup.check.claude_login.summary",
-            Need::Required,
+            Need::Recommended,
         ),
         CheckId::Kit => (
             "setup.check.kit.title",
@@ -713,25 +715,48 @@ fn meta(id: CheckId) -> (&'static str, &'static str, Need) {
     }
 }
 
+/// What a check takes when new tabs start on `engine`: with Claude Code
+/// (`BATRIX_AI_ENGINE=claude`), Claude Code and its sign-in are what the
+/// first tab needs, and Gentle Shell's own checks are only recommended.
+fn need_for_new_tabs(id: CheckId, need: Need, engine: pi_rpc::Engine) -> Need {
+    if !engine.is_claude() {
+        return need;
+    }
+    match id {
+        CheckId::Claude | CheckId::ClaudeLogin => Need::Required,
+        CheckId::Node | CheckId::Go | CheckId::GentleShell | CheckId::Setup | CheckId::Provider => {
+            Need::Recommended
+        }
+        _ => need,
+    }
+}
+
 /// The checks shown on `os` (`std::env::consts::OS`), in display order,
-/// with Gentle Shell on this computer as the engine. The kit sets up
-/// Gentle Shell as well as Claude Code, so it is checked here too.
+/// with Gentle Shell on this computer: Gentle Shell's, then Claude Code's
+/// (the engine of Claude subscription tabs, after the provider: never a
+/// default), then the kit, which sets up both.
 fn check_order(os: &str) -> Vec<CheckId> {
     use CheckId::*;
     let mut ids = vec![Node];
     if os == "windows" {
         ids.push(Go);
     }
-    ids.extend([GentleShell, Setup, Provider, Kit, Git, Engram]);
+    ids.extend([
+        GentleShell,
+        Setup,
+        Provider,
+        Claude,
+        ClaudeLogin,
+        Kit,
+        Git,
+        Engram,
+    ]);
     ids
 }
 
 /// Blocking: probes every dependency relevant to this OS.
 pub fn run_checks(words: &Words) -> Vec<Check> {
     apply_toolchain_path();
-    if pi_rpc::claude::selected() {
-        return claude_checks(words);
-    }
     let choice = crate::features::backend::saved();
     if choice != gentle_core::backend::Backend::Local {
         return remote::run_checks(&choice, words);
@@ -741,7 +766,8 @@ pub fn run_checks(words: &Words) -> Vec<Check> {
         .as_ref()
         .is_ok_and(|launcher| launcher.spec.managed_by_gentle_ai());
     let agent = pi_rpc::resolve_homes().agent;
-    let claude = pi_rpc::find_program("claude");
+    // The native install first: the one Claude Code tabs run.
+    let claude = pi_rpc::claude::program();
     let signed_in = claude.as_deref().and_then(gentle::claude_signed_in);
     check_order(std::env::consts::OS)
         .into_iter()
@@ -764,34 +790,7 @@ pub fn run_checks(words: &Words) -> Vec<Check> {
                 (status, fix)
             };
             let (title, summary, need) = meta(id);
-            Check {
-                id,
-                title,
-                summary,
-                need,
-                status,
-                fix,
-            }
-        })
-        .collect()
-}
-
-/// Blocking: the checks with Claude Code as the engine (on this computer).
-fn claude_checks(words: &Words) -> Vec<Check> {
-    // The native install first: the one the tabs run.
-    let claude = pi_rpc::claude::program();
-    let signed_in = claude.as_deref().and_then(gentle::claude_signed_in);
-    claude::ORDER
-        .into_iter()
-        .map(|id| {
-            let (status, fix) = match id {
-                CheckId::Claude => claude::check_claude(claude.as_deref(), words),
-                CheckId::ClaudeLogin => claude::check_login(signed_in, words),
-                CheckId::Kit => claude::check_kit(words),
-                CheckId::Git => extras::check_git(words),
-                _ => extras::check_engram(words),
-            };
-            let (title, summary, need) = meta(id);
+            let need = need_for_new_tabs(id, need, pi_rpc::Engine::for_new_tabs());
             Check {
                 id,
                 title,
@@ -946,7 +945,17 @@ mod tests {
 
     #[test]
     fn checks_per_os_in_display_order() {
-        let unix = vec![Node, GentleShell, Setup, Provider, Kit, Git, Engram];
+        let unix = vec![
+            Node,
+            GentleShell,
+            Setup,
+            Provider,
+            Claude,
+            ClaudeLogin,
+            Kit,
+            Git,
+            Engram,
+        ];
         assert_eq!(check_order("macos"), unix);
         assert_eq!(check_order("linux"), unix);
         let windows = check_order("windows");
@@ -959,9 +968,35 @@ mod tests {
         for os in ["windows", "macos", "linux"] {
             assert!(check_order(os).contains(&Kit), "{os}");
         }
-        // Recommended, as with Claude Code: a missing PowerShell 7 never
-        // keeps Gentle Shell from starting.
+        // Recommended: a missing PowerShell 7 never keeps Gentle Shell
+        // from starting.
         assert_eq!(meta(Kit).2, Need::Recommended);
+    }
+
+    #[test]
+    fn claude_code_is_checked_after_the_provider_and_never_required() {
+        for os in ["windows", "macos", "linux"] {
+            let order = check_order(os);
+            let at = |id| order.iter().position(|c| *c == id).unwrap();
+            assert!(at(Provider) < at(Claude), "{os}");
+            assert_eq!(at(Claude) + 1, at(ClaudeLogin), "{os}");
+        }
+        assert_eq!(meta(Claude).2, Need::Recommended);
+        assert_eq!(meta(ClaudeLogin).2, Need::Recommended);
+    }
+
+    #[test]
+    fn with_new_tabs_on_claude_code_claude_code_is_required_and_gentle_shell_recommended() {
+        let need = |id| need_for_new_tabs(id, meta(id).2, pi_rpc::Engine::Claude);
+        assert_eq!(need(Claude), Need::Required);
+        assert_eq!(need(ClaudeLogin), Need::Required);
+        for id in [Node, Go, GentleShell, Setup, Provider, Kit, Git, Engram] {
+            assert_eq!(need(id), Need::Recommended, "{id:?}");
+        }
+        for id in [Node, Claude, Provider, Git] {
+            let gentle = need_for_new_tabs(id, meta(id).2, pi_rpc::Engine::Gentle);
+            assert_eq!(gentle, meta(id).2, "{id:?}");
+        }
     }
 
     #[test]

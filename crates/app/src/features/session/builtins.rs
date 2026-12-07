@@ -47,8 +47,8 @@ pub(super) const BUILTINS: &[(&str, &str)] = &[
 /// The commands still without a Desktop implementation are this crate's too:
 /// the core names them and knows their key, `menu` carries it as the row's
 /// description.
-pub(crate) fn description_key(name: &str) -> Option<&'static str> {
-    description_key_for(name, pi_rpc::claude::selected())
+pub(crate) fn description_key(name: &str, claude: bool) -> Option<&'static str> {
+    description_key_for(name, claude)
 }
 
 /// [`description_key`] with Claude Code as the engine (`claude`) or not:

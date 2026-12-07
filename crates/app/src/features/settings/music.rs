@@ -108,10 +108,7 @@ impl SettingsView {
             language::text(cx, "settings.integrations.music.section"),
             language::text(
                 cx,
-                super::pages::engine_key(
-                    "settings.integrations.music.description",
-                    pi_rpc::claude::selected(),
-                ),
+                super::pages::engine_key("settings.integrations.music.description", false),
             ),
         );
         if !music::supported() {

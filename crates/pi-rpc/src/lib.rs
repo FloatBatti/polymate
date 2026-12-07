@@ -7,6 +7,7 @@
 
 pub mod claude;
 pub mod desktop_rpc;
+mod engine;
 pub mod file_cache;
 pub mod genui;
 mod home;
@@ -23,6 +24,7 @@ pub use login::{
     AuthEvent, AuthPrompt, LoginHelper, LoginMessage, PromptOption, ProviderInfo, sign_in_withheld,
 };
 
+pub use engine::Engine;
 pub use job::contain;
 #[cfg(windows)]
 pub use launch::neutral_dir;
@@ -109,6 +111,17 @@ impl PiProcess {
         if let Some(id) = claude::resume_of(&spec.args) {
             engine.resuming(id);
         }
+        // Where Claude Code saves its conversations: the folder the launch
+        // names, else the one it inherits from the app, else its default.
+        engine.set_config(
+            spec.env
+                .iter()
+                .find(|(key, _)| key == claude::CONFIG_ENV)
+                .map(|(_, dir)| dir.clone())
+                .or_else(|| std::env::var_os(claude::CONFIG_ENV))
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| home::home_dir().join(".claude")),
+        );
         // Agent UI: the tab's gentle_ui server and its channel back, when
         // Node is there to run it and its files can be written. The token
         // stays out of the caller's spec and off the command line: only
@@ -335,6 +348,23 @@ impl PiProcess {
             claude::Plan::Write(line) => {
                 self.write(&line)?;
                 let _ = tx.try_send(reply(true, Value::Null, None));
+            }
+            claude::Plan::Saved => {
+                let engine = self.claude.clone();
+                std::thread::Builder::new()
+                    .name("claude-transcript".into())
+                    .spawn(move || {
+                        let messages = engine
+                            .map(|engine| engine.saved_messages())
+                            .unwrap_or_default();
+                        let _ = tx.send_blocking(Response {
+                            id: None,
+                            command: kind.clone(),
+                            success: true,
+                            data: json!({"messages": messages}),
+                            error: None,
+                        });
+                    })?;
             }
             claude::Plan::GenUi(args) => match engine.genui_event(&args) {
                 // As Pi reports an extension command it ran.

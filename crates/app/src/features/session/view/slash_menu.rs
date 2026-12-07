@@ -147,6 +147,7 @@ impl SessionView {
             return None;
         }
         let cursor = self.slash_cursor(&text, matches.len());
+        let claude = self.claude();
         Some(
             ui::pop_in(
                 "slash-menu",
@@ -194,9 +195,10 @@ impl SessionView {
                                             });
                                             // The app's own built-ins carry a text key here;
                                             // a backend command brings its own sentence.
-                                            let description = builtins::description_key(&name)
-                                                .map(|key| language::text(cx, key))
-                                                .unwrap_or(description);
+                                            let description =
+                                                builtins::description_key(&name, claude)
+                                                    .map(|key| language::text(cx, key))
+                                                    .unwrap_or(description);
                                             h_flex()
                                                 .id(("command", i))
                                                 .debug_selector(move || {

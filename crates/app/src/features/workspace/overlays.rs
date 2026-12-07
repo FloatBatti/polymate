@@ -63,6 +63,7 @@ impl Workspace {
             .active_session()
             .map(|t| t.read(cx).commands())
             .unwrap_or_default();
+        let claude = self.active_engine(cx).is_claude();
         let workspaces = self.workspace_rows();
         let input = PaletteInput {
             tabs: self.palette_tabs(cx),
@@ -73,6 +74,7 @@ impl Workspace {
             category,
             tab_layout: self.tab_layout,
             browser_card,
+            claude,
         };
         let view = cx.new(|cx| PaletteView::new(input, window, cx));
         let subscription = cx.subscribe_in(
@@ -473,7 +475,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if pi_only_screen(screen, pi_rpc::claude::selected()) {
+        if pi_only_screen(screen, self.active_engine(cx).is_claude()) {
             window.push_notification(
                 Notification::info(language::text(cx, "workspace.overlay.pi_only_screen")),
                 cx,
@@ -555,7 +557,7 @@ impl Workspace {
                     }
                     Screen::Resume => self.open_sessions(window, cx),
                     // Claude Code signs in per profile, never in Providers.
-                    Screen::Login | Screen::Logout if pi_rpc::claude::selected() => {
+                    Screen::Login | Screen::Logout if self.active_engine(cx).is_claude() => {
                         self.open_providers(window, cx)
                     }
                     Screen::Login | Screen::Logout => {
@@ -741,18 +743,20 @@ impl Workspace {
                         tab.update(cx, |s, cx| s.new_session(window, cx));
                     }
                 }
-                // The agent in the conversation's folder switches to it;
-                // with none there (another project's, or the only agent was
-                // closed) it opens in a new agent tab.
+                // The Gentle Shell agent in the conversation's folder
+                // switches to it; with none there (another project's, the
+                // only agent was closed, or it runs on Claude Code) it opens
+                // in a new Gentle Shell agent tab.
                 SessionsEvent::Open { path, cwd } => {
                     this.close_overlay(window, cx);
                     let path = path.clone();
                     match this
                         .active_session()
-                        .filter(|tab| tab.read(cx).cwd() == cwd)
+                        .filter(|tab| tab.read(cx).cwd() == cwd && !tab.read(cx).claude())
                     {
                         Some(tab) => tab.update(cx, |s, cx| s.open_session(path, cx)),
-                        None => this.open_tab(
+                        None => this.open_tab_on(
+                            pi_rpc::Engine::Gentle,
                             PaneKind::Agent,
                             cwd.clone(),
                             None,
@@ -985,8 +989,13 @@ impl Workspace {
                 SettingsEvent::MusicChanged => {
                     this.music.update(cx, |music, cx| music.refresh(cx));
                 }
+                // Gentle Shell was updated: its tabs restart on the new
+                // build; Claude Code tabs never ran it.
                 SettingsEvent::BackendUpdated => {
                     for tab in this.sessions() {
+                        if tab.read(cx).claude() {
+                            continue;
+                        }
                         tab.update(cx, |session, cx| session.restart_for_update(window, cx));
                     }
                 }
@@ -1100,15 +1109,21 @@ impl Workspace {
         self.show_overlay(Overlay::Usage(view), subscription, window, cx);
     }
 
-    /// Providers, where agents sign in. With Claude Code as the engine each
-    /// Claude profile signs in on its own: Configuration's Claude profiles
-    /// page instead (a welcome screen that asked does not come back).
+    /// Providers, where Gentle Shell's agents sign in. A Claude Code tab signs
+    /// in through its Claude profile: Configuration's Claude profiles page
+    /// instead (a welcome screen that asked does not come back).
     pub(super) fn open_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if pi_rpc::claude::selected() {
+        if self.active_engine(cx).is_claude() {
             self.resume_welcome = None;
             self.open_claude_profiles(window, cx);
             return;
         }
+        self.open_gentle_providers(window, cx);
+    }
+
+    /// Providers itself, whatever the active tab runs: the setup checklist
+    /// and the welcome screen ask for a Gentle Shell provider.
+    fn open_gentle_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cwd = self.active_cwd(cx);
         let view = cx.new(|cx| ProvidersView::new(cwd, window, cx));
         self.attach_providers(view, window, cx);
@@ -1131,8 +1146,13 @@ impl Workspace {
                         this.attach_welcome(view, window, cx);
                     }
                 }
+                // A Gentle Shell provider signed in or out: only Gentle
+                // Shell tabs read those credentials.
                 ProvidersEvent::Changed => {
                     for tab in this.sessions() {
+                        if tab.read(cx).claude() {
+                            continue;
+                        }
                         tab.update(cx, |session, cx| session.reload_credentials(window, cx));
                     }
                 }
@@ -1198,7 +1218,7 @@ impl Workspace {
                 WelcomeEvent::Setup(OnboardingEvent::SignIn) => {
                     this.resume_welcome = Some(view.clone());
                     this.close_overlay(window, cx);
-                    this.open_providers(window, cx);
+                    this.open_gentle_providers(window, cx);
                 }
                 WelcomeEvent::Setup(event) => {
                     let usable = view.read(cx).usable(cx);
@@ -1228,7 +1248,7 @@ impl Workspace {
             }
             OnboardingEvent::SignIn => {
                 self.close_overlay(window, cx);
-                self.open_providers(window, cx);
+                self.open_gentle_providers(window, cx);
             }
             OnboardingEvent::Terminal(command) => {
                 self.close_overlay(window, cx);
@@ -1377,6 +1397,8 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         // A folder that's gone, so neither agent starts a backend.
         let saved = SavedPane {
+            engine: None,
+            claude_transcript: None,
             kind: PaneKind::Agent,
             cwd: root.join("gone"),
             path: None,

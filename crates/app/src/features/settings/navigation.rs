@@ -454,46 +454,12 @@ impl SettingsPage {
         self.info().category
     }
 
-    /// The pages only Gentle Shell fills: where it runs, its persona and
-    /// helpers, its generative UI tool, its models and sign-ins, its MCP
-    /// servers, Gentle Tower and its updates. Claude Code runs on this
-    /// computer and signs in per Claude profile, so they are hidden with it.
-    const GENTLE_SHELL_ONLY: [Self; 7] = [
-        Self::GeneralBackend,
-        Self::AgentsGentleAi,
-        Self::ModelsDefaults,
-        Self::ModelsProviders,
-        Self::IntegrationsMcp,
-        Self::IntegrationsTower,
-        Self::UpdatesTools,
-    ];
-
-    /// Whether the page is offered with the engine new tabs run on.
+    /// Whether the page is offered: every one is, as tabs run on Gentle
+    /// Shell or Claude Code side by side (Claude profiles and Gentle Shell's
+    /// own pages included).
     pub fn available(self) -> bool {
-        self.available_for(pi_rpc::claude::selected())
-    }
-
-    /// Whether the page is offered when Claude Code is the engine (`claude`)
-    /// or not: the Claude profiles page only with Claude Code (with Pi only
-    /// the Kit page uses a profile, and picks it there), the Gentle
-    /// Shell-only pages only without it.
-    pub fn available_for(self, claude: bool) -> bool {
-        if claude {
-            !Self::GENTLE_SHELL_ONLY.contains(&self)
-        } else {
-            self != Self::AgentsProfiles
-        }
-    }
-
-    /// The page shown when `self` is asked for with Claude Code as the
-    /// engine (`claude`) or not: a page hidden with Claude Code falls back to
-    /// the default page; with Pi every page opens as asked.
-    pub fn reachable_for(self, claude: bool) -> Self {
-        if claude && !self.available_for(true) {
-            Self::default()
-        } else {
-            self
-        }
+        let _ = self;
+        true
     }
 
     pub fn id(self) -> &'static str {
@@ -502,7 +468,7 @@ impl SettingsPage {
 
     /// The catalog key of the page's title.
     pub fn label(self) -> &'static str {
-        self.label_for(pi_rpc::claude::selected())
+        self.label_for(false)
     }
 
     /// The catalog key of the page's title with Claude Code as the engine
@@ -516,7 +482,7 @@ impl SettingsPage {
 
     /// The catalog key of the page's one-line description.
     pub fn description(self) -> &'static str {
-        self.description_for(pi_rpc::claude::selected())
+        self.description_for(false)
     }
 
     /// The catalog key of the page's one-line description with Claude Code
@@ -557,8 +523,10 @@ impl SettingsPage {
     /// and commonly used setting names. It only locates a page; it never
     /// changes a setting or its storage. `text` is the interface language's
     /// text for a key, so a page is found in the language it is drawn in.
+    /// Either engine's words find it: General's first page shows Claude
+    /// Code's card next to Gentle Shell's.
     pub fn matches_query(self, query: &str, text: &dyn Fn(&'static str) -> String) -> bool {
-        self.matches_query_for(query, text, pi_rpc::claude::selected())
+        self.matches_query_for(query, text, false) || self.matches_query_for(query, text, true)
     }
 
     /// [`Self::matches_query`] with Claude Code as the engine (`claude`) or
@@ -1001,81 +969,29 @@ mod tests {
         }
     }
 
-    /// The first page the search lands on with Claude Code as the engine
-    /// (`claude`) or not, among the pages offered then.
+    /// The first page the search lands on by the words Claude Code
+    /// (`claude`) or Gentle Shell shows it with.
     fn first_for(query: &str, claude: bool) -> Option<SettingsPage> {
-        SettingsPage::ALL.into_iter().find(|page| {
-            page.available_for(claude) && page.matches_query_for(query, &english(), claude)
-        })
-    }
-
-    #[test]
-    fn claude_profiles_are_offered_only_with_claude_code_as_the_engine() {
-        assert_eq!(
-            SettingsPage::AgentsProfiles.available(),
-            pi_rpc::claude::selected()
-        );
-        assert!(!SettingsPage::AgentsProfiles.available_for(false));
-        assert!(SettingsPage::AgentsProfiles.available_for(true));
-        assert_eq!(SettingsPage::AgentsProfiles.category(), Category::Agents);
-        // With Pi every other page stays, exactly as before.
-        for page in SettingsPage::ALL {
-            if page != SettingsPage::AgentsProfiles {
-                assert!(page.available_for(false), "{page:?}");
-            }
-        }
-        assert_eq!(first("claude profiles"), Some(SettingsPage::AgentsProfiles));
-        assert_eq!(
-            first_for("claude profiles", true),
-            Some(SettingsPage::AgentsProfiles)
-        );
-    }
-
-    #[test]
-    fn gentle_shell_only_pages_are_hidden_with_claude_code_as_the_engine() {
-        let hidden: Vec<_> = SettingsPage::ALL
+        SettingsPage::ALL
             .into_iter()
-            .filter(|page| !page.available_for(true))
-            .collect();
-        assert_eq!(
-            hidden,
-            [
-                SettingsPage::GeneralBackend,
-                SettingsPage::AgentsGentleAi,
-                SettingsPage::ModelsDefaults,
-                SettingsPage::ModelsProviders,
-                SettingsPage::IntegrationsMcp,
-                SettingsPage::IntegrationsTower,
-                SettingsPage::UpdatesTools,
-            ]
-        );
-        // General's first page, Setup & requirements included, stays, and
-        // so does Agent UI: Claude Code tabs get gentle_ui by MCP.
-        assert!(SettingsPage::GeneralShell.available_for(true));
-        assert!(SettingsPage::AgentsAgentUi.available_for(true));
-        assert!(SettingsPage::default().available_for(true));
-        assert_eq!(first_for("wsl", true), None);
-        assert_eq!(first_for("gentle tower", true), None);
+            .find(|page| page.matches_query_for(query, &english(), claude))
     }
 
     #[test]
-    fn hidden_pages_fall_back_to_the_default_page_with_claude_code() {
+    fn every_page_is_offered_now_that_tabs_run_on_either_engine() {
         for page in SettingsPage::ALL {
-            // With Pi every page opens as asked, Claude profiles included.
-            assert_eq!(page.reachable_for(false), page, "{page:?}");
-            let shown = page.reachable_for(true);
-            assert!(shown.available_for(true), "{page:?}");
-            if page.available_for(true) {
-                assert_eq!(shown, page, "{page:?}");
-            } else {
-                assert_eq!(shown, SettingsPage::default(), "{page:?}");
-            }
+            assert!(page.available(), "{page:?}");
         }
-        // `/gentle:persona` asks for Agents' Gentle AI page.
+        // Claude profiles and Gentle Shell's own pages side by side.
+        assert_eq!(first("claude profiles"), Some(SettingsPage::AgentsProfiles));
+        assert_eq!(first("wsl"), Some(SettingsPage::GeneralBackend));
+        assert_eq!(first("gentle tower"), Some(SettingsPage::IntegrationsTower));
+        // General's first page holds Claude Code's card too: its words find it.
         assert_eq!(
-            SettingsPage::AgentsGentleAi.reachable_for(true),
-            SettingsPage::default()
+            first("claude code version"),
+            Some(SettingsPage::GeneralShell)
         );
+        assert_eq!(first("gentle shell"), Some(SettingsPage::GeneralShell));
     }
 
     #[test]
@@ -1129,10 +1045,7 @@ mod tests {
         assert_eq!(first_for("gentle shell", false), Some(page));
         assert_ne!(first_for("gentle shell", true), Some(page));
         for claude in [false, true] {
-            for other in SettingsPage::ALL
-                .into_iter()
-                .filter(|other| other.available_for(claude))
-            {
+            for other in SettingsPage::ALL {
                 let label = english()(other.label_for(claude));
                 assert!(
                     other.matches_query_for(&label, &english(), claude),

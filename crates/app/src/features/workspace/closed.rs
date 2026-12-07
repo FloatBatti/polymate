@@ -410,6 +410,8 @@ mod tests {
         let saved = |kind, cwd, path| SavedTab {
             stamps: Default::default(),
             layout: PaneTree::Leaf(SavedPane {
+                engine: None,
+                claude_transcript: None,
                 kind,
                 cwd,
                 path,
@@ -522,6 +524,7 @@ mod tests {
                     browser_dock_drag: None,
                     browser_dock_room: Default::default(),
                     resume_welcome: None,
+                    next_engine: None,
                     drop_hint: None,
                     pane_mode: false,
                     pane_mode_focus: cx.focus_handle(),
@@ -640,6 +643,8 @@ mod tests {
             ws.panes
                 .insert(3, inert_pane(&root, PaneKind::Terminal, cx));
             let saved = SavedPane {
+                engine: None,
+                claude_transcript: None,
                 kind: PaneKind::Terminal,
                 cwd: root.clone(),
                 path: None,
@@ -764,6 +769,8 @@ mod tests {
 
     fn saved(kind: PaneKind, cwd: &std::path::Path) -> SavedPane {
         SavedPane {
+            engine: None,
+            claude_transcript: None,
             kind,
             cwd: cwd.to_path_buf(),
             path: None,
