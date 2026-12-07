@@ -25,7 +25,7 @@ These spots differ from upstream on purpose, so a merge may conflict there:
 | Package, binary and data folder: `float-ai-ui`; app id `dev.floatbatti.float-ai-ui`; `FLOAT_AI_UI_*` environment variables | `crates/app/Cargo.toml`, `crates/app/src/shared/data_dir.rs`, every `float-ai-ui` path |
 | Window title, macOS menu and palette group: `float-ai` | `crates/app/src/app/mod.rs`, `crates/app/src/features/palette/commands.rs` |
 | Releases, changelog and About links: `FloatBatti/float-ai-ui` | `crates/app/src/features/app_update/`, `crates/app/src/features/settings/pages/about.rs`, `crates/app/src/features/settings/services/changelog.rs` |
-| Banner art: float-ai's float emblem and wordmark instead of the rose and the Gentle Shell wordmark | `crates/app/src/shared/banner.rs` |
+| Banner art: float-ai's emblem (a point floating between code braces) and wordmark instead of the rose and the Gentle Shell wordmark | `crates/app/src/shared/banner.rs` |
 | Icons, colors from float-ai's palette; `render.py` rasterizes them without macOS | `packaging/icons/` |
 | Installers and packages | `packaging/`, `.github/workflows/release.yml` |
 | float-ai screen: Configuration › Agents › float-ai, running `float-ai api` and its JSON events | `crates/core/src/float_ai.rs`, `crates/app/src/features/float_ai/`, `crates/app/src/features/settings/float_ai.rs`, the `settings.float_ai.*` texts |

@@ -1,7 +1,7 @@
 <a id="top"></a>
 
 <div align="center">
-  <img src="../packaging/icons/icon-512.png" width="160" alt="The float-ai float emblem">
+  <img src="../packaging/icons/icon-512.png" width="160" alt="The float-ai braces emblem">
 </div>
 
 <h1 align="center">gentle-shell-gpui</h1>

@@ -1,5 +1,5 @@
-//! The startup banner: float-ai's emblem (a fishing float on the water,
-//! braille art) and its pixel wordmark, drawn as real pixels instead of
+//! The startup banner: float-ai's emblem (a point floating between code
+//! braces, braille art) and its pixel wordmark, drawn as real pixels instead of
 //! terminal glyphs. The emblem keeps the name `ROSE` from the code this fork
 //! started from; palettes and `banner.json` semantics follow gentle-pi
 //! `extensions/startup-banner.ts`.
@@ -25,42 +25,42 @@ const TEXT_LOGO: &[&str] = &[
 ];
 
 const ROSE: &[&str] = &[
-    "         ⢸⡇",
-    "         ⢸⡇",
-    "        ⣀⣸⣇⣀",
-    "     ⢀⣴⣿⣿⣿⣿⣿⣿⣦⡀",
-    "    ⢀⣾⣿⣿⣿⣿⣿⣿⣿⣿⣷⡀",
-    "    ⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷",
-    "   ⢰⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡆",
-    "   ⢸⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡇",
-    "   ⢸⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡇",
-    "    ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
-    "    ⠘⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⠃",
-    "     ⠘⢿⣿⣿⣿⣿⣿⣿⡿⠃",
-    "       ⠉⠛⠛⠛⠛⠉",
-    " ⠤⠒⠉⠑⠤⠔⠊⠉⠢⠤⠒⠉⠑⠤⠔⠊⠉⠢",
-    "    ⠑⠤⠔⠊⠉⠢⠤⠒⠉⠑⠤⠔",
+    "   ⢠⣤⣤⣤⣤    ⣤⣤⣤⣤⡄",
+    "   ⢸⣿⣿⠿⠿    ⠿⠿⣿⣿⡇",
+    "   ⢸⣿⣿        ⣿⣿⡇",
+    "   ⢸⣿⣿        ⣿⣿⡇",
+    "   ⢸⣿⣿  ⣠⣴⣦⣄  ⣿⣿⡇",
+    "   ⢸⣿⣿ ⣼⣿⣿⣿⣿⣧ ⣿⣿⡇",
+    " ⢀⣴⣿⠟⠁ ⠘⢿⣿⣿⡿⠃ ⠈⠻⣿⣦⡀",
+    " ⣿⣿⡇     ⠈⠁     ⢸⣿⣿",
+    " ⠈⠻⣿⣦⡀        ⢀⣴⣿⠟⠁",
+    "   ⢸⣿⣿        ⣿⣿⡇",
+    "   ⢸⣿⣿        ⣿⣿⡇",
+    "   ⢸⣿⣿        ⣿⣿⡇",
+    "   ⢸⣿⣿        ⣿⣿⡇",
+    "   ⢸⣿⣿⣶⣶    ⣶⣶⣿⣿⡇",
+    "   ⠘⠛⠛⠛⠛    ⠛⠛⠛⠛⠃",
 ];
 
 /// Each emblem cell's shade, `0` darkest to `9` lightest: the cell's
 /// lightness over the base color's,
 /// `0.55 + 0.075 × shade` ([`shade_factor`]).
 const ROSE_SHADE: &[&str] = &[
-    "         99",
-    "         99",
-    "        8887",
-    "     8888777777",
-    "    889887777777",
-    "    889887777777",
-    "   88888877777777",
-    "   99999988888888",
-    "   44444433333333",
-    "    444443333333",
-    "    444443333333",
-    "     4444333333",
-    "       443333",
-    " 555555555555555555",
-    "    555555555555",
+    "   88888    77777",
+    "   88888    77777",
+    "   888        777",
+    "   888        777",
+    "   888  9999  777",
+    "   888 999999 777",
+    " 88888 999999 77777",
+    " 777     99     666",
+    " 66666        55555",
+    "   666        555",
+    "   666        555",
+    "   666        555",
+    "   666        555",
+    "   66666    55555",
+    "   66666    55555",
 ];
 
 /// Columns of space between the rose and the wordmark in the combo asset.

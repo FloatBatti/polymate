@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes icon.svg: float-ai's pixel float emblem on a black squircle in phosphor green.
+"""Writes icon.svg: float-ai's pixel braces emblem on a black squircle in phosphor green.
 
 The emblem is decoded from the braille art in crates/app/src/shared/banner.rs, so the
 icon and the in-app banner never drift apart. Layout follows Apple's macOS
