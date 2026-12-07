@@ -711,8 +711,6 @@ impl SessionView {
 /// channel itself stays unbounded.
 const UPDATE_EVENTS: usize = 128;
 
-/// `first` plus what is already queued behind it, in arrival order, up to
-/// `cap` items in all; the rest stays queued.
 /// Where a starting tab's agent runs, with Claude Code as the engine
 /// (`claude`) or not: Claude Code always on this computer, so nothing
 /// translates its paths for a saved WSL or SSH backend; Gentle Shell where
@@ -728,6 +726,8 @@ fn tab_runs_on(
     started.unwrap_or_else(|| crate::features::backend::for_tab(cwd))
 }
 
+/// `first` plus what is already queued behind it, in arrival order, up to
+/// `cap` items in all; the rest stays queued.
 fn drain_queued<T>(first: T, rx: &async_channel::Receiver<T>, cap: usize) -> Vec<T> {
     let mut batch = Vec::with_capacity(rx.len().saturating_add(1).min(cap));
     batch.push(first);
