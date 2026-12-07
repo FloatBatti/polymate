@@ -530,9 +530,9 @@ impl SessionView {
             agents_panel: AgentsPanel::default(),
             agents_dock: agents::AgentsDockState::default(),
             mode: None,
-            default_mode: crate::shared::gentle_state::read_default_mode(
-                &pi_rpc::resolve_homes().config,
-            ),
+            default_mode: picker_default(pi_rpc::claude::selected(), || {
+                crate::shared::gentle_state::read_default_mode(&pi_rpc::resolve_homes().config)
+            }),
             _agents_ticker: Task::ready(()),
             job_output: agents::JobOutputView::default(),
             todo: state::TodoIsland::default(),
@@ -1183,6 +1183,15 @@ impl SessionView {
     }
 }
 
+/// The mode new conversations start in, for the picker: Gentle Shell's saved
+/// default; none on Claude Code, whose picker switches the live mode alone.
+fn picker_default(
+    claude: bool,
+    saved: impl FnOnce() -> Option<gentle_core::gentle_state::PermissionMode>,
+) -> Option<gentle_core::gentle_state::PermissionMode> {
+    if claude { None } else { saved() }
+}
+
 /// The wire permission mode for the picker's mode.
 pub(in crate::features::session) fn to_desktop_mode(
     mode: gentle_core::gentle_state::PermissionMode,
@@ -1227,7 +1236,19 @@ pub(in crate::features::session) fn from_desktop_mode(
 mod tests {
     use gentle_core::gentle_state::PermissionMode;
 
-    use super::{from_desktop_mode, to_desktop_mode};
+    use super::{from_desktop_mode, picker_default, to_desktop_mode};
+
+    /// Claude Code tabs never read Gentle Shell's saved default: the picker
+    /// marks the mode Claude Code reports, with no switch pending.
+    #[test]
+    fn claude_code_tabs_have_no_saved_default_mode() {
+        let saved = || Some(PermissionMode::Normal);
+        assert_eq!(picker_default(false, saved), Some(PermissionMode::Normal));
+        assert_eq!(
+            picker_default(true, || panic!("Gentle Shell's file is not read")),
+            None
+        );
+    }
 
     #[test]
     fn desktop_permission_modes_round_trip() {

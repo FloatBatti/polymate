@@ -938,6 +938,7 @@
   "session.history.empty": "No matching prompts.",
   "session.history.section": "Prompt history · this agent",
   "session.permissions.applies_now": "Applies now to this conversation and to new ones.",
+  "session.permissions.applies_now.claude": "Applies now to this conversation.",
   "session.permissions.mode_auto": "Auto",
   "session.permissions.mode_auto_description": "A classifier decides with the conversation's context",
   "session.permissions.mode_normal": "Normal",

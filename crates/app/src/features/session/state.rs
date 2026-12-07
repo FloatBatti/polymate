@@ -43,6 +43,9 @@ pub(super) struct Backend {
     pub(super) pending_session: Option<PathBuf>,
     /// A new Gentle Shell was installed mid-turn: restart on it once idle.
     pub(super) restart_pending: bool,
+    /// The Claude Code conversation the tab held when its backend restarted
+    /// or exited: the next start resumes it (`--resume`).
+    pub(super) claude_session: Option<String>,
     /// How far its last start got, for the diagnostics.
     pub(super) startup: crate::features::diagnostics::StartupClock,
     /// The resumed conversation, read from its session file while the
@@ -88,6 +91,7 @@ impl Backend {
             pending_prompt: prompt,
             pending_session: None,
             restart_pending: false,
+            claude_session: None,
             startup: Default::default(),
             preload: Preload::Off,
         }

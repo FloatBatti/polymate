@@ -182,6 +182,7 @@ impl SessionView {
         self.cwd = cwd;
         // A conversation still waiting to be resumed belongs to the old folder.
         self.backend.pending_session = None;
+        self.backend.claude_session = None;
         self.restored_title = None;
         if self.backend.started {
             self.start(window, cx);
@@ -258,6 +259,17 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Claude Code switches its live mode itself; the picker follows the
+        // mode it then reports.
+        if pi_rpc::claude::selected() {
+            let command = serde_json::json!({"type": "set_permission_mode", "mode": mode.id()});
+            self.request(command, cx, |this, result, cx| {
+                if this.report(result).is_none() {
+                    cx.notify();
+                }
+            });
+            return;
+        }
         let wire_mode = super::to_desktop_mode(mode);
         let applied =
             self.permission
@@ -347,6 +359,7 @@ impl SessionView {
 
     pub(super) fn restart_backend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.backend.restart_pending = false;
+        self.remember_claude_session();
         if let Some(path) = self.session_file() {
             self.backend.pending_session = Some(path);
         }
@@ -355,6 +368,14 @@ impl SessionView {
 
     /// Ask the backend to stop, without waiting for it; whether one was
     /// running. The app quits with this, before any tab is released.
+    /// Keep the Claude Code conversation the running backend holds, for the
+    /// next start to resume.
+    pub(super) fn remember_claude_session(&mut self) {
+        if let Some(id) = self.process().and_then(|process| process.resume_id()) {
+            self.backend.claude_session = Some(id);
+        }
+    }
+
     pub fn shutdown_backend(&self) -> bool {
         let BackendStatus::Ready(process) = &self.backend.status else {
             return false;
@@ -387,9 +408,13 @@ impl SessionView {
         // Desktop answers and event numbering are gone.
         self.desktop.reset();
         self.permission.reset(self.desktop.session());
-        self.transcript = Transcript::default();
-        self.markdown.clear();
-        self.expanded.clear();
+        // A Claude Code conversation the tab resumes keeps showing: Claude
+        // Code does not hand its messages back.
+        if self.backend.claude_session.is_none() {
+            self.transcript = Transcript::default();
+            self.markdown.clear();
+            self.expanded.clear();
+        }
         self.live = view::Live::default();
         self.extension.dialogs.clear();
         self.extension.statuses.clear();
@@ -427,6 +452,7 @@ impl SessionView {
         // fresh, so it starts in the saved permission mode, while a switched
         // one starts in Normal.
         let resume = self.backend.pending_session.take();
+        let claude_resume = self.backend.claude_session.take();
         let launched = resume.clone();
         match &resume {
             Some(path) => self.preload_session(path.clone(), cx),
@@ -464,10 +490,10 @@ impl SessionView {
                         .map(|file| (crate::features::canvas::AGENT_ENV.to_string(), file))
                         .into_iter()
                         .collect();
-                    // Claude Code runs this tab: locally, a new conversation
-                    // (resuming one is Claude Code's own session list, to come).
+                    // Claude Code runs this tab, locally: on the conversation
+                    // it held before a restart, else a new one.
                     if claude {
-                        let mut spec = pi_rpc::claude::launch_spec(&cwd, None)?;
+                        let mut spec = pi_rpc::claude::launch_spec(&cwd, claude_resume.as_deref())?;
                         // Agent UI's mode, for the tab's gentle_ui server.
                         spec.env.extend(
                             env.iter()
@@ -1468,6 +1494,7 @@ mod tests {
         view.update_in(cx, |view, window, cx| {
             view.cwd = gone.clone();
             view.backend.pending_session = Some(conversation.clone());
+            view.backend.claude_session = Some("s1".into());
             view.start(window, cx);
         });
         cx.run_until_parked();
@@ -1475,6 +1502,11 @@ mod tests {
             assert!(matches!(view.backend.status, BackendStatus::FolderMissing));
             assert_eq!(view.cwd(), &gone);
             assert_eq!(view.session_file(), Some(conversation.clone()));
+            assert_eq!(
+                view.backend.claude_session.as_deref(),
+                Some("s1"),
+                "a Claude Code conversation waits for its folder too"
+            );
         });
         assert!(
             log(&dir).is_empty(),
@@ -1492,6 +1524,7 @@ mod tests {
         view.read_with(cx, |view, _| {
             assert!(matches!(view.backend.status, BackendStatus::Ready(_)));
             assert_eq!(view.session_file(), None);
+            assert_eq!(view.backend.claude_session, None, "nor resumed elsewhere");
         });
         stop(&view, cx);
         std::fs::remove_dir_all(&dir).unwrap();

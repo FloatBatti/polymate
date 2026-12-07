@@ -181,6 +181,10 @@ impl SessionView {
                                     let next_name = language::text(cx, next.label_key());
                                     format!("{switches} {next_name} {when}.")
                                 }
+                                // Claude Code's switch is this conversation's.
+                                None if pi_rpc::claude::selected() => {
+                                    language::text(cx, "session.permissions.applies_now.claude")
+                                }
                                 None => language::text(cx, "session.permissions.applies_now"),
                             }),
                     );

@@ -241,6 +241,12 @@ impl PiProcess {
         )
     }
 
+    /// The Claude Code conversation this backend holds, to `--resume` it
+    /// when the tab restarts; `None` for Pi and before Claude Code named it.
+    pub fn resume_id(&self) -> Option<String> {
+        self.claude.as_ref()?.session_id()
+    }
+
     /// When the backend's first stdout record arrived; `None` before it.
     pub fn first_record(&self) -> Option<Instant> {
         self.traffic.first.get().copied()

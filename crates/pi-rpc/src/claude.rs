@@ -160,6 +160,8 @@ pub(crate) struct Engine {
     /// Prompts sent with deferred panel text before them, and what the user
     /// typed: their echo shows the typed part alone.
     typed: Mutex<Vec<(String, String)>>,
+    /// The permission mode last sent to the picker.
+    shown_mode: Mutex<Option<String>>,
 }
 
 impl Engine {
@@ -433,6 +435,12 @@ impl Engine {
                 Some(id) => Plan::Control(json!({"subtype": "stop_task", "task_id": id})),
                 None => Plan::Fail("stop_subagent needs the helper's id".into()),
             },
+            "set_permission_mode" => match command["mode"].as_str().and_then(claude_mode) {
+                Some(mode) => {
+                    Plan::Control(json!({"subtype": "set_permission_mode", "mode": mode}))
+                }
+                None => Plan::Fail(format!("unknown permission mode {}", command["mode"])),
+            },
             "set_model" => Plan::Control(json!({
                 "subtype": "set_model",
                 "model": command["modelId"].as_str().or(command["model"].as_str()),
@@ -531,12 +539,42 @@ impl Engine {
         }
     }
 
+    /// Claude Code's permission mode for the picker, as Gentle Shell reports
+    /// its own (the `gentle:mode` status), when it changed since last sent.
+    fn mode_status(&self) -> Option<Incoming> {
+        let mode = self
+            .translator
+            .lock()
+            .unwrap()
+            .session
+            .permission_mode
+            .clone()?;
+        let mut shown = self.shown_mode.lock().unwrap();
+        if shown.as_deref() == Some(mode.as_str()) {
+            return None;
+        }
+        *shown = Some(mode.clone());
+        Some(Incoming::Ui(UiRequest {
+            id: "cc-mode".into(),
+            timeout: None,
+            method: UiMethod::SetStatus {
+                key: "gentle:mode".into(),
+                text: Some(format!("Permissions: {}", picker_mode(&mode))),
+            },
+        }))
+    }
+
+    /// The conversation's id, once Claude Code named it.
+    pub(crate) fn session_id(&self) -> Option<String> {
+        self.translator.lock().unwrap().session.id.clone()
+    }
+
     /// What one stdout line means for the app.
     pub(crate) fn line(&self, record: &Value) -> Vec<Incoming> {
         match record["type"].as_str() {
             Some("control_response") => {
                 self.answered(&record["response"]);
-                Vec::new()
+                self.mode_status().into_iter().collect()
             }
             Some("control_request") => self.asked(record).into_iter().collect(),
             Some("user") if self.quiet_echo(record) => Vec::new(),
@@ -548,6 +586,9 @@ impl Engine {
                     .into_iter()
                     .map(Incoming::Event)
                     .collect();
+                drop(translator);
+                out.extend(self.mode_status());
+                let mut translator = self.translator.lock().unwrap();
                 // Subagents reach the Helpers chip and the Agents panel as
                 // the `gentle-agents` widget Gentle Shell publishes for Pi.
                 if let Some(document) = translator.take_helpers() {
@@ -593,6 +634,12 @@ impl Engine {
                 }
                 "set_model" => {
                     translator.session.model = request["model"].as_str().map(str::to_string)
+                }
+                "set_permission_mode" => {
+                    translator.session.permission_mode = data["mode"]
+                        .as_str()
+                        .or(request["mode"].as_str())
+                        .map(str::to_string)
                 }
                 _ => {}
             }
@@ -677,6 +724,30 @@ fn session_stats(cost: f64, usage: Option<&Value>) -> Value {
         "cost": cost,
         "contextUsage": {"tokens": tokens, "contextWindow": window, "percent": percent},
     })
+}
+
+/// Claude Code's permission mode for the picker's: `normal`, `auto`, `yolo`
+/// and `super-yolo` (Gentle Shell's), as their nearest Claude Code modes.
+fn claude_mode(picked: &str) -> Option<&'static str> {
+    match picked {
+        "normal" => Some("default"),
+        "auto" => Some("auto"),
+        "yolo" => Some("acceptEdits"),
+        "super-yolo" => Some("bypassPermissions"),
+        _ => None,
+    }
+}
+
+/// The picker's name for Claude Code's mode; a mode it has none for
+/// (`plan`, `dontAsk`) keeps its own and shows as no picker mode.
+fn picker_mode(mode: &str) -> String {
+    match mode {
+        "default" => "NORMAL".into(),
+        "auto" => "AUTO".into(),
+        "acceptEdits" => "YOLO".into(),
+        "bypassPermissions" => "SUPER-YOLO".into(),
+        other => other.to_ascii_uppercase(),
+    }
 }
 
 /// What a permission dialog says the tool will do.
@@ -1316,6 +1387,85 @@ go on"
         response["request_id"] = record["request_id"].clone();
         engine.line(&json!({"type": "control_response", "response": response}));
         rx.try_recv().unwrap()
+    }
+
+    /// The permission mode a batch of events shows in the picker.
+    fn mode_shown(events: &[Incoming]) -> Option<String> {
+        events.iter().find_map(|event| match event {
+            Incoming::Ui(UiRequest {
+                method: UiMethod::SetStatus { key, text },
+                ..
+            }) if key == "gentle:mode" => text.clone(),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn claude_codes_permission_mode_reaches_the_picker() {
+        let engine = Engine::default();
+        let init = engine.line(&json!({"type": "system", "subtype": "init", "session_id": "s1", "permissionMode": "acceptEdits"}));
+        assert_eq!(mode_shown(&init).as_deref(), Some("Permissions: YOLO"));
+        let again = engine
+            .line(&json!({"type": "system", "subtype": "status", "permissionMode": "acceptEdits"}));
+        assert_eq!(
+            mode_shown(&again),
+            None,
+            "an unchanged mode is not sent again"
+        );
+        let auto =
+            engine.line(&json!({"type": "system", "subtype": "status", "permissionMode": "auto"}));
+        assert_eq!(mode_shown(&auto).as_deref(), Some("Permissions: AUTO"));
+        // Plan mode has no place in the picker: it shows no mode of its own.
+        let plan =
+            engine.line(&json!({"type": "system", "subtype": "status", "permissionMode": "plan"}));
+        assert_eq!(mode_shown(&plan).as_deref(), Some("Permissions: PLAN"));
+    }
+
+    #[test]
+    fn the_picker_switches_claude_codes_mode_live() {
+        let engine = Engine::default();
+        for (picked, claude) in [
+            ("normal", "default"),
+            ("auto", "auto"),
+            ("yolo", "acceptEdits"),
+            ("super-yolo", "bypassPermissions"),
+        ] {
+            let Plan::Control(request) =
+                engine.plan(&json!({"type": "set_permission_mode", "mode": picked}))
+            else {
+                panic!("{picked} is a control request");
+            };
+            assert_eq!(
+                request,
+                json!({"subtype": "set_permission_mode", "mode": claude})
+            );
+        }
+        assert!(matches!(
+            engine.plan(&json!({"type": "set_permission_mode", "mode": "sideways"})),
+            Plan::Fail(_)
+        ));
+        // Claude Code's answer moves the picker.
+        let Plan::Control(request) =
+            engine.plan(&json!({"type": "set_permission_mode", "mode": "auto"}))
+        else {
+            panic!();
+        };
+        let (tx, rx) = async_channel::bounded(1);
+        let record = engine.control("set_permission_mode", request, Some(tx));
+        let events = engine.line(&json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": record["request_id"], "response": {"mode": "auto"},
+        }}));
+        assert!(rx.try_recv().unwrap().success);
+        assert_eq!(mode_shown(&events).as_deref(), Some("Permissions: AUTO"));
+    }
+
+    #[test]
+    fn the_conversation_id_is_known_once_claude_code_names_it() {
+        let engine = Engine::default();
+        assert_eq!(engine.session_id(), None);
+        engine.line(&json!({"type": "system", "subtype": "init", "session_id": "s1", "model": "claude-opus-5"}));
+        assert_eq!(engine.session_id().as_deref(), Some("s1"));
+        assert_eq!(args(Some("s1"))[args(None).len()..], ["--resume", "s1"]);
     }
 
     #[test]

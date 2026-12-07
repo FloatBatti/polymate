@@ -495,6 +495,8 @@ A profile Gentle Shell binds to a Claude account in `claude-profile-accounts.jso
 
 Normal / Auto / YOLO / Super YOLO picker. With Gentle Shell 4.8+ the live mode and the default come from Shell (`get_permission_mode`), and the choice applies to the live session through `set_permission_mode` (and is saved as the default), with no restart; an older Shell gets the previous behavior: the app reads and saves `permission-mode.json` and starts a new session.
 
+On Claude Code tabs the picker switches this conversation's mode live, with Claude Code's `set_permission_mode`, and marks the mode Claude Code reports: Normal is its `default` mode, Auto its `auto` mode and YOLO `acceptEdits`. Super YOLO (`bypassPermissions`) is refused, since the tab does not start with Claude Code's skip-permissions flag. New tabs start in the mode the Claude profile's settings name. A restart (`/reload`, or **Restart** after Claude Code stopped) resumes the same conversation (`--resume`), and the conversation stays on screen.
+
 <details>
 <summary><kbd>More</kbd> <strong>Live modes and older Shells</strong></summary>
 

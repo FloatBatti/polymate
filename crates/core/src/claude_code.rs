@@ -390,8 +390,13 @@ impl Translator {
                 "maxAttempts": record["max_retries"],
                 "errorMessage": record["error"],
             })),
-            Some("status") if record["status"] == "compacting" => {
-                out.push(json!({"type": "compaction_start"}))
+            Some("status") => {
+                if let Some(mode) = record["permissionMode"].as_str() {
+                    self.session.permission_mode = Some(mode.to_string());
+                }
+                if record["status"] == "compacting" {
+                    out.push(json!({"type": "compaction_start"}));
+                }
             }
             Some("task_started" | "task_progress" | "task_updated" | "task_notification") => {
                 self.helpers.system(record)
