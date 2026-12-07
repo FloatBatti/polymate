@@ -736,14 +736,12 @@ impl SettingsView {
                         Some(false) => ui::warning(),
                         None => ui::muted(),
                     };
-                    control = control.child(ui::chip(
-                        format!(
-                            "{} · {}",
-                            language::text(cx, mark.engine),
-                            language::text(cx, mark.state)
-                        ),
-                        color,
-                    ));
+                    let state = language::text(cx, mark.state);
+                    let text = match mark.engine {
+                        Some(engine) => format!("{} · {state}", language::text(cx, engine)),
+                        None => state,
+                    };
+                    control = control.child(ui::chip(text, color));
                 }
                 section = section.child(setting(
                     skill.name.clone(),
@@ -986,18 +984,20 @@ fn skill_groups(
 /// as batrix puts it, `None` for not there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Mark {
-    engine: &'static str,
+    /// `None` for the one mark of a skill installed everywhere it should be.
+    engine: Option<&'static str>,
     state: &'static str,
     good: Option<bool>,
 }
 
-/// A skill's marks, Claude Code's first; none for an engine batrix does not
-/// put it in, nor from a kit that does not say.
+/// A skill's marks: one when it is installed as it should be in every
+/// engine batrix puts it in; else one per engine, Claude Code's first. None
+/// for an engine batrix does not put it in, nor from a kit that does not say.
 fn skill_marks(skill: &SkillOption) -> Vec<Mark> {
     let Some(installed) = &skill.installed else {
         return Vec::new();
     };
-    [
+    let marks: Vec<Mark> = [
         ("settings.kit.engine.claude", installed.claude),
         ("settings.kit.engine.gentle", installed.gentle),
     ]
@@ -1012,12 +1012,21 @@ fn skill_marks(skill: &SkillOption) -> Vec<Mark> {
             Installed::Unknown => ("settings.kit.installed.unknown", None),
         };
         Some(Mark {
-            engine,
+            engine: Some(engine),
             state,
             good,
         })
     })
-    .collect()
+    .collect();
+    // Installed as it should be everywhere: one mark says so.
+    if !marks.is_empty() && marks.iter().all(|mark| mark.good == Some(true)) {
+        return vec![Mark {
+            engine: None,
+            state: "settings.kit.installed.ok",
+            good: Some(true),
+        }];
+    }
+    marks
 }
 
 fn group_title(text: String) -> Div {
@@ -1113,12 +1122,39 @@ mod tests {
         assert_eq!(batrix[1].0, 2, "each keeps its index for its switch");
     }
 
-    /// A skill shows where it is installed, engine by engine; an engine
-    /// batrix does not put it in shows nothing, and a kit that does not say
-    /// shows no mark at all.
+    /// A skill installed as it should be wherever batrix puts it shows one
+    /// mark; otherwise it shows where it is installed, engine by engine. An
+    /// engine batrix does not put it in shows nothing, and a kit that does
+    /// not say shows no mark at all.
     #[test]
     fn a_skill_shows_where_it_is_installed() {
         let marks = |installed| skill_marks(&skill("x", "catalog", installed));
+        let all_set = [Mark {
+            engine: None,
+            state: "settings.kit.installed.ok",
+            good: Some(true),
+        }];
+        assert_eq!(
+            marks(Some(SkillInstalled {
+                claude: Some(Installed::Ok),
+                gentle: Some(Installed::Builtin),
+            })),
+            all_set
+        );
+        assert_eq!(
+            marks(Some(SkillInstalled {
+                claude: Some(Installed::Ok),
+                gentle: Some(Installed::Ok),
+            })),
+            all_set
+        );
+        assert_eq!(
+            marks(Some(SkillInstalled {
+                claude: Some(Installed::Ok),
+                gentle: None,
+            })),
+            all_set
+        );
         assert_eq!(
             marks(Some(SkillInstalled {
                 claude: Some(Installed::Ok),
@@ -1126,12 +1162,12 @@ mod tests {
             })),
             [
                 Mark {
-                    engine: "settings.kit.engine.claude",
+                    engine: Some("settings.kit.engine.claude"),
                     state: "settings.kit.installed.ok",
                     good: Some(true),
                 },
                 Mark {
-                    engine: "settings.kit.engine.gentle",
+                    engine: Some("settings.kit.engine.gentle"),
                     state: "settings.kit.installed.missing",
                     good: None,
                 },
@@ -1144,12 +1180,12 @@ mod tests {
             })),
             [
                 Mark {
-                    engine: "settings.kit.engine.claude",
+                    engine: Some("settings.kit.engine.claude"),
                     state: "settings.kit.installed.outdated",
                     good: Some(false),
                 },
                 Mark {
-                    engine: "settings.kit.engine.gentle",
+                    engine: Some("settings.kit.engine.gentle"),
                     state: "settings.kit.installed.builtin",
                     good: Some(true),
                 },
