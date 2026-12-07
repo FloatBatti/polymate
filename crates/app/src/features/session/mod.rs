@@ -738,6 +738,10 @@ impl SessionView {
             &self.desktop.sections().extension_commands(),
             &self.commands,
         );
+        // Claude Code runs no Gentle Shell command.
+        if pi_rpc::claude::selected() {
+            rows.retain(|row| !builtins::gentle_shell_only(&row.name));
+        }
         // Every skill row says where it comes from, or that Pi did not say.
         for row in rows.iter_mut().filter(|row| row.name.starts_with("skill:")) {
             row.source = Some(

@@ -541,6 +541,10 @@ impl Workspace {
                         }
                     }
                     Screen::Resume => self.open_sessions(window, cx),
+                    // Claude Code signs in per profile, never in Providers.
+                    Screen::Login | Screen::Logout if pi_rpc::claude::selected() => {
+                        self.open_providers(window, cx)
+                    }
                     Screen::Login | Screen::Logout => {
                         if let Some(session) = self.active_session() {
                             let agent = session.read(cx);
@@ -895,6 +899,14 @@ impl Workspace {
         self.show_overlay(Overlay::Profiles(view), subscription, window, cx);
     }
 
+    /// Configuration on Agents' Claude profiles page.
+    fn open_claude_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(window, cx);
+        if let Some((Overlay::Settings(view), _)) = &self.overlay {
+            view.update(cx, |view, cx| view.show_profiles(cx));
+        }
+    }
+
     /// Configuration on its Updates page, for the title-bar update pill.
     pub(super) fn open_app_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings(window, cx);
@@ -1075,7 +1087,15 @@ impl Workspace {
         self.show_overlay(Overlay::Usage(view), subscription, window, cx);
     }
 
+    /// Providers, where agents sign in. With Claude Code as the engine each
+    /// Claude profile signs in on its own: Configuration's Claude profiles
+    /// page instead (a welcome screen that asked does not come back).
     pub(super) fn open_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if pi_rpc::claude::selected() {
+            self.resume_welcome = None;
+            self.open_claude_profiles(window, cx);
+            return;
+        }
         let cwd = self.active_cwd(cx);
         let view = cx.new(|cx| ProvidersView::new(cwd, window, cx));
         self.attach_providers(view, window, cx);

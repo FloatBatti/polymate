@@ -1113,13 +1113,23 @@ pub(super) fn new_tab_menu(
             menu_row(icon, label.clone(), detail.clone(), keys.clone())
         })
     };
+    use gpui_kit::prelude::FluentBuilder as _;
     let (agent, terminal, canvas, tower) = (weak.clone(), weak.clone(), weak.clone(), weak);
+    // Claude Code tabs: no Gentle Tower, and the agent is Claude Code.
+    let claude = pi_rpc::claude::selected();
     menu.min_w(rems(260. / 16.).to_pixels(window.rem_size()))
         .item(
             item(
                 IconName::Bot,
                 language::text(cx, "workspace.new_tab.agent"),
-                language::text(cx, "workspace.new_tab.agent_why"),
+                language::text(
+                    cx,
+                    if claude {
+                        "workspace.new_tab.agent_why_claude"
+                    } else {
+                        "workspace.new_tab.agent_why"
+                    },
+                ),
                 ui::action_keys(&NewTab, None, cx),
             )
             .on_click(move |_, window, cx| {
@@ -1152,17 +1162,19 @@ pub(super) fn new_tab_menu(
                 });
             }),
         )
-        .item(
-            item(
-                IconName::Building2,
-                language::text(cx, "workspace.new_tab.tower"),
-                language::text(cx, "workspace.new_tab.tower_why"),
-                None,
+        .when(!claude, |menu| {
+            menu.item(
+                item(
+                    IconName::Building2,
+                    language::text(cx, "workspace.new_tab.tower"),
+                    language::text(cx, "workspace.new_tab.tower_why"),
+                    None,
+                )
+                .on_click(move |_, window, cx| {
+                    let _ = tower.update(cx, |this, cx| this.open_tower(window, cx));
+                }),
             )
-            .on_click(move |_, window, cx| {
-                let _ = tower.update(cx, |this, cx| this.open_tower(window, cx));
-            }),
-        )
+        })
 }
 
 /// A two-line menu entry: icon, label, muted description, the keys bound to

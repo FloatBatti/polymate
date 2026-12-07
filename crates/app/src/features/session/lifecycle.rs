@@ -222,7 +222,14 @@ impl SessionView {
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         if self.transcript.running || !self.extension.dialogs.is_empty() {
             self.backend.restart_pending = true;
-            let note = language::text(cx, "session.lifecycle.reload");
+            let note = language::text(
+                cx,
+                if pi_rpc::claude::selected() {
+                    "session.lifecycle.reload_claude"
+                } else {
+                    "session.lifecycle.reload"
+                },
+            );
             self.note(note, cx);
             return;
         }

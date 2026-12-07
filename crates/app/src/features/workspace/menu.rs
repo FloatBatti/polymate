@@ -268,7 +268,8 @@ impl Workspace {
             }
             None => menu,
         };
-        menu.separator()
+        let menu = menu
+            .separator()
             .item(
                 PopupMenuItem::new(language::text(cx, "workspace.menu.new_agent_tab"))
                     .icon(Icon::new(IconName::Bot))
@@ -307,8 +308,12 @@ impl Workspace {
                             this.open_tab(PaneKind::Canvas, root, None, None, window, cx);
                         });
                     }),
-            )
-            .item(
+            );
+        // Gentle Tower shows Gentle Shell's sessions: none with Claude Code.
+        let menu = if pi_rpc::claude::selected() {
+            menu
+        } else {
+            menu.item(
                 PopupMenuItem::new(language::text(cx, "workspace.menu.new_tower_tab"))
                     .icon(Icon::new(IconName::Building2))
                     .on_click(move |_, window, cx| {
@@ -324,7 +329,8 @@ impl Workspace {
                         });
                     }),
             )
-            .separator()
+        };
+        menu.separator()
             .item(
                 PopupMenuItem::new(language::text(cx, "workspace.menu.new_workspace"))
                     .icon(Icon::new(IconName::FolderPlus))

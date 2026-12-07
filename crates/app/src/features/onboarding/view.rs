@@ -8,7 +8,9 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::checks::{Tone, all_set, install_plan, is_ok, required_ok, status_text, tone};
+use super::checks::{
+    Tone, all_set, engine_key, install_plan, is_ok, required_ok, status_text, tone,
+};
 use super::{Mode, OnboardingEvent, OnboardingView};
 use crate::features::setup::{Check, Fix, Need, Status};
 use crate::shared::banner::pixel_rose;
@@ -72,7 +74,10 @@ impl OnboardingView {
                     .text_sm()
                     .text_center()
                     .text_color(ui::muted())
-                    .child(language::text(cx, line)),
+                    .child(language::text(
+                        cx,
+                        engine_key(line, pi_rpc::claude::selected()),
+                    )),
             )
             .child(
                 h_flex()
@@ -460,7 +465,10 @@ impl Render for OnboardingView {
                 .text_sm()
                 .text_color(ui::muted())
                 .child(Spinner::new().small().color(ui::petal()))
-                .child(language::text(cx, "onboarding.looking"))
+                .child(language::text(
+                    cx,
+                    engine_key("onboarding.looking", pi_rpc::claude::selected()),
+                ))
                 .into_any_element(),
             Some(checks) => self.render_checks(checks, cx).into_any_element(),
         };

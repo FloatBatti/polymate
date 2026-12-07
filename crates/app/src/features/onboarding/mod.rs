@@ -17,7 +17,8 @@ mod install;
 mod sequence;
 mod view;
 
-use checks::{install_plan, required_ok, usable, with_registry};
+pub(crate) use checks::engine_key;
+use checks::{claude_version, install_plan, required_ok, usable, with_registry};
 
 /// Where the checklist is shown.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -222,6 +223,12 @@ impl OnboardingView {
                 .iter()
                 .any(|c| c.fix == setup::Fix::SignIn && !checks::is_ok(c))
         })
+    }
+
+    /// Claude Code's version as the last look found it: `None` while the
+    /// first look runs, `Some(None)` when it is missing.
+    pub fn claude_version(&self) -> Option<Option<String>> {
+        self.checks.as_deref().map(claude_version)
     }
 
     /// The first look at the machine is still running.

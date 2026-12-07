@@ -97,6 +97,35 @@ pub(super) fn push_lines(log: &mut Vec<String>, chunk: &str) {
 /// environment suggested: signed in when it has credentials for any
 /// provider; otherwise missing, keeping the look's own fix when it already
 /// said so and offering the Providers screen when it guessed otherwise.
+/// What Claude Code's check found: its `claude --version` line, or `None`
+/// when it is missing (or this look has no Claude Code check).
+pub(super) fn claude_version(checks: &[Check]) -> Option<String> {
+    checks
+        .iter()
+        .find(|c| c.id == CheckId::Claude)
+        .and_then(|c| match &c.status {
+            Status::Ok(version) => Some(version.clone()),
+            _ => None,
+        })
+}
+
+/// The catalog key of a setup screen's text with Claude Code as the engine
+/// (`claude`) or not: with it the lines that name what Gentle Shell needs
+/// name Claude Code instead; every other key stays.
+pub(crate) fn engine_key(key: &'static str, claude: bool) -> &'static str {
+    if !claude {
+        return key;
+    }
+    match key {
+        "onboarding.looking" => "onboarding.looking.claude",
+        "onboarding.hero.setup_line" => "onboarding.hero.setup_line.claude",
+        "onboarding.hero.set_line" => "onboarding.hero.set_line.claude",
+        "welcome.heading.ready_sign_in_line" => "welcome.heading.ready_sign_in_line.claude",
+        "welcome.heading.ready_line" => "welcome.heading.ready_line.claude",
+        _ => key,
+    }
+}
+
 pub(super) fn with_registry(checks: &mut [Check], answer: &Result<String, String>) {
     for check in checks.iter_mut().filter(|c| c.id == CheckId::Provider) {
         match answer {
@@ -119,9 +148,62 @@ mod tests {
     use std::collections::VecDeque;
 
     use super::{
-        Check, CheckId, Fix, LOG_KEEP, Need, Status, Tone, all_set, install_plan, push_lines,
-        required_ok, tone, usable, with_registry,
+        Check, CheckId, Fix, LOG_KEEP, Need, Status, Tone, all_set, claude_version, engine_key,
+        install_plan, push_lines, required_ok, tone, usable, with_registry,
     };
+
+    #[test]
+    fn claude_codes_version_is_what_its_check_found() {
+        let found = vec![
+            ok(CheckId::Git, Need::Recommended),
+            check(
+                CheckId::Claude,
+                Need::Required,
+                Status::Ok("2.1.337 (Claude Code)".into()),
+                Fix::None,
+            ),
+        ];
+        assert_eq!(claude_version(&found), Some("2.1.337 (Claude Code)".into()));
+        let missing = vec![check(
+            CheckId::Claude,
+            Need::Required,
+            Status::Missing("not installed".into()),
+            Fix::Terminal("installer".into()),
+        )];
+        assert_eq!(claude_version(&missing), None);
+        assert_eq!(
+            claude_version(&[ok(CheckId::GentleShell, Need::Required)]),
+            None
+        );
+    }
+
+    #[test]
+    fn setup_texts_name_what_the_engine_needs() {
+        let swapped = [
+            "onboarding.looking",
+            "onboarding.hero.setup_line",
+            "onboarding.hero.set_line",
+            "welcome.heading.ready_sign_in_line",
+            "welcome.heading.ready_line",
+        ];
+        let catalog = gentle_core::locale::Catalog::builtin();
+        for key in swapped {
+            // With Pi every text stays.
+            assert_eq!(engine_key(key, false), key);
+            let claude = engine_key(key, true);
+            assert_ne!(claude, key);
+            for language in ["en", "es"] {
+                let text = catalog.text(language, claude);
+                assert_ne!(text, claude, "{claude} in {language}");
+                assert!(!text.contains("Gentle") && !text.contains("Node"), "{text}");
+                assert!(text.contains("Claude Code"), "{text}");
+            }
+        }
+        assert_eq!(
+            engine_key("onboarding.hero.setup_title", true),
+            "onboarding.hero.setup_title"
+        );
+    }
 
     /// The registry's answer replaces the files' guess for the provider
     /// check only.

@@ -34,9 +34,17 @@ impl SettingsView {
         // scoped to the selected configuration section.
         let page_ = v_flex().gap_3();
         let sections: Option<Div> = match page {
+            // Claude Code's card reads nothing of Gentle Shell's: no wait.
+            SettingsPage::GeneralShell if pi_rpc::claude::selected() => {
+                Some(general::claude_code(self, cx))
+            }
             SettingsPage::GeneralShell => snapshot.map(|s| general::shell(self, s, cx)),
             SettingsPage::GeneralBackend => Some(page_.child(self.runs_on_section(cx))),
             SettingsPage::GeneralWorkspaces => Some(page_.child(self.workspaces_section(cx))),
+            // The telemetry consent is gentle-ai's: none with Claude Code.
+            SettingsPage::GeneralDiagnostics if pi_rpc::claude::selected() => {
+                Some(page_.child(self.diagnostics_section(cx)))
+            }
             SettingsPage::GeneralDiagnostics => Some(
                 page_
                     .child(self.diagnostics_section(cx))
@@ -96,6 +104,22 @@ impl SettingsView {
     }
 }
 
+/// The catalog key of a Configuration text with Claude Code as the engine
+/// (`claude`) or not: with it the texts that name Gentle Shell or its
+/// commands say what applies to Claude Code; every other key stays.
+pub(super) fn engine_key(key: &'static str, claude: bool) -> &'static str {
+    if !claude {
+        return key;
+    }
+    match key {
+        "settings.reading" => "settings.reading.claude",
+        "settings.integrations.music.description" => {
+            "settings.integrations.music.description_claude"
+        }
+        _ => key,
+    }
+}
+
 /// While the configuration files are read.
 fn reading_configuration(cx: &App) -> AnyElement {
     h_flex()
@@ -105,6 +129,41 @@ fn reading_configuration(cx: &App) -> AnyElement {
         .text_sm()
         .text_color(ui::muted())
         .child(Spinner::new().small().color(ui::accent()))
-        .child(language::text(cx, "settings.reading"))
+        .child(language::text(
+            cx,
+            engine_key("settings.reading", pi_rpc::claude::selected()),
+        ))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::engine_key;
+
+    #[test]
+    fn configuration_texts_name_gentle_shell_only_on_it() {
+        let swapped = [
+            "settings.reading",
+            "settings.integrations.music.description",
+        ];
+        let catalog = gentle_core::locale::Catalog::builtin();
+        for key in swapped {
+            // With Pi every text stays.
+            assert_eq!(engine_key(key, false), key);
+            let claude = engine_key(key, true);
+            assert_ne!(claude, key);
+            for language in ["en", "es"] {
+                let text = catalog.text(language, claude);
+                assert_ne!(text, claude, "{claude} in {language}");
+                assert!(
+                    !text.contains("Gentle") && !text.contains("/gentle:"),
+                    "{text}"
+                );
+            }
+        }
+        assert_eq!(
+            engine_key("settings.integrations.music.section", true),
+            "settings.integrations.music.section"
+        );
+    }
 }

@@ -81,7 +81,10 @@ impl WelcomeView {
                     .text_center()
                     .line_height(rems(24. / 16.))
                     .text_color(ui::muted())
-                    .child(language::text(cx, line)),
+                    .child(language::text(
+                        cx,
+                        crate::features::onboarding::engine_key(line, pi_rpc::claude::selected()),
+                    )),
             );
         let delay = if self.intro_done {
             std::time::Duration::ZERO

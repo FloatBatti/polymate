@@ -106,7 +106,13 @@ impl SettingsView {
         let section = section_described(
             IconName::Music,
             language::text(cx, "settings.integrations.music.section"),
-            language::text(cx, "settings.integrations.music.description"),
+            language::text(
+                cx,
+                super::pages::engine_key(
+                    "settings.integrations.music.description",
+                    pi_rpc::claude::selected(),
+                ),
+            ),
         );
         if !music::supported() {
             return section.child(note(

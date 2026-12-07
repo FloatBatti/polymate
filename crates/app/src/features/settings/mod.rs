@@ -19,6 +19,7 @@ mod browser;
 mod bug_report;
 mod changelog;
 mod claude;
+mod claude_code;
 mod devices;
 mod diagnostics;
 mod events;
@@ -131,6 +132,8 @@ pub struct SettingsView {
     kit: kit::KitUi,
     /// Claude profiles: the list, each one's sign-in, the edits.
     profiles: profiles::ProfilesUi,
+    /// General's Claude Code card: the `claude` program found.
+    claude_code: claude_code::ClaudeCode,
     /// Gentle Tower: whether its web app is there, building it.
     tower: tower::Tower,
     /// Devices: the switches, what this machine has, an install running.
@@ -316,6 +319,7 @@ impl SettingsView {
             music: music::Music::default(),
             kit: kit::KitUi::default(),
             profiles: profiles::ProfilesUi::new(window, cx),
+            claude_code: claude_code::ClaudeCode::default(),
             tower: tower::Tower::default(),
             devices: devices::Devices::default(),
             browsers: browser::Browsers::default(),
@@ -354,6 +358,9 @@ impl SettingsView {
         this.refresh_devices(cx);
         this.refresh_browsers(cx);
         this.refresh_runs_on(cx);
+        if pi_rpc::claude::selected() {
+            this.refresh_claude_code(cx);
+        }
         this
     }
 
@@ -448,6 +455,12 @@ impl SettingsView {
     /// the default shortcut reference.
     pub(crate) fn show_hotkeys(&mut self, cx: &mut Context<Self>) {
         self.navigate_to(SettingsPage::KeyboardShortcuts, cx);
+    }
+
+    /// Signing in with Claude Code as the engine opens Agents' Claude
+    /// profiles page: each profile signs in on its own.
+    pub fn show_profiles(&mut self, cx: &mut Context<Self>) {
+        self.navigate_to(SettingsPage::AgentsProfiles, cx);
     }
 
     /// `/gentle:persona` opens Agents' Gentle AI page, where the persona is.
