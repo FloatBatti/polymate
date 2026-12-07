@@ -44,5 +44,18 @@ updates:
       # Must match the gtk that wry (the Linux in-app browser) depends on.
       - dependency-name: gtk
         update-types: ["version-update:semver-major"]
+      # The versions GPUI already locks (macOS: core-graphics, core-text;
+      # Linux: x11rb). CI builds only on Windows, so a green run of a bump
+      # does not cover them.
+      - dependency-name: core-graphics
+        update-types: ["version-update:semver-major"]
+      - dependency-name: core-text
+        update-types: ["version-update:semver-major"]
+      - dependency-name: x11rb
+        update-types: ["version-update:semver-major"]
+      # Its majors change the API (System::new, ProcessRefreshKind): a bump
+      # needs code changes, made by hand.
+      - dependency-name: sysinfo
+        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: chore(deps)
