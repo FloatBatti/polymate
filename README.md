@@ -15,6 +15,25 @@ batrix-ai is a fork of [gentle-shell-gpui](https://github.com/Gentleman-Programm
 
 Everything else, from agent tabs and workspaces to generative UI, music and the in-app browser, comes from upstream: the [features guide](docs/features.md) describes it, and [docs/upstream-README.md](docs/upstream-README.md) is the original README.
 
+## Panels and UI templates
+
+Agents can answer with an interactive panel instead of text: a diagram, kanban board, checklist, table, form, chart, sequence diagram, data model (ERD), state machine, timeline, change review or a small html page. You don't open these yourself, the way you open the Canvas: ask the agent ("show me a kanban board for the login feature", "draw the architecture as a diagram") and it picks the kind. In Proactive mode (Configuration › Agent UI) it also shows one on its own when a panel says it better than prose.
+
+A panel is two-way. Move cards, check items, edit cells or fill in a form; your edits collect as changes, and **Send to agent** (with an optional note) tells the agent exactly what changed, so it carries on from your version. The panel's toolbar also has:
+
+- **Pin**: keeps the panel in a side panel of the tab while you scroll, still updating live.
+- **Expand**, **Undo** and **+** (add a card, row or item).
+- **Export**: copy or save it (Markdown, CSV, Mermaid, PNG…), ask the agent to add it to the docs, or **Save as template**.
+
+**UI templates** let you reuse a panel you already built in another conversation. There are no built-in templates: the list holds only the panels you saved.
+
+1. Ask the agent for a panel and shape it the way you want.
+2. In its toolbar, open **Export › Save as template**. It is saved under the panel's title (a notice says which).
+3. In any agent tab, type `/ui-template <name>` (for example `/ui-template Login feature`; the name ignores case) to insert it. The agent sees it and can keep working with it.
+4. `/ui-template` with no name opens the templates manager, where you insert, rename or delete them.
+
+Templates are saved in the app's data folder (`genui-templates`) and work in every agent tab, also with Agent UI set to Off. On Claude Code tabs the panels tool is called `mcp__batrix__ui` and needs Node.js 22.6 or later; Gentle Shell tabs call it `gentle_ui`.
+
 ## Build from source
 
 Needs Rust 1.88 or newer, Claude Code or Gentle Shell (with Node.js) for agent tabs, and PowerShell 7 for the kit ([requirements](docs/install.md#requirements)).

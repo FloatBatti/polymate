@@ -781,7 +781,7 @@ mod tests {
     /// order: started, its prompt, a progress line, one tool and its result,
     /// its answer, then done.
     fn subagent_run() -> Vec<Value> {
-        let child = |kind: &str, content: Value| json!({"type": kind, "parent_tool_use_id": "toolu_agent", "message": {"id": "msg_s1", "content": content}});
+        let child = |kind: &str, content: Value| json!({"type": kind, "parent_tool_use_id": "toolu_agent", "message": {"id": "msg_s1", "model": "claude-haiku-4-5-20251001", "content": content}});
         vec![
             json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m1", "content": [
                 {"type": "tool_use", "id": "toolu_agent", "name": "Agent", "input": {"description": "List files", "subagent_type": "Explore", "prompt": "Count the files."}}
@@ -791,7 +791,7 @@ mod tests {
                 "user",
                 json!([{"type": "text", "text": "Count the files."}]),
             ),
-            json!({"type": "system", "subtype": "task_progress", "task_id": "a9ae", "description": "Finding *", "usage": {"tool_uses": 1}, "last_tool_name": "Glob"}),
+            json!({"type": "system", "subtype": "task_progress", "task_id": "a9ae", "description": "Finding *", "usage": {"total_tokens": 41124, "tool_uses": 1}, "last_tool_name": "Glob"}),
             child(
                 "assistant",
                 json!([{"type": "tool_use", "id": "toolu_glob", "name": "Glob", "input": {"pattern": "*"}}]),
@@ -840,6 +840,12 @@ mod tests {
         assert_eq!(task.summary.status, "completed");
         assert_eq!(task.summary.ended_at, Some(1796620790639));
         assert_eq!((task.summary.turns, task.summary.tool_calls), (2, 1));
+        // The model its messages name, and the tokens its progress counted.
+        assert_eq!(
+            task.summary.model.as_deref(),
+            Some("claude-haiku-4-5-20251001")
+        );
+        assert_eq!(task.summary.tokens, Some(41124));
         assert_eq!(done.summary.finished, 1);
         assert_eq!(done.summary.running, 0);
         match task.thread.items.as_slice() {

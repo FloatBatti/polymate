@@ -57,6 +57,13 @@ pub struct TaskSummary {
     #[serde(default)]
     pub tool_calls: u64,
     pub error: Option<String>,
+    /// The model the helper runs on (`claude-haiku-4-5-20251001`). Claude
+    /// Code's subagents carry it; Gentle Shell's widget does not.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Tokens the helper has used so far, where its host reports them.
+    #[serde(default)]
+    pub tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -283,6 +290,42 @@ pub fn model_effort(model: Option<&str>, effort: Option<&str>) -> Option<String>
     })
 }
 
+/// A Claude model id as people say it: `claude-haiku-4-5-20251001` is
+/// `Haiku 4.5`, `claude-opus-5-5` is `Opus 5.5`. Any other id is kept.
+pub fn model_label(model: &str) -> String {
+    let Some(rest) = model.trim().strip_prefix("claude-") else {
+        return model.to_string();
+    };
+    let parts: Vec<&str> = rest
+        .split('-')
+        // A release date (`20251001`) is no part of the name.
+        .filter(|part| !(part.len() == 8 && part.chars().all(|c| c.is_ascii_digit())))
+        .collect();
+    let family: Vec<String> = parts
+        .iter()
+        .filter(|part| part.chars().any(|c| c.is_ascii_alphabetic()))
+        .map(|part| {
+            let mut chars = part.chars();
+            chars
+                .next()
+                .map(|first| first.to_uppercase().chain(chars).collect())
+                .unwrap_or_default()
+        })
+        .collect();
+    let version: Vec<&str> = parts
+        .iter()
+        .copied()
+        .filter(|part| part.chars().all(|c| c.is_ascii_digit()))
+        .collect();
+    if family.is_empty() {
+        return model.to_string();
+    }
+    match version.is_empty() {
+        true => family.join(" "),
+        false => format!("{} {}", family.join(" "), version.join(".")),
+    }
+}
+
 /// A helper's figures, as Gentle Shell's agents card shows them: tokens,
 /// cost and run time (`34k · $0.2700 · 25.0s`). What the helper does not
 /// carry is left out.
@@ -327,6 +370,25 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         assert_eq!(task.thread.items[2], ThreadItem::Other);
+    }
+
+    #[test]
+    fn a_claude_model_reads_as_its_family_and_version() {
+        assert_eq!(model_label("claude-haiku-4-5-20251001"), "Haiku 4.5");
+        assert_eq!(model_label("claude-opus-5-5"), "Opus 5.5");
+        assert_eq!(model_label("claude-sonnet-4-20250514"), "Sonnet 4");
+        assert_eq!(model_label("claude-3-5-haiku-20241022"), "Haiku 3.5");
+        assert_eq!(model_label("gpt-6.2"), "gpt-6.2");
+    }
+
+    /// Gentle Shell's widget carries neither model nor tokens: its helpers
+    /// read as before.
+    #[test]
+    fn a_widget_without_model_or_tokens_still_parses() {
+        let line = r#"{"schema":"gentle-agents.activity/v1","tasks":[{"summary":{"id":"a","agent":"worker","status":"running"}}]}"#;
+        let activity = parse(&[line.to_string()]).unwrap();
+        let summary = &activity.tasks[0].summary;
+        assert_eq!((summary.model.as_deref(), summary.tokens), (None, None));
     }
 
     #[test]

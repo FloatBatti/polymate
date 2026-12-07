@@ -43,6 +43,10 @@ struct Task {
     turns: u64,
     tool_calls: u64,
     error: Option<String>,
+    /// The model its own messages name.
+    model: Option<String>,
+    /// Tokens so far, as Claude Code's progress records count them.
+    tokens: Option<u64>,
     items: Vec<Value>,
     dropped: u64,
     /// Assistant message ids seen: one turn each.
@@ -86,6 +90,13 @@ fn output(content: &Value) -> String {
 }
 
 impl Task {
+    /// The running total a progress or final record reports; it only grows.
+    fn count_tokens(&mut self, record: &Value) {
+        if let Some(total) = record["usage"]["total_tokens"].as_u64() {
+            self.tokens = Some(self.tokens.unwrap_or(0).max(total));
+        }
+    }
+
     fn push(&mut self, item: Value) {
         self.items.push(item);
         if self.items.len() > MAX_ITEMS {
@@ -123,6 +134,8 @@ impl Task {
                 "turns": self.turns,
                 "toolCalls": self.tool_calls,
                 "error": self.error,
+                "model": self.model,
+                "tokens": self.tokens,
             },
             "thread": {"dropped": self.dropped, "items": self.items},
         })
@@ -165,6 +178,8 @@ impl Helpers {
                     turns: 0,
                     tool_calls: 0,
                     error: None,
+                    model: None,
+                    tokens: None,
                     items: Vec::new(),
                     dropped: 0,
                     messages: Vec::new(),
@@ -180,6 +195,7 @@ impl Helpers {
                 if let Some(uses) = record["usage"]["tool_uses"].as_u64() {
                     task.tool_calls = task.tool_calls.max(uses);
                 }
+                task.count_tokens(record);
                 task.last_activity_at = now;
             }
             Some("task_updated") => {
@@ -197,6 +213,7 @@ impl Helpers {
                 let Some(task) = self.task(id) else { return };
                 let raw = record["status"].as_str().unwrap_or("completed");
                 task.end(raw, None);
+                task.count_tokens(record);
                 let summary = record["summary"].as_str().filter(|s| !s.trim().is_empty());
                 if task.status == "failed" && task.error.is_none() {
                     task.error = summary.map(str::to_string);
@@ -228,6 +245,9 @@ impl Helpers {
         let blocks = message["content"].as_array().into_iter().flatten();
         match record["type"].as_str() {
             Some("assistant") => {
+                if let Some(model) = message["model"].as_str().filter(|m| !m.is_empty()) {
+                    task.model = Some(model.to_string());
+                }
                 if let Some(id) = message["id"].as_str()
                     && !task.messages.iter().any(|seen| seen == id)
                 {
