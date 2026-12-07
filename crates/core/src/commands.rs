@@ -89,12 +89,12 @@ pub fn route(text: &str) -> Option<Screen> {
         "gentle:commands" => Screen::Palette,
         "gentle:changes" => Screen::Changes,
         "gentle:tower" => Screen::Tower,
-        "gentle:music" => Screen::Music,
+        "gentle:music" | "music" => Screen::Music,
         "gentle:customize" if args.is_empty() => Screen::Settings,
         "history" if args.is_empty() => Screen::PromptHistory,
         "gentle:persona" if args.is_empty() => Screen::Persona,
         "gentle:status" if args.is_empty() => Screen::Status,
-        "gentle:mode" | "gentle:yolo" if args.is_empty() => Screen::Permission,
+        "gentle:mode" | "gentle:yolo" | "mode" if args.is_empty() => Screen::Permission,
         "gentle:review-mode" if args.is_empty() => Screen::ReviewMode,
         _ => return None,
     })
@@ -501,6 +501,9 @@ mod tests {
         assert_eq!(route("gentle:changes"), Some(Screen::Changes));
         assert_eq!(route("gentle:tower"), Some(Screen::Tower));
         assert_eq!(route("gentle:music"), Some(Screen::Music));
+        // Claude Code tabs name the app's player `/music`.
+        assert_eq!(route("music"), Some(Screen::Music));
+        assert_eq!(route("/music pause"), Some(Screen::Music));
         assert_eq!(route("/gentle:music pause"), Some(Screen::Music));
         assert!(!extension_pending("gentle:music", Some(false)));
         assert!(!soon("gentle:music"));
@@ -510,6 +513,7 @@ mod tests {
             ("gentle:persona", Screen::Persona),
             ("gentle:status", Screen::Status),
             ("gentle:mode", Screen::Permission),
+            ("mode", Screen::Permission),
             ("gentle:yolo", Screen::Permission),
             ("gentle:review-mode", Screen::ReviewMode),
         ] {

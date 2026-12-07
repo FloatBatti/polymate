@@ -106,6 +106,9 @@ impl PiProcess {
         spec: &LaunchSpec,
     ) -> Result<(Arc<Self>, async_channel::Receiver<Incoming>)> {
         let engine = Arc::new(claude::Engine::default());
+        if let Some(id) = claude::resume_of(&spec.args) {
+            engine.resuming(id);
+        }
         // Agent UI: the tab's gentle_ui server and its channel back, when
         // Node is there to run it and its files can be written. The token
         // stays out of the caller's spec and off the command line: only
@@ -241,6 +244,20 @@ impl PiProcess {
             self.traffic.records.load(Ordering::Relaxed),
             self.traffic.bytes.load(Ordering::Relaxed),
         )
+    }
+
+    /// The Claude Code conversation this backend holds, to `--resume` it
+    /// when the tab restarts; `None` for Pi and for a new conversation
+    /// Claude Code has not named yet.
+    pub fn resume_id(&self) -> Option<String> {
+        self.claude.as_ref()?.session_id()
+    }
+
+    /// [`Self::resume_id`] once Claude Code itself named the conversation:
+    /// what an exited backend leaves to resume, so a conversation it failed
+    /// to resume is not tried again.
+    pub fn named_resume_id(&self) -> Option<String> {
+        self.claude.as_ref()?.named_session_id()
     }
 
     /// When the backend's first stdout record arrived; `None` before it.

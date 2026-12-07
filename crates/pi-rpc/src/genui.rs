@@ -213,6 +213,9 @@ const PROACTIVE: [&str; 2] = [
 ];
 const ASKED: &str = "The user wants gentle_ui surfaces only on request: use gentle_ui only when they ask for one (a diagram, table, form, chart, review… or to see, map, draw or plan something visually), or to update a surface already open; otherwise answer in text.";
 const OFF_RULE: &str = "The user turned Agent UI off: gentle_ui is unavailable. Answer in text; gentle_ui surfaces earlier in the conversation are read-only for you.";
+/// A headless Claude Code session has no ExitPlanMode tool: in plan mode
+/// the model is told the app leaves it.
+const PLAN_RULE: &str = "The user picks the permission mode in the app. In plan mode there is no ExitPlanMode tool here: explore without editing, present the plan in your reply and stop; the user carries it out by picking another mode in the app.";
 
 /// The system prompt's addition for Agent UI in `mode`.
 pub fn prompt(mode: &str) -> String {
@@ -220,12 +223,12 @@ pub fn prompt(mode: &str) -> String {
     // Claude Code knows it by.
     let named = |rule: &str| rule.replace(gentle_core::genui::TOOL, TOOL);
     let policy: Vec<String> = match mode {
-        "off" => return named(OFF_RULE),
+        "off" => return format!("{}\n{PLAN_RULE}", named(OFF_RULE)),
         "asked" => vec![named(ASKED)],
         _ => PROACTIVE.iter().map(|rule| named(rule)).collect(),
     };
     format!(
-        "The user works in the batrix-ai desktop app, which can show interactive panels in the conversation: diagrams, sequence diagrams, data models, state machines, timelines, tables, forms, checklists, kanban boards, charts, change reviews and html pages. Its tool is `{TOOL}` (load it with ToolSearch before its first use; its description says how to use it).\n{}",
+        "The user works in the batrix-ai desktop app, which can show interactive panels in the conversation: diagrams, sequence diagrams, data models, state machines, timelines, tables, forms, checklists, kanban boards, charts, change reviews and html pages. Its tool is `{TOOL}` (load it with ToolSearch before its first use; its description says how to use it).\n{}\n{PLAN_RULE}",
         policy.join("\n")
     )
 }
@@ -376,7 +379,19 @@ mod tests {
         assert!(prompt("proactive").contains(&named(PROACTIVE[0])));
         assert!(prompt("asked").contains(&named(ASKED)));
         assert!(!prompt("asked").contains(&named(PROACTIVE[0])));
-        assert_eq!(prompt("off"), named(OFF_RULE));
+        assert_eq!(
+            prompt("off"),
+            format!(
+                "{}
+{PLAN_RULE}",
+                named(OFF_RULE)
+            )
+        );
+        // Plan mode has no exit tool in a headless session: the model is
+        // told how the app leaves it, whatever Agent UI's mode.
+        for mode in ["proactive", "asked", "off"] {
+            assert!(prompt(mode).contains(PLAN_RULE), "{mode}");
+        }
         // The model only ever reads the name Claude Code gives the tool.
         for mode in ["proactive", "asked", "off"] {
             let text = prompt(mode);

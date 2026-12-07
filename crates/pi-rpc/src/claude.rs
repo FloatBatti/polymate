@@ -48,10 +48,17 @@ pub fn args(resume: Option<&str>) -> Vec<String> {
     ]
     .map(String::from)
     .into();
+    args.extend(bypass_args(bypass_allowed()));
     if let Some(id) = resume {
         args.extend(["--resume".into(), id.into()]);
     }
     args
+}
+
+/// The conversation a launch with these `args` resumes.
+pub(crate) fn resume_of(args: &[String]) -> Option<String> {
+    let at = args.iter().position(|arg| arg == "--resume")?;
+    args.get(at + 1).cloned()
 }
 
 /// Where Claude Code's own installer puts `claude` under `home`, newest
@@ -82,14 +89,70 @@ pub fn program() -> Option<PathBuf> {
         .or_else(|| crate::find_program("claude"))
 }
 
-/// The launch of `claude` for a tab working in `cwd`.
-pub fn launch_spec(cwd: &Path, resume: Option<&str>) -> Result<LaunchSpec> {
+/// The flag that lets Bypass permissions be picked, where Claude Code
+/// accepts it (`allowed`). It does not start the session in it: the start
+/// mode is `--permission-mode`'s, else the Claude profile's settings'.
+fn bypass_args(allowed: bool) -> Vec<String> {
+    if allowed {
+        vec!["--allow-dangerously-skip-permissions".into()]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Whether Claude Code accepts its skip-permissions flags: not as `root`
+/// outside a sandbox (`IS_SANDBOX`), where it refuses to start at all.
+fn allows_bypass(root: bool, sandbox: bool) -> bool {
+    !root || sandbox
+}
+
+/// [`allows_bypass`] for this process.
+fn bypass_allowed() -> bool {
+    allows_bypass(running_as_root(), std::env::var_os("IS_SANDBOX").is_some())
+}
+
+#[cfg(unix)]
+fn running_as_root() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // `/proc/self` belongs to the process's user (Linux); elsewhere the
+    // login name says.
+    std::fs::metadata("/proc/self")
+        .map(|meta| meta.uid() == 0)
+        .unwrap_or_else(|_| std::env::var("USER").is_ok_and(|user| user == "root"))
+}
+
+#[cfg(not(unix))]
+fn running_as_root() -> bool {
+    false
+}
+
+/// The arguments that start Claude Code in the picker's `mode`; none for a
+/// mode it does not know.
+fn mode_args(mode: Option<&str>) -> Vec<String> {
+    mode_args_with(mode, bypass_allowed())
+}
+
+/// [`mode_args`] where Bypass permissions is `allowed` or not: a restart
+/// does not ask for a mode Claude Code would refuse to start in.
+fn mode_args_with(mode: Option<&str>, allowed: bool) -> Vec<String> {
+    match mode.and_then(claude_mode) {
+        Some("bypassPermissions") if !allowed => Vec::new(),
+        Some(mode) => vec!["--permission-mode".into(), mode.into()],
+        None => Vec::new(),
+    }
+}
+
+/// The launch of `claude` for a tab working in `cwd`: on the conversation
+/// it `resume`s, if any, in the picker's `mode`, if one is known.
+pub fn launch_spec(cwd: &Path, resume: Option<&str>, mode: Option<&str>) -> Result<LaunchSpec> {
     let program = program()
         .ok_or_else(|| anyhow!("Claude Code is not installed: `claude` is not on PATH"))?;
+    let mut args = args(resume);
+    args.extend(mode_args(mode));
     Ok(LaunchSpec {
         launcher: program.clone(),
         program,
-        args: args(resume),
+        args,
         cwd: cwd.to_path_buf(),
         env: Vec::new(),
         bundled: None,
@@ -160,6 +223,10 @@ pub(crate) struct Engine {
     /// Prompts sent with deferred panel text before them, and what the user
     /// typed: their echo shows the typed part alone.
     typed: Mutex<Vec<(String, String)>>,
+    /// The permission mode last sent to the picker.
+    shown_mode: Mutex<Option<String>>,
+    /// The conversation this process was launched to resume.
+    resumed: Mutex<Option<String>>,
 }
 
 impl Engine {
@@ -433,6 +500,12 @@ impl Engine {
                 Some(id) => Plan::Control(json!({"subtype": "stop_task", "task_id": id})),
                 None => Plan::Fail("stop_subagent needs the helper's id".into()),
             },
+            "set_permission_mode" => match command["mode"].as_str().and_then(claude_mode) {
+                Some(mode) => {
+                    Plan::Control(json!({"subtype": "set_permission_mode", "mode": mode}))
+                }
+                None => Plan::Fail(format!("unknown permission mode {}", command["mode"])),
+            },
             "set_model" => Plan::Control(json!({
                 "subtype": "set_model",
                 "model": command["modelId"].as_str().or(command["model"].as_str()),
@@ -531,12 +604,56 @@ impl Engine {
         }
     }
 
+    /// Claude Code's permission mode for the picker, as Gentle Shell reports
+    /// its own (the `gentle:mode` status), when it changed since last sent.
+    fn mode_status(&self) -> Option<Incoming> {
+        let mode = self
+            .translator
+            .lock()
+            .unwrap()
+            .session
+            .permission_mode
+            .clone()?;
+        let mut shown = self.shown_mode.lock().unwrap();
+        if shown.as_deref() == Some(mode.as_str()) {
+            return None;
+        }
+        *shown = Some(mode.clone());
+        Some(Incoming::Ui(UiRequest {
+            id: "cc-mode".into(),
+            timeout: None,
+            method: UiMethod::SetStatus {
+                key: "gentle:mode".into(),
+                text: Some(format!("Permissions: {}", picker_mode(&mode))),
+            },
+        }))
+    }
+
+    /// The conversation this engine's launch resumes: a restart before
+    /// Claude Code names it again still resumes it.
+    pub(crate) fn resuming(&self, id: String) {
+        *self.resumed.lock().unwrap() = Some(id);
+    }
+
+    /// The conversation to resume after a restart: the one Claude Code
+    /// named, else the one its launch resumes.
+    pub(crate) fn session_id(&self) -> Option<String> {
+        self.named_session_id()
+            .or_else(|| self.resumed.lock().unwrap().clone())
+    }
+
+    /// The conversation's id once Claude Code named it: a process that
+    /// exits before that may have failed to resume it.
+    pub(crate) fn named_session_id(&self) -> Option<String> {
+        self.translator.lock().unwrap().session.id.clone()
+    }
+
     /// What one stdout line means for the app.
     pub(crate) fn line(&self, record: &Value) -> Vec<Incoming> {
         match record["type"].as_str() {
             Some("control_response") => {
                 self.answered(&record["response"]);
-                Vec::new()
+                self.mode_status().into_iter().collect()
             }
             Some("control_request") => self.asked(record).into_iter().collect(),
             Some("user") if self.quiet_echo(record) => Vec::new(),
@@ -548,6 +665,9 @@ impl Engine {
                     .into_iter()
                     .map(Incoming::Event)
                     .collect();
+                drop(translator);
+                out.extend(self.mode_status());
+                let mut translator = self.translator.lock().unwrap();
                 // Subagents reach the Helpers chip and the Agents panel as
                 // the `gentle-agents` widget Gentle Shell publishes for Pi.
                 if let Some(document) = translator.take_helpers() {
@@ -593,6 +713,12 @@ impl Engine {
                 }
                 "set_model" => {
                     translator.session.model = request["model"].as_str().map(str::to_string)
+                }
+                "set_permission_mode" => {
+                    translator.session.permission_mode = data["mode"]
+                        .as_str()
+                        .or(request["mode"].as_str())
+                        .map(str::to_string)
                 }
                 _ => {}
             }
@@ -677,6 +803,32 @@ fn session_stats(cost: f64, usage: Option<&Value>) -> Value {
         "cost": cost,
         "contextUsage": {"tokens": tokens, "contextWindow": window, "percent": percent},
     })
+}
+
+/// Claude Code's permission mode for the picker's: Manual (`normal`),
+/// Auto, Accept edits (`yolo`), Plan and Bypass permissions (`super-yolo`).
+fn claude_mode(picked: &str) -> Option<&'static str> {
+    match picked {
+        "normal" => Some("default"),
+        "auto" => Some("auto"),
+        "yolo" => Some("acceptEdits"),
+        "plan" => Some("plan"),
+        "super-yolo" => Some("bypassPermissions"),
+        _ => None,
+    }
+}
+
+/// The picker's name for Claude Code's mode; a mode it has none for
+/// (`dontAsk`) keeps its own and shows as no picker mode.
+fn picker_mode(mode: &str) -> String {
+    match mode {
+        "default" => "NORMAL".into(),
+        "auto" => "AUTO".into(),
+        "acceptEdits" => "YOLO".into(),
+        "plan" => "PLAN".into(),
+        "bypassPermissions" => "SUPER-YOLO".into(),
+        other => other.to_ascii_uppercase(),
+    }
 }
 
 /// What a permission dialog says the tool will do.
@@ -781,6 +933,14 @@ mod tests {
         }
         assert_eq!(args[args.len() - 2..], ["--resume", "abc"]);
         assert!(!super::args(None).contains(&"--resume".to_string()));
+        // Bypass permissions can be picked, where Claude Code allows it;
+        // nothing on the command line starts the session in it.
+        assert_eq!(
+            args.iter()
+                .any(|a| a == "--allow-dangerously-skip-permissions"),
+            bypass_allowed()
+        );
+        assert!(!args.iter().any(|a| a == "--dangerously-skip-permissions"));
     }
 
     #[test]
@@ -1316,6 +1476,146 @@ go on"
         response["request_id"] = record["request_id"].clone();
         engine.line(&json!({"type": "control_response", "response": response}));
         rx.try_recv().unwrap()
+    }
+
+    /// The permission mode a batch of events shows in the picker.
+    fn mode_shown(events: &[Incoming]) -> Option<String> {
+        events.iter().find_map(|event| match event {
+            Incoming::Ui(UiRequest {
+                method: UiMethod::SetStatus { key, text },
+                ..
+            }) if key == "gentle:mode" => text.clone(),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn claude_codes_permission_mode_reaches_the_picker() {
+        let engine = Engine::default();
+        let init = engine.line(&json!({"type": "system", "subtype": "init", "session_id": "s1", "permissionMode": "acceptEdits"}));
+        assert_eq!(mode_shown(&init).as_deref(), Some("Permissions: YOLO"));
+        let again = engine
+            .line(&json!({"type": "system", "subtype": "status", "permissionMode": "acceptEdits"}));
+        assert_eq!(
+            mode_shown(&again),
+            None,
+            "an unchanged mode is not sent again"
+        );
+        let auto =
+            engine.line(&json!({"type": "system", "subtype": "status", "permissionMode": "auto"}));
+        assert_eq!(mode_shown(&auto).as_deref(), Some("Permissions: AUTO"));
+        // Plan mode is a picker mode of its own.
+        let plan =
+            engine.line(&json!({"type": "system", "subtype": "status", "permissionMode": "plan"}));
+        assert_eq!(mode_shown(&plan).as_deref(), Some("Permissions: PLAN"));
+    }
+
+    #[test]
+    fn the_picker_switches_claude_codes_mode_live() {
+        let engine = Engine::default();
+        for (picked, claude) in [
+            ("normal", "default"),
+            ("auto", "auto"),
+            ("yolo", "acceptEdits"),
+            ("plan", "plan"),
+            ("super-yolo", "bypassPermissions"),
+        ] {
+            let Plan::Control(request) =
+                engine.plan(&json!({"type": "set_permission_mode", "mode": picked}))
+            else {
+                panic!("{picked} is a control request");
+            };
+            assert_eq!(
+                request,
+                json!({"subtype": "set_permission_mode", "mode": claude})
+            );
+        }
+        assert!(matches!(
+            engine.plan(&json!({"type": "set_permission_mode", "mode": "sideways"})),
+            Plan::Fail(_)
+        ));
+        // Claude Code's answer moves the picker.
+        let Plan::Control(request) =
+            engine.plan(&json!({"type": "set_permission_mode", "mode": "auto"}))
+        else {
+            panic!();
+        };
+        let (tx, rx) = async_channel::bounded(1);
+        let record = engine.control("set_permission_mode", request, Some(tx));
+        let events = engine.line(&json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": record["request_id"], "response": {"mode": "auto"},
+        }}));
+        assert!(rx.try_recv().unwrap().success);
+        assert_eq!(mode_shown(&events).as_deref(), Some("Permissions: AUTO"));
+    }
+
+    #[test]
+    fn the_conversation_id_is_known_once_claude_code_names_it() {
+        let engine = Engine::default();
+        assert_eq!(engine.session_id(), None);
+        engine.line(&json!({"type": "system", "subtype": "init", "session_id": "s1", "model": "claude-opus-5"}));
+        assert_eq!(engine.session_id().as_deref(), Some("s1"));
+        assert_eq!(args(Some("s1"))[args(None).len()..], ["--resume", "s1"]);
+    }
+
+    #[test]
+    fn a_resumed_launch_knows_its_conversation_before_claude_code_names_it() {
+        assert_eq!(resume_of(&args(Some("s1"))).as_deref(), Some("s1"));
+        assert_eq!(resume_of(&args(None)), None);
+        let engine = Engine::default();
+        engine.resuming("s1".into());
+        assert_eq!(
+            engine.session_id().as_deref(),
+            Some("s1"),
+            "a second restart resumes it too"
+        );
+        assert_eq!(
+            engine.named_session_id(),
+            None,
+            "an exit before Claude Code names it does not resume it again"
+        );
+        engine.line(&json!({"type": "system", "subtype": "init", "session_id": "s2"}));
+        assert_eq!(
+            engine.session_id().as_deref(),
+            Some("s2"),
+            "Claude Code's own id wins"
+        );
+        assert_eq!(engine.named_session_id().as_deref(), Some("s2"));
+    }
+
+    /// Claude Code refuses its skip-permissions flags as root outside a
+    /// sandbox and would start no tab: there Bypass permissions is not
+    /// offered at launch, and a restart does not ask for it.
+    #[test]
+    fn bypass_permissions_is_allowed_unless_root_outside_a_sandbox() {
+        assert!(allows_bypass(false, false));
+        assert!(allows_bypass(true, true));
+        assert!(!allows_bypass(true, false));
+        assert_eq!(bypass_args(true), ["--allow-dangerously-skip-permissions"]);
+        assert!(bypass_args(false).is_empty());
+        assert!(mode_args_with(Some("super-yolo"), false).is_empty());
+        assert_eq!(
+            mode_args_with(Some("plan"), false),
+            ["--permission-mode", "plan"]
+        );
+    }
+
+    #[test]
+    fn a_restart_starts_claude_code_in_the_picked_mode() {
+        assert_eq!(mode_args(Some("auto")), ["--permission-mode", "auto"]);
+        assert_eq!(
+            mode_args(Some("yolo")),
+            ["--permission-mode", "acceptEdits"]
+        );
+        assert_eq!(mode_args(Some("normal")), ["--permission-mode", "default"]);
+        assert_eq!(mode_args(Some("plan")), ["--permission-mode", "plan"]);
+        // Where tabs launch allowing it, a restart keeps it too.
+        assert_eq!(
+            mode_args_with(Some("super-yolo"), true),
+            ["--permission-mode", "bypassPermissions"]
+        );
+        assert!(mode_args(Some("sideways")).is_empty());
+        assert!(mode_args(None).is_empty());
     }
 
     #[test]

@@ -5438,6 +5438,21 @@ fn tab_completes_without_opening_and_other_commands_still_only_fill_in(cx: &mut 
     assert_eq!(sent_prompts(&tab.view, cx), 0);
 }
 
+/// A command typed in full is the `/` menu's first row, ahead of longer names
+/// that contain it: Enter runs it as typed instead of filling in the longer
+/// one.
+#[gpui::test]
+fn a_command_typed_in_full_comes_first_in_the_slash_menu(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&["memo", "mem"], cx);
+    type_in_composer(&tab.view, cx, "/mem");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_ne!(composer_text(&tab.view, cx), "/memo ");
+    tab.view.read_with(cx, |view, _| {
+        assert_eq!(view.slash_matches("/mem")[0].name, "mem");
+    });
+}
+
 /// S2: a command typed in full still opens its screen on one Enter, as it did.
 #[gpui::test]
 fn a_command_typed_in_full_still_opens_on_enter(cx: &mut TestAppContext) {
