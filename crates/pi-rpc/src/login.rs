@@ -63,6 +63,10 @@ pub struct ProviderInfo {
     pub oauth: Option<OAuthInfo>,
     #[serde(rename = "apiKey")]
     pub api_key: Option<ApiKeyInfo>,
+    /// Signed in with an account (OAuth), not a key; false from a helper
+    /// that does not say.
+    #[serde(default, rename = "usingOAuth")]
+    pub using_oauth: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -338,6 +342,22 @@ mod tests {
             "a signed-in provider stays listed, so it can be signed out"
         );
         assert!(list[0].configured);
+    }
+
+    /// `usingOAuth` says a stored sign-in is an account one; a helper from
+    /// before it (no field) reads as not.
+    #[test]
+    fn a_stored_account_sign_in_is_read() {
+        let providers = r#"{"type":"providers","providers":[
+            {"id":"anthropic","name":"Anthropic","configured":true,"source":"stored","usingOAuth":true,"oauth":{"label":"Anthropic (Claude Pro/Max)","subscription":true},"apiKey":{"interactive":true}},
+            {"id":"groq","name":"Groq","configured":true,"source":"stored","oauth":null,"apiKey":{"interactive":true}}
+        ]}"#;
+        let LoginMessage::Providers(list) = parse(providers).unwrap() else {
+            panic!()
+        };
+        assert!(list[0].using_oauth, "withholding keeps the stored kind");
+        assert_eq!(list[0].oauth, None);
+        assert!(!list[1].using_oauth);
     }
 
     #[test]

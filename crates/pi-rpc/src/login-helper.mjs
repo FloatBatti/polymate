@@ -33,6 +33,7 @@ function providers() {
 				name: p.name ?? p.id,
 				configured: Boolean(status.configured),
 				source: status.source ?? null,
+				usingOAuth: Boolean(status.configured) && usingOAuth(p.id),
 				oauth: p.auth?.oauth
 					? { label: p.auth.oauth.loginLabel ?? p.auth.oauth.name ?? "Sign in with an account", subscription: Boolean(p.auth.oauth.isSubscription) }
 					: null,
@@ -41,6 +42,17 @@ function providers() {
 		})
 		.filter((p) => p.oauth || p.apiKey)
 		.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// Whether the stored sign-in is an account (OAuth) one rather than a key, so the
+// host can warn about a subscription sign-in it no longer offers. A runtime
+// without the method, or one that throws, reads as not.
+function usingOAuth(id) {
+	try {
+		return typeof runtime.isUsingOAuth === "function" && Boolean(runtime.isUsingOAuth(id));
+	} catch {
+		return false;
+	}
 }
 
 // The providers gentle-pi registers itself (`runtime/provider-configs.mjs`,

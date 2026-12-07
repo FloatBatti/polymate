@@ -12,6 +12,21 @@ use super::{Mode, ProvidersView};
 use crate::shared::language;
 use crate::shared::ui;
 
+/// The line a provider whose account sign-in this app withholds shows under
+/// its name ([`pi_rpc::sign_in_withheld`]), and whether it warns: signed in
+/// with an account, sign out and use a key; not signed in, why only the key
+/// is offered; signed in with a key, nothing.
+fn withheld_note(provider: &ProviderInfo) -> Option<(&'static str, bool)> {
+    if !pi_rpc::sign_in_withheld(&provider.id) {
+        return None;
+    }
+    match (provider.configured, provider.using_oauth) {
+        (true, true) => Some(("providers.row.sign_in_withheld_active", true)),
+        (true, false) => None,
+        (false, _) => Some(("providers.row.sign_in_withheld", false)),
+    }
+}
+
 impl ProvidersView {
     pub(super) fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.filter.read(cx).value().to_lowercase();
@@ -112,11 +127,6 @@ impl ProvidersView {
             .oauth
             .as_ref()
             .map(|o| o.label.clone())
-            // Its account sign-in is withheld here: say why only the key is.
-            .or_else(|| {
-                pi_rpc::sign_in_withheld(&provider.id)
-                    .then(|| language::text(cx, "providers.row.sign_in_withheld"))
-            })
             .or_else(|| {
                 provider
                     .source
@@ -124,6 +134,7 @@ impl ProvidersView {
                     .filter(|s| provider.configured && *s != "stored" && *s != "environment")
                     .map(|s| format!("{} {s}", language::text(cx, "providers.row.via_prefix")))
             });
+        let note = withheld_note(provider).map(|(key, warns)| (language::text(cx, key), warns));
         let row = h_flex()
             // An id, so the row lights up as the pointer enters it.
             .id(SharedString::from(format!("provider-row-{}", provider.id)))
@@ -161,6 +172,16 @@ impl ProvidersView {
                                 .text_xs()
                                 .text_color(ui::muted())
                                 .child(detail),
+                        )
+                    })
+                    // Wrapped, not cut: the advice is its end.
+                    .when_some(note, |d, (note, warns)| {
+                        d.child(
+                            div()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(if warns { ui::warning() } else { ui::muted() })
+                                .child(note),
                         )
                     }),
             )
@@ -225,5 +246,45 @@ impl ProvidersView {
             SharedString::from(format!("provider-{}-{index}", provider.id)),
             row,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pi_rpc::ProviderInfo;
+
+    use super::withheld_note;
+
+    fn provider(id: &str, configured: bool, using_oauth: bool) -> ProviderInfo {
+        ProviderInfo {
+            id: id.into(),
+            name: id.into(),
+            configured,
+            source: configured.then(|| "stored".into()),
+            oauth: None,
+            api_key: None,
+            using_oauth,
+        }
+    }
+
+    /// Anthropic not signed in says why only the key is offered; signed in
+    /// with Claude Pro/Max, it warns to sign out and use a key; signed in
+    /// with a key, it says nothing. Other providers never get the note.
+    #[test]
+    fn a_withheld_sign_in_explains_itself_by_how_the_provider_is_signed_in() {
+        assert_eq!(
+            withheld_note(&provider("anthropic", false, false)),
+            Some(("providers.row.sign_in_withheld", false))
+        );
+        assert_eq!(
+            withheld_note(&provider("anthropic", true, true)),
+            Some(("providers.row.sign_in_withheld_active", true))
+        );
+        assert_eq!(withheld_note(&provider("anthropic", true, false)), None);
+        assert_eq!(withheld_note(&provider("github-copilot", true, true)), None);
+        assert_eq!(
+            withheld_note(&provider("github-copilot", false, false)),
+            None
+        );
     }
 }
