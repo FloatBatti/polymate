@@ -2,6 +2,7 @@
 ; installs into %LOCALAPPDATA%\Programs\batrix-ai, so the in-app updater can
 ; replace the exe there. Built by the Release workflow:
 ;   ISCC /DAppVersion=<version> /DSourceExe=<path to batrix-ai.exe>
+;        /DServerExe=<path to batrix-ai-server.exe>
 ;        /DOutputDir=<dir> /DIconFile=<path to icon.ico> installer.iss
 ; Output: batrix-ai-<version>-windows-x86_64-setup.exe
 
@@ -46,6 +47,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
+; The server this machine's agents run in, so they outlive the app. One
+; still running is stopped first (a running exe can't be overwritten); its
+; sessions come back when the app starts it again.
+Source: "{#ServerExe}"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: StopServer
 ; `gsd`: open batrix-ai from any terminal folder (see crates/app/src/platform/gsd.rs).
 Source: "gsd.cmd"; DestDir: "{app}\bin"; Flags: ignoreversion
 ; The batrix kit, found next to the app (crates/app/src/features/kit/mod.rs, `bundled`).
@@ -69,6 +74,10 @@ Type: files; Name: "{autodesktop}\float-ai-ui.lnk"
 [UninstallDelete]
 ; The previous exe an in-app update leaves until the next start.
 Type: files; Name: "{app}\batrix-ai.exe.old"
+Type: files; Name: "{app}\batrix-ai-server.exe.old"
+
+[UninstallRun]
+Filename: "{app}\batrix-ai-server.exe"; Parameters: "stop"; Flags: runhidden; RunOnceId: "StopServer"
 
 [Registry]
 ; Append {app}\bin to the user PATH once; the uninstaller takes it out again.
@@ -80,6 +89,16 @@ Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; Value
 procedure RegisterExtraCloseApplicationsResources;
 begin
   RegisterExtraCloseApplicationsResource(False, ExpandConstant('{app}\float-ai-ui.exe'));
+end;
+
+procedure StopServer;
+var
+  Server: string;
+  Code: Integer;
+begin
+  Server := ExpandConstant('{app}\batrix-ai-server.exe');
+  if FileExists(Server) then
+    Exec(Server, 'stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
 function PathHasEntry(Path, Entry: string): Boolean;

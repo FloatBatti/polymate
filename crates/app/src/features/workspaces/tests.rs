@@ -16,6 +16,7 @@ fn sample() -> SavedState {
         path: None,
         session: Some(PathBuf::from("/tmp/sessions/a.jsonl")),
         title: None,
+        served: None,
     };
     let terminal = SavedPane {
         engine: None,
@@ -25,6 +26,7 @@ fn sample() -> SavedState {
         path: None,
         session: None,
         title: None,
+        served: None,
     };
     let file = SavedPane {
         engine: None,
@@ -34,6 +36,7 @@ fn sample() -> SavedState {
         path: Some(PathBuf::from("/tmp/project/README.md")),
         session: None,
         title: None,
+        served: None,
     };
     SavedState {
         version: VERSION,

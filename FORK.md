@@ -32,6 +32,7 @@ These spots differ from upstream on purpose, so a merge may conflict there:
 | Workflows: no community automation (`solvers.yml`, `issue-claims.yml`); CI and cache-warm on Windows only, to spend fewer Actions minutes in a private repository | `.github/workflows/`, `.github/zizmor.yml` |
 | The app's own update check is off (`CHECKS_ON`) until the fork publishes public releases | `crates/app/src/features/app_update/mod.rs`, `crates/app/src/features/settings/app.rs` |
 | Look: the Matrix theme (phosphor greens over a code-rain scene) is the default, and the banner and icons are phosphor green | `crates/app/themes/examples/matrix.json`, `crates/app/themes/scenes/matrix.js`, `crates/app/src/shared/themes.rs` (`DEFAULT_THEME`, its terminal colors), `crates/app/src/shared/backdrop/mod.rs`, `crates/app/src/shared/banner.rs`, `packaging/icons/` |
+| Remote access server: `batrix-ai-server` (binary, crate, state folder, `BATRIX_AI_SERVER_*` variables, systemd unit, launchd label `dev.floatbatti.batrix-ai.server`, Windows Run value), pairing links `batrix-ai://pair?…`, install scripts and Web Push contact on `FloatBatti/batrix-ai`, so it never shares a server with an installed Gentle Shell Desktop. Claude Code tabs start from the app, never in the server | `crates/server/`, `crates/app/src/features/remote/`, `crates/pi-rpc/src/remote/`, `crates/core/src/remote_machines.rs`, `packaging/server/`, `docs/remote.md` |
 | README, LICENSE and this file | repository root |
 
 ## Upstream log
@@ -39,3 +40,4 @@ These spots differ from upstream on purpose, so a merge may conflict there:
 | Date | Upstream commit | Taken | Notes |
 | --- | --- | --- | --- |
 | 2026-12-06 | fe89bb50 | all | Fork point. |
+| 2026-12-07 | 2b841e1d | all | Remote and phone access (its server renamed `batrix-ai-server`), Rosefall themes; 16 files conflicted, kept both sides. |

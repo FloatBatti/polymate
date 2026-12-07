@@ -41,6 +41,7 @@ mod packages;
 mod pages;
 mod profiles;
 mod reading_desk;
+mod remote;
 mod runs_on;
 mod services;
 mod shell_config;
@@ -167,6 +168,8 @@ pub struct SettingsView {
     sign_ins: sign_ins::SignIns,
     /// Where agents run: this computer, a WSL distro or a command.
     runs_on: runs_on::RunsOn,
+    /// Remote access: the fields typed into and why one was refused.
+    remote: remote::RemoteUi,
     /// The anonymous-usage-telemetry consent (`get_telemetry`,
     /// `set_telemetry`), which gentle-ai owns.
     telemetry: telemetry::TelemetryUi,
@@ -339,6 +342,7 @@ impl SettingsView {
             shell_status: shell_status::ShellStatusRead::default(),
             sign_ins: sign_ins::SignIns::default(),
             runs_on: runs_on::RunsOn::new(window, cx),
+            remote: remote::RemoteUi::new(window, cx),
             telemetry: telemetry::TelemetryUi::default(),
         };
         #[cfg(test)]

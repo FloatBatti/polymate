@@ -7,7 +7,9 @@
 #   packaging/macos/bundle.sh aarch64-apple-darwin 0.1.0
 #
 # Set GENTLE_BIN=<path> to bundle an already-built binary instead of running
-# `cargo build --profile dist --target <target-triple>` (the shipping profile).
+# `cargo build --profile dist --target <target-triple>` (the shipping profile),
+# and BATRIX_AI_SERVER_BIN=<path> for the batrix-ai-server it carries (the
+# server this machine's agents run in, so they outlive the app).
 set -euo pipefail
 
 if [[ $# -ne 2 ]]; then
@@ -34,11 +36,20 @@ else
   binary="target/$target/dist/batrix-ai"
 fi
 [[ -x "$binary" ]] || { echo "missing binary: $binary" >&2; exit 1; }
+if [[ -n "${BATRIX_AI_SERVER_BIN:-}" ]]; then
+  server="$BATRIX_AI_SERVER_BIN"
+else
+  MACOSX_DEPLOYMENT_TARGET="$min_macos" \
+    cargo build --profile dist --locked -p batrix-ai-server --target "$target"
+  server="target/$target/dist/batrix-ai-server"
+fi
+[[ -x "$server" ]] || { echo "missing server: $server" >&2; exit 1; }
 
 app="dist/batrix-ai.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$binary" "$app/Contents/MacOS/batrix-ai"
+cp "$server" "$app/Contents/MacOS/batrix-ai-server"
 cp packaging/icons/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 # The batrix kit, found in Resources (crates/app/src/features/kit/mod.rs),
 # without its tests.
