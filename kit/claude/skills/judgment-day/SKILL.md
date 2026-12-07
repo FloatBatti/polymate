@@ -4,12 +4,12 @@ description: "Trigger: judgment day, dual review, adversarial review, juzgar, re
 license: Apache-2.0
 metadata:
   author: gentleman-programming
-  version: "2.1-float"
+  version: "2.1-batrix"
 ---
 
 ## Activation Contract
 
-This is float-ai's review.
+This is batrix's review.
 
 Load it when:
 

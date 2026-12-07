@@ -68,8 +68,8 @@
     "blast-radius@claude-code-playground-mods": true,
     "replay-theater@claude-code-playground-mods": true,
     "secret-box@ray-amjad-mods": true,
-    "inventory@float-ai": true,
-    "prompt-polish@float-ai": true
+    "inventory@batrix": true,
+    "prompt-polish@batrix": true
   },
   "extraKnownMarketplaces": {
     "claude-plugins-official": {
@@ -132,7 +132,7 @@
         "path": "{{HOME}}/.claude/local-marketplaces/ray-amjad-claude-code-mods"
       }
     },
-    "float-ai": {
+    "batrix": {
       "source": {
         "source": "directory",
         "path": "{{WORKSPACE}}/mods"

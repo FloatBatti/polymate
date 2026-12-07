@@ -1,4 +1,4 @@
-# Helpers for the float.ps1 tests. Each sandbox holds a copy of the repository, a fake
+# Helpers for the batrix.ps1 tests. Each sandbox holds a copy of the repository, a fake
 # Claude Code home, a claude shim and a git repository for a catalog skill, so a run never
 # touches the network, the real ~/.claude, the real claude CLI or the user's PATH.
 
@@ -8,7 +8,7 @@ $script:RepoRoot = Split-Path -Parent $PSScriptRoot
 # in <CLAUDE_CONFIG_DIR>/.claude.json and `claude plugin install/uninstall` in
 # plugins/installed_plugins.json, as the real CLI does, so doctor can check the result.
 $script:ClaudeShim = @'
-$log = $env:FLOAT_TEST_CLAUDE_LOG
+$log = $env:BATRIX_TEST_CLAUDE_LOG
 if ($log) { Add-Content -LiteralPath $log -Value ($args -join ' ') }
 if ($args.Count -ge 1 -and $args[0] -eq '--version') { Write-Output '9.9.9 (Claude Code)'; exit 0 }
 if ($args.Count -ge 3 -and $args[0] -eq 'mcp') {
@@ -31,11 +31,11 @@ if ($args.Count -ge 3 -and $args[0] -eq 'plugin' -and $args[1] -eq 'install') {
 }
 # A plugin whose id starts with "stuck" cannot be uninstalled, as when the real CLI fails.
 if ($args.Count -ge 3 -and $args[0] -eq 'plugin' -and $args[1] -in @('uninstall', 'remove') -and $args[2] -like 'stuck*') { exit 1 }
-# claude -p: keeps the prompt it read from stdin and answers FLOAT_TEST_CLAUDE_REPLY.
+# claude -p: keeps the prompt it read from stdin and answers BATRIX_TEST_CLAUDE_REPLY.
 if ($args.Count -ge 1 -and $args[0] -eq '-p') {
-  if ($env:FLOAT_TEST_CLAUDE_PROMPT) { Set-Content -LiteralPath $env:FLOAT_TEST_CLAUDE_PROMPT -Value (@($input) -join "`n") }
-  if ($env:FLOAT_TEST_CLAUDE_FAIL) { exit 1 }
-  Write-Output $env:FLOAT_TEST_CLAUDE_REPLY
+  if ($env:BATRIX_TEST_CLAUDE_PROMPT) { Set-Content -LiteralPath $env:BATRIX_TEST_CLAUDE_PROMPT -Value (@($input) -join "`n") }
+  if ($env:BATRIX_TEST_CLAUDE_FAIL) { exit 1 }
+  Write-Output $env:BATRIX_TEST_CLAUDE_REPLY
   exit 0
 }
 if ($args.Count -ge 3 -and $args[0] -eq 'plugin' -and $args[1] -in @('uninstall', 'remove')) {
@@ -79,7 +79,7 @@ function New-SkillRepo([string] $Dir) {
 # the network) and has one catalog skill, demo, pinned at its first commit. The copy is the
 # working tree, or the commit $Ref. $SkillFrom reuses another sandbox's skill repository, so
 # two sandboxes print the same commit ids.
-function New-FloatSandbox([string] $Path, [string] $Ref, $SkillFrom) {
+function New-BatrixSandbox([string] $Path, [string] $Ref, $SkillFrom) {
   $sb = [pscustomobject]@{
     Root = $Path
     Repo = Join-Path $Path 'repo'
@@ -121,8 +121,8 @@ function New-FloatSandbox([string] $Path, [string] $Ref, $SkillFrom) {
   if ($SkillFrom) { $sb.SkillRepo = $SkillFrom.SkillRepo; $sb.Refs = $SkillFrom.Refs } else { $sb.Refs = New-SkillRepo $sb.SkillRepo }
   Set-SkillPin $sb $sb.Refs[0]
   Set-Content -LiteralPath (Join-Path $sb.Shim 'claude.ps1') -Value $ClaudeShim
-  # A float-ai command on PATH, as after any install: menus then look the same on every machine.
-  Set-Content -LiteralPath (Join-Path $sb.Shim 'float-ai.ps1') -Value 'exit 0'
+  # A batrix command on PATH, as after any install: menus then look the same on every machine.
+  Set-Content -LiteralPath (Join-Path $sb.Shim 'batrix.ps1') -Value 'exit 0'
   return $sb
 }
 
@@ -134,18 +134,18 @@ function Set-SkillPin($Sandbox, [string] $Ref) {
     })
 }
 
-# Runs float.ps1 from the sandbox in a fresh pwsh. Returns the exit code and the output
-# without colors. $Environment adds or overrides variables (FLOAT_KEYS, FLOAT_LINES...).
-function Invoke-Float($Sandbox, [string[]] $Arguments = @(), [hashtable] $Environment = @{}, [string] $In, [switch] $PipedInput) {
+# Runs batrix.ps1 from the sandbox in a fresh pwsh. Returns the exit code and the output
+# without colors. $Environment adds or overrides variables (BATRIX_KEYS, BATRIX_LINES...).
+function Invoke-Batrix($Sandbox, [string[]] $Arguments = @(), [hashtable] $Environment = @{}, [string] $In, [switch] $PipedInput) {
   $values = [ordered]@{
     CLAUDE_CONFIG_DIR = $Sandbox.Home
-    FLOAT_AI_BIN = $Sandbox.Bin
-    FLOAT_LANG = 'en'
-    FLOAT_TEST_CLAUDE_LOG = $Sandbox.Log
-    FLOAT_KEYS = $null
-    FLOAT_LINES = $null
-    FLOAT_COLUMNS = $null
-    FLOAT_COLOR = $null
+    BATRIX_BIN = $Sandbox.Bin
+    BATRIX_LANG = 'en'
+    BATRIX_TEST_CLAUDE_LOG = $Sandbox.Log
+    BATRIX_KEYS = $null
+    BATRIX_LINES = $null
+    BATRIX_COLUMNS = $null
+    BATRIX_COLOR = $null
     NO_COLOR = $null
     PATH = $Sandbox.Shim + [IO.Path]::PathSeparator + $env:PATH
   }
@@ -157,8 +157,8 @@ function Invoke-Float($Sandbox, [string[]] $Arguments = @(), [hashtable] $Enviro
   Push-Location -LiteralPath $(if ($In) { $In } else { $Sandbox.Work })
   try {
     # -PipedInput runs it with its input from a pipe, as a script or CI job would.
-    $out = if ($PipedInput) { '' | & pwsh -NoProfile -NonInteractive -File (Join-Path $Sandbox.Repo 'float.ps1') @Arguments 2>&1 | ForEach-Object { "$_" } }
-      else { & pwsh -NoProfile -NonInteractive -File (Join-Path $Sandbox.Repo 'float.ps1') @Arguments 2>&1 | ForEach-Object { "$_" } }
+    $out = if ($PipedInput) { '' | & pwsh -NoProfile -NonInteractive -File (Join-Path $Sandbox.Repo 'batrix.ps1') @Arguments 2>&1 | ForEach-Object { "$_" } }
+      else { & pwsh -NoProfile -NonInteractive -File (Join-Path $Sandbox.Repo 'batrix.ps1') @Arguments 2>&1 | ForEach-Object { "$_" } }
     $code = $LASTEXITCODE
   }
   finally {
@@ -175,7 +175,7 @@ function Invoke-Float($Sandbox, [string[]] $Arguments = @(), [hashtable] $Enviro
 function Get-MenuFrames([string] $Text) {
   $lines = $Text -split "`n"
   $starts = @(for ($i = 1; $i -lt $lines.Count; $i++) {
-      if ($lines[$i - 1].Trim() -eq '' -and ($lines[$i].StartsWith("  $([char] 0x25C6) float-ai") -or $lines[$i].StartsWith("  $([char] 0x2554)"))) { $i - 1 }
+      if ($lines[$i - 1].Trim() -eq '' -and ($lines[$i].StartsWith("  $([char] 0x25C6) batrix") -or $lines[$i].StartsWith("  $([char] 0x2554)"))) { $i - 1 }
     }) + $lines.Count
   $frames = [System.Collections.Generic.List[object]]::new()
   for ($n = 0; $n -lt $starts.Count - 1; $n++) {
@@ -190,7 +190,7 @@ function Get-MenuFrames([string] $Text) {
   return , $frames.ToArray()
 }
 
-# The keys for FLOAT_KEYS: names repeated, comma-joined. Keys 'Down' 3 'Enter' -> Down,Down,Down,Enter.
+# The keys for BATRIX_KEYS: names repeated, comma-joined. Keys 'Down' 3 'Enter' -> Down,Down,Down,Enter.
 function Join-Keys([object[]] $Steps) {
   $keys = [System.Collections.Generic.List[string]]::new()
   for ($i = 0; $i -lt $Steps.Count; $i++) {
@@ -202,9 +202,9 @@ function Join-Keys([object[]] $Steps) {
   return $keys -join ','
 }
 
-# Adds $Text inside float-ai's section of the CLAUDE.md at $Path, as a hand edit float-ai owns.
-function Edit-FloatSection([string] $Path, [string] $Text) {
+# Adds $Text inside batrix's section of the CLAUDE.md at $Path, as a hand edit batrix owns.
+function Edit-BatrixSection([string] $Path, [string] $Text) {
   $content = [IO.File]::ReadAllText($Path)
-  if (-not $content.Contains('<!-- float:end -->')) { throw "no float-ai section in $Path" }
+  if (-not $content.Contains('<!-- float:end -->')) { throw "no batrix section in $Path" }
   [IO.File]::WriteAllText($Path, $content.Replace('<!-- float:end -->', "$Text`n<!-- float:end -->"), [Text.UTF8Encoding]::new($false))
 }

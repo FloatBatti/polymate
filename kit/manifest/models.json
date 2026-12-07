@@ -1,5 +1,5 @@
 {
-  "comment": "Model and effort for each subagent. Models: fable, opus, sonnet, haiku. Effort: low, medium, high, xhigh, max, or empty for the model's default (haiku takes none). The repository's agent files use the default preset; each machine can pick another one or its own per agent with ./float.ps1 setup.",
+  "comment": "Model and effort for each subagent. Models: fable, opus, sonnet, haiku. Effort: low, medium, high, xhigh, max, or empty for the model's default (haiku takes none). The repository's agent files use the default preset; each machine can pick another one or its own per agent with ./batrix.ps1 setup.",
   "default": "balanced",
   "presets": {
     "balanced": {

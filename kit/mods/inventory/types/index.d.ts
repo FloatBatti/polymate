@@ -13,7 +13,7 @@ export type Item = {
   path: string
   /** The file whose text is sent to the model when explaining it. */
   docPath: string
-  /** Where a skill installed by float-ai came from, read from its `.float-source.json`. */
+  /** Where a skill installed by batrix came from, read from its `.float-source.json`. */
   source: Source | null
 }
 
@@ -21,7 +21,7 @@ export type Source = {
   repo: string
   /** The commit installed. */
   ref: string
-  /** The float-ai checkout that installed it, whose float.ps1 updates it. */
+  /** The batrix checkout that installed it, whose batrix.ps1 updates it. */
   workspace: string
 }
 

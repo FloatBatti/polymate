@@ -1,12 +1,12 @@
-# float-ai
+# batrix
 
-[![tests](https://img.shields.io/github/actions/workflow/status/FloatBatti/float-ai/tests.yml?branch=main&label=tests&logo=github)](https://github.com/FloatBatti/float-ai/actions/workflows/tests.yml)
+[![tests](https://img.shields.io/github/actions/workflow/status/FloatBatti/batrix-ai/tests.yml?branch=main&label=tests&logo=github)](https://github.com/FloatBatti/batrix-ai/actions/workflows/tests.yml)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![PowerShell](https://img.shields.io/badge/PowerShell-7.5%2B-blue?logo=powershell&logoColor=white)](https://learn.microsoft.com/powershell/scripting/install/installing-powershell)
 
 [Leer en castellano](README.es.md)
 
-**A Claude Code setup you can carry around.** float-ai keeps everything that makes Claude Code work the way you like (instructions, workflow, subagents, skills, plugins, mods, MCP servers, settings) in one git repository, and puts it on any machine with one command.
+**A Claude Code setup you can carry around.** batrix keeps everything that makes Claude Code work the way you like (instructions, workflow, subagents, skills, plugins, mods, MCP servers, settings) in one git repository, and puts it on any machine with one command.
 
 It is plain files and one PowerShell script, for Claude Code only: no binary to install and no background hooks. Inspired by [gentle-ai](https://github.com/Gentleman-Programming/gentle-ai), with which it is not affiliated; see [NOTICE](NOTICE) for the material it reuses.
 
@@ -17,11 +17,11 @@ It is plain files and one PowerShell script, for Claude Code only: no binary to 
 - **Your skills, plugins and mods, reproducible.** Skills written here are kept in the repository. Third-party skills install from their own repositories at a pinned commit, so they only change when you update them. Plugins and marketplaces are listed in a manifest.
 - **`/inventory`**, a mod that lists every mod, plugin and skill you have, explains any of them with Haiku, shows versions, and checks for and applies skill updates.
 - **prompt-polish**, a mod with a **✦ Refine prompt** button above the prompt box (and `/refine`) that rewrites a rough draft into a clear, structured prompt before you send it, with Undo.
-- **Backups and a dry run.** Nothing is overwritten without a copy first, and every change can be previewed. float-ai keeps its 10 newest backups and the first one, from its first run: the files that run changed, as they were before.
+- **Backups and a dry run.** Nothing is overwritten without a copy first, and every change can be previewed. batrix keeps its 10 newest backups and the first one, from its first run: the files that run changed, as they were before.
 
 ## How the workflow works: ODD and RDD
 
-Both ideas come from [gentle-ai](https://github.com/Gentleman-Programming/gentle-ai), created by Alan Buscaglia ([Gentleman Programming](https://github.com/Gentleman-Programming)). float-ai keeps his workflow in `CLAUDE.md` and adapts his review to Claude Code subagents.
+Both ideas come from [gentle-ai](https://github.com/Gentleman-Programming/gentle-ai), created by Alan Buscaglia ([Gentleman Programming](https://github.com/Gentleman-Programming)). batrix keeps his workflow in `CLAUDE.md` and adapts his review to Claude Code subagents.
 
 ### ODD: Organic Driven Development
 
@@ -37,41 +37,43 @@ ODD is how the agent handles every request, without you asking for a workflow or
 
 ### RDD: Receipt-Driven Development
 
-RDD is gentle-ai's review of a finished change. It freezes the exact change before anyone reads it, chooses how deep to look from the change's risk, allows one bounded correction, and never commits, pushes or opens a pull request for you. gentle-ai runs it through its own program; float-ai has no program, so it keeps the idea as the **Judgment Day** skill:
+RDD is gentle-ai's review of a finished change. It freezes the exact change before anyone reads it, chooses how deep to look from the change's risk, allows one bounded correction, and never commits, pushes or opens a pull request for you. gentle-ai runs it through its own program; batrix has no program, so it keeps the idea as the **Judgment Day** skill:
 
 - **When:** the change's Risk line names a high-risk item (data, security, contracts others use, concurrency, delivery, or nothing that would catch a regression), or you ask for a review. Say "review off" to skip it for the rest of the session.
-- **How:** the change is frozen first: float-ai checks out its commit in a temporary git worktree, so nothing you or another session edit meanwhile reaches the review. Two blind judges then read that copy, each on its own, through RDD's four lenses: risk, resilience, readability and reliability. Only critical problems both judges confirm are fixed, after asking you, in at most two rounds.
+- **How:** the change is frozen first: batrix checks out its commit in a temporary git worktree, so nothing you or another session edit meanwhile reaches the review. Two blind judges then read that copy, each on its own, through RDD's four lenses: risk, resilience, readability and reliability. Only critical problems both judges confirm are fixed, after asking you, in at most two rounds.
 - **Result:** APPROVED or ESCALATED. It is information, not permission: commit, push and merge stay your decision.
 
 Compared with gentle-ai's RDD, Judgment Day has no middle level with a single lens (a change gets the full review or none), freezes the change with git instead of its own program, and allows two correction rounds instead of one.
 
 ## Get started
 
+batrix ships inside the [batrix-ai](https://github.com/FloatBatti/batrix-ai) repository, in its `kit/` folder; that repository is private, so the one-line installers below need access to it.
+
 You need [Claude Code](https://code.claude.com/docs/en/setup). The installer checks for git and PowerShell 7.5 or later and offers to install them on Windows.
 
 **Windows**: run this in PowerShell, or download [`install.cmd`](install.cmd) and double-click it:
 
 ```powershell
-irm https://raw.githubusercontent.com/FloatBatti/float-ai/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/FloatBatti/batrix-ai/main/kit/install.ps1 | iex
 ```
 
 **macOS and Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/FloatBatti/float-ai/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/FloatBatti/batrix-ai/main/kit/install.sh | bash
 ```
 
-The installer clones float-ai into `~/float-ai` (set `FLOAT_AI_HOME` to choose another folder), adds a `float-ai` command to your PATH and opens the menu. Run it again at any time to update. To do it by hand instead:
+The installer clones batrix-ai into `~/batrix` (set `BATRIX_HOME` to choose another folder), adds a `batrix` command to your PATH and opens the menu. Run it again at any time to update. To do it by hand instead:
 
 ```powershell
-git clone https://github.com/FloatBatti/float-ai
-cd float-ai
-./float.ps1
+git clone https://github.com/FloatBatti/batrix-ai
+cd batrix-ai/kit
+./batrix.ps1
 ```
 
-Every install adds the `float-ai` command to your PATH when it is missing, however you got float-ai.
+Every install adds the `batrix` command to your PATH when it is missing, however you got batrix.
 
-`float-ai` opens the menu from any folder. The menus are in English or Spanish: the first time, you pick one, and **Language / Idioma** in the menu changes it. The console draws in true color; set `NO_COLOR=1` for plain text. **Set up** walks you through nine steps with the arrow keys, space and enter:
+`batrix` opens the menu from any folder. The menus are in English or Spanish: the first time, you pick one, and **Language / Idioma** in the menu changes it. The console draws in true color; set `NO_COLOR=1` for plain text. **Set up** walks you through nine steps with the arrow keys, space and enter:
 
 1. **Where:** globally, for every project on this machine (`~/.claude`), or for the project in the current folder only (its `.claude` folder and `.mcp.json`, which you can commit so your team gets the same setup).
 2. **Persona:** Gentleman (warm mentor, Rioplatense Spanish), Neutral (same mentor, neutral voice) or none.
@@ -85,9 +87,9 @@ Every install adds the `float-ai` command to your PATH when it is missing, howev
 
 Your choices are saved in `float.local.json` (for a project, in its `.claude/float.local.json`). Without that file, `install` installs everything in the repository. Restart Claude Code after installing.
 
-**Your own rules in `CLAUDE.md` are safe.** float-ai keeps its rules between `<!-- float:start -->` and `<!-- float:end -->` and only ever replaces that section; write your own rules outside it. If you already had a `CLAUDE.md`, the first install puts float-ai's section on top and leaves your text below it (a copy of the file goes to the backups too). `doctor` and `export` look only at float-ai's section, so your rules never reach the repository.
+**Your own rules in `CLAUDE.md` are safe.** batrix keeps its rules between `<!-- float:start -->` and `<!-- float:end -->` and only ever replaces that section; write your own rules outside it. If you already had a `CLAUDE.md`, the first install puts batrix's section on top and leaves your text below it (a copy of the file goes to the backups too). `doctor` and `export` look only at batrix's section, so your rules never reach the repository.
 
-A project setup leaves out what Claude Code reads only from your user folder (themes and plugin options) and personal preferences such as your default model. Its `.claude/settings.json` is meant to be committed, so it holds only what is safe to share (permissions without the permission mode, hooks, and plugins from GitHub or git marketplaces). Your output style, permission mode and plugins from local-folder marketplaces go to `.claude/settings.local.json`, which Claude Code keeps out of git (float-ai also adds it and `.claude/float.local.json` to the repository's `.git/info/exclude` when they are not ignored yet; your `.gitignore` is never edited). In `settings.local.json` float-ai only owns `permissions.defaultMode`: your own allow/deny entries stay. Your home folder is never treated as a project: open float-ai inside a project folder to set one up.
+A project setup leaves out what Claude Code reads only from your user folder (themes and plugin options) and personal preferences such as your default model. Its `.claude/settings.json` is meant to be committed, so it holds only what is safe to share (permissions without the permission mode, hooks, and plugins from GitHub or git marketplaces). Your output style, permission mode and plugins from local-folder marketplaces go to `.claude/settings.local.json`, which Claude Code keeps out of git (batrix also adds it and `.claude/float.local.json` to the repository's `.git/info/exclude` when they are not ignored yet; your `.gitignore` is never edited). In `settings.local.json` batrix only owns `permissions.defaultMode`: your own allow/deny entries stay. Your home folder is never treated as a project: open batrix inside a project folder to set one up.
 
 This repository is also my own setup: fork it to change the defaults, the catalog of plugins and skills, or the workflow itself.
 
@@ -95,24 +97,24 @@ This repository is also my own setup: fork it to change the defaults, the catalo
 
 | Command | What it does |
 | --- | --- |
-| `float-ai` or `./float.ps1` | Opens the menu: set up, change models, update float-ai, its tools or its skills, remove what it does not manage, check, list, see the backups and optimize your `CLAUDE.md`, switch between global and this project. Its header shows float-ai's branch and commit, the scope, and whether float-ai is up to date; a ★ marks float-ai, the tools or the skills when something newer exists, from a check the menu runs in the background (`check-updates`). |
-| `float-ai setup` | Goes straight to the nine setup steps. |
-| `float-ai upgrade` | Updates float-ai (`git pull`) and reinstalls it with your choices. Also in the menu as **Update float-ai**. |
-| `./float.ps1 models` | Changes the subagents' models: a preset, or a model and effort per agent. |
-| `./float.ps1 install` | Makes this machine match your choices, without the menu. Backs up every file it replaces under `~/.claude/backups/`, keeping the 10 newest float-ai backups there and the first one. It points out the plugins, MCP servers and skills it installed that the repository no longer lists (`doctor` counts them as differences). `-DryRun` previews it, `-Prune` also deletes managed files the repository no longer has and removes those plugins, servers and skills, after a backup, `-SkipPlugins` leaves plugins alone. In a terminal, install draws one live screen (a bar with the percentage, each section with its state, the last lines of what it did) and ends with a box that counts what changed, lists every warning and says where the backups and the full log are (`~/.claude/float-ai-install.log`, readable only by you; MCP secrets are masked there and on screen); when its output goes to a file or another program it prints the plain listing instead, and `FLOAT_PLAIN=1` always does. Skill folders float-ai did not install, such as your own, are never pruned: `float-ai extras` lists the ones that hold a `SKILL.md`, and leaves folders without one alone. If a skill or plugin that `-Prune` removes cannot be removed, install says why, goes on with the rest and exits 1. |
-| `float-ai backups` | Lists float-ai's backup folders, newest first, with the full path of every `.md` file each holds (`CLAUDE.md`, output styles, agents, skills), and marks the first one, which is always kept. Also in the menu under **CLAUDE.md and backups**. |
-| `float-ai optimize` | Asks Claude (`claude -p`) to say your own part of `CLAUDE.md` in fewer words and to name the rules in it that contradict float-ai's. **It uses your Claude account's usage**, and says so before it calls Claude. It shows the changes in order and replaces your part only if you answer `y`, after a backup; float-ai's section is never changed. Claude runs with no tools and no MCP servers, so it can only answer. `-DryRun` calls nothing. Also in the menu under **CLAUDE.md and backups**. |
-| `./float.ps1 doctor` | Reports what differs between your choices and this machine: files, settings, MCP servers, subagent models, plugins, missing tools. Changes nothing. |
-| `./float.ps1 export` | Brings this machine's changes back into the repository; your personal choices (persona, response length, permissions mode, models, deselected items) stay out of it. Review with `git diff` and commit. |
-| `./float.ps1 list` | Lists everything float-ai manages and whether it is installed here. |
-| `float-ai tools` | Shows the version of each program the setup uses (Claude Code, CodeGraph, Engram, git, Node.js) and whether a newer one exists. `float-ai tools codegraph` updates it. Also in the menu as **Update tools**, where you mark which ones to update. |
-| `float-ai skills` | Shows each selected third-party skill: the commit installed and whether its repository has a newer one. `float-ai skills archify` installs the newest commit for this machine only: it is kept in `float.local.json`, so `manifest/skills.json` and your float-ai folder stay clean, until float-ai pins another commit. Also in the menu as **Update skills**. |
-| `float-ai extras` | Lists the plugins, MCP servers and skills (folders with a `SKILL.md`) on this machine that float-ai does not manage (they still use context in every session). `float-ai extras higgsfield skill:my-skill` removes those: plugins are uninstalled keeping their data, MCP servers removed after a backup of their file, skill folders moved to the backups. A removed one is also dropped from float-ai's record of what it installed, so a folder you later make with that name is yours and never pruned. A name in two kinds needs its kind (`mcp:`, `plugin:`, `skill:`), counting what float-ai manages; names that differ only in case need the exact one, and when float-ai manages that name (in the kind typed, or in any kind if none is), the extra goes only by its own exact name. Folders in `float.json`'s `exclude` list and the app's synced skills are never listed. `doctor` shows them too, without counting them as differences. Also in the menu as **Remove extras**, where nothing is marked until you mark it. |
-| `./float.ps1 update` | For float-ai maintainers: moves the pinned commits in `manifest/skills.json` to each repository's newest one and installs them. Review with `git diff` and commit. |
-| `float-ai check-updates` | Saves which of float-ai, its tools and the selected skills have something newer, in `float.cache.json`. The menu runs it in the background when the saved answer is older than 6 hours, so you rarely need it by hand. `-Offline` asks only the skills' repositories; `FLOAT_NO_UPDATE_CHECK=1` keeps the menu from running it. |
-| `float-ai api state` / `float-ai api save` | For programs that drive float-ai, such as a desktop app. `api state` prints the current choices, every option (personas, verbosity, permissions, components, plugins, skills, model presets, models, efforts) and the saved update check as JSON. `api save <file>`, or JSON on stdin, validates the choices, merges them over the current ones and saves them to `float.local.json`; it prints `{"saved":true,"path":…}`, or `{"error":…}` with exit 1 when a value is unknown. With `FLOAT_EVENTS=json`, `install`, `doctor` and the other actions print one JSON event per line, `{"type":…,"text":…}`, with types `section`, `step`, `ok`, `warn`, `drift`, `note`, `say`, `output`, `update`, `done` and `error`, instead of colored text. |
-| `./float.ps1 link` | Adds the `float-ai` command to your PATH. Every install already does it when the command is missing. Exits with 3 when the command was written but its folder is not on your PATH, and prints the line to add. |
-| `-Project <folder>` | Makes `setup`, `models`, `install`, `doctor`, `list`, `skills` and `extras` work on one project instead of the whole machine, for example `float-ai install -Project .` |
+| `batrix` or `./batrix.ps1` | Opens the menu: set up, change models, update batrix, its tools or its skills, remove what it does not manage, check, list, see the backups and optimize your `CLAUDE.md`, switch between global and this project. Its header shows batrix's branch and commit, the scope, and whether batrix is up to date; a ★ marks batrix, the tools or the skills when something newer exists, from a check the menu runs in the background (`check-updates`). |
+| `batrix setup` | Goes straight to the nine setup steps. |
+| `batrix upgrade` | Updates batrix (`git pull`) and reinstalls it with your choices. Also in the menu as **Update batrix**. |
+| `./batrix.ps1 models` | Changes the subagents' models: a preset, or a model and effort per agent. |
+| `./batrix.ps1 install` | Makes this machine match your choices, without the menu. Backs up every file it replaces under `~/.claude/backups/`, keeping the 10 newest batrix backups there and the first one. It points out the plugins, MCP servers and skills it installed that the repository no longer lists (`doctor` counts them as differences). `-DryRun` previews it, `-Prune` also deletes managed files the repository no longer has and removes those plugins, servers and skills, after a backup, `-SkipPlugins` leaves plugins alone. In a terminal, install draws one live screen (a bar with the percentage, each section with its state, the last lines of what it did) and ends with a box that counts what changed, lists every warning and says where the backups and the full log are (`~/.claude/batrix-install.log`, readable only by you; MCP secrets are masked there and on screen); when its output goes to a file or another program it prints the plain listing instead, and `BATRIX_PLAIN=1` always does. Skill folders batrix did not install, such as your own, are never pruned: `batrix extras` lists the ones that hold a `SKILL.md`, and leaves folders without one alone. If a skill or plugin that `-Prune` removes cannot be removed, install says why, goes on with the rest and exits 1. |
+| `batrix backups` | Lists batrix's backup folders, newest first, with the full path of every `.md` file each holds (`CLAUDE.md`, output styles, agents, skills), and marks the first one, which is always kept. Also in the menu under **CLAUDE.md and backups**. |
+| `batrix optimize` | Asks Claude (`claude -p`) to say your own part of `CLAUDE.md` in fewer words and to name the rules in it that contradict batrix's. **It uses your Claude account's usage**, and says so before it calls Claude. It shows the changes in order and replaces your part only if you answer `y`, after a backup; batrix's section is never changed. Claude runs with no tools and no MCP servers, so it can only answer. `-DryRun` calls nothing. Also in the menu under **CLAUDE.md and backups**. |
+| `./batrix.ps1 doctor` | Reports what differs between your choices and this machine: files, settings, MCP servers, subagent models, plugins, missing tools. Changes nothing. |
+| `./batrix.ps1 export` | Brings this machine's changes back into the repository; your personal choices (persona, response length, permissions mode, models, deselected items) stay out of it. Review with `git diff` and commit. |
+| `./batrix.ps1 list` | Lists everything batrix manages and whether it is installed here. |
+| `batrix tools` | Shows the version of each program the setup uses (Claude Code, CodeGraph, Engram, git, Node.js) and whether a newer one exists. `batrix tools codegraph` updates it. Also in the menu as **Update tools**, where you mark which ones to update. |
+| `batrix skills` | Shows each selected third-party skill: the commit installed and whether its repository has a newer one. `batrix skills archify` installs the newest commit for this machine only: it is kept in `float.local.json`, so `manifest/skills.json` and your batrix folder stay clean, until batrix pins another commit. Also in the menu as **Update skills**. |
+| `batrix extras` | Lists the plugins, MCP servers and skills (folders with a `SKILL.md`) on this machine that batrix does not manage (they still use context in every session). `batrix extras higgsfield skill:my-skill` removes those: plugins are uninstalled keeping their data, MCP servers removed after a backup of their file, skill folders moved to the backups. A removed one is also dropped from batrix's record of what it installed, so a folder you later make with that name is yours and never pruned. A name in two kinds needs its kind (`mcp:`, `plugin:`, `skill:`), counting what batrix manages; names that differ only in case need the exact one, and when batrix manages that name (in the kind typed, or in any kind if none is), the extra goes only by its own exact name. Folders in `batrix.json`'s `exclude` list and the app's synced skills are never listed. `doctor` shows them too, without counting them as differences. Also in the menu as **Remove extras**, where nothing is marked until you mark it. |
+| `./batrix.ps1 update` | For batrix maintainers: moves the pinned commits in `manifest/skills.json` to each repository's newest one and installs them. Review with `git diff` and commit. |
+| `batrix check-updates` | Saves which of batrix, its tools and the selected skills have something newer, in `batrix.cache.json`. The menu runs it in the background when the saved answer is older than 6 hours, so you rarely need it by hand. `-Offline` asks only the skills' repositories; `BATRIX_NO_UPDATE_CHECK=1` keeps the menu from running it. |
+| `batrix api state` / `batrix api save` | For programs that drive batrix, such as a desktop app. `api state` prints the current choices, every option (personas, verbosity, permissions, components, plugins, skills, model presets, models, efforts) and the saved update check as JSON. `api save <file>`, or JSON on stdin, validates the choices, merges them over the current ones and saves them to `float.local.json`; it prints `{"saved":true,"path":…}`, or `{"error":…}` with exit 1 when a value is unknown. With `BATRIX_EVENTS=json`, `install`, `doctor` and the other actions print one JSON event per line, `{"type":…,"text":…}`, with types `section`, `step`, `ok`, `warn`, `drift`, `note`, `say`, `output`, `update`, `done` and `error`, instead of colored text. |
+| `./batrix.ps1 link` | Adds the `batrix` command to your PATH. Every install already does it when the command is missing. Exits with 3 when the command was written but its folder is not on your PATH, and prints the line to add. |
+| `-Project <folder>` | Makes `setup`, `models`, `install`, `doctor`, `list`, `skills` and `extras` work on one project instead of the whole machine, for example `batrix install -Project .` |
 | `/inventory` | Inside Claude Code: browse your mods, plugins and skills, see their versions, ask Haiku what one does, and check for and apply skill updates. Keys: `m` `p` `s` switch tabs, `c` checks for updates, `u` updates, `e` explains, `b` goes back. |
 | `/refine <draft>` | Inside Claude Code: rewrites a rough draft into a clear, structured prompt and puts it in the prompt box for you to review. The **✦ Refine prompt** button above the box does the same with what you typed; **Undo** puts your draft back. |
 
@@ -130,18 +132,18 @@ This repository is also my own setup: fork it to change the defaults, the catalo
 | `install.ps1`, `install.sh`, `install.cmd` | The one-step installers |
 | `mods/` | A plugin marketplace with the mods made here: `inventory` and `prompt-polish` |
 | `locales/` | Menu translations: `es.json` maps each English text to Spanish |
-| `tests/` | The Pester tests for `float.ps1`, and `Compare-Output.ps1` |
-| `float.json` | Which files and settings float-ai manages, and the descriptions the menu shows |
-| `float.cache.json` | The last update check (`check-updates`). Any update from the menu or the command line clears it, even one that fails partway, since something may have changed; only an upgrade whose pull cannot run keeps it. The menu then checks again. Not committed |
-| `float.local.json` | Your choices from the menu, and the plugins, MCP servers and skills float-ai installed (`installed`; the first record also counts the ones the repository asks for that were already here). Not committed |
+| `tests/` | The Pester tests for `batrix.ps1`, and `Compare-Output.ps1` |
+| `batrix.json` | Which files and settings batrix manages, and the descriptions the menu shows |
+| `batrix.cache.json` | The last update check (`check-updates`). Any update from the menu or the command line clears it, even one that fails partway, since something may have changed; only an upgrade whose pull cannot run keeps it. The menu then checks again. Not committed |
+| `float.local.json` | Your choices from the menu, and the plugins, MCP servers and skills batrix installed (`installed`; the first record also counts the ones the repository asks for that were already here). Not committed |
 
-Settings are merged, not replaced: float-ai only touches the keys listed in `float.json`, and keeps plugins and marketplaces the machine has beyond the repository's. Paths are stored as `{{HOME}}` and `{{WORKSPACE}}`, so the repository works under any user name and folder.
+Settings are merged, not replaced: batrix only touches the keys listed in `batrix.json`, and keeps plugins and marketplaces the machine has beyond the repository's. Paths are stored as `{{HOME}}` and `{{WORKSPACE}}`, so the repository works under any user name and folder.
 
-float-ai does not manage credentials, logins, session history, or the contents of a project's `settings.local.json` beyond what is described above.
+batrix does not manage credentials, logins, session history, or the contents of a project's `settings.local.json` beyond what is described above.
 
 ## Tests
 
-The tests run `float.ps1` in a sandbox: a copy of the repository, a fake Claude Code home and a stand-in for the `claude` command, with a local git repository as the source of a catalog skill. They never use the network or touch your own setup. They need [Pester](https://pester.dev) 5.5 or newer:
+The tests run `batrix.ps1` in a sandbox: a copy of the repository, a fake Claude Code home and a stand-in for the `claude` command, with a local git repository as the source of a catalog skill. They never use the network or touch your own setup. They need [Pester](https://pester.dev) 5.5 or newer:
 
 ```powershell
 Install-Module Pester -Scope CurrentUser -MinimumVersion 5.5.0
@@ -161,4 +163,4 @@ To check that a change leaves the existing commands as they were, `tests/Compare
 
 ## License
 
-float-ai is released under the [MIT License](LICENSE). It includes third-party material under its own licenses, listed in [NOTICE](NOTICE).
+batrix is released under the [MIT License](LICENSE). It includes third-party material under its own licenses, listed in [NOTICE](NOTICE).

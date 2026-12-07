@@ -1,7 +1,7 @@
 #Requires -Version 7.5
 <#
 .SYNOPSIS
-  Runs float.ps1 commands at a base commit and in the working tree, each in its own
+  Runs batrix.ps1 commands at a base commit and in the working tree, each in its own
   sandbox, and shows where their output differs.
 
 .DESCRIPTION
@@ -28,7 +28,7 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'TestHelpers.ps1')
 
-$work = Join-Path ([IO.Path]::GetTempPath()) "float-compare-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+$work = Join-Path ([IO.Path]::GetTempPath()) "batrix-compare-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 
 # Output with what differs between two equal runs taken out: sandbox paths, backup times.
 function Format-Output([string] $Text, [string[]] $Roots) {
@@ -41,13 +41,13 @@ function Format-Output([string] $Text, [string[]] $Roots) {
 
 function Invoke-Side([string] $Name, [string] $Ref, [string] $Line, $SkillFrom) {
   $root = Join-Path $work "$Name-$([guid]::NewGuid().ToString('N').Substring(0, 6))"
-  $sb = New-FloatSandbox $root $Ref $SkillFrom
+  $sb = New-BatrixSandbox $root $Ref $SkillFrom
   $arguments = @($Line -split '\s+' | Where-Object { $_ })
   if ($arguments[0] -eq 'menu') {
-    $run = Invoke-Float $sb -Environment @{ FLOAT_KEYS = 'Escape'; FLOAT_LINES = '30'; FLOAT_COLUMNS = '100' }
+    $run = Invoke-Batrix $sb -Environment @{ BATRIX_KEYS = 'Escape'; BATRIX_LINES = '30'; BATRIX_COLUMNS = '100' }
   } else {
-    if ($arguments[0] -ne 'install') { [void] (Invoke-Float $sb @('install', '-SkipPlugins')) }
-    $run = Invoke-Float $sb $arguments
+    if ($arguments[0] -ne 'install') { [void] (Invoke-Batrix $sb @('install', '-SkipPlugins')) }
+    $run = Invoke-Batrix $sb $arguments
   }
   return [pscustomobject]@{ Sandbox = $sb; Root = $root; Run = $run }
 }

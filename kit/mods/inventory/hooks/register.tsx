@@ -82,7 +82,7 @@ export function frontMatter(text: string): { name: string; description: string; 
   return { name: field('name'), description: field('description'), version }
 }
 
-/** A skill's `.float-source.json`, when float-ai installed it. */
+/** A skill's `.float-source.json`, when batrix installed it. */
 async function sourceOf($: EngineInterface, dir: string): Promise<Source | null> {
   const marker = await readJson($, `${dir}/${MARKER}`)
   const repo = str(marker?.repo)
@@ -248,7 +248,7 @@ async function checkUpdates($: EngineInterface, tracked: Item[]) {
   )
 }
 
-/** Runs `float.ps1 skills <names>` in the checkout that installed them (the new commit is kept
+/** Runs `batrix.ps1 skills <names>` in the checkout that installed them (the new commit is kept
  * for this machine in float.local.json), then reads the setup again. */
 async function runUpdate($: EngineInterface, chosen: Item[]) {
   const byWorkspace = new Map<string, Item[]>()
@@ -262,7 +262,7 @@ async function runUpdate($: EngineInterface, chosen: Item[]) {
     await setUpdate($, ids, { status: 'updating' })
     const run = await $.process
       .run(
-        ['pwsh', '-NoProfile', '-NonInteractive', '-File', `${workspace}/float.ps1`, 'skills', ...group.map(one => one.name)],
+        ['pwsh', '-NoProfile', '-NonInteractive', '-File', `${workspace}/batrix.ps1`, 'skills', ...group.map(one => one.name)],
         { cwd: workspace, timeoutMs: UPDATE_MS },
       )
       .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: String(error) }))
@@ -279,7 +279,7 @@ async function runUpdate($: EngineInterface, chosen: Item[]) {
         await setUpdate($, [one.id], { status: 'current' })
         updated++
       } else {
-        await setUpdate($, [one.id], { status: 'error', text: `float.ps1 skills failed: ${last}` })
+        await setUpdate($, [one.id], { status: 'error', text: `batrix.ps1 skills failed: ${last}` })
       }
     }
   }
@@ -362,7 +362,7 @@ export const register: Register = (on, options) => {
           <Box flexDirection="column">
             <Text bold>{item.name}</Text>
             <Text dimColor>
-              {[item.kind, item.origin, item.version && `v${item.version}`, item.source && 'float-ai'].filter(Boolean).join(' · ')}
+              {[item.kind, item.origin, item.version && `v${item.version}`, item.source && 'batrix'].filter(Boolean).join(' · ')}
             </Text>
           </Box>
           <Markdown text={item.description || '_No description._'} />

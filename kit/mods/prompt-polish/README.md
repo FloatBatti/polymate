@@ -2,7 +2,7 @@
 
 A Claude Code mod that rewrites a rough prompt into a clear, structured one before you send it. It works in the desktop app and the terminal.
 
-Install it with float-ai: pick **prompt-polish** in the **Plugins and mods** step of `float-ai setup`, or run `float-ai install` to install everything the repository lists. Restart Claude Code afterwards.
+Install it with batrix: pick **prompt-polish** in the **Plugins and mods** step of `batrix setup`, or run `batrix install` to install everything the repository lists. Restart Claude Code afterwards.
 
 - **✦ Refine prompt** sits in the row right above the prompt box. Write your draft, press it, and the draft is replaced by the refined version. Nothing is sent: you review it, then press Enter.
 - **Undo** puts your own draft back; **Keep** closes the offer. Sending or clearing the box closes it too.

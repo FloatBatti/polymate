@@ -35,7 +35,7 @@ const FILES: Record<string, string> = {
     repo: 'https://github.com/someone/anatomy.git',
     path: '',
     ref: OLD,
-    workspace: 'C:/Users/me/Documents/float-ai',
+    workspace: 'C:/Users/me/Documents/batrix',
   }),
 }
 
@@ -78,7 +78,7 @@ const norm = (path: string) => path.replace(/\\/g, '/')
 type Setup = {
   files: Record<string, string>
   dirs: Record<string, string[]>
-  /** What `float.ps1 skills` does to the fake setup; returns its exit code. */
+  /** What `batrix.ps1 skills` does to the fake setup; returns its exit code. */
   onUpdate?: (files: Record<string, string>) => number
 }
 
@@ -93,7 +93,7 @@ function engine(
   on('process.run', (_, e) => {
     runs.push({ argv: e.argv, cwd: e.init?.cwd })
     const exitCode = e.argv[0] === 'pwsh' && setup.onUpdate ? setup.onUpdate(files) : 0
-    // float.ps1 prints its warnings with the rest of its output, last.
+    // batrix.ps1 prints its warnings with the rest of its output, last.
     const stdout =
       e.argv[1] === 'ls-remote'
         ? `${NEW}\tHEAD\n`
@@ -143,7 +143,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.press({ key: 'tab-skill' })
     // A folded `description: >` reads as one line.
     expect((await ui.find({ key: 'skill:tree-help@filetree' }))?.text).toMatch(/Explains the file tree and its colors/)
-    // A version in the front matter, or the installed commit for a float-ai skill.
+    // A version in the front matter, or the installed commit for a batrix skill.
     expect((await ui.find({ key: 'skill:my-skill@user' }))?.text).toMatch(/my-skill v1\.7/)
     expect((await ui.find({ key: 'skill:anatomy@user' }))?.text).toMatch(/anatomy @1111111/)
     await ui.unmount()
@@ -173,14 +173,14 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.unmount()
   })
 
-  test(`checks float-ai skills for updates and runs float.ps1 skills (${surface})`, async ($, on) => {
+  test(`checks batrix skills for updates and runs batrix.ps1 skills (${surface})`, async ($, on) => {
     const runs: Run[] = []
     engine(on, [], new Map(), runs)
     await $.command.run(RUN)
 
     const ui = await $.ui.mount(PANE(surface))
     await ui.press({ key: 'tab-skill' })
-    // Only skills float-ai installed can be checked.
+    // Only skills batrix installed can be checked.
     expect((await ui.find({ key: 'check' }))?.text).toBe('Check for updates (1)')
     expect(await ui.find({ key: 'update-all' })).toBeUndefined()
 
@@ -195,16 +195,16 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.press({ key: 'update-one' })
     const call = runs.find(one => one.argv[0] === 'pwsh')
     expect(call?.argv).toEqual([
-      'pwsh', '-NoProfile', '-NonInteractive', '-File', 'C:/Users/me/Documents/float-ai/float.ps1', 'skills', 'anatomy',
+      'pwsh', '-NoProfile', '-NonInteractive', '-File', 'C:/Users/me/Documents/batrix/batrix.ps1', 'skills', 'anatomy',
     ])
-    expect(call?.cwd).toBe('C:/Users/me/Documents/float-ai')
+    expect(call?.cwd).toBe('C:/Users/me/Documents/batrix')
     expect(await ui.find({ type: 'Text', text: /Up to date/ })).toBeDefined()
     await ui.unmount()
   })
 
   test(`a failed update marks only the skills it did not update (${surface})`, async ($, on) => {
     const runs: Run[] = []
-    // A second float-ai skill, from another repository, installed by the same checkout.
+    // A second batrix skill, from another repository, installed by the same checkout.
     const files: Record<string, string> = {
       ...FILES,
       [`${CLAUDE}/skills/archify/SKILL.md`]: '---\nname: archify\ndescription: Diagrams\n---\n',
@@ -212,11 +212,11 @@ for (const surface of ['terminal', 'desktop'] as const) {
         repo: 'https://github.com/someone/archify.git',
         path: '',
         ref: OLD,
-        workspace: 'C:/Users/me/Documents/float-ai',
+        workspace: 'C:/Users/me/Documents/batrix',
       }),
     }
     const dirs = { ...DIRS, [`${CLAUDE}/skills`]: ['my-skill', 'anatomy', 'archify'] }
-    // float.ps1 skills updates anatomy, cannot reach archify's repository, and exits 1.
+    // batrix.ps1 skills updates anatomy, cannot reach archify's repository, and exits 1.
     const onUpdate = (now: Record<string, string>) => {
       const path = `${CLAUDE}/skills/anatomy/.float-source.json`
       now[path] = JSON.stringify({ ...(JSON.parse(now[path]!) as Record<string, string>), ref: NEW })
@@ -235,10 +235,10 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     await ui.press({ key: 'skill:anatomy@user' })
     expect(await ui.find({ type: 'Text', text: /Up to date/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /float\.ps1 skills failed/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /batrix\.ps1 skills failed/})).toBeUndefined()
     await ui.press({ key: 'back' })
     await ui.press({ key: 'skill:archify@user' })
-    expect(await ui.find({ type: 'Text', text: /float\.ps1 skills failed: ! could not reach/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /batrix\.ps1 skills failed:! could not reach/ })).toBeDefined()
     await ui.unmount()
   })
 }

@@ -1,6 +1,6 @@
 #Requires -Version 7.5
 #Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.5.0' }
-# Tests for float.ps1. Each block runs the script in a fresh pwsh against a sandbox:
+# Tests for batrix.ps1. Each block runs the script in a fresh pwsh against a sandbox:
 # a copy of the repository, a fake Claude Code home and a claude shim (see TestHelpers.ps1).
 # Run them with: Invoke-Pester tests
 
@@ -12,8 +12,8 @@ BeforeAll {
 
 Describe 'install and doctor, global scope' {
   BeforeAll {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'global')
-    $install = Invoke-Float $sb @('install', '-SkipPlugins')
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'global')
+    $install = Invoke-Batrix $sb @('install', '-SkipPlugins')
   }
 
   It 'installs without errors' {
@@ -37,40 +37,40 @@ Describe 'install and doctor, global scope' {
   }
 
   It 'leaves nothing for doctor to report' {
-    (Invoke-Float $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
   }
 
   It 'changes nothing when it runs again' {
-    $again = Invoke-Float $sb @('install', '-SkipPlugins')
+    $again = Invoke-Batrix $sb @('install', '-SkipPlugins')
     $again.ExitCode | Should -Be 0
     $again.Text | Should -Not -Match ([regex]::Escape($Arrow))
   }
 
   It 'makes doctor report a file edited by hand, and exit 1' {
-    Edit-FloatSection (Join-Path $sb.Home 'CLAUDE.md') 'edited by hand'
-    $doctor = Invoke-Float $sb @('doctor', '-Offline')
+    Edit-BatrixSection (Join-Path $sb.Home 'CLAUDE.md') 'edited by hand'
+    $doctor = Invoke-Batrix $sb @('doctor', '-Offline')
     $doctor.ExitCode | Should -Be 1
     $doctor.Text | Should -Match 'CLAUDE\.md'
   }
 
   It 'puts the edited file back, with a backup' {
-    (Invoke-Float $sb @('install', '-SkipPlugins')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('install', '-SkipPlugins')).ExitCode | Should -Be 0
     Get-Content -Raw (Join-Path $sb.Home 'CLAUDE.md') | Should -Not -Match 'edited by hand'
     @(Get-ChildItem -Recurse -Force -Filter 'CLAUDE.md' (Join-Path $sb.Home 'backups')) | Where-Object { (Get-Content -Raw $_.FullName) -match 'edited by hand' } | Should -Not -BeNullOrEmpty
-    (Invoke-Float $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
   }
 }
 
-Describe "CLAUDE.md: float-ai's own section" {
+Describe "CLAUDE.md: batrix's own section" {
   BeforeAll {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'section')
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'section')
     $file = Join-Path $sb.Home 'CLAUDE.md'
     $repoFile = Join-Path $sb.Repo 'claude/CLAUDE.md'
     $heading = '## Organic Driven Development (ODD)'
     function Get-Count([string] $Text, [string] $Part) { return ([regex]::Matches($Text, [regex]::Escape($Part))).Count }
-    # The user's own CLAUDE.md, there before float-ai's first install.
+    # The user's own CLAUDE.md, there before batrix's first install.
     Set-Content -LiteralPath $file -Value "# My rules`nAlways use tabs." -NoNewline
-    $first = Invoke-Float $sb @('install', '-SkipPlugins')
+    $first = Invoke-Batrix $sb @('install', '-SkipPlugins')
   }
 
   It "puts its section on top of a CLAUDE.md the user already had, and keeps the user's text below" {
@@ -82,23 +82,23 @@ Describe "CLAUDE.md: float-ai's own section" {
     (Get-Count $text $heading) | Should -Be 1
     $text.IndexOf('Always use tabs.') | Should -BeGreaterThan $text.IndexOf('<!-- float:end -->')
     @(Get-ChildItem -Recurse -Force -Filter 'CLAUDE.md' (Join-Path $sb.Home 'backups') | Where-Object { (Get-Content -Raw $_.FullName) -ceq "# My rules`nAlways use tabs." }) | Should -Not -BeNullOrEmpty
-    (Invoke-Float $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
   }
 
   It 'leaves text the user adds outside its section, and doctor reports nothing' {
     Add-Content -LiteralPath $file -Value 'Prefer small functions.'
-    (Invoke-Float $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
-    $run = Invoke-Float $sb @('install', '-SkipPlugins')
+    (Invoke-Batrix $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins')
     $run.Text | Should -Not -Match 'copy CLAUDE\.md'
     Get-Content -Raw $file | Should -Match 'Prefer small functions\.'
   }
 
   It 'puts its section back after an edit inside it, and keeps the rest' {
-    Edit-FloatSection $file 'edited inside'
-    $doctor = Invoke-Float $sb @('doctor', '-Offline')
+    Edit-BatrixSection $file 'edited inside'
+    $doctor = Invoke-Batrix $sb @('doctor', '-Offline')
     $doctor.ExitCode | Should -Be 1
     $doctor.Text | Should -Match 'differs: CLAUDE\.md'
-    (Invoke-Float $sb @('install', '-SkipPlugins')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('install', '-SkipPlugins')).ExitCode | Should -Be 0
     $text = Get-Content -Raw $file
     $text | Should -Not -Match 'edited inside'
     $text | Should -Match 'Always use tabs\.'
@@ -106,29 +106,29 @@ Describe "CLAUDE.md: float-ai's own section" {
   }
 
   It 'brings back only its section on export, never the text outside it' {
-    Edit-FloatSection $file 'a rule for the repository'
-    (Invoke-Float $sb @('export')).ExitCode | Should -Be 0
+    Edit-BatrixSection $file 'a rule for the repository'
+    (Invoke-Batrix $sb @('export')).ExitCode | Should -Be 0
     $repo = Get-Content -Raw $repoFile
     $repo | Should -Match 'a rule for the repository'
     $repo | Should -Not -Match 'Always use tabs|Prefer small functions|float:start|float:end'
     (Get-Count $repo $heading) | Should -Be 1
-    (Invoke-Float $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
   }
 
-  It 'turns a CLAUDE.md an older float-ai wrote whole into its section, without a second copy' {
-    $other = New-FloatSandbox (Join-Path $TestDrive 'section-old')
+  It 'turns a CLAUDE.md an older batrix wrote whole into its section, without a second copy' {
+    $other = New-BatrixSandbox (Join-Path $TestDrive 'section-old')
     $old = Join-Path $other.Home 'CLAUDE.md'
     Copy-Item -LiteralPath (Join-Path $other.Repo 'claude/CLAUDE.md') -Destination $old
     Add-Content -LiteralPath $old -Value 'A rule added by hand.'
-    $preview = Invoke-Float $other @('install', '-SkipPlugins', '-DryRun')
-    $preview.Text | Should -Match 'CLAUDE\.md was written whole by an older float-ai'
+    $preview = Invoke-Batrix $other @('install', '-SkipPlugins', '-DryRun')
+    $preview.Text | Should -Match 'CLAUDE\.md was written whole by an older batrix'
     # A preview names the file the copy would be, and writes nothing there.
     $preview.Text -match 'the backup at (\S+?CLAUDE(?:-\d+)?\.md)' | Should -BeTrue -Because $preview.Text
     $Matches[1] | Should -Not -Exist
     Get-Content -Raw $old | Should -Match 'A rule added by hand'
-    $run = Invoke-Float $other @('install', '-SkipPlugins')
+    $run = Invoke-Batrix $other @('install', '-SkipPlugins')
     $run.ExitCode | Should -Be 0
-    $run.Text | Should -Match 'CLAUDE\.md was written whole by an older float-ai'
+    $run.Text | Should -Match 'CLAUDE\.md was written whole by an older batrix'
     @(Get-ChildItem -Recurse -Force -Filter 'CLAUDE.md' (Join-Path $other.Home 'backups') | Where-Object { (Get-Content -Raw $_.FullName) -match 'A rule added by hand' }) | Should -Not -BeNullOrEmpty
     # The warning names the backup file itself, not only its folder.
     $run.Text -match 'the backup at (\S+?CLAUDE(?:-\d+)?\.md)' | Should -BeTrue -Because $run.Text
@@ -143,20 +143,20 @@ Describe "CLAUDE.md: float-ai's own section" {
   It 'leaves a CLAUDE.md with broken section marks as it is, and says so' {
     Add-Content -LiteralPath $file -Value '<!-- float:start -->'
     $before = Get-Content -Raw $file
-    $run = Invoke-Float $sb @('install', '-SkipPlugins')
-    $run.Text | Should -Match 'CLAUDE\.md: float-ai.s section marks are broken'
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins')
+    $run.Text | Should -Match 'CLAUDE\.md: batrix.s section marks are broken'
     Get-Content -Raw $file | Should -BeExactly $before
-    $doctor = Invoke-Float $sb @('doctor', '-Offline')
+    $doctor = Invoke-Batrix $sb @('doctor', '-Offline')
     $doctor.ExitCode | Should -Be 1
-    $doctor.Text | Should -Match 'CLAUDE\.md: float-ai.s section marks are broken'
-    (Invoke-Float $sb @('export')).Text | Should -Match 'CLAUDE\.md: float-ai.s section marks are broken'
+    $doctor.Text | Should -Match 'CLAUDE\.md: batrix.s section marks are broken'
+    (Invoke-Batrix $sb @('export')).Text | Should -Match 'CLAUDE\.md: batrix.s section marks are broken'
   }
 }
 
 Describe 'install -DryRun' {
   It 'shows the changes and makes none' {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'dry')
-    $run = Invoke-Float $sb @('install', '-DryRun', '-SkipPlugins')
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'dry')
+    $run = Invoke-Batrix $sb @('install', '-DryRun', '-SkipPlugins')
     $run.ExitCode | Should -Be 0
     $run.Text | Should -Match 'would install skill demo'
     Join-Path $sb.Home 'CLAUDE.md' | Should -Not -Exist
@@ -166,11 +166,11 @@ Describe 'install -DryRun' {
 
 Describe 'project scope' {
   BeforeAll {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'project')
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'project')
     $project = Join-Path $TestDrive 'project/app'
     New-Item -ItemType Directory -Force -Path $project | Out-Null
     Invoke-TestGit $project @('init', '-q') | Out-Null
-    $install = Invoke-Float $sb @('install', '-SkipPlugins', '-Project', $project)
+    $install = Invoke-Batrix $sb @('install', '-SkipPlugins', '-Project', $project)
   }
 
   It 'installs into the project and leaves the global setup alone' {
@@ -192,7 +192,7 @@ Describe 'project scope' {
   }
 
   It 'refuses the home folder as a project' {
-    $run = Invoke-Float $sb @('install', '-SkipPlugins', '-Project', (Split-Path -Parent $sb.Home))
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins', '-Project', (Split-Path -Parent $sb.Home))
     $run.ExitCode | Should -Not -Be 0
     $run.Text | Should -Match 'home folder'
   }
@@ -200,21 +200,21 @@ Describe 'project scope' {
 
 Describe 'skills: updates kept per machine' {
   BeforeAll {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'skills')
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'skills')
     $manifest = Join-Path $sb.Repo 'manifest/skills.json'
     $local = Join-Path $sb.Repo 'float.local.json'
     $A, $B, $C = $sb.Refs
   }
 
   It 'shows a selected skill that is not installed yet' {
-    $run = Invoke-Float $sb @('skills')
+    $run = Invoke-Batrix $sb @('skills')
     $run.ExitCode | Should -Be 0
     $run.Text | Should -Match 'demo\s+not installed'
   }
 
   It 'installs the newest commit and keeps it in float.local.json, not in the manifest' {
     $before = Get-FileHash $manifest
-    $run = Invoke-Float $sb @('skills', 'demo')
+    $run = Invoke-Batrix $sb @('skills', 'demo')
     $run.ExitCode | Should -Be 0
     (Read-TestJson (Join-Path $sb.Home 'skills/demo/.float-source.json'))['ref'] | Should -Be $C
     $pin = (Read-TestJson $local)['skillRefs']['demo']
@@ -224,43 +224,43 @@ Describe 'skills: updates kept per machine' {
   }
 
   It 'is honored by install, doctor and the skills view' {
-    (Invoke-Float $sb @('install', '-DryRun', '-SkipPlugins')).Text | Should -Not -Match 'would install skill demo'
-    (Invoke-Float $sb @('doctor', '-Offline')).Text | Should -Not -Match 'skill demo: outdated'
-    (Invoke-Float $sb @('skills')).Text | Should -Match 'the latest \(updated on this machine\)'
+    (Invoke-Batrix $sb @('install', '-DryRun', '-SkipPlugins')).Text | Should -Not -Match 'would install skill demo'
+    (Invoke-Batrix $sb @('doctor', '-Offline')).Text | Should -Not -Match 'skill demo: outdated'
+    (Invoke-Batrix $sb @('skills')).Text | Should -Match 'the latest \(updated on this machine\)'
   }
 
-  It 'gives way when float-ai pins another commit, and can keep the newer one' {
+  It 'gives way when batrix pins another commit, and can keep the newer one' {
     Set-SkillPin $sb $B
-    (Invoke-Float $sb @('skills')).Text | Should -Match 'the latest, but install would change it to'
-    (Invoke-Float $sb @('install', '-DryRun', '-SkipPlugins')).Text | Should -Match 'would install skill demo'
-    (Invoke-Float $sb @('skills', 'demo')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('skills')).Text | Should -Match 'the latest, but install would change it to'
+    (Invoke-Batrix $sb @('install', '-DryRun', '-SkipPlugins')).Text | Should -Match 'would install skill demo'
+    (Invoke-Batrix $sb @('skills', 'demo')).ExitCode | Should -Be 0
     $pin = (Read-TestJson $local)['skillRefs']['demo']
     $pin['ref'] | Should -Be $C
     $pin['base'] | Should -Be $B
-    (Invoke-Float $sb @('install', '-DryRun', '-SkipPlugins')).Text | Should -Not -Match 'would install skill demo'
+    (Invoke-Batrix $sb @('install', '-DryRun', '-SkipPlugins')).Text | Should -Not -Match 'would install skill demo'
   }
 
   It 'saves the pin under the catalog name, whatever the case typed' {
     Set-SkillPin $sb $A
     Write-TestJson $local ([ordered]@{ skillRefs = [ordered]@{ Demo = [ordered]@{ ref = $C; base = $A } } })
-    (Invoke-Float $sb @('skills', 'DEMO')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('skills', 'DEMO')).ExitCode | Should -Be 0
     @((Read-TestJson $local)['skillRefs'].Keys) | Should -Be @('demo')
   }
 
   It 'survives a hand-broken skillRefs' {
     Write-TestJson $local ([ordered]@{ skillRefs = 'oops' })
-    (Invoke-Float $sb @('skills', 'demo')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('skills', 'demo')).ExitCode | Should -Be 0
     (Read-TestJson $local)['skillRefs']['demo']['ref'] | Should -Be $C
   }
 
   It 'ignores a pin that is not a commit id' {
     Write-TestJson $local ([ordered]@{ skillRefs = [ordered]@{ demo = [ordered]@{ ref = 'main'; base = $A } } })
-    (Invoke-Float $sb @('install', '-DryRun', '-SkipPlugins')).ExitCode | Should -Be 0
-    (Invoke-Float $sb @('list', '-Offline')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('install', '-DryRun', '-SkipPlugins')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('list', '-Offline')).ExitCode | Should -Be 0
   }
 
   It 'fails for a skill the catalog does not have' {
-    $run = Invoke-Float $sb @('skills', 'nope')
+    $run = Invoke-Batrix $sb @('skills', 'nope')
     $run.ExitCode | Should -Be 1
     $run.Text | Should -Match 'not a skill in manifest/skills.json'
   }
@@ -270,7 +270,7 @@ Describe 'skills: updates kept per machine' {
     New-Item -ItemType Directory -Force -Path $project | Out-Null
     Invoke-TestGit $project @('init', '-q') | Out-Null
     Remove-Item -LiteralPath $local
-    (Invoke-Float $sb @('skills', 'demo', '-Project', $project)).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('skills', 'demo', '-Project', $project)).ExitCode | Should -Be 0
     (Read-TestJson (Join-Path $project '.claude/float.local.json'))['skillRefs']['demo']['ref'] | Should -Be $C
     & git -C $project check-ignore -q --no-index '.claude/float.local.json'
     $LASTEXITCODE | Should -Be 0
@@ -280,7 +280,7 @@ Describe 'skills: updates kept per machine' {
 
 Describe 'menus fit the window' {
   BeforeAll {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'menus')
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'menus')
     # Enough plugins for the plugins step to scroll; setup only lists them.
     $settingsPath = Join-Path $sb.Repo 'manifest/settings.json'
     $settings = Read-TestJson $settingsPath
@@ -297,7 +297,7 @@ Describe 'menus fit the window' {
     @{ lines = 20; columns = 50; language = 'en' }
     @{ lines = 30; columns = 100; language = 'es' }
   ) {
-    $run = Invoke-Float $sb -Environment @{ FLOAT_KEYS = $walk; FLOAT_LINES = "$lines"; FLOAT_COLUMNS = "$columns"; FLOAT_LANG = $language }
+    $run = Invoke-Batrix $sb -Environment @{ BATRIX_KEYS = $walk; BATRIX_LINES = "$lines"; BATRIX_COLUMNS = "$columns"; BATRIX_LANG = $language }
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $frames = Get-MenuFrames $run.Text
     $frames.Count | Should -BeGreaterThan 40
@@ -308,18 +308,18 @@ Describe 'menus fit the window' {
   }
 
   It 'shows most of the main menu in 24 lines and all of it, with the logo, in 31' {
-    $short = Get-MenuFrames (Invoke-Float $sb -Environment @{ FLOAT_KEYS = 'Escape'; FLOAT_LINES = '24'; FLOAT_COLUMNS = '80' }).Text
+    $short = Get-MenuFrames (Invoke-Batrix $sb -Environment @{ BATRIX_KEYS = 'Escape'; BATRIX_LINES = '24'; BATRIX_COLUMNS = '80' }).Text
     $short[0].Count | Should -BeLessOrEqual 23
     ($short[0] -join "`n") | Should -Match 'Update skills'
-    $tall = Get-MenuFrames (Invoke-Float $sb -Environment @{ FLOAT_KEYS = 'Escape'; FLOAT_LINES = '31'; FLOAT_COLUMNS = '100' }).Text
+    $tall = Get-MenuFrames (Invoke-Batrix $sb -Environment @{ BATRIX_KEYS = 'Escape'; BATRIX_LINES = '31'; BATRIX_COLUMNS = '100' }).Text
     ($tall[0] -join "`n") | Should -Match ([regex]::Escape([string] [char] 0x2554))
     ($tall[0] -join "`n") | Should -Match ([regex]::Escape([string] [char] 0x2588))
     ($tall[0] -join "`n") | Should -Match 'Quit'
     ($tall[0] -join "`n") | Should -Not -Match '\d+ more'
   }
 
-  It 'speaks Spanish with FLOAT_LANG=es' {
-    (Invoke-Float $sb -Environment @{ FLOAT_KEYS = 'Escape'; FLOAT_LANG = 'es' }).Text | Should -Match 'Qué quieres hacer'
+  It 'speaks Spanish with BATRIX_LANG=es' {
+    (Invoke-Batrix $sb -Environment @{ BATRIX_KEYS = 'Escape'; BATRIX_LANG = 'es' }).Text | Should -Match 'Qué quieres hacer'
   }
 
   It 'saves setup choices and keeps the language, skill updates and install record already saved' {
@@ -331,7 +331,7 @@ Describe 'menus fit the window' {
       })
     # Setup, through its eight steps, then "Save only" on the summary.
     $keys = Join-Keys @('Enter', 9, 'Down', 2, 'Enter', 'Enter', 'Escape', 2)
-    $run = Invoke-Float $sb -Environment @{ FLOAT_KEYS = $keys; FLOAT_LINES = '40'; FLOAT_COLUMNS = '100' }
+    $run = Invoke-Batrix $sb -Environment @{ BATRIX_KEYS = $keys; BATRIX_LINES = '40'; BATRIX_COLUMNS = '100' }
     $run.Text | Should -Match 'Saved your choices'
     $saved = Read-TestJson $local
     @($saved.Keys) | Should -Contain 'persona'
@@ -344,10 +344,10 @@ Describe 'menus fit the window' {
 
 Describe 'the console: header, update stars, live install and its summary' {
   BeforeAll {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'look')
-    $cache = Join-Path $sb.Repo 'float.cache.json'
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'look')
+    $cache = Join-Path $sb.Repo 'batrix.cache.json'
     $star = [string] [char] 0x2605
-    function Get-MainFrame { return (Get-MenuFrames (Invoke-Float $sb -Environment @{ FLOAT_KEYS = 'Escape'; FLOAT_LINES = '31'; FLOAT_COLUMNS = '100' }).Text)[0] -join "`n" }
+    function Get-MainFrame { return (Get-MenuFrames (Invoke-Batrix $sb -Environment @{ BATRIX_KEYS = 'Escape'; BATRIX_LINES = '31'; BATRIX_COLUMNS = '100' }).Text)[0] -join "`n" }
     # The part of a live install's output from its summary box on.
     function Get-Summary([string] $Text) { return $Text.Substring($Text.LastIndexOf("$([char] 0x256D)")) }
   }
@@ -364,14 +364,14 @@ Describe 'the console: header, update stars, live install and its summary' {
     $frame | Should -Match 'global'
   }
 
-  It 'says whether float-ai is up to date, and stars what has an update, from the saved check' {
+  It 'says whether batrix is up to date, and stars what has an update, from the saved check' {
     Write-TestJson $cache ([ordered]@{ checked = (Get-Date).ToUniversalTime().ToString('o'); floatAi = [ordered]@{ behind = 0 }; tools = @(); skills = @() })
     $frame = Get-MainFrame
     $frame | Should -Match 'up to date'
     $frame | Should -Not -Match $star
     Write-TestJson $cache ([ordered]@{ checked = (Get-Date).ToUniversalTime().ToString('o'); floatAi = [ordered]@{ behind = 3 }; tools = @('git'); skills = @('demo', 'other') })
     $frame = Get-MainFrame
-    $frame | Should -Match "Update float-ai\s+$star new version"
+    $frame | Should -Match "Update batrix\s+$star new version"
     $frame | Should -Match "Update tools\s+$star 1 update"
     $frame | Should -Match "Update skills\s+$star 2 updates"
     $frame | Should -Match "$star update available"
@@ -381,8 +381,8 @@ Describe 'the console: header, update stars, live install and its summary' {
     Remove-Item -LiteralPath $cache -Force -ErrorAction SilentlyContinue
     # No tools to ask: the tests never use the network. demo is installed at its first commit.
     Write-TestJson (Join-Path $sb.Repo 'manifest/tools.json') ([ordered]@{ tools = @() })
-    (Invoke-Float $sb @('install', '-SkipPlugins')).ExitCode | Should -Be 0
-    $run = Invoke-Float $sb @('check-updates')
+    (Invoke-Batrix $sb @('install', '-SkipPlugins')).ExitCode | Should -Be 0
+    $run = Invoke-Batrix $sb @('check-updates')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $saved = Read-TestJson $cache
     $saved.Contains('checked') | Should -BeTrue
@@ -390,8 +390,8 @@ Describe 'the console: header, update stars, live install and its summary' {
   }
 
   It 'shows install as a live screen with a bar, each section and the last lines, then a summary box' {
-    $live = New-FloatSandbox (Join-Path $TestDrive 'look-live')
-    $run = Invoke-Float $live @('install', '-SkipPlugins') -Environment @{ FLOAT_LIVE = '1'; FLOAT_COLUMNS = '100'; FLOAT_LINES = '40' }
+    $live = New-BatrixSandbox (Join-Path $TestDrive 'look-live')
+    $run = Invoke-Batrix $live @('install', '-SkipPlugins') -Environment @{ BATRIX_LIVE = '1'; BATRIX_COLUMNS = '100'; BATRIX_LINES = '40' }
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $run.Text | Should -Match 'Installing'
     $run.Text | Should -Match ([regex]::Escape([string] [char] 0x2501))
@@ -402,14 +402,14 @@ Describe 'the console: header, update stars, live install and its summary' {
     $summary | Should -Match 'Files \d+'
     $summary | Should -Match 'Restart Claude Code'
     # The log lives in the Claude folder; a long path wraps onto the next line of the box.
-    ($summary -replace "[\s$([char] 0x2502)]", '') | Should -Match ([regex]::Escape('Fulllog:') + '.+' + [regex]::Escape((Join-Path 'home' '.claude') + [IO.Path]::DirectorySeparatorChar + 'float-ai-install.log'))
+    ($summary -replace "[\s$([char] 0x2502)]", '') | Should -Match ([regex]::Escape('Fulllog:') + '.+' + [regex]::Escape((Join-Path 'home' '.claude') + [IO.Path]::DirectorySeparatorChar + 'batrix-install.log'))
   }
 
   It 'never shows or logs an MCP secret it fills in, keeps short values and colors intact, and keeps the log in the Claude folder (live: <live>)' -TestCases @(
     @{ live = $true }
     @{ live = $false }
   ) {
-    $sb2 = New-FloatSandbox (Join-Path $TestDrive "look-secret-$live")
+    $sb2 = New-BatrixSandbox (Join-Path $TestDrive "look-secret-$live")
     $value = 'tok-9f3k2-very-secret'
     # The repository's server needs a secret this machine already has, and differs in its args,
     # so install adds it again through claude with the secret filled in.
@@ -418,8 +418,8 @@ Describe 'the console: header, update stars, live install and its summary' {
     $mcp['mcpServers']['vault'] = [ordered]@{ command = 'vault'; args = @('serve', '--v2'); env = [ordered]@{ TOKEN = '{{SECRET}}'; DEBUG = '{{SECRET}}' } }
     Write-TestJson $mcpFile $mcp
     Write-TestJson (Join-Path $sb2.Home '.claude.json') ([ordered]@{ mcpServers = [ordered]@{ vault = [ordered]@{ command = 'vault'; args = @('serve'); env = [ordered]@{ TOKEN = $value; DEBUG = '1' } } } })
-    $environment = if ($live) { @{ FLOAT_LIVE = '1'; FLOAT_COLUMNS = '100'; FLOAT_LINES = '40'; FLOAT_COLOR = '1' } } else { @{ FLOAT_PLAIN = '1'; FLOAT_COLOR = '1' } }
-    $run = Invoke-Float $sb2 @('install', '-SkipPlugins') -Environment $environment
+    $environment = if ($live) { @{ BATRIX_LIVE = '1'; BATRIX_COLUMNS = '100'; BATRIX_LINES = '40'; BATRIX_COLOR = '1' } } else { @{ BATRIX_PLAIN = '1'; BATRIX_COLOR = '1' } }
+    $run = Invoke-Batrix $sb2 @('install', '-SkipPlugins') -Environment $environment
     $run.ExitCode | Should -Be 0 -Because $run.Text
     # The server did get its secret.
     (Read-TestJson (Join-Path $sb2.Home '.claude.json'))['mcpServers']['vault']['env']['TOKEN'] | Should -Be $value
@@ -427,7 +427,7 @@ Describe 'the console: header, update stars, live install and its summary' {
     $run.Text | Should -Not -Match ([regex]::Escape($value))
     # A short value (a flag, a port) is no credential: it stays as it is, and so do the colors around it.
     # The live screen cuts the long add-json line, so there the full line is read from the log.
-    $log = Join-Path $sb2.Home 'float-ai-install.log'
+    $log = Join-Path $sb2.Home 'batrix-install.log'
     $full = if ($live) { [IO.File]::ReadAllText($log) } else { $run.Text }
     $full | Should -Match ([regex]::Escape('"DEBUG":"1"'))
     $full | Should -Match '--scope user'
@@ -439,13 +439,13 @@ Describe 'the console: header, update stars, live install and its summary' {
       if (-not $IsWindows) { [IO.File]::GetUnixFileMode($log) | Should -Be ([IO.UnixFileMode] 'UserRead, UserWrite') }
       $flat = (Get-Summary $run.Text) -replace "[\s$([char] 0x2502)]", ''
       $flat | Should -Match 'Fulllog:'
-      $flat | Should -Match ([regex]::Escape((Join-Path 'home' '.claude') + [IO.Path]::DirectorySeparatorChar + 'float-ai-install.log'))
+      $flat | Should -Match ([regex]::Escape((Join-Path 'home' '.claude') + [IO.Path]::DirectorySeparatorChar + 'batrix-install.log'))
     }
   }
 
   It 'lists every warning in the summary box, and runs the plugin commands under the live screen' {
-    $live = New-FloatSandbox (Join-Path $TestDrive 'look-warn')
-    (Invoke-Float $live @('install', '-SkipPlugins')).ExitCode | Should -Be 0
+    $live = New-BatrixSandbox (Join-Path $TestDrive 'look-warn')
+    (Invoke-Batrix $live @('install', '-SkipPlugins')).ExitCode | Should -Be 0
     Set-Content -LiteralPath (Join-Path $live.Home 'agents/stray.md') -Value 'stray'
     # A file install replaces (so a backup is made), and a plugin to install through claude.
     Set-Content -LiteralPath (Join-Path $live.Home 'agents/jd-judge-a.md') -Value 'changed here'
@@ -454,7 +454,7 @@ Describe 'the console: header, update stars, live install and its summary' {
     $settings['enabledPlugins']['new@m'] = $true
     Write-TestJson $settingsFile $settings
     Set-Content -LiteralPath $live.Log -Value $null
-    $run = Invoke-Float $live @('install') -Environment @{ FLOAT_LIVE = '1'; FLOAT_COLUMNS = '100'; FLOAT_LINES = '40' }
+    $run = Invoke-Batrix $live @('install') -Environment @{ BATRIX_LIVE = '1'; BATRIX_COLUMNS = '100'; BATRIX_LINES = '40' }
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $summary = Get-Summary $run.Text
     $summary | Should -Match '1 warning'
@@ -464,21 +464,21 @@ Describe 'the console: header, update stars, live install and its summary' {
     Get-Content $live.Log | Should -Contain 'plugin install new@m'
   }
 
-  It 'ends a first install, which also adds the float-ai command, with one summary box (bin on PATH: <onPath>)' -TestCases @(
+  It 'ends a first install, which also adds the batrix command, with one summary box (bin on PATH: <onPath>)' -TestCases @(
     @{ onPath = $true }
     @{ onPath = $false }
   ) {
-    $first = New-FloatSandbox (Join-Path $TestDrive "look-first-$onPath")
-    Remove-Item -LiteralPath (Join-Path $first.Shim 'float-ai.ps1') -Force
-    # No float-ai command anywhere on PATH, as on a machine float-ai was never installed on.
+    $first = New-BatrixSandbox (Join-Path $TestDrive "look-first-$onPath")
+    Remove-Item -LiteralPath (Join-Path $first.Shim 'batrix.ps1') -Force
+    # No batrix command anywhere on PATH, as on a machine batrix was never installed on.
     $sep = [IO.Path]::PathSeparator
-    $path = @($first.Shim) + @(if ($onPath) { $first.Bin }) + @($env:PATH -split [regex]::Escape($sep) | Where-Object { $_ -and -not (Get-ChildItem -LiteralPath $_ -Filter 'float-ai*' -ErrorAction SilentlyContinue) })
-    $run = Invoke-Float $first @('install', '-SkipPlugins') -Environment @{ FLOAT_LIVE = '1'; FLOAT_COLUMNS = '100'; FLOAT_LINES = '40'; PATH = ($path -join $sep) }
+    $path = @($first.Shim) + @(if ($onPath) { $first.Bin }) + @($env:PATH -split [regex]::Escape($sep) | Where-Object { $_ -and -not (Get-ChildItem -LiteralPath $_ -Filter 'batrix*' -ErrorAction SilentlyContinue) })
+    $run = Invoke-Batrix $first @('install', '-SkipPlugins') -Environment @{ BATRIX_LIVE = '1'; BATRIX_COLUMNS = '100'; BATRIX_LINES = '40'; PATH = ($path -join $sep) }
     $run.ExitCode | Should -Be 0 -Because $run.Text
     ([regex]::Matches($run.Text, [regex]::Escape("$([char] 0x2714) Done"))).Count | Should -Be 1 -Because $run.Text
     $summary = Get-Summary $run.Text
     $summary | Should -Match 'Restart Claude Code'
-    $summary | Should -Match 'float-ai command'
+    $summary | Should -Match 'batrix command'
     # Every line of the box keeps its right border: a long path wraps instead of being cut.
     foreach ($line in @($summary -split "`n" | Where-Object { $_ -match [char] 0x2502 })) { $line.TrimEnd() | Should -Match "$([char] 0x2502)$" }
     $flat = $summary -replace "[\s$([char] 0x2502)]", ''
@@ -491,7 +491,7 @@ Describe 'the console: header, update stars, live install and its summary' {
     }
   }
 
-  It 'shows no star and keeps working when float.cache.json is not what check-updates writes' -TestCases @(
+  It 'shows no star and keeps working when batrix.cache.json is not what check-updates writes' -TestCases @(
     @{ text = '5' }
     @{ text = '[1]' }
     @{ text = '{"floatAi": null}' }
@@ -499,14 +499,14 @@ Describe 'the console: header, update stars, live install and its summary' {
     @{ text = '{"floatAi": {"behind": "many"}, "tools": [1, 2]}' }
   ) {
     Set-Content -LiteralPath $cache -Value $text
-    $run = Invoke-Float $sb -Environment @{ FLOAT_KEYS = 'Escape'; FLOAT_LINES = '31'; FLOAT_COLUMNS = '100' }
+    $run = Invoke-Batrix $sb -Environment @{ BATRIX_KEYS = 'Escape'; BATRIX_LINES = '31'; BATRIX_COLUMNS = '100' }
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $run.Text | Should -Not -Match $star
   }
 
   It 'forgets the saved check once something is updated, so its star goes' {
     Write-TestJson $cache ([ordered]@{ checked = (Get-Date).ToUniversalTime().ToString('o'); scope = ''; floatAi = [ordered]@{ behind = 0 }; tools = @(); skills = @('demo') })
-    $run = Invoke-Float $sb @('skills', 'demo')
+    $run = Invoke-Batrix $sb @('skills', 'demo')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $cache | Should -Not -Exist
   }
@@ -515,7 +515,7 @@ Describe 'the console: header, update stars, live install and its summary' {
     Write-TestJson $cache ([ordered]@{ checked = (Get-Date).ToUniversalTime().ToString('o'); scope = ''; floatAi = [ordered]@{ behind = 0 }; tools = @(); skills = @('demo') })
     # Main menu: Update skills; mark demo; update; back to the menu; quit.
     $keys = Join-Keys @('Down', 4, 'Enter', 'Space', 'Enter', 'Enter', 'Escape')
-    $run = Invoke-Float $sb -Environment @{ FLOAT_KEYS = $keys; FLOAT_LINES = '31'; FLOAT_COLUMNS = '100' }
+    $run = Invoke-Batrix $sb -Environment @{ BATRIX_KEYS = $keys; BATRIX_LINES = '31'; BATRIX_COLUMNS = '100' }
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $run.Text | Should -Match 'Restart Claude Code so it loads the new skills'
     $cache | Should -Not -Exist
@@ -527,13 +527,13 @@ Describe 'the console: header, update stars, live install and its summary' {
   It 'keeps the saved check when an upgrade cannot pull' {
     Write-TestJson $cache ([ordered]@{ checked = (Get-Date).ToUniversalTime().ToString('o'); scope = ''; floatAi = [ordered]@{ behind = 2 }; tools = @(); skills = @() })
     # The sandbox's repository follows no remote branch, so the pull cannot run.
-    $run = Invoke-Float $sb @('upgrade')
+    $run = Invoke-Batrix $sb @('upgrade')
     $run.ExitCode | Should -Be 1 -Because $run.Text
     $cache | Should -Exist
   }
 
   It 'forgets the saved check once the pull went through, even when the install after it fails' {
-    $up = New-FloatSandbox (Join-Path $TestDrive 'look-pulled')
+    $up = New-BatrixSandbox (Join-Path $TestDrive 'look-pulled')
     $remote = Join-Path $TestDrive 'look-pulled/remote.git'
     Invoke-TestGit $up.Repo @('init', '-q') | Out-Null
     Invoke-TestGit $up.Repo @('add', '-A') | Out-Null
@@ -543,11 +543,11 @@ Describe 'the console: header, update stars, live install and its summary' {
     Invoke-TestGit $up.Repo @('fetch', '-q', 'origin') | Out-Null
     $branch = "$(Invoke-TestGit $up.Repo @('rev-parse', '--abbrev-ref', 'HEAD'))".Trim()
     Invoke-TestGit $up.Repo @('branch', '-q', '-u', "origin/$branch") | Out-Null
-    $upCache = Join-Path $up.Repo 'float.cache.json'
+    $upCache = Join-Path $up.Repo 'batrix.cache.json'
     Write-TestJson $upCache ([ordered]@{ checked = (Get-Date).ToUniversalTime().ToString('o'); scope = ''; floatAi = [ordered]@{ behind = 1 }; tools = @(); skills = @() })
     # The pull has nothing to bring and succeeds; the install after it cannot read its MCP manifest.
     Set-Content -LiteralPath (Join-Path $up.Repo 'manifest/mcp.json') -Value '{'
-    $run = Invoke-Float $up @('upgrade')
+    $run = Invoke-Batrix $up @('upgrade')
     $run.ExitCode | Should -Not -Be 0 -Because $run.Text
     $upCache | Should -Not -Exist
   }
@@ -556,11 +556,11 @@ Describe 'the console: header, update stars, live install and its summary' {
     $toolsFile = Join-Path $sb.Repo 'manifest/tools.json'
     $saved = [IO.File]::ReadAllText($toolsFile)
     # git is on every test machine; its updater here is a program that does not exist.
-    $git = [ordered]@{ name = 'git'; neededBy = 'tests'; install = 'git'; version = @('git', '--version'); update = [ordered]@{ windows = @('float-ai-no-such-updater'); other = @('float-ai-no-such-updater') } }
+    $git = [ordered]@{ name = 'git'; neededBy = 'tests'; install = 'git'; version = @('git', '--version'); update = [ordered]@{ windows = @('batrix-no-such-updater'); other = @('batrix-no-such-updater') } }
     Write-TestJson $toolsFile ([ordered]@{ tools = @($git) })
     try {
       Write-TestJson $cache ([ordered]@{ checked = (Get-Date).ToUniversalTime().ToString('o'); scope = ''; floatAi = [ordered]@{ behind = 0 }; tools = @('git'); skills = @() })
-      $run = Invoke-Float $sb @('tools', 'git')
+      $run = Invoke-Batrix $sb @('tools', 'git')
       $run.ExitCode | Should -Not -Be 0 -Because $run.Text
       $cache | Should -Not -Exist
     }
@@ -568,7 +568,7 @@ Describe 'the console: header, update stars, live install and its summary' {
   }
 
   It 'keeps the plain listing when the output is not a terminal' {
-    $run = Invoke-Float $sb @('install', '-SkipPlugins')
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $run.Text | Should -Match "$([char] 0x25C6) Files"
     $run.Text | Should -Not -Match '100%'
@@ -578,15 +578,15 @@ Describe 'the console: header, update stars, live install and its summary' {
 
 Describe 'the console output speaks the menu language' {
   BeforeAll {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'spanish')
-    $es = @{ FLOAT_LANG = 'es' }
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'spanish')
+    $es = @{ BATRIX_LANG = 'es' }
     # The section names install, doctor and list print in English.
-    $english = @('Models', 'Files', 'Settings', 'MCP servers', 'Skills from their repositories', 'Not managed by float-ai', 'Tools', 'Plugins and mods', 'Subagent models')
+    $english = @('Models', 'Files', 'Settings', 'MCP servers', 'Skills from their repositories', 'Not managed by batrix', 'Tools', 'Plugins and mods', 'Subagent models')
     function Get-Sections([string] $Text) { return @([regex]::Matches($Text, "(?m)^\s*$([char] 0x25C6) (.+?)\s*$") | ForEach-Object { $_.Groups[1].Value }) }
   }
 
   It 'has a Spanish translation for every fixed text the script translates' {
-    $source = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../float.ps1')
+    $source = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../batrix.ps1')
     $strings = (Read-TestJson (Join-Path $PSScriptRoot '../locales/es.json'))['strings']
     $keys = @([regex]::Matches($source, "\bT '((?:[^']|'')*)'") | ForEach-Object { $_.Groups[1].Value.Replace("''", "'") }) +
       @([regex]::Matches($source, "\b(?:Section|Say|Ok|Warn|Step|Done|Note|Drift-Note) '((?:[^']|'')+)'") | ForEach-Object { $_.Groups[1].Value.Replace("''", "'") })
@@ -595,11 +595,11 @@ Describe 'the console output speaks the menu language' {
   }
 
   It 'prints install, its summary box, doctor and list in Spanish' {
-    $plain = Invoke-Float $sb @('install', '-SkipPlugins') -Environment $es
+    $plain = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $es
     $plain.ExitCode | Should -Be 0 -Because $plain.Text
-    $live = Invoke-Float $sb @('install', '-SkipPlugins') -Environment ($es + @{ FLOAT_LIVE = '1'; FLOAT_COLUMNS = '100'; FLOAT_LINES = '40' })
-    $doctor = Invoke-Float $sb @('doctor', '-Offline') -Environment $es
-    $list = Invoke-Float $sb @('list', '-Offline') -Environment $es
+    $live = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment ($es + @{ BATRIX_LIVE = '1'; BATRIX_COLUMNS = '100'; BATRIX_LINES = '40' })
+    $doctor = Invoke-Batrix $sb @('doctor', '-Offline') -Environment $es
+    $list = Invoke-Batrix $sb @('list', '-Offline') -Environment $es
     foreach ($run in $plain, $doctor, $list) {
       foreach ($name in (Get-Sections $run.Text)) { $name | Should -Not -BeIn $english -Because $run.Text }
     }
@@ -614,7 +614,7 @@ Describe 'the console output speaks the menu language' {
 
 Describe 'the machine interface: api state, api save and JSON events' {
   BeforeAll {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'api')
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'api')
     # Each line a program reads: one JSON object per event.
     function Get-Events([string] $Text) {
       return @($Text -split "`n" | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable })
@@ -622,7 +622,7 @@ Describe 'the machine interface: api state, api save and JSON events' {
   }
 
   It 'describes the choices, what can be chosen, the scope and the version as JSON' {
-    $run = Invoke-Float $sb @('api', 'state')
+    $run = Invoke-Batrix $sb @('api', 'state')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $state = $run.Text | ConvertFrom-Json -AsHashtable
     $state['choices']['persona'] | Should -Be 'gentleman'
@@ -636,19 +636,19 @@ Describe 'the machine interface: api state, api save and JSON events' {
   }
 
   It 'saves choices given as JSON, and api state reads them back' {
-    $choices = (Invoke-Float $sb @('api', 'state')).Text | ConvertFrom-Json -AsHashtable
+    $choices = (Invoke-Batrix $sb @('api', 'state')).Text | ConvertFrom-Json -AsHashtable
     $wanted = $choices['choices']
     $wanted['persona'] = 'neutral'
     $wanted['skills'] = @($wanted['skills'] | Where-Object { $_ -ne 'demo' })
     $file = Join-Path $TestDrive 'api-choices.json'
     Write-TestJson $file $wanted
-    $run = Invoke-Float $sb @('api', 'save', $file)
+    $run = Invoke-Batrix $sb @('api', 'save', $file)
     $run.ExitCode | Should -Be 0 -Because $run.Text
     ($run.Text | ConvertFrom-Json -AsHashtable)['saved'] | Should -BeTrue
     $local = Read-TestJson (Join-Path $sb.Repo 'float.local.json')
     $local['persona'] | Should -Be 'neutral'
     $local['skills']['demo'] | Should -BeFalse
-    $again = (Invoke-Float $sb @('api', 'state')).Text | ConvertFrom-Json -AsHashtable
+    $again = (Invoke-Batrix $sb @('api', 'state')).Text | ConvertFrom-Json -AsHashtable
     $again['choices']['persona'] | Should -Be 'neutral'
   }
 
@@ -656,14 +656,14 @@ Describe 'the machine interface: api state, api save and JSON events' {
     $file = Join-Path $TestDrive 'api-bad.json'
     Set-Content -LiteralPath $file -Value '{"persona": "pirate"}'
     $before = [IO.File]::ReadAllText((Join-Path $sb.Repo 'float.local.json'))
-    $run = Invoke-Float $sb @('api', 'save', $file)
+    $run = Invoke-Batrix $sb @('api', 'save', $file)
     $run.ExitCode | Should -Be 1 -Because $run.Text
     ($run.Text | ConvertFrom-Json -AsHashtable)['error'] | Should -Match 'pirate'
     [IO.File]::ReadAllText((Join-Path $sb.Repo 'float.local.json')) | Should -Be $before
   }
 
   It 'reports install as one JSON event per line, from its first section to done' {
-    $run = Invoke-Float $sb @('install', '-SkipPlugins') -Environment @{ FLOAT_EVENTS = 'json'; FLOAT_LIVE = '1' }
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment @{ BATRIX_EVENTS = 'json'; BATRIX_LIVE = '1' }
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $events = Get-Events $run.Text
     $events[0]['type'] | Should -BeIn @('section', 'say')
@@ -676,7 +676,7 @@ Describe 'the machine interface: api state, api save and JSON events' {
 
   It 'reports doctor as JSON events, differences included' {
     Remove-Item -LiteralPath (Join-Path $sb.Home 'CLAUDE.md') -Force
-    $run = Invoke-Float $sb @('doctor', '-Offline') -Environment @{ FLOAT_EVENTS = 'json' }
+    $run = Invoke-Batrix $sb @('doctor', '-Offline') -Environment @{ BATRIX_EVENTS = 'json' }
     $events = Get-Events $run.Text
     @($events | Where-Object { $_['type'] -eq 'drift' -and $_['text'] -match 'CLAUDE\.md' }).Count | Should -Be 1
     @($events | Where-Object { $_['type'] -eq 'ok' }).Count | Should -BeGreaterThan 0
@@ -685,10 +685,10 @@ Describe 'the machine interface: api state, api save and JSON events' {
 
 Describe 'setup with no plugins listed' {
   It 'passes over the plugins step, going forward and back' {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'noplugins')
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'noplugins')
     # Forward to the skills step, back once (to permissions, past the empty plugins step), then out.
     $keys = Join-Keys @('Enter', 6, 'Escape', 'Escape', 8)
-    $run = Invoke-Float $sb -Environment @{ FLOAT_KEYS = $keys; FLOAT_LINES = '40'; FLOAT_COLUMNS = '100' }
+    $run = Invoke-Batrix $sb -Environment @{ BATRIX_KEYS = $keys; BATRIX_LINES = '40'; BATRIX_COLUMNS = '100' }
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $titles = @(foreach ($frame in (Get-MenuFrames $run.Text)) { $frame | Where-Object { $_ -match 'Step \d of 9' } | Select-Object -First 1 })
     ($titles -join "`n") | Should -Not -Match 'Step 6 of 9'
@@ -699,8 +699,8 @@ Describe 'setup with no plugins listed' {
 
 Describe 'backups of a replaced skill' {
   BeforeAll {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'skill-backups')
-    Invoke-Float $sb @('install', '-SkipPlugins') | Out-Null
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'skill-backups')
+    Invoke-Batrix $sb @('install', '-SkipPlugins') | Out-Null
   }
 
   It 'numbers the copy when the backups already hold that skill' {
@@ -717,7 +717,7 @@ Describe 'backups of a replaced skill' {
       New-Item -ItemType Directory -Force -Path $taken | Out-Null
       Set-Content -LiteralPath (Join-Path $taken 'SKILL.md') -Value 'earlier backup'
     }
-    $run = Invoke-Float $sb @('skills', 'demo')
+    $run = Invoke-Batrix $sb @('skills', 'demo')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     Get-Content -Raw (Join-Path $demo 'SKILL.md') | Should -Not -Match 'Version A'
     $copies = @(Get-ChildItem -Recurse -Force -Directory (Join-Path $sb.Home 'backups') -Filter 'demo-2')
@@ -729,10 +729,10 @@ Describe 'backups of a replaced skill' {
   }
 }
 
-Describe 'extras: what float-ai does not manage' {
+Describe 'extras: what batrix does not manage' {
   BeforeAll {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'extras')
-    Invoke-Float $sb @('install', '-SkipPlugins') | Out-Null
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'extras')
+    Invoke-Batrix $sb @('install', '-SkipPlugins') | Out-Null
     Write-TestJson (Join-Path $sb.Home 'plugins/installed_plugins.json') ([ordered]@{
         version = 2
         plugins = [ordered]@{ 'extra@market' = @([ordered]@{ scope = 'user'; installPath = 'x' }) }
@@ -744,21 +744,21 @@ Describe 'extras: what float-ai does not manage' {
   }
 
   It 'shows a plugin and an MCP server in doctor without counting them as differences' {
-    $doctor = Invoke-Float $sb @('doctor', '-Offline')
+    $doctor = Invoke-Batrix $sb @('doctor', '-Offline')
     $doctor.ExitCode | Should -Be 0 -Because $doctor.Text
-    $doctor.Text | Should -Match 'Not managed by float-ai'
-    $doctor.Text | Should -Match 'float-ai extras mcp:higgsfield'
+    $doctor.Text | Should -Match 'Not managed by batrix'
+    $doctor.Text | Should -Match 'batrix extras mcp:higgsfield'
   }
 
   It 'lists the plugins, MCP servers and skills outside the catalog, and nothing else' {
-    # The app's synced skills, an excluded skill (float.json) and a folder without SKILL.md are left out.
-    # Unity-MCP-Skill: float.json excludes skills/unity-mcp-skill, whatever the case.
+    # The app's synced skills, an excluded skill (batrix.json) and a folder without SKILL.md are left out.
+    # Unity-MCP-Skill: batrix.json excludes skills/unity-mcp-skill, whatever the case.
     foreach ($dir in 'skills/mine', 'skills/synced/account/kept', 'skills/Unity-MCP-Skill') {
       New-Item -ItemType Directory -Force -Path (Join-Path $sb.Home $dir) | Out-Null
       Set-Content -LiteralPath (Join-Path $sb.Home "$dir/SKILL.md") -Value "---`nname: x`n---"
     }
     New-Item -ItemType Directory -Force -Path (Join-Path $sb.Home 'skills/not-a-skill') | Out-Null
-    $run = Invoke-Float $sb @('extras')
+    $run = Invoke-Batrix $sb @('extras')
     $run.ExitCode | Should -Be 0
     $run.Text | Should -Match 'plugin\s+extra@market'
     $run.Text | Should -Match 'mcp\s+higgsfield'
@@ -767,13 +767,13 @@ Describe 'extras: what float-ai does not manage' {
   }
 
   It 'removes nothing with -DryRun' {
-    (Invoke-Float $sb @('extras', 'skill:mine', 'higgsfield', '-DryRun')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('extras', 'skill:mine', 'higgsfield', '-DryRun')).ExitCode | Should -Be 0
     Join-Path $sb.Home 'skills/mine/SKILL.md' | Should -Exist
     (Read-TestJson $claudeJson)['mcpServers'].Keys | Should -Contain 'higgsfield'
   }
 
   It 'removes the ones named, with backups, and leaves the rest' {
-    $run = Invoke-Float $sb @('extras', 'mine', 'higgsfield', 'extra@market')
+    $run = Invoke-Batrix $sb @('extras', 'mine', 'higgsfield', 'extra@market')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     Join-Path $sb.Home 'skills/mine' | Should -Not -Exist
     @(Get-ChildItem -Recurse -Force -Filter 'SKILL.md' (Join-Path $sb.Home 'backups') | Where-Object { $_.Directory.Name -eq 'mine' }) | Should -Not -BeNullOrEmpty
@@ -781,18 +781,18 @@ Describe 'extras: what float-ai does not manage' {
     (Read-TestJson $claudeJson)['mcpServers'].Keys | Should -Contain 'engram'
     Get-Content $sb.Log | Should -Contain 'plugin uninstall extra@market --scope user --keep-data'
     Join-Path $sb.Home 'skills/synced/account/kept/SKILL.md' | Should -Exist
-    (Invoke-Float $sb @('extras')).Text | Should -Match 'nothing: everything here comes from float-ai'
+    (Invoke-Batrix $sb @('extras')).Text | Should -Match 'nothing: everything here comes from batrix'
   }
 
   It 'refuses a name it does not find' {
-    $run = Invoke-Float $sb @('extras', 'nope')
+    $run = Invoke-Batrix $sb @('extras', 'nope')
     $run.ExitCode | Should -Be 1
-    $run.Text | Should -Match 'nope is not something float-ai leaves unmanaged here'
+    $run.Text | Should -Match 'nope is not something batrix leaves unmanaged here'
   }
 
-  It 'refuses what float-ai manages' {
-    (Invoke-Float $sb @('extras', 'demo')).ExitCode | Should -Be 1
-    (Invoke-Float $sb @('extras', 'mcp:engram')).ExitCode | Should -Be 1
+  It 'refuses what batrix manages' {
+    (Invoke-Batrix $sb @('extras', 'demo')).ExitCode | Should -Be 1
+    (Invoke-Batrix $sb @('extras', 'mcp:engram')).ExitCode | Should -Be 1
     (Read-TestJson $claudeJson)['mcpServers'].Keys | Should -Contain 'engram'
   }
 
@@ -800,7 +800,7 @@ Describe 'extras: what float-ai does not manage' {
     $json = Read-TestJson $claudeJson
     $json['mcpServers']['twice'] = [ordered]@{ type = 'http'; url = 'https://example.com/twice' }
     Write-TestJson $claudeJson $json
-    (Invoke-Float $sb @('extras', 'twice', 'mcp:TWICE')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('extras', 'twice', 'mcp:TWICE')).ExitCode | Should -Be 0
     @(Get-Content $sb.Log | Where-Object { $_ -eq 'mcp remove twice --scope user' }).Count | Should -Be 1
   }
 
@@ -808,8 +808,8 @@ Describe 'extras: what float-ai does not manage' {
     $json = Read-TestJson $claudeJson
     $json['mcpServers']['my server'] = [ordered]@{ type = 'http'; url = 'https://example.com/spaced' }
     Write-TestJson $claudeJson $json
-    (Invoke-Float $sb @('doctor', '-Offline')).Text | Should -Match ([regex]::Escape('float-ai extras "mcp:my server"'))
-    (Invoke-Float $sb @('extras', 'mcp:my server')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('doctor', '-Offline')).Text | Should -Match ([regex]::Escape('batrix extras "mcp:my server"'))
+    (Invoke-Batrix $sb @('extras', 'mcp:my server')).ExitCode | Should -Be 0
     (Read-TestJson $claudeJson)['mcpServers'].Keys | Should -Not -Contain 'my server'
   }
 
@@ -820,9 +820,9 @@ Describe 'extras: what float-ai does not manage' {
     $curly = "say$([char] 0x201C)hi$([char] 0x201D)"
     foreach ($name in 'a$b', 'a!b', $curly) { $json['mcpServers'][$name] = [ordered]@{ type = 'http'; url = 'https://example.com/odd' } }
     Write-TestJson $claudeJson $json
-    $doctor = (Invoke-Float $sb @('doctor', '-Offline')).Text
-    foreach ($name in 'a$b', 'a!b', $curly) { $doctor | Should -Match ([regex]::Escape("float-ai extras 'mcp:$name'")) }
-    (Invoke-Float $sb @('extras', 'mcp:a$b', 'mcp:a!b', "mcp:$curly")).ExitCode | Should -Be 0
+    $doctor = (Invoke-Batrix $sb @('doctor', '-Offline')).Text
+    foreach ($name in 'a$b', 'a!b', $curly) { $doctor | Should -Match ([regex]::Escape("batrix extras 'mcp:$name'")) }
+    (Invoke-Batrix $sb @('extras', 'mcp:a$b', 'mcp:a!b', "mcp:$curly")).ExitCode | Should -Be 0
   }
 
   It 'writes a single quote in a name as the shell reads it' {
@@ -830,8 +830,8 @@ Describe 'extras: what float-ai does not manage' {
     $json['mcpServers']["it's`$x"] = [ordered]@{ type = 'http'; url = 'https://example.com/quote' }
     Write-TestJson $claudeJson $json
     $expected = if ($IsWindows) { "'mcp:it''s`$x'" } else { "'mcp:it'\''s`$x'" }
-    (Invoke-Float $sb @('doctor', '-Offline')).Text | Should -Match ([regex]::Escape("float-ai extras $expected"))
-    (Invoke-Float $sb @('extras', "mcp:it's`$x")).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('doctor', '-Offline')).Text | Should -Match ([regex]::Escape("batrix extras $expected"))
+    (Invoke-Batrix $sb @('extras', "mcp:it's`$x")).ExitCode | Should -Be 0
   }
 
   It 'removes an extra named like a managed one only by its exact name' {
@@ -840,26 +840,26 @@ Describe 'extras: what float-ai does not manage' {
     Write-TestJson $claudeJson $json
     # engram is the managed server's name; ENGRAM matches both: neither is the extra's own.
     foreach ($typed in 'engram', 'ENGRAM') {
-      $run = Invoke-Float $sb @('extras', $typed)
+      $run = Invoke-Batrix $sb @('extras', $typed)
       $run.ExitCode | Should -Be 1
-      $run.Text | Should -Match 'mcp engram \(managed by float-ai\)'
+      $run.Text | Should -Match 'mcp engram \(managed by batrix\)'
       $run.Text | Should -Match 'type mcp:Engram'
     }
     $servers = @((Read-TestJson $claudeJson)['mcpServers'].Keys)
     $servers -ccontains 'Engram' | Should -BeTrue
     $servers -ccontains 'engram' | Should -BeTrue
-    (Invoke-Float $sb @('extras', 'Engram')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('extras', 'Engram')).ExitCode | Should -Be 0
     @((Read-TestJson $claudeJson)['mcpServers'].Keys) -ccontains 'Engram' | Should -BeFalse
   }
 
-  It 'asks for the kind when float-ai manages the name under another kind' {
+  It 'asks for the kind when batrix manages the name under another kind' {
     New-Item -ItemType Directory -Force -Path (Join-Path $sb.Home 'skills/engram') | Out-Null
     Set-Content -LiteralPath (Join-Path $sb.Home 'skills/engram/SKILL.md') -Value "---`nname: engram`n---"
-    $run = Invoke-Float $sb @('extras', 'engram')
+    $run = Invoke-Batrix $sb @('extras', 'engram')
     $run.ExitCode | Should -Be 1
     $run.Text | Should -Match 'add the kind, such as skill:engram'
     Join-Path $sb.Home 'skills/engram/SKILL.md' | Should -Exist
-    (Invoke-Float $sb @('extras', 'skill:engram')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('extras', 'skill:engram')).ExitCode | Should -Be 0
     Join-Path $sb.Home 'skills/engram' | Should -Not -Exist
     (Read-TestJson $claudeJson)['mcpServers'].Keys | Should -Contain 'engram'
   }
@@ -870,11 +870,11 @@ Describe 'extras: what float-ai does not manage' {
     Write-TestJson $claudeJson $json
     New-Item -ItemType Directory -Force -Path (Join-Path $sb.Home 'skills/delta') | Out-Null
     Set-Content -LiteralPath (Join-Path $sb.Home 'skills/delta/SKILL.md') -Value "---`nname: delta`n---"
-    $run = Invoke-Float $sb @('extras', 'delta')
+    $run = Invoke-Batrix $sb @('extras', 'delta')
     $run.ExitCode | Should -Be 1
     $run.Text | Should -Match 'add the kind'
     Join-Path $sb.Home 'skills/delta/SKILL.md' | Should -Exist
-    (Invoke-Float $sb @('extras', 'mcp:Delta', 'skill:delta')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('extras', 'mcp:Delta', 'skill:delta')).ExitCode | Should -Be 0
   }
 
   It 'quotes the name in the hint that asks for the kind' {
@@ -883,10 +883,10 @@ Describe 'extras: what float-ai does not manage' {
     Write-TestJson $claudeJson $json
     New-Item -ItemType Directory -Force -Path (Join-Path $sb.Home 'skills/my thing') | Out-Null
     Set-Content -LiteralPath (Join-Path $sb.Home 'skills/my thing/SKILL.md') -Value "---`nname: my-thing`n---"
-    $run = Invoke-Float $sb @('extras', 'my thing')
+    $run = Invoke-Batrix $sb @('extras', 'my thing')
     $run.ExitCode | Should -Be 1
     $run.Text | Should -Match ([regex]::Escape('add the kind, such as "mcp:my thing"'))
-    (Invoke-Float $sb @('extras', 'mcp:my thing', 'skill:my thing')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('extras', 'mcp:my thing', 'skill:my thing')).ExitCode | Should -Be 0
   }
 
   It 'tells apart names that differ only in case' {
@@ -894,15 +894,15 @@ Describe 'extras: what float-ai does not manage' {
     $json = Read-TestJson $claudeJson
     foreach ($name in 'Gamma', 'gamma') { $json['mcpServers'][$name] = [ordered]@{ type = 'http'; url = "https://example.com/$name" } }
     Write-TestJson $claudeJson $json
-    $neither = Invoke-Float $sb @('extras', 'GAMMA')
+    $neither = Invoke-Batrix $sb @('extras', 'GAMMA')
     $neither.ExitCode | Should -Be 1
     $neither.Text | Should -Match 'type one exactly: mcp:Gamma, mcp:gamma'
-    $run = Invoke-Float $sb @('extras', 'gamma')
+    $run = Invoke-Batrix $sb @('extras', 'gamma')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $servers = @((Read-TestJson $claudeJson)['mcpServers'].Keys)
     $servers -ccontains 'Gamma' | Should -BeTrue
     $servers -ccontains 'gamma' | Should -BeFalse
-    (Invoke-Float $sb @('extras', 'Gamma')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('extras', 'Gamma')).ExitCode | Should -Be 0
     @((Read-TestJson $claudeJson)['mcpServers'].Keys) | Should -Not -Contain 'Gamma'
   }
 
@@ -912,20 +912,20 @@ Describe 'extras: what float-ai does not manage' {
     Write-TestJson $claudeJson $json
     New-Item -ItemType Directory -Force -Path (Join-Path $sb.Home 'skills/both') | Out-Null
     Set-Content -LiteralPath (Join-Path $sb.Home 'skills/both/SKILL.md') -Value "---`nname: both`n---"
-    $run = Invoke-Float $sb @('extras', 'both')
+    $run = Invoke-Batrix $sb @('extras', 'both')
     $run.ExitCode | Should -Be 1
     $run.Text | Should -Match 'add the kind, such as mcp:both'
-    (Invoke-Float $sb @('extras', 'mcp:both', 'skill:both')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('extras', 'mcp:both', 'skill:both')).ExitCode | Should -Be 0
   }
 
   It 'lists a skill whose name differs from a managed one only in case, on a case-sensitive system' -Skip:(-not $IsLinux) {
     New-Item -ItemType Directory -Force -Path (Join-Path $sb.Home 'skills/Demo') | Out-Null
     Set-Content -LiteralPath (Join-Path $sb.Home 'skills/Demo/SKILL.md') -Value "---`nname: Demo`n---"
-    (Invoke-Float $sb @('extras')).Text | Should -Match 'skill\s+Demo'
+    (Invoke-Batrix $sb @('extras')).Text | Should -Match 'skill\s+Demo'
     # demo, typed exactly, is the managed skill: Demo stays.
-    (Invoke-Float $sb @('extras', 'demo')).ExitCode | Should -Be 1
+    (Invoke-Batrix $sb @('extras', 'demo')).ExitCode | Should -Be 1
     Join-Path $sb.Home 'skills/Demo/SKILL.md' | Should -Exist
-    (Invoke-Float $sb @('extras', 'Demo')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('extras', 'Demo')).ExitCode | Should -Be 0
     Join-Path $sb.Home 'skills/Demo' | Should -Not -Exist
     Join-Path $sb.Home 'skills/demo/SKILL.md' | Should -Exist
   }
@@ -934,7 +934,7 @@ Describe 'extras: what float-ai does not manage' {
     $json = Read-TestJson $claudeJson
     foreach ($name in 'alpha', 'beta') { $json['mcpServers'][$name] = [ordered]@{ type = 'http'; url = "https://example.com/$name" } }
     Write-TestJson $claudeJson $json
-    $run = Invoke-Float $sb @('extras', 'alpha', 'beta')
+    $run = Invoke-Batrix $sb @('extras', 'alpha', 'beta')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     (Read-TestJson $claudeJson)['mcpServers'].Keys | Should -Not -Contain 'alpha'
     # The first copy holds the file as it was before the first removal; the copy taken before
@@ -953,7 +953,7 @@ Describe 'extras: what float-ai does not manage' {
         version = 2
         plugins = [ordered]@{ 'one@market' = @([ordered]@{ scope = 'user' }); 'two@market' = @([ordered]@{ scope = 'user' }) }
       })
-    $run = Invoke-Float $sb @('extras', 'one@market', 'two@market')
+    $run = Invoke-Batrix $sb @('extras', 'one@market', 'two@market')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $files = @(Get-ChildItem -Recurse -Force -File (Join-Path $sb.Home 'backups') | ForEach-Object Name)
     # The uninstall changes installed_plugins.json between the two removals, and not settings.json.
@@ -968,7 +968,7 @@ Describe 'extras: what float-ai does not manage' {
     }
     # Main menu: down to "Remove extras"; mark the first; continue; back to the menu; quit.
     $keys = Join-Keys @('Down', 5, 'Enter', 'Space', 'Enter', 'Enter', 'Escape')
-    $run = Invoke-Float $sb -Environment @{ FLOAT_KEYS = $keys; FLOAT_LINES = '40'; FLOAT_COLUMNS = '100' }
+    $run = Invoke-Batrix $sb -Environment @{ BATRIX_KEYS = $keys; BATRIX_LINES = '40'; BATRIX_COLUMNS = '100' }
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $run.Text | Should -Match 'Remove extras'
     Join-Path $sb.Home 'skills/first' | Should -Not -Exist
@@ -978,7 +978,7 @@ Describe 'extras: what float-ai does not manage' {
 
 Describe 'extras in a project' {
   BeforeAll {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'extras-project')
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'extras-project')
     $project = Join-Path $TestDrive 'extras-project/app'
     New-Item -ItemType Directory -Force -Path (Join-Path $project '.claude/skills/loose') | Out-Null
     Invoke-TestGit $project @('init', '-q') | Out-Null
@@ -999,7 +999,7 @@ Describe 'extras in a project' {
   }
 
   It 'lists only what belongs to the project' {
-    $run = Invoke-Float $sb @('extras', '-Project', $project)
+    $run = Invoke-Batrix $sb @('extras', '-Project', $project)
     $run.ExitCode | Should -Be 0
     $run.Text | Should -Match 'plugin\s+loc@m'
     $run.Text | Should -Match 'mcp\s+proj-extra'
@@ -1009,7 +1009,7 @@ Describe 'extras in a project' {
   }
 
   It 'removes them in the project scope and backs up every file it changes' {
-    $run = Invoke-Float $sb @('extras', 'loc@m', 'proj-extra', 'loose', '-Project', $project)
+    $run = Invoke-Batrix $sb @('extras', 'loc@m', 'proj-extra', 'loose', '-Project', $project)
     $run.ExitCode | Should -Be 0 -Because $run.Text
     Get-Content $sb.Log | Should -Contain 'plugin uninstall loc@m --scope local --keep-data'
     (Read-TestJson (Join-Path $project '.mcp.json'))['mcpServers'].Keys | Should -Not -Contain 'proj-extra'
@@ -1025,7 +1025,7 @@ Describe 'extras in a project' {
     $mcp = Join-Path $project '.mcp.json'
     # As text: a PowerShell hashtable literal cannot hold two keys that differ only in case.
     Set-Content -LiteralPath $mcp -Value '{"mcpServers":{"Gamma":{"type":"http","url":"https://example.com/G"},"gamma":{"type":"http","url":"https://example.com/g"}}}'
-    $run = Invoke-Float $sb @('extras', 'gamma', '-Project', $project)
+    $run = Invoke-Batrix $sb @('extras', 'gamma', '-Project', $project)
     $run.ExitCode | Should -Be 0 -Because $run.Text
     @((Read-TestJson $mcp)['mcpServers'].Keys) | Should -Be @('Gamma')
   }
@@ -1033,7 +1033,7 @@ Describe 'extras in a project' {
 
 Describe 'what the repository dropped' {
   BeforeAll {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'dropped')
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'dropped')
     $settingsFile = Join-Path $sb.Repo 'manifest/settings.json'
     $mcpFile = Join-Path $sb.Repo 'manifest/mcp.json'
     $claudeJson = Join-Path $sb.Home '.claude.json'
@@ -1042,9 +1042,9 @@ Describe 'what the repository dropped' {
     $settings['enabledPlugins'] = [ordered]@{ 'keep@m' = $true; 'gone@m' = $true }
     $settings['extraKnownMarketplaces'] = [ordered]@{ m = [ordered]@{ source = [ordered]@{ source = 'github'; repo = 'someone/m' } } }
     Write-TestJson $settingsFile $settings
-    # A plugin the user installed alone: float-ai never recorded it.
+    # A plugin the user installed alone: batrix never recorded it.
     Write-TestJson $installedFile ([ordered]@{ version = 2; plugins = [ordered]@{ 'mine@x' = @([ordered]@{ scope = 'user'; installPath = 'x' }) } })
-    $first = Invoke-Float $sb @('install')
+    $first = Invoke-Batrix $sb @('install')
   }
 
   It 'records the plugins and MCP servers it installs' {
@@ -1060,13 +1060,13 @@ Describe 'what the repository dropped' {
     $settings = Read-TestJson $settingsFile
     $settings['enabledPlugins']['mine@x'] = $true
     Write-TestJson $settingsFile $settings
-    (Invoke-Float $sb @('install')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('install')).ExitCode | Should -Be 0
     Get-Content $sb.Log | Should -Not -Contain 'plugin install mine@x'
     (Read-TestJson (Join-Path $sb.Repo 'float.local.json'))['installed']['plugins'] | Should -Not -Contain 'mine@x'
-    # Dropped again, it is not float-ai's to point out.
+    # Dropped again, it is not batrix's to point out.
     $settings['enabledPlugins'].Remove('mine@x')
     Write-TestJson $settingsFile $settings
-    (Invoke-Float $sb @('install')).Text | Should -Not -Match 'plugin mine@x'
+    (Invoke-Batrix $sb @('install')).Text | Should -Not -Match 'plugin mine@x'
   }
 
   It 'survives a hand-broken record' {
@@ -1076,7 +1076,7 @@ Describe 'what the repository dropped' {
       $json = Read-TestJson $local
       $json['installed'] = $broken | ConvertFrom-Json -AsHashtable
       Write-TestJson $local $json
-      (Invoke-Float $sb @('doctor', '-Offline')).ExitCode | Should -Be 0 -Because $broken
+      (Invoke-Batrix $sb @('doctor', '-Offline')).ExitCode | Should -Be 0 -Because $broken
     }
     Set-Content -LiteralPath $local -Value $saved -NoNewline
   }
@@ -1088,7 +1088,7 @@ Describe 'what the repository dropped' {
     $mcp = Read-TestJson $mcpFile
     $mcp['mcpServers'].Remove('codegraph')
     Write-TestJson $mcpFile $mcp
-    $run = Invoke-Float $sb @('install')
+    $run = Invoke-Batrix $sb @('install')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $run.Text | Should -Match 'no longer in the repository: plugin gone@m \(use -Prune to remove it\)'
     $run.Text | Should -Match 'no longer in the repository: mcp codegraph \(use -Prune to remove it\)'
@@ -1098,21 +1098,21 @@ Describe 'what the repository dropped' {
   }
 
   It 'counts them as differences in doctor' {
-    $doctor = Invoke-Float $sb @('doctor', '-Offline')
+    $doctor = Invoke-Batrix $sb @('doctor', '-Offline')
     $doctor.ExitCode | Should -Be 1
     $doctor.Text | Should -Match 'no longer in the repository: plugin gone@m'
     $doctor.Text | Should -Match 'no longer in the repository: mcp codegraph'
-    $doctor.Text | Should -Match 'float-ai extras plugin:mine@x'
+    $doctor.Text | Should -Match 'batrix extras plugin:mine@x'
   }
 
   It 'removes nothing with -Prune -DryRun' {
-    (Invoke-Float $sb @('install', '-Prune', '-DryRun')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('install', '-Prune', '-DryRun')).ExitCode | Should -Be 0
     (Read-TestJson $installedFile)['plugins'].Keys | Should -Contain 'gone@m'
     (Read-TestJson $claudeJson)['mcpServers'].Keys | Should -Contain 'codegraph'
   }
 
   It 'removes them with -Prune, after a backup, and leaves the rest' {
-    $run = Invoke-Float $sb @('install', '-Prune')
+    $run = Invoke-Batrix $sb @('install', '-Prune')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     Get-Content $sb.Log | Should -Contain 'plugin uninstall gone@m --scope user --keep-data'
     $plugins = (Read-TestJson $installedFile)['plugins'].Keys
@@ -1125,24 +1125,24 @@ Describe 'what the repository dropped' {
     $installed = (Read-TestJson (Join-Path $sb.Repo 'float.local.json'))['installed']
     @($installed['plugins']) | Should -Be @('keep@m')
     @($installed['mcp']) | Should -Not -Contain 'codegraph'
-    (Invoke-Float $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
   }
 
 }
 
 Describe 'skills made by hand and skills the repository dropped' {
   BeforeAll {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'own-skills')
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'own-skills')
     $local = Join-Path $sb.Repo 'float.local.json'
     function Add-File([string] $Relative, [string] $Text = 'mine') {
       $path = Join-Path $sb.Home $Relative
       New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
       Set-Content -LiteralPath $path -Value $Text
     }
-    # A skill made by hand, and a folder under skills/ that is not a skill, both there before float-ai's first install.
+    # A skill made by hand, and a folder under skills/ that is not a skill, both there before batrix's first install.
     Add-File 'skills/mine/SKILL.md' "---`nname: mine`ndescription: Mine`n---"
     Add-File 'skills/notes/todo.md'
-    $first = Invoke-Float $sb @('install')
+    $first = Invoke-Batrix $sb @('install')
   }
 
   It 'records the repository and catalog skills it installs, and never one made by hand' {
@@ -1156,10 +1156,10 @@ Describe 'skills made by hand and skills the repository dropped' {
 
   It 'leaves folders it does not manage out of install and doctor, even with -Prune' {
     $first.Text | Should -Not -Match 'only on this machine: skills/(mine|notes)/'
-    $doctor = Invoke-Float $sb @('doctor', '-Offline')
+    $doctor = Invoke-Batrix $sb @('doctor', '-Offline')
     $doctor.Text | Should -Not -Match 'only on this machine: skills/(mine|notes)/'
     $doctor.Text | Should -Match 'skill\s+mine'
-    $run = Invoke-Float $sb @('install', '-Prune')
+    $run = Invoke-Batrix $sb @('install', '-Prune')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     Join-Path $sb.Home 'skills/mine/SKILL.md' | Should -Exist
     Join-Path $sb.Home 'skills/notes/todo.md' | Should -Exist
@@ -1169,11 +1169,11 @@ Describe 'skills made by hand and skills the repository dropped' {
   It 'still points out and prunes a stray file among the files it manages' {
     Add-File 'agents/stray.md'
     Add-File 'skills/judgment-day/stray.md'
-    $run = Invoke-Float $sb @('install')
+    $run = Invoke-Batrix $sb @('install')
     $run.Text | Should -Match 'only on this machine: agents/stray.md \(use -Prune to delete it\)'
     $run.Text | Should -Match 'only on this machine: skills/judgment-day/stray.md \(use -Prune to delete it\)'
-    (Invoke-Float $sb @('doctor', '-Offline')).Text | Should -Match 'only on this machine: skills/judgment-day/stray.md'
-    (Invoke-Float $sb @('install', '-Prune')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('doctor', '-Offline')).Text | Should -Match 'only on this machine: skills/judgment-day/stray.md'
+    (Invoke-Batrix $sb @('install', '-Prune')).ExitCode | Should -Be 0
     Join-Path $sb.Home 'agents/stray.md' | Should -Not -Exist
     Join-Path $sb.Home 'skills/judgment-day/stray.md' | Should -Not -Exist
   }
@@ -1182,27 +1182,27 @@ Describe 'skills made by hand and skills the repository dropped' {
     $dir = Join-Path $sb.Repo 'claude/skills/added'
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     Set-Content -LiteralPath (Join-Path $dir 'SKILL.md') -Value "---`nname: added`ndescription: Added`n---"
-    (Invoke-Float $sb @('install')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('install')).ExitCode | Should -Be 0
     @((Read-TestJson $local)['installed']['skills']) | Should -Contain 'added'
   }
 
   It 'points out the repository and catalog skills it installed that the repository dropped' {
     Remove-Item -Recurse -Force -LiteralPath (Join-Path $sb.Repo 'claude/skills/skill-improver')
     Write-TestJson (Join-Path $sb.Repo 'manifest/skills.json') ([ordered]@{ skills = @() })
-    $run = Invoke-Float $sb @('install')
+    $run = Invoke-Batrix $sb @('install')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $run.Text | Should -Match 'no longer in the repository: skill skill-improver \(use -Prune to remove it\)'
     $run.Text | Should -Match 'no longer in the repository: skill demo \(use -Prune to remove it\)'
     $run.Text | Should -Not -Match 'only on this machine: skills/skill-improver/'
     $run.Text | Should -Not -Match 'no longer in the repository: skill mine'
     Join-Path $sb.Home 'skills/skill-improver/SKILL.md' | Should -Exist
-    $doctor = Invoke-Float $sb @('doctor', '-Offline')
+    $doctor = Invoke-Batrix $sb @('doctor', '-Offline')
     $doctor.Text | Should -Match 'no longer in the repository: skill skill-improver'
     $doctor.ExitCode | Should -Not -Be 0
   }
 
   It 'moves them to the backups with -Prune, and leaves the skills made by hand' {
-    $run = Invoke-Float $sb @('install', '-Prune')
+    $run = Invoke-Batrix $sb @('install', '-Prune')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     foreach ($name in 'skill-improver', 'demo') {
       Join-Path $sb.Home "skills/$name" | Should -Not -Exist
@@ -1213,13 +1213,13 @@ Describe 'skills made by hand and skills the repository dropped' {
     $skills | Should -Not -Contain 'skill-improver'
     $skills | Should -Not -Contain 'demo'
     $skills | Should -Contain 'judgment-day'
-    (Invoke-Float $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
   }
 }
 
 Describe 'the skills record: installing, removing by name, and a move that fails' {
   BeforeAll {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'record-edges')
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'record-edges')
     $local = Join-Path $sb.Repo 'float.local.json'
     function Get-Recorded { return @((Read-TestJson $local)['installed']['skills']) }
     function Set-Recorded([string[]] $Names) {
@@ -1227,14 +1227,14 @@ Describe 'the skills record: installing, removing by name, and a move that fails
       $json['installed']['skills'] = $Names
       Write-TestJson $local $json
     }
-    $first = Invoke-Float $sb @('install', '-SkipPlugins')
+    $first = Invoke-Batrix $sb @('install', '-SkipPlugins')
   }
 
   It 'records a catalog skill as soon as install installs it' {
     $first.ExitCode | Should -Be 0 -Because $first.Text
     Set-Recorded @(Get-Recorded | Where-Object { $_ -ne 'demo' })
     Remove-Item -Recurse -Force -LiteralPath (Join-Path $sb.Home 'skills/demo')
-    $run = Invoke-Float $sb @('install', '-SkipPlugins')
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     Join-Path $sb.Home 'skills/demo/SKILL.md' | Should -Exist
     Get-Recorded | Should -Contain 'demo'
@@ -1242,14 +1242,14 @@ Describe 'the skills record: installing, removing by name, and a move that fails
 
   It 'forgets an extra removed by name, so a folder of yours made later with that name is never pruned' {
     Write-TestJson (Join-Path $sb.Repo 'manifest/skills.json') ([ordered]@{ skills = @() })
-    $run = Invoke-Float $sb @('extras', 'skill:demo')
+    $run = Invoke-Batrix $sb @('extras', 'skill:demo')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     Join-Path $sb.Home 'skills/demo' | Should -Not -Exist
     Get-Recorded | Should -Not -Contain 'demo'
     $mine = Join-Path $sb.Home 'skills/demo'
     New-Item -ItemType Directory -Force -Path $mine | Out-Null
     Set-Content -LiteralPath (Join-Path $mine 'SKILL.md') -Value "---`nname: demo`ndescription: Mine`n---"
-    $run = Invoke-Float $sb @('install', '-SkipPlugins', '-Prune')
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins', '-Prune')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $run.Text | Should -Not -Match 'skill demo'
     Join-Path $mine 'SKILL.md' | Should -Exist
@@ -1272,7 +1272,7 @@ Describe 'the skills record: installing, removing by name, and a move that fails
       New-Item -ItemType Directory -Force -Path (Split-Path -Parent $blocker) | Out-Null
       Set-Content -LiteralPath $blocker -Value 'not a folder'
     }
-    $run = Invoke-Float $sb @('install', '-SkipPlugins', '-Prune')
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins', '-Prune')
     $run.ExitCode | Should -Be 1 -Because $run.Text
     $run.Text | Should -Match 'could not move skill judgment-day to the backups'
     $run.Text | Should -Match 'could not move skill skill-improver to the backups'
@@ -1289,14 +1289,14 @@ Describe 'the skills record: installing, removing by name, and a move that fails
 
 Describe 'the install record' {
   BeforeAll {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'record')
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'record')
     $settingsFile = Join-Path $sb.Repo 'manifest/settings.json'
     $installedFile = Join-Path $sb.Home 'plugins/installed_plugins.json'
     $localFile = Join-Path $sb.Repo 'float.local.json'
     $settings = Read-TestJson $settingsFile
     $settings['enabledPlugins'] = [ordered]@{ 'old@m' = $true; 'stuck@m' = $true }
     Write-TestJson $settingsFile $settings
-    # Both installed by a float-ai that kept no record yet.
+    # Both installed by a batrix that kept no record yet.
     Write-TestJson $installedFile ([ordered]@{ version = 2; plugins = [ordered]@{
           'old@m' = @([ordered]@{ scope = 'user'; installPath = 'x' })
           'stuck@m' = @([ordered]@{ scope = 'user'; installPath = 'x' })
@@ -1304,11 +1304,11 @@ Describe 'the install record' {
   }
 
   It 'leaves the plugins unrecorded with -SkipPlugins, and records them on the next full install' {
-    (Invoke-Float $sb @('install', '-SkipPlugins')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('install', '-SkipPlugins')).ExitCode | Should -Be 0
     $record = (Read-TestJson $localFile)['installed']
     $record.Contains('plugins') | Should -BeFalse
     @($record['mcp']) | Should -Contain 'engram'
-    (Invoke-Float $sb @('install')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('install')).ExitCode | Should -Be 0
     @((Read-TestJson $localFile)['installed']['plugins']) | Should -Be @('old@m', 'stuck@m')
   }
 
@@ -1316,7 +1316,7 @@ Describe 'the install record' {
     $settings = Read-TestJson $settingsFile
     $settings['enabledPlugins']['new@m'] = $true
     Write-TestJson $settingsFile $settings
-    (Invoke-Float $sb @('install')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('install')).ExitCode | Should -Be 0
     Get-Content $sb.Log | Should -Contain 'plugin install new@m'
     @((Read-TestJson $localFile)['installed']['plugins']) | Should -Contain 'new@m'
   }
@@ -1326,7 +1326,7 @@ Describe 'the install record' {
     $settings['enabledPlugins'].Remove('stuck@m')
     $settings['enabledPlugins'].Remove('old@m')
     Write-TestJson $settingsFile $settings
-    $run = Invoke-Float $sb @('install', '-Prune')
+    $run = Invoke-Batrix $sb @('install', '-Prune')
     $run.ExitCode | Should -Be 1 -Because $run.Text
     $run.Text | Should -Match 'stuck@m is still here'
     (Read-TestJson $installedFile)['plugins'].Keys | Should -Not -Contain 'old@m'
@@ -1335,7 +1335,7 @@ Describe 'the install record' {
   It 'records in a project only what is installed for the project' {
     $project = Join-Path $TestDrive 'record/app'
     New-Item -ItemType Directory -Force -Path $project | Out-Null
-    (Invoke-Float $sb @('install', '-Project', $project)).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('install', '-Project', $project)).ExitCode | Should -Be 0
     # new@m is installed for the user, not for the project.
     @((Read-TestJson (Join-Path $project '.claude/float.local.json'))['installed']['plugins']) | Should -Not -Contain 'new@m'
   }
@@ -1346,13 +1346,13 @@ Describe 'the install record' {
     $mcp = Read-TestJson $mcpFile
     $mcp['mcpServers']['later'] = [ordered]@{ type = 'http'; url = 'https://example.com/later' }
     Write-TestJson $mcpFile $mcp
-    (Invoke-Float $sb @('install', '-SkipPlugins', '-Project', $project)).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('install', '-SkipPlugins', '-Project', $project)).ExitCode | Should -Be 0
     (Read-TestJson (Join-Path $project '.mcp.json'))['mcpServers'].Keys | Should -Contain 'later'
     @((Read-TestJson (Join-Path $project '.claude/float.local.json'))['installed']['mcp']) | Should -Contain 'later'
   }
 
   It 'keeps the record an upgrade wrote when the models menu saves in the same menu session' {
-    $sb2 = New-FloatSandbox (Join-Path $TestDrive 'record-upgrade')
+    $sb2 = New-BatrixSandbox (Join-Path $TestDrive 'record-upgrade')
     # The sandbox's repository as a clone, so upgrade can pull (nothing new) and install.
     $remote = Join-Path $TestDrive 'record-upgrade/remote.git'
     Invoke-TestGit $sb2.Repo @('init', '-q') | Out-Null
@@ -1363,9 +1363,9 @@ Describe 'the install record' {
     Invoke-TestGit $sb2.Repo @('fetch', '-q', 'origin') | Out-Null
     $branch = "$(Invoke-TestGit $sb2.Repo @('rev-parse', '--abbrev-ref', 'HEAD'))".Trim()
     Invoke-TestGit $sb2.Repo @('branch', '-q', '-u', "origin/$branch") | Out-Null
-    # Main menu: Update float-ai, back to the menu, then Subagent models, keep the preset, back, quit.
+    # Main menu: Update batrix, back to the menu, then Subagent models, keep the preset, back, quit.
     $keys = Join-Keys @('Down', 2, 'Enter', 'Enter', 'Down', 'Enter', 'Enter', 'Enter', 'Escape')
-    $run = Invoke-Float $sb2 -Environment @{ FLOAT_KEYS = $keys; FLOAT_LINES = '40'; FLOAT_COLUMNS = '100' }
+    $run = Invoke-Batrix $sb2 -Environment @{ BATRIX_KEYS = $keys; BATRIX_LINES = '40'; BATRIX_COLUMNS = '100' }
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $run.Text | Should -Match 'Restart Claude Code so it reads the new models'
     $saved = Read-TestJson (Join-Path $sb2.Repo 'float.local.json')
@@ -1374,14 +1374,14 @@ Describe 'the install record' {
   }
 }
 
-Describe 'update float-ai' {
+Describe 'update batrix' {
   It 'says the branch follows no remote branch, instead of blaming local changes' {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'upgrade-no-upstream')
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'upgrade-no-upstream')
     Invoke-TestGit $sb.Repo @('init', '-q') | Out-Null
     Invoke-TestGit $sb.Repo @('add', '-A') | Out-Null
     Invoke-TestGit $sb.Repo @('commit', '-q', '-m', 'sandbox') | Out-Null
     Invoke-TestGit $sb.Repo @('switch', '-q', '-c', 'feat/local-only') | Out-Null
-    $run = Invoke-Float $sb @('upgrade')
+    $run = Invoke-Batrix $sb @('upgrade')
     $run.ExitCode | Should -Be 1 -Because $run.Text
     $run.Text | Should -Match "on branch feat/local-only, which follows no remote branch"
     $run.Text | Should -Match 'git -C .+ switch main'
@@ -1390,7 +1390,7 @@ Describe 'update float-ai' {
   }
 
   It 'points at git''s own message when a pull with an upstream fails' {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'upgrade-diverged')
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'upgrade-diverged')
     $remote = Join-Path $TestDrive 'upgrade-diverged/remote.git'
     Invoke-TestGit $sb.Repo @('init', '-q') | Out-Null
     Invoke-TestGit $sb.Repo @('add', '-A') | Out-Null
@@ -1410,7 +1410,7 @@ Describe 'update float-ai' {
     Set-Content (Join-Path $sb.Repo 'local.txt') 'l'
     Invoke-TestGit $sb.Repo @('add', '-A') | Out-Null
     Invoke-TestGit $sb.Repo @('commit', '-q', '-m', 'local') | Out-Null
-    $run = Invoke-Float $sb @('upgrade')
+    $run = Invoke-Batrix $sb @('upgrade')
     $run.ExitCode | Should -Be 1 -Because $run.Text
     $run.Text | Should -Match "could not pull origin/$branch without a merge: local changes or local commits are in the way"
   }
@@ -1418,26 +1418,26 @@ Describe 'update float-ai' {
 
 Describe 'old backups' {
   BeforeAll {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'old-backups')
-    Invoke-Float $sb @('install', '-SkipPlugins') | Out-Null
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'old-backups')
+    Invoke-Batrix $sb @('install', '-SkipPlugins') | Out-Null
     $backups = Join-Path $sb.Home 'backups'
   }
 
-  It 'keeps the 10 newest float-ai backups and the first one once a run writes one, and leaves other folders alone' {
+  It 'keeps the 10 newest batrix backups and the first one once a run writes one, and leaves other folders alone' {
     Remove-Item -Recurse -Force $backups -ErrorAction SilentlyContinue
     foreach ($day in 1..12) { New-Item -ItemType Directory -Force -Path (Join-Path $backups ('float-202001{0:00}-120000' -f $day)) | Out-Null }
-    # Look-alikes that are not float-ai's backup folders.
+    # Look-alikes that are not batrix's backup folders.
     foreach ($other in 'manual-20200101', 'float-20200101-120000-old', 'Float-20000101-000000') { New-Item -ItemType Directory -Force -Path (Join-Path $backups $other) | Out-Null }
     Set-Content -LiteralPath (Join-Path $backups 'float-19990101-000000') -Value 'a file'
-    Edit-FloatSection (Join-Path $sb.Home 'CLAUDE.md') 'edited by hand'
-    $run = Invoke-Float $sb @('install', '-SkipPlugins')
+    Edit-BatrixSection (Join-Path $sb.Home 'CLAUDE.md') 'edited by hand'
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $run.Text | Should -Match 'removed 2 old backups'
     $left = @(Get-ChildItem -Directory $backups | ForEach-Object Name)
     @($left | Where-Object { $_ -cmatch '^float-\d{8}-\d{6}$' }).Count | Should -Be 11
     foreach ($other in 'manual-20200101', 'float-20200101-120000-old', 'Float-20000101-000000') { $left | Should -Contain $other }
     Join-Path $backups 'float-19990101-000000' | Should -Exist
-    # The first one is float-ai's first run, with the files that run changed.
+    # The first one is batrix's first run, with the files that run changed.
     $left | Should -Contain 'float-20200101-120000'
     $left | Should -Not -Contain 'float-20200102-120000'
     $left | Should -Not -Contain 'float-20200103-120000'
@@ -1447,8 +1447,8 @@ Describe 'old backups' {
   It 'never removes the backup the run just wrote' {
     # Folders stamped later than now (a clock moved back) push this run's folder out of the newest.
     foreach ($n in 1..11) { New-Item -ItemType Directory -Force -Path (Join-Path $backups ('float-209901{0:00}-120000' -f $n)) | Out-Null }
-    Edit-FloatSection (Join-Path $sb.Home 'CLAUDE.md') 'edited once more'
-    $run = Invoke-Float $sb @('install', '-SkipPlugins')
+    Edit-BatrixSection (Join-Path $sb.Home 'CLAUDE.md') 'edited once more'
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $written = [regex]::Match($run.Text, 'Backups go to .*?(float-\d{8}-\d{6})').Groups[1].Value
     $written | Should -Not -BeNullOrEmpty
@@ -1457,7 +1457,7 @@ Describe 'old backups' {
 
   It 'removes none when the run wrote no backup' {
     foreach ($day in 1..5) { New-Item -ItemType Directory -Force -Path (Join-Path $backups ('float-201901{0:00}-120000' -f $day)) | Out-Null }
-    (Invoke-Float $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
     @(Get-ChildItem -Directory $backups | Where-Object Name -like 'float-2019*').Count | Should -Be 5
   }
 
@@ -1466,42 +1466,42 @@ Describe 'old backups' {
     $now = Get-Date
     foreach ($s in 0..20) { New-Item -ItemType Directory -Force -Path (Join-Path $backups ('float-' + $now.AddSeconds($s).ToString('yyyyMMdd-HHmmss'))) | Out-Null }
     $count = @(Get-ChildItem -Directory $backups).Count
-    (Invoke-Float $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
     @(Get-ChildItem -Directory $backups).Count | Should -Be $count
   }
 
   It 'removes none with -DryRun' {
-    Edit-FloatSection (Join-Path $sb.Home 'CLAUDE.md') 'edited again'
-    (Invoke-Float $sb @('install', '-SkipPlugins', '-DryRun')).ExitCode | Should -Be 0
+    Edit-BatrixSection (Join-Path $sb.Home 'CLAUDE.md') 'edited again'
+    (Invoke-Batrix $sb @('install', '-SkipPlugins', '-DryRun')).ExitCode | Should -Be 0
     @(Get-ChildItem -Directory $backups | Where-Object Name -like 'float-2019*').Count | Should -Be 5
   }
 }
 
 Describe 'list: the hint to choose' {
   BeforeAll {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'list-hint')
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'list-hint')
     $local = Join-Path $sb.Repo 'float.local.json'
     $hint = 'everything in the repository is selected'
   }
 
   It 'shows it without float.local.json' {
-    (Invoke-Float $sb @('list', '-Offline')).Text | Should -Match "$hint\. Run float-ai setup to choose\."
+    (Invoke-Batrix $sb @('list', '-Offline')).Text | Should -Match "$hint\. Run batrix setup to choose\."
   }
 
   It 'still shows it when float.local.json holds only a skill update and the language' {
     Write-TestJson $local ([ordered]@{ language = 'en'; skillRefs = [ordered]@{ demo = [ordered]@{ ref = $sb.Refs[2]; base = $sb.Refs[0] } } })
-    (Invoke-Float $sb @('list', '-Offline')).Text | Should -Match $hint
+    (Invoke-Batrix $sb @('list', '-Offline')).Text | Should -Match $hint
   }
 
   It 'leaves it out once something is chosen' {
     Write-TestJson $local ([ordered]@{ skills = [ordered]@{ demo = $false } })
-    (Invoke-Float $sb @('list', '-Offline')).Text | Should -Not -Match $hint
+    (Invoke-Batrix $sb @('list', '-Offline')).Text | Should -Not -Match $hint
   }
 }
 
-Describe 'backups: the .md files float-ai saved' {
+Describe 'backups: the .md files batrix saved' {
   BeforeAll {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'list-backups')
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'list-backups')
     $backups = Join-Path $sb.Home 'backups'
     function Add-Backup([string] $Relative) {
       $path = Join-Path $backups $Relative
@@ -1512,23 +1512,23 @@ Describe 'backups: the .md files float-ai saved' {
   }
 
   It 'says there are none yet' {
-    $run = Invoke-Float $sb @('backups')
+    $run = Invoke-Batrix $sb @('backups')
     $run.ExitCode | Should -Be 0
     $run.Text | Should -Match 'none yet'
   }
 
-  It 'lists each float-ai backup, newest first, with the full path of every .md file in it' {
+  It 'lists each batrix backup, newest first, with the full path of every .md file in it' {
     $first = Add-Backup 'float-20200101-120000/.claude/CLAUDE.md'
     $agent = Add-Backup 'float-20200101-120000/.claude/agents/odd-worker.md'
     $style = Add-Backup 'float-20200105-090000/.claude/output-styles/gentleman.md'
     Add-Backup 'float-20200105-090000/.claude/settings.json' | Out-Null
     Add-Backup 'float-20200103-120000/.claude/settings.json' | Out-Null
     Add-Backup 'manual-20200101/notes.md' | Out-Null
-    $run = Invoke-Float $sb @('backups')
+    $run = Invoke-Batrix $sb @('backups')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     foreach ($path in $first, $agent, $style) { $run.Text | Should -Match ([regex]::Escape($path)) }
     $run.Text | Should -Not -Match 'settings\.json|notes\.md'
-    $run.Text | Should -Match '2020-01-01 12:00:00 +\(float-ai.s first run, always kept\)'
+    $run.Text | Should -Match '2020-01-01 12:00:00 +\(batrix.s first run, always kept\)'
     $run.Text | Should -Match '2020-01-03 12:00:00\s+no \.md files'
     $run.Text.IndexOf('2020-01-05 09:00:00') | Should -BeLessThan $run.Text.IndexOf('2020-01-03 12:00:00')
     $run.Text.IndexOf('2020-01-03 12:00:00') | Should -BeLessThan $run.Text.IndexOf('2020-01-01 12:00:00')
@@ -1537,29 +1537,29 @@ Describe 'backups: the .md files float-ai saved' {
   It 'marks the first one even with no .md files, and names a folder whose date is impossible' {
     New-Item -ItemType Directory -Force -Path (Join-Path $backups 'float-20191231-000000') | Out-Null
     $odd = Add-Backup 'float-20201340-000000/.claude/CLAUDE.md'
-    $run = Invoke-Float $sb @('backups')
+    $run = Invoke-Batrix $sb @('backups')
     $run.ExitCode | Should -Be 0 -Because $run.Text
-    $run.Text | Should -Match '2019-12-31 00:00:00 +\(float-ai.s first run, always kept\) +no \.md files'
+    $run.Text | Should -Match '2019-12-31 00:00:00 +\(batrix.s first run, always kept\) +no \.md files'
     $run.Text | Should -Match 'float-20201340-000000'
     $run.Text | Should -Match ([regex]::Escape($odd))
   }
 
   It 'is in the menu' {
-    (Invoke-Float $sb -Environment @{ FLOAT_KEYS = 'Escape' }).Text | Should -Match 'CLAUDE.md and backups'
+    (Invoke-Batrix $sb -Environment @{ BATRIX_KEYS = 'Escape' }).Text | Should -Match 'CLAUDE.md and backups'
   }
 }
 
 Describe 'optimize: your part of CLAUDE.md, with Claude' {
   BeforeAll {
-    $sb = New-FloatSandbox (Join-Path $TestDrive 'optimize')
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'optimize')
     $file = Join-Path $sb.Home 'CLAUDE.md'
     $prompt = Join-Path $sb.Root 'prompt.txt'
-    Invoke-Float $sb @('install', '-SkipPlugins') | Out-Null
+    Invoke-Batrix $sb @('install', '-SkipPlugins') | Out-Null
     $reply = '{"text":"# My rules\n- Use tabs.","conflicts":["Always commit after each change vs Never commit unless the user asks: they disagree on committing."]}'
     function Invoke-Optimize([string] $Keys, [hashtable] $More = @{}) {
-      $environment = @{ FLOAT_TEST_CLAUDE_REPLY = $reply; FLOAT_TEST_CLAUDE_PROMPT = $prompt; FLOAT_KEYS = $Keys }
+      $environment = @{ BATRIX_TEST_CLAUDE_REPLY = $reply; BATRIX_TEST_CLAUDE_PROMPT = $prompt; BATRIX_KEYS = $Keys }
       foreach ($key in $More.Keys) { $environment[$key] = $More[$key] }
-      return Invoke-Float $sb @('optimize') -Environment $environment
+      return Invoke-Batrix $sb @('optimize') -Environment $environment
     }
   }
 
@@ -1573,14 +1573,14 @@ Describe 'optimize: your part of CLAUDE.md, with Claude' {
   It "says it uses your Claude account's usage, and -DryRun calls no Claude and changes nothing" {
     Add-Content -LiteralPath $file -Value "# My rules`nAlways use tabs.`nPlease, always use tabs.`nAlways commit after each change."
     $before = Get-Content -Raw $file
-    $run = Invoke-Float $sb @('optimize', '-DryRun')
+    $run = Invoke-Batrix $sb @('optimize', '-DryRun')
     $run.ExitCode | Should -Be 0
     $run.Text | Should -Match "uses your Claude account's usage"
     (Get-Content $sb.Log) -join "`n" | Should -Not -Match '(?m)^-p '
     Get-Content -Raw $file | Should -BeExactly $before
   }
 
-  It 'shows the changes and the clashes with float-ai, and keeps your file when you say no' {
+  It 'shows the changes and the clashes with batrix, and keeps your file when you say no' {
     $before = Get-Content -Raw $file
     $run = Invoke-Optimize 'Enter'
     $run.ExitCode | Should -Be 0 -Because $run.Text
@@ -1595,7 +1595,7 @@ Describe 'optimize: your part of CLAUDE.md, with Claude' {
     Get-Content -Raw $file | Should -BeExactly $before
   }
 
-  It "writes Claude's version of your part when you say yes, after a backup, and leaves float-ai's section" {
+  It "writes Claude's version of your part when you say yes, after a backup, and leaves batrix's section" {
     $run = Invoke-Optimize 'y'
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $text = Get-Content -Raw $file
@@ -1603,32 +1603,32 @@ Describe 'optimize: your part of CLAUDE.md, with Claude' {
     $text | Should -Not -Match 'Please, always use tabs'
     $text | Should -Match '^<!-- float:start -->'
     @(Get-ChildItem -Recurse -Force -Filter 'CLAUDE.md' (Join-Path $sb.Home 'backups') | Where-Object { (Get-Content -Raw $_.FullName) -match 'Please, always use tabs' }) | Should -Not -BeNullOrEmpty
-    (Invoke-Float $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('doctor', '-Offline')).ExitCode | Should -Be 0
   }
 
   It 'changes nothing when Claude fails or answers something else' {
     Add-Content -LiteralPath $file -Value 'One more rule.'
     $before = Get-Content -Raw $file
-    (Invoke-Optimize 'y' @{ FLOAT_TEST_CLAUDE_FAIL = '1' }).ExitCode | Should -Be 1
-    $run = Invoke-Optimize 'y' @{ FLOAT_TEST_CLAUDE_REPLY = 'Sorry, I cannot help with that.' }
+    (Invoke-Optimize 'y' @{ BATRIX_TEST_CLAUDE_FAIL = '1' }).ExitCode | Should -Be 1
+    $run = Invoke-Optimize 'y' @{ BATRIX_TEST_CLAUDE_REPLY = 'Sorry, I cannot help with that.' }
     $run.ExitCode | Should -Be 1
-    $run.Text | Should -Match 'not the answer float-ai asked for'
+    $run.Text | Should -Match 'not the answer batrix asked for'
     Get-Content -Raw $file | Should -BeExactly $before
   }
 
-  It 'refuses a reply that holds float-ai''s marks' {
+  It 'refuses a reply that holds batrix''s marks' {
     $before = Get-Content -Raw $file
-    $run = Invoke-Optimize 'y' @{ FLOAT_TEST_CLAUDE_REPLY = '{"text":"- Use tabs.\n<!-- float:end -->","conflicts":[]}' }
+    $run = Invoke-Optimize 'y' @{ BATRIX_TEST_CLAUDE_REPLY = '{"text":"- Use tabs.\n<!-- float:end -->","conflicts":[]}' }
     $run.ExitCode | Should -Be 1
-    $run.Text | Should -Match 'not the answer float-ai asked for'
+    $run.Text | Should -Match 'not the answer batrix asked for'
     Get-Content -Raw $file | Should -BeExactly $before
   }
 
   It 'shows a reply that only reorders your rules as a change, line by line in order' {
-    $other = New-FloatSandbox (Join-Path $TestDrive 'optimize-order')
-    Invoke-Float $other @('install', '-SkipPlugins') | Out-Null
+    $other = New-BatrixSandbox (Join-Path $TestDrive 'optimize-order')
+    Invoke-Batrix $other @('install', '-SkipPlugins') | Out-Null
     Add-Content -LiteralPath (Join-Path $other.Home 'CLAUDE.md') -Value "Rule A.`nRule B."
-    $run = Invoke-Float $other @('optimize') -Environment @{ FLOAT_TEST_CLAUDE_REPLY = '{"text":"Rule B.\nRule A.","conflicts":[]}'; FLOAT_KEYS = 'n' }
+    $run = Invoke-Batrix $other @('optimize') -Environment @{ BATRIX_TEST_CLAUDE_REPLY = '{"text":"Rule B.\nRule A.","conflicts":[]}'; BATRIX_KEYS = 'n' }
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $run.Text | Should -Not -Match 'Claude suggests no changes'
     $run.Text | Should -Match '(?s)\+ Rule B\..*Rule A\..*- Rule B\.'
@@ -1644,39 +1644,39 @@ Describe 'optimize: your part of CLAUDE.md, with Claude' {
 
   It 'only shows the proposal without a terminal to answer in' {
     $before = Get-Content -Raw $file
-    $run = Invoke-Float $sb @('optimize') -Environment @{ FLOAT_TEST_CLAUDE_REPLY = $reply } -PipedInput
+    $run = Invoke-Batrix $sb @('optimize') -Environment @{ BATRIX_TEST_CLAUDE_REPLY = $reply } -PipedInput
     $run.ExitCode | Should -Be 0 -Because $run.Text
-    $run.Text | Should -Match 'Run float-ai optimize in a terminal to apply it'
+    $run.Text | Should -Match 'Run batrix optimize in a terminal to apply it'
     Get-Content -Raw $file | Should -BeExactly $before
   }
 }
 
 Describe 'other commands' {
-  BeforeAll { $sb = New-FloatSandbox (Join-Path $TestDrive 'commands') }
+  BeforeAll { $sb = New-BatrixSandbox (Join-Path $TestDrive 'commands') }
 
   It 'lists the catalog' {
-    $run = Invoke-Float $sb @('list', '-Offline')
+    $run = Invoke-Batrix $sb @('list', '-Offline')
     $run.ExitCode | Should -Be 0
     $run.Text | Should -Match 'demo\s+missing'
   }
 
   It 'shows the tools' {
-    (Invoke-Float $sb @('tools', '-Offline')).ExitCode | Should -Be 0
+    (Invoke-Batrix $sb @('tools', '-Offline')).ExitCode | Should -Be 0
   }
 
-  It 'names the float-ai commands when the menu has no terminal' {
-    $run = Invoke-Float $sb -PipedInput
+  It 'names the batrix commands when the menu has no terminal' {
+    $run = Invoke-Batrix $sb -PipedInput
     $run.ExitCode | Should -Be 2
-    $run.Text | Should -Match 'The menu needs a terminal\. Run float-ai install, doctor, export or list instead\.'
+    $run.Text | Should -Match 'The menu needs a terminal\. Run batrix install, doctor, export or list instead\.'
   }
 
   It 'rejects an unknown command' {
-    (Invoke-Float $sb @('nope')).ExitCode | Should -Not -Be 0
+    (Invoke-Batrix $sb @('nope')).ExitCode | Should -Not -Be 0
   }
 
-  It 'writes the float-ai command, and exits 3 when its folder is not on PATH' {
-    (Invoke-Float $sb @('link')).ExitCode | Should -Be 3
-    $name = if ($IsWindows) { 'float-ai.cmd' } else { 'float-ai' }
+  It 'writes the batrix command, and exits 3 when its folder is not on PATH' {
+    (Invoke-Batrix $sb @('link')).ExitCode | Should -Be 3
+    $name = if ($IsWindows) { 'batrix.cmd' } else { 'batrix' }
     Join-Path $sb.Bin $name | Should -Exist
   }
 }

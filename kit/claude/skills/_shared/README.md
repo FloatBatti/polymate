@@ -9,4 +9,4 @@ This directory contains ordinary Markdown references for Organic Driven Developm
 - `skill-resolver.md`: exact skill-path handoff for delegated work.
 - `research-lifecycle.md`: optional, evidence-backed research.
 
-float-ai installs these files with the skills.
+batrix installs these files with the skills.

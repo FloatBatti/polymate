@@ -78,7 +78,7 @@ Close every code change with `Risk: item N (reason)` or `Risk: none`. Before wri
 | `odd-verify` | Independent check of a finished feature against its `S#` | A tracked feature whose units name a high-risk item, once at the feature's end |
 | `jd-judge-a`, `jd-judge-b`, `jd-fix-agent` | The review (below) | See Review |
 
-Their model and effort live in the float-ai repository, `manifest/models.json`. Never delegate a writer for size or file count alone; units of about 100 changed lines or less always run inline. Every writer prompt carries `## Allowed edit surfaces` (exact repository-relative paths or narrow globs, nothing wider than the task), `## Verification` (the exact commands to run), the existing helpers it must reuse for shared state, and the skill paths that match its files (see `~/.claude/skills/_shared/skill-resolver.md`). Parallel writers in one repository share the tree only with disjoint files; the parent owns git and runs the full suite once at the end. Keep bash output short (counts, `--stat`, tails).
+Their model and effort live in the batrix-ai repository, `kit/manifest/models.json`. Never delegate a writer for size or file count alone; units of about 100 changed lines or less always run inline. Every writer prompt carries `## Allowed edit surfaces` (exact repository-relative paths or narrow globs, nothing wider than the task), `## Verification` (the exact commands to run), the existing helpers it must reuse for shared state, and the skill paths that match its files (see `~/.claude/skills/_shared/skill-resolver.md`). Parallel writers in one repository share the tree only with disjoint files; the parent owns git and runs the full suite once at the end. Keep bash output short (counts, `--stat`, tails).
 
 ## Review
 

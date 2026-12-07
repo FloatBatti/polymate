@@ -1,7 +1,7 @@
 #Requires -Version 7.5
 <#
 .SYNOPSIS
-  Install, export and check the float-ai Claude Code workspace.
+  Install, export and check the batrix Claude Code workspace.
 
 .DESCRIPTION
   (none)   Opens the interactive menu: set up this machine, change subagent models,
@@ -14,21 +14,21 @@
            adds the MCP servers in manifest/mcp.json, clones the local marketplaces in
            manifest/clones.json, and installs every enabled plugin. Everything it is about
            to overwrite is backed up first under ~/.claude/backups/float-<time>/; the 10
-           newest of those folders and the first one (float-ai's first run) are kept. Only what float.local.json
+           newest of those folders and the first one (batrix's first run) are kept. Only what float.local.json
            selects is installed; without it, everything. It records the plugins, MCP
            servers and skills it installs (float.local.json, installed) and points out the
            ones the repository no longer lists; -Prune removes them. Skill folders it did
            not install (your own) are left to extras. In CLAUDE.md it only replaces
-           float-ai's section, from <!-- float:start --> to <!-- float:end -->: your own
+           batrix's section, from <!-- float:start --> to <!-- float:end -->: your own
            text around it stays as it is. In a terminal it draws one live screen (a bar,
            each section, the last lines) and ends with a summary box; the whole listing
-           goes to ~/.claude/float-ai-install.log (only you can read it; MCP secrets are
+           goes to ~/.claude/batrix-install.log (only you can read it; MCP secrets are
            masked there and on screen). Output that is not a terminal keeps the plain
-           listing. FLOAT_PLAIN=1 always keeps it.
+           listing. BATRIX_PLAIN=1 always keeps it.
   export   Copies this machine's state back into the repository (the reverse of install);
-           from CLAUDE.md, only float-ai's section.
+           from CLAUDE.md, only batrix's section.
   doctor   Reports what differs between the repository and this machine. Changes nothing.
-  list     Lists everything float-ai can install: plugins and mods, skills (with their pinned
+  list     Lists everything batrix can install: plugins and mods, skills (with their pinned
            commit and whether a newer one exists), subagent models, MCP servers, tools.
   tools    Shows the version of each program the setup uses (claude, codegraph, engram, git,
            node) and whether a newer one exists. With names, updates those: tools codegraph.
@@ -36,31 +36,31 @@
            whether a newer one exists. With names, installs those at their newest commit
            for this machine only (kept in float.local.json): skills archify.
   extras   Lists the plugins, MCP servers and skills (folders with a SKILL.md) here that
-           float-ai does not manage. With names, removes those, with backups: extras
-           higgsfield skill:my-skill. A removed one is dropped from float-ai's install record,
+           batrix does not manage. With names, removes those, with backups: extras
+           higgsfield skill:my-skill. A removed one is dropped from batrix's install record,
            so a later one of that name is yours and never pruned.
   optimize Asks Claude (claude -p, which uses your Claude account's usage) to say your own part of
-           CLAUDE.md in fewer words and to name the rules in it that contradict float-ai's. Shows the
+           CLAUDE.md in fewer words and to name the rules in it that contradict batrix's. Shows the
            changes and writes them only if you answer y, after a backup. Claude runs with no
            tools and no MCP servers, so it can only answer.
-  backups  Lists float-ai's backup folders, newest first, with the full path of every .md file
+  backups  Lists batrix's backup folders, newest first, with the full path of every .md file
            each holds (CLAUDE.md, output styles, agents, skills). The first one is always kept.
-  update   For float-ai maintainers: moves catalog skills (manifest/skills.json) to their
+  update   For batrix maintainers: moves catalog skills (manifest/skills.json) to their
            repository's latest commit and installs them. Review the new refs with git diff.
-  upgrade  Pulls the latest float-ai (git pull --ff-only) and installs it with your choices.
+  upgrade  Pulls the latest batrix (git pull --ff-only) and installs it with your choices.
   check-updates
-           Saves which of float-ai, its tools and the selected skills have something newer
-           (float.cache.json, not committed). The menu runs it in the background when the
+           Saves which of batrix, its tools and the selected skills have something newer
+           (batrix.cache.json, not committed). The menu runs it in the background when the
            saved answer is older than 6 hours, and stars what has an update. -Offline asks
-           only the skills' repositories. FLOAT_NO_UPDATE_CHECK=1 keeps the menu from
+           only the skills' repositories. BATRIX_NO_UPDATE_CHECK=1 keeps the menu from
            running it.
-  api      For programs that drive float-ai, such as a desktop app. api state prints the
+  api      For programs that drive batrix, such as a desktop app. api state prints the
            current choices, every option and the saved update check as JSON. api save
            <file> (or JSON on stdin) validates and saves choices to float.local.json, and
-           prints {"saved":true} or {"error":...} (exit 1). With FLOAT_EVENTS=json, install,
+           prints {"saved":true} or {"error":...} (exit 1). With BATRIX_EVENTS=json, install,
            doctor and the other actions print one JSON event per line ({"type","text"})
            instead of colored text.
-  link     Adds a float-ai command to your PATH, so the menu opens from any folder.
+  link     Adds a batrix command to your PATH, so the menu opens from any folder.
 
   -Project <folder> works on one project instead of the whole machine: files go to
   <folder>/.claude, MCP servers to <folder>/.mcp.json, plugins are enabled for the
@@ -70,12 +70,12 @@
   repository at the pinned commit (ref) into ~/.claude/skills/<name>.
 
 .EXAMPLE
-  ./float.ps1
-  ./float.ps1 doctor
-  ./float.ps1 install -DryRun
-  ./float.ps1 install
-  ./float.ps1 export
-  ./float.ps1 setup -Project .
+  ./batrix.ps1
+  ./batrix.ps1 doctor
+  ./batrix.ps1 install -DryRun
+  ./batrix.ps1 install
+  ./batrix.ps1 export
+  ./batrix.ps1 setup -Project .
 #>
 [CmdletBinding()]
 param(
@@ -85,7 +85,7 @@ param(
   # Show what install would change, and change nothing.
   [switch] $DryRun,
   # On install, also delete files under the managed folders that the repository does not have,
-  # and remove the plugins, MCP servers and skills float-ai installed that it no longer lists (backed up first).
+  # and remove the plugins, MCP servers and skills batrix installed that it no longer lists (backed up first).
   [switch] $Prune,
   # On install, skip marketplaces and plugins.
   [switch] $SkipPlugins,
@@ -120,11 +120,11 @@ $script:ProjectDir = $null
 $script:Drift = 0
 
 # ------------------------------------------------------------------ look
-# True-color text when the console shows it. NO_COLOR turns color off; FLOAT_COLOR=1
+# True-color text when the console shows it. NO_COLOR turns color off; BATRIX_COLOR=1
 # forces it on (for previews of redirected output).
 
 $Esc = [char] 27
-$script:Color = ($env:FLOAT_COLOR -eq '1') -or (-not [Console]::IsOutputRedirected -and -not $env:NO_COLOR)
+$script:Color = ($env:BATRIX_COLOR -eq '1') -or (-not [Console]::IsOutputRedirected -and -not $env:NO_COLOR)
 $Palette = @{
   accent = @(192, 132, 252)   # violet
   accent2 = @(56, 214, 238)   # cyan
@@ -164,18 +164,18 @@ function Paint-Gradient([string] $Text) {
 
 function Get-VisibleLength([string] $Text) { return ($Text -replace "$Esc\[[0-9;]*m", '').Length }
 
-# The window's size: FLOAT_COLUMNS and FLOAT_LINES (for tests) win, then the real size.
+# The window's size: BATRIX_COLUMNS and BATRIX_LINES (for tests) win, then the real size.
 # 100 columns and 40 rows only when the size is unknown.
 function Get-ScreenWidth {
   $width = 0
-  if (-not [int]::TryParse([string] $env:FLOAT_COLUMNS, [ref] $width)) { try { $width = [Console]::WindowWidth } catch { $width = 0 } }
+  if (-not [int]::TryParse([string] $env:BATRIX_COLUMNS, [ref] $width)) { try { $width = [Console]::WindowWidth } catch { $width = 0 } }
   if ($width -le 0) { $width = 100 }
   return [Math]::Min([Math]::Max($width, 20) - 2, 108)
 }
 
 function Get-ScreenHeight {
   $height = 0
-  if (-not [int]::TryParse([string] $env:FLOAT_LINES, [ref] $height)) { try { $height = [Console]::WindowHeight } catch { $height = 0 } }
+  if (-not [int]::TryParse([string] $env:BATRIX_LINES, [ref] $height)) { try { $height = [Console]::WindowHeight } catch { $height = 0 } }
   if ($height -le 0) { $height = 40 }
   return [Math]::Max($height, 10)
 }
@@ -204,11 +204,11 @@ function Hide-Secrets([string] $Text) {
   return $Text
 }
 
-# FLOAT_EVENTS=json: every line of output is one JSON object, {"type": ..., "text": ...}, for
-# programs that run float-ai (float-ai-ui). Types: section, step, ok, warn, drift, note, say,
-# output (a program's own line) and done. A line that is not JSON comes from a program float-ai
+# BATRIX_EVENTS=json: every line of output is one JSON object, {"type": ..., "text": ...}, for
+# programs that run batrix (batrix-ai). Types: section, step, ok, warn, drift, note, say,
+# output (a program's own line) and done. A line that is not JSON comes from a program batrix
 # runs without capturing it.
-$script:Events = $env:FLOAT_EVENTS -eq 'json'
+$script:Events = $env:BATRIX_EVENTS -eq 'json'
 function Write-Event([string] $Type, [string] $Text) {
   [Console]::Out.WriteLine((ConvertTo-Json -InputObject ([ordered]@{ type = $Type; text = $Text }) -Compress))
 }
@@ -238,15 +238,15 @@ function Note([string] $Text) { $Text = Hide-Secrets (T $Text); if ($script:Even
 # In a terminal, install draws one screen that it keeps redrawing: a bar, each section with
 # its state, and the last lines of what it did; at the end, a box with what changed, every
 # warning, the backups and what to do next. Output that is not a terminal (a file, another
-# program, the tests) keeps the plain listing. FLOAT_LIVE=1 forces the screen, FLOAT_PLAIN=1
+# program, the tests) keeps the plain listing. BATRIX_LIVE=1 forces the screen, BATRIX_PLAIN=1
 # turns it off. The whole listing is also written to a log file.
 
 $script:Live = $null
 $Spinner = [char[]] @(0x280B, 0x2819, 0x2839, 0x2838, 0x283C, 0x2834, 0x2826, 0x2827, 0x2807, 0x280F)
 
 function Test-LiveWanted {
-  if ($script:Events -or $env:FLOAT_PLAIN -eq '1') { return $false }
-  if ($env:FLOAT_LIVE -eq '1') { return $true }
+  if ($script:Events -or $env:BATRIX_PLAIN -eq '1') { return $false }
+  if ($env:BATRIX_LIVE -eq '1') { return $true }
   return -not $script:Scripted -and -not [Console]::IsOutputRedirected
 }
 
@@ -263,7 +263,7 @@ function Start-Live([string] $Title, [string[]] $Sections) {
     # Redrawn on every line only on a real terminal; elsewhere once per section.
     Terminal = -not [Console]::IsOutputRedirected
     # In the user's own Claude folder, readable only by them: never a shared temp folder.
-    LogPath = Join-Path $GlobalClaudeDir 'float-ai-install.log'
+    LogPath = Join-Path $GlobalClaudeDir 'batrix-install.log'
   }
   Clear-Screen
   Show-Live
@@ -347,7 +347,7 @@ function Invoke-LiveNative([string] $File, [string[]] $Arguments, [string] $Stdi
     param($File, $Arguments, $Stdin, $Folder)
     if ($Folder) { Set-Location -LiteralPath $Folder }
     if ($null -ne $Stdin) { $Stdin | & $File @Arguments 2>&1 } else { & $File @Arguments 2>&1 }
-    "float-ai-exit:$LASTEXITCODE"
+    "batrix-exit:$LASTEXITCODE"
   }
   $where = if ($Folder) { $Folder } else { (Get-Location).Path }
   $lines = if (Get-Command Start-ThreadJob -ErrorAction SilentlyContinue) {
@@ -363,7 +363,7 @@ function Invoke-LiveNative([string] $File, [string[]] $Arguments, [string] $Stdi
   $code = 1
   foreach ($line in $lines) {
     $text = Hide-Secrets "$line"
-    if ($text -match '^float-ai-exit:(-?\d+)$') { $code = [int] $Matches[1]; continue }
+    if ($text -match '^batrix-exit:(-?\d+)$') { $code = [int] $Matches[1]; continue }
     if (-not $text.Trim()) { continue }
     if ($script:Events) { Write-Event 'output' $text } else { Add-LiveLog (Paint faint $text) "   $text" }
   }
@@ -543,14 +543,14 @@ function Compress-Tokens($Node) { return Convert-Strings $Node { param($s) Conve
 
 # ------------------------------------------------------------------ config
 
-$Config = Read-Json (Join-Path $Root 'float.json')
+$Config = Read-Json (Join-Path $Root 'batrix.json')
 
 $Catalog = @((Read-Json (Join-Path $Root 'manifest/skills.json'))['skills'])
 $SourceMarker = '.float-source.json'
 
 # ------------------------------------------------------------------ language
 # The menus speak English or Spanish. The language is this machine's, kept in the
-# repository's float.local.json whatever the scope; FLOAT_LANG overrides it.
+# repository's float.local.json whatever the scope; BATRIX_LANG overrides it.
 
 $GlobalLocalPath = Join-Path $Root 'float.local.json'
 
@@ -588,7 +588,7 @@ function T([string] $Text, [object[]] $Values) {
   return $out
 }
 
-Set-Language $(if ($env:FLOAT_LANG) { $env:FLOAT_LANG } elseif (Get-SavedLanguage) { Get-SavedLanguage } else { Get-DefaultLanguage })
+Set-Language $(if ($env:BATRIX_LANG) { $env:BATRIX_LANG } elseif (Get-SavedLanguage) { Get-SavedLanguage } else { Get-DefaultLanguage })
 
 # ------------------------------------------------------------------ selection
 # float.local.json holds this machine's choices, written by setup and never committed.
@@ -612,7 +612,7 @@ function Test-HomeFolder([string] $Dir) {
 function Set-Scope([string] $Dir) {
   if ($Dir) {
     $resolved = (Resolve-Path -LiteralPath $Dir).Path
-    if (Test-HomeFolder $resolved) { throw "$(Format-Home $resolved) is your home folder, not a project. Open float-ai inside a project folder, or use the global setup." }
+    if (Test-HomeFolder $resolved) { throw "$(Format-Home $resolved) is your home folder, not a project. Open batrix inside a project folder, or use the global setup." }
     $script:ProjectDir = $resolved.TrimEnd('\', '/')
     $script:ClaudeDir = Join-Path $script:ProjectDir '.claude'
     $script:LocalPath = Join-Path $script:ClaudeDir 'float.local.json'
@@ -672,17 +672,17 @@ function Set-VerbosityBlock([string] $Text, [string] $Name) {
   return [regex]::Replace($Text, $VerbosityPattern, { param($m) $block })
 }
 
-# float-ai owns only the part of CLAUDE.md between these marks; the user's own text around
+# batrix owns only the part of CLAUDE.md between these marks; the user's own text around
 # them is never changed. claude/CLAUDE.md holds the section's content, without the marks.
 $SectionStart = '<!-- float:start -->'
 $SectionEnd = '<!-- float:end -->'
-$SectionNote = '<!-- float-ai manages this section and replaces it on install. Write your own rules outside it. -->'
-$BrokenSection = "CLAUDE.md: float-ai's section marks are broken (it needs one $SectionStart line, then one $SectionEnd line): fix them by hand, then run install again"
+$SectionNote = '<!-- batrix manages this section and replaces it on install. Write your own rules outside it. -->'
+$BrokenSection = "CLAUDE.md: batrix's section marks are broken (it needs one $SectionStart line, then one $SectionEnd line): fix them by hand, then run install again"
 
-# How a CLAUDE.md's text holds float-ai's section. Kind is 'section' (one start mark before one
+# How a CLAUDE.md's text holds batrix's section. Kind is 'section' (one start mark before one
 # end mark: Inner is between them, Before and After are the user's text around them), 'old'
-# (no marks but the response-length block, as an older float-ai wrote the whole file: all of it
-# is float-ai's), 'own' (the user's own file) or 'broken' (marks that do not pair up).
+# (no marks but the response-length block, as an older batrix wrote the whole file: all of it
+# is batrix's), 'own' (the user's own file) or 'broken' (marks that do not pair up).
 function Split-ClaudeMd([string] $Text) {
   $starts = [regex]::Matches($Text, [regex]::Escape($SectionStart)).Count
   $ends = [regex]::Matches($Text, [regex]::Escape($SectionEnd)).Count
@@ -701,17 +701,17 @@ function Split-ClaudeMd([string] $Text) {
   }
 }
 
-# float-ai's section as this machine should have it, marks included.
-function Get-FloatSection {
+# batrix's section as this machine should have it, marks included.
+function Get-BatrixSection {
   $body = (Set-VerbosityBlock (Read-Text (Join-Path $RepoClaude 'CLAUDE.md')) (Get-Verbosity)).TrimEnd()
   return "$SectionStart`n$SectionNote`n$body`n$SectionEnd"
 }
 
-# The CLAUDE.md this machine should have: float-ai's section, with the user's text kept as it is.
+# The CLAUDE.md this machine should have: batrix's section, with the user's text kept as it is.
 # A file with broken marks is left as it is.
 function Get-WantedClaudeMd {
   $target = Join-Path $ClaudeDir 'CLAUDE.md'
-  $section = Get-FloatSection
+  $section = Get-BatrixSection
   if (-not (Test-Path -LiteralPath $target)) { return "$section`n" }
   $text = Read-Text $target
   $parts = Split-ClaudeMd $text
@@ -721,18 +721,18 @@ function Get-WantedClaudeMd {
     'broken' { return $text }
   }
   if ($text.Trim() -eq '') { return "$section`n" }
-  # The user's own CLAUDE.md, from before float-ai: it stays below the section.
+  # The user's own CLAUDE.md, from before batrix: it stays below the section.
   return "$section`n`n$text"
 }
 
 # optimize: asks Claude to say the user's own part of CLAUDE.md in fewer words and to name the
-# rules in it that contradict float-ai's. It shows the changes and writes them only when the
-# user says yes, after a backup. float-ai's section is never sent back changed.
+# rules in it that contradict batrix's. It shows the changes and writes them only when the
+# user says yes, after a backup. batrix's section is never sent back changed.
 $OptimizePrompt = @'
 You tidy the personal rules a developer keeps in Claude Code's CLAUDE.md file.
 
-1. Rewrite the text in <your_rules> so it says the same in fewer words: merge rules that repeat, drop filler, keep the meaning of every rule, keep its language and its Markdown. Add no rule. Copy nothing from <float_ai_rules>.
-2. List each rule in <your_rules> that contradicts a rule in <float_ai_rules>, as "<your rule> vs <float-ai rule>: <why, in one sentence>".
+1. Rewrite the text in <your_rules> so it says the same in fewer words: merge rules that repeat, drop filler, keep the meaning of every rule, keep its language and its Markdown. Add no rule. Copy nothing from <batrix_rules>.
+2. List each rule in <your_rules> that contradicts a rule in <batrix_rules>, as "<your rule> vs <batrix rule>: <why, in one sentence>".
 
 Answer with one JSON object and nothing else: {"text": "<the rewritten rules>", "conflicts": ["..."]}
 
@@ -740,9 +740,9 @@ Answer with one JSON object and nothing else: {"text": "<the rewritten rules>", 
 {0}
 </your_rules>
 
-<float_ai_rules>
+<batrix_rules>
 {1}
-</float_ai_rules>
+</batrix_rules>
 '@
 
 # The lines of $Old and $New in order, each tagged ' ' (in both), '-' (only in $Old) or '+' (only in
@@ -783,16 +783,16 @@ function Invoke-Optimize {
   $text = Read-Text $target
   $parts = Split-ClaudeMd $text
   if ($parts.Kind -eq 'broken') { Warn $BrokenSection; return 1 }
-  if ($parts.Kind -eq 'old') { Ok (T 'an older float-ai wrote this CLAUDE.md whole: run install first, then write your own rules outside its section'); return 0 }
+  if ($parts.Kind -eq 'old') { Ok (T 'an older batrix wrote this CLAUDE.md whole: run install first, then write your own rules outside its section'); return 0 }
   $own = switch ($parts.Kind) { 'section' { ($parts.Before.Trim() + "`n" + $parts.After.Trim()).Trim() } 'own' { $text.Trim() } default { '' } }
-  if ($own -eq '') { Ok (T "nothing of yours to optimize: CLAUDE.md holds only float-ai's section"); return 0 }
+  if ($own -eq '') { Ok (T "nothing of yours to optimize: CLAUDE.md holds only batrix's section"); return 0 }
   Warn (T "This asks Claude (claude -p) to rewrite your part of CLAUDE.md: it uses your Claude account's usage.")
   Step 'claude -p --model sonnet (no tools, no MCP servers)'
   if ($DryRun) { return 0 }
   if (-not (Test-Tool 'claude')) { Warn (T 'Claude Code (claude) is not installed: nothing was changed'); return 1 }
-  $floatRules = Get-SectionContent (Get-FloatSection)
+  $batrixRules = Get-SectionContent (Get-BatrixSection)
   # One pass, so a {0} or {1} inside the user's text stays as it is.
-  $fill = @{ '{0}' = $own; '{1}' = $floatRules }
+  $fill = @{ '{0}' = $own; '{1}' = $batrixRules }
   $prompt = [regex]::Replace($OptimizePrompt, '\{[01]\}', { param($m) $fill[$m.Value] })
   # Only stdout holds the answer; claude's messages on stderr still reach the screen. Without
   # tools or MCP servers Claude can only answer: it cannot edit a file, whatever the permission mode.
@@ -804,22 +804,22 @@ function Invoke-Optimize {
     try { $proposal = $answer.Substring($open, $close - $open + 1) | ConvertFrom-Json -AsHashtable } catch { $proposal = $null }
   }
   if ($proposal -isnot [System.Collections.IDictionary] -or $proposal['text'] -isnot [string] -or $proposal['text'].Trim() -eq '') {
-    Warn (T "Claude's reply was not the answer float-ai asked for: nothing was changed"); return 1
+    Warn (T "Claude's reply was not the answer batrix asked for: nothing was changed"); return 1
   }
   $new = $proposal['text'].Trim()
-  # float-ai's marks in your part would break its section, or make the file look float-ai's own.
+  # batrix's marks in your part would break its section, or make the file look batrix's own.
   if ($new -match [regex]::Escape('<!-- float:') -or $new -match [regex]::Escape('<!-- /float:')) {
-    Warn (T "Claude's reply was not the answer float-ai asked for: nothing was changed"); return 1
+    Warn (T "Claude's reply was not the answer batrix asked for: nothing was changed"); return 1
   }
   $conflicts = @($proposal['conflicts'] | Where-Object { $_ -is [string] -and $_.Trim() })
   if ($conflicts.Count -gt 0) {
-    Section (T "Your rules that contradict float-ai's")
+    Section (T "Your rules that contradict batrix's")
     foreach ($conflict in $conflicts) { Warn $conflict }
   }
   Section (T 'Proposed changes to your part')
   $diff = Get-LineDiff @($own -split '\r?\n') @($new -split '\r?\n')
   if (@($diff | Where-Object { $_.Kind -ne ' ' }).Count -eq 0) { Ok (T 'Claude suggests no changes'); return 0 }
-  if ($parts.Kind -eq 'section' -and $parts.Before.Trim() -ne '') { Say (Paint muted (T "Your text above float-ai's section moves below it, where install puts your rules.")) }
+  if ($parts.Kind -eq 'section' -and $parts.Before.Trim() -ne '') { Say (Paint muted (T "Your text above batrix's section moves below it, where install puts your rules.")) }
   foreach ($line in $diff) {
     switch ($line.Kind) {
       '-' { Say (Paint muted "  - $($line.Text)") }
@@ -827,12 +827,12 @@ function Invoke-Optimize {
       default { Say (Paint muted "    $($line.Text)") }
     }
   }
-  if ([Console]::IsInputRedirected -and -not $script:Scripted) { Say (T 'Run float-ai optimize in a terminal to apply it.'); return 0 }
+  if ([Console]::IsInputRedirected -and -not $script:Scripted) { Say (T 'Run batrix optimize in a terminal to apply it.'); return 0 }
   # A plain question below the proposal: a menu would draw over it.
   if (-not (Read-YesNo (T 'Replace your part of CLAUDE.md with this version?'))) { Say (T 'Nothing was changed.'); return 0 }
   Say (T 'Backups go to {0}' @(Format-Home $BackupDir))
   Backup $target
-  # Your part goes below float-ai's section, where install puts it.
+  # Your part goes below batrix's section, where install puts it.
   $out = if ($parts.Kind -eq 'section') { $SectionStart + $parts.Inner + $SectionEnd + "`n`n$new`n" } else { "$new`n" }
   Write-Text $target $out
   Ok (T 'your part of CLAUDE.md was replaced')
@@ -844,7 +844,7 @@ function Test-ClaudeMdBroken {
   return (Test-Path -LiteralPath $target) -and (Split-ClaudeMd (Read-Text $target)).Kind -eq 'broken'
 }
 
-# The content of float-ai's section in $Text, as claude/CLAUDE.md holds it; $null without one.
+# The content of batrix's section in $Text, as claude/CLAUDE.md holds it; $null without one.
 function Get-SectionContent([string] $Text) {
   $parts = Split-ClaudeMd $Text
   if ($parts.Kind -eq 'old') { return $Text }
@@ -863,7 +863,7 @@ function Test-SkillWanted($Skill) { return (Test-Chosen 'skills' $Skill.name ([b
 
 # A catalog skill as this machine installs it. "Update skills" keeps the commit it chose in
 # float.local.json (skillRefs: name -> ref, and base: the commit the repository pinned then).
-# That choice holds while the repository still pins base; once float-ai pins another
+# That choice holds while the repository still pins base; once batrix pins another
 # commit, the repository's wins.
 function Resolve-Skill($Skill) {
   $pins = Get-Choice 'skillRefs' $null
@@ -1008,7 +1008,7 @@ function Get-SettingsTargets {
   return , @([ordered]@{ File = 'settings.json'; Wanted = $shared }, [ordered]@{ File = 'settings.local.json'; Wanted = $local; OwnsMode = $true })
 }
 
-# For the local target, permissions belong to Claude Code too (allow/deny entries): float-ai
+# For the local target, permissions belong to Claude Code too (allow/deny entries): batrix
 # only owns permissions.defaultMode, set for bypass and removed otherwise.
 function Merge-LocalSettings($Machine, $Wanted) {
   $rest = Copy-Dict $Wanted
@@ -1057,9 +1057,9 @@ function Get-ManagedFiles([string] $Base) {
 }
 
 # The managed files on this machine that install may overwrite or delete and doctor checks.
-# A folder under skills/ whose name float-ai does not manage (a skill made by hand, or one the
+# A folder under skills/ whose name batrix does not manage (a skill made by hand, or one the
 # repository dropped) is left out: extras lists it, and install -Prune removes it only when
-# float-ai's record says float-ai installed it. Export still reads every file.
+# batrix's record says batrix installed it. Export still reads every file.
 function Get-MachineFiles {
   $managed = (Get-ManagedNames).skill
   $files = Get-ManagedFiles $ClaudeDir
@@ -1075,12 +1075,12 @@ function Get-MachineFiles {
 
 function Get-Hash([string] $Path) { return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
 
-# How many float-<stamp> backup folders to keep, besides the oldest one: float-ai's first run,
+# How many float-<stamp> backup folders to keep, besides the oldest one: batrix's first run,
 # with the files that run changed as they were before it. Only a run that wrote a backup
 # removes the others; this run's folder and folders other tools keep under backups/ are never touched.
 $KeepBackups = 10
 
-# Lists float-ai's backup folders, newest first, each with the full path of every .md file it
+# Lists batrix's backup folders, newest first, each with the full path of every .md file it
 # holds: the CLAUDE.md, output styles, agents and skills a run replaced.
 function Show-Backups {
   $parent = Split-Path -Parent $BackupDir
@@ -1094,7 +1094,7 @@ function Show-Backups {
     $stamp = [datetime]::MinValue
     # A folder named like a backup but with an impossible date shows its name instead.
     $when = if ([datetime]::TryParseExact($dir.Name.Substring(6), 'yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref] $stamp)) { $stamp.ToString('yyyy-MM-dd HH:mm:ss') } else { $dir.Name }
-    $note = if ($dir.Name -ceq $first) { '  ' + (T "(float-ai's first run, always kept)") } else { '' }
+    $note = if ($dir.Name -ceq $first) { '  ' + (T "(batrix's first run, always kept)") } else { '' }
     $files = @(Get-ChildItem -LiteralPath $dir.FullName -Recurse -File -Force | Where-Object { $_.Extension -eq '.md' } | Sort-Object FullName)
     if ($files.Count -eq 0) { Say ("  {0}{1}  {2}" -f $when, $note, (T 'no .md files')); continue }
     Say "  $when$note"
@@ -1116,7 +1116,7 @@ function Limit-Backups {
     try { Remove-Item -LiteralPath $dir.FullName -Recurse -Force; $removed++ }
     catch { Warn (T 'could not remove the old backup {0}: {1}' @($dir.Name, $_.Exception.Message)) }
   }
-  if ($removed -gt 0) { Say (T 'Kept the {0} newest float-ai backups and the first one in {1}; removed {2} old backups.' @($KeepBackups, (Format-Home $parent), $removed)) }
+  if ($removed -gt 0) { Say (T 'Kept the {0} newest batrix backups and the first one in {1}; removed {2} old backups.' @($KeepBackups, (Format-Home $parent), $removed)) }
 }
 
 # Where $Path's backup goes: its path under the home folder, inside this run's backups folder.
@@ -1430,7 +1430,7 @@ function Install-Files([string] $Only = '') {
       # The copy Backup keeps: an identical earlier one in this run's backups, or the one it is about to make.
       $copies = Get-BackupCopies (Get-BackupPath $target)
       $copy = if ($null -ne $copies.Last -and (Get-Hash $copies.Last) -eq (Get-Hash $target)) { $copies.Last } else { $copies.Next }
-      Warn (T "CLAUDE.md was written whole by an older float-ai: install replaces it with float-ai's section. If you added rules to it, the backup at {0} keeps them; copy them below the section to keep them." @(Format-Home $copy))
+      Warn (T "CLAUDE.md was written whole by an older batrix: install replaces it with batrix's section. If you added rules to it, the backup at {0} keeps them; copy them below the section to keep them." @(Format-Home $copy))
     }
     if ($DryRun) { continue }
     Backup $target
@@ -1624,9 +1624,9 @@ function Export-All {
     $target = Join-Path $RepoClaude $relative
     if ((Test-Path -LiteralPath $target) -and (Test-FileMatches $relative)) { continue }
     if ($relative -eq 'CLAUDE.md') {
-      # Only float-ai's section goes back; the user's own text around it stays on this machine.
+      # Only batrix's section goes back; the user's own text around it stays on this machine.
       $content = Get-SectionContent (Read-Text $source)
-      if ($null -eq $content) { Warn "CLAUDE.md here has no float-ai section to take: the repository keeps its copy"; continue }
+      if ($null -eq $content) { Warn "CLAUDE.md here has no batrix section to take: the repository keeps its copy"; continue }
       Step (T 'take {0}' @($relative))
       # The machine's response length is a personal choice: the repository keeps the default.
       Write-Text $target (Set-VerbosityBlock $content $Config.verbosity.default)
@@ -1681,7 +1681,7 @@ $script:Checkouts = @{}
 function Get-Checkout([string] $Repo, [string] $Ref) {
   $key = "$Repo@$Ref"
   if ($script:Checkouts.ContainsKey($key)) { return $script:Checkouts[$key] }
-  $dir = Join-Path ([IO.Path]::GetTempPath()) "float-ai-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+  $dir = Join-Path ([IO.Path]::GetTempPath()) "batrix-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
   # Under the live screen, git's lines go to its log instead of over the screen.
   $git = { param([string[]] $Arguments) if ($script:Live -or $script:Events) { Invoke-LiveNative 'git' $Arguments } else { git @Arguments | Out-Host; $LASTEXITCODE } }
   if ((& $git -Arguments @('init', '-q', $dir)) -ne 0) { Warn (T 'could not create {0}' @($dir)); return $null }
@@ -1692,7 +1692,7 @@ function Get-Checkout([string] $Repo, [string] $Ref) {
 }
 
 # The marker tells tools (and the inventory mod) where a skill came from and which
-# float-ai checkout installed it, so they can run its update.
+# batrix checkout installed it, so they can run its update.
 function Write-Marker([string] $Dir, $Skill) {
   Write-Json (Join-Path $Dir $SourceMarker) ([ordered]@{ repo = $Skill.repo; path = $Skill.path; ref = $Skill.ref; workspace = $Root.Replace('\', '/') })
 }
@@ -1786,7 +1786,7 @@ function Format-SkillUpdateState($State) {
   $short = { param($ref) if ($ref) { $ref.Substring(0, [Math]::Min(7, $ref.Length)) } else { '' } }
   $text = switch ($State.Status) {
     'missing' { T 'not installed' }
-    'untracked' { T 'installed by hand, not by float-ai' }
+    'untracked' { T 'installed by hand, not by batrix' }
     'update' { T '{0} -> {1} available' @((& $short $State.Installed), (& $short $State.Latest)) }
     'latest' { T '{0}, the latest' @(& $short $State.Installed) }
     'replaced' { T '{0}, the latest, but install would change it to {1}' @((& $short $State.Installed), (& $short $State.Skill.ref)) }
@@ -1800,7 +1800,7 @@ function Format-SkillUpdateState($State) {
 # the punctuation names use. Double quotes, as -Project has, work in PowerShell, cmd and POSIX
 # shells while the text holds nothing they expand or end on: $, `, ", \, ! (bash and zsh
 # history) and the curly double quotes PowerShell reads as straight ones. Otherwise single
-# quotes keep it literal in the shell float-ai runs from on this system (PowerShell on Windows,
+# quotes keep it literal in the shell batrix runs from on this system (PowerShell on Windows,
 # a POSIX shell elsewhere), with a quote inside written as that shell expects.
 function Format-Argument([string] $Text) {
   if ($Text -match '^[\w.][\w@./:+-]*$') { return $Text }
@@ -1824,7 +1824,7 @@ function Show-Skills {
     $line = "  {0,-16} {1}" -f $state.Name, (Format-SkillUpdateState $state)
     if ($state.Status -in @('update', 'replaced')) { Say (Paint ok $line) } else { Say $line }
   }
-  Say (T 'Update one with: {0}' @("float-ai skills <name>$(Get-ProjectArgument)"))
+  Say (T 'Update one with: {0}' @("batrix skills <name>$(Get-ProjectArgument)"))
 }
 
 # Installs each named catalog skill at its repository's newest commit, for this machine only:
@@ -1880,7 +1880,7 @@ function Update-LocalSkills([string[]] $Only) {
 }
 
 # ------------------------------------------------------------------ extras
-# What this machine has that float-ai does not manage: plugins the repository does not list,
+# What this machine has that batrix does not manage: plugins the repository does not list,
 # MCP servers outside manifest/mcp.json, and skill folders that are neither in claude/skills
 # nor in the catalog. Doctor shows them; the extras command and the menu remove the ones chosen.
 
@@ -1902,7 +1902,7 @@ function Get-InstalledPlugins {
   return $out
 }
 
-# The names float-ai manages, by kind: never extras, and never removed as one.
+# The names batrix manages, by kind: never extras, and never removed as one.
 function Get-ManagedNames {
   return @{
     plugin = @((Get-RepoSettings)['enabledPlugins'].Keys)
@@ -1927,7 +1927,7 @@ function Get-Extras {
   $skills = Join-Path $ClaudeDir 'skills'
   if (Test-Path -LiteralPath $skills) {
     foreach ($dir in @(Get-ChildItem -LiteralPath $skills -Directory -Force | Sort-Object Name)) {
-      # Only a folder with its own SKILL.md is a skill; float.json's exclude list keeps one out on purpose.
+      # Only a folder with its own SKILL.md is a skill; batrix.json's exclude list keeps one out on purpose.
       # Linux tells folders apart by case, so a Demo folder there is not the managed demo.
       $isManaged = if ($IsLinux) { $managed.skill -ccontains $dir.Name } else { $managed.skill -contains $dir.Name }
       if ($isManaged -or -not (Test-Path -LiteralPath (Join-Path $dir.FullName 'SKILL.md'))) { continue }
@@ -1944,19 +1944,19 @@ function Get-ExtraKind([string] $Kind) {
 }
 
 function Show-Extras {
-  Section 'Not managed by float-ai'
+  Section 'Not managed by batrix'
   $extras = Get-Extras
-  if ($extras.Count -eq 0) { Ok 'nothing: everything here comes from float-ai'; return }
+  if ($extras.Count -eq 0) { Ok 'nothing: everything here comes from batrix'; return }
   $dropped = Get-Dropped
-  foreach ($extra in $extras) { Say ("  {0,-7} {1}{2}" -f $extra.Kind, $extra.Name, $(if (Test-Dropped $extra $dropped) { '  (float-ai installed it; no longer in the repository)' } else { '' })) }
-  Say (T 'Remove one with: {0}' @("float-ai extras <name>$(Get-ProjectArgument)"))
+  foreach ($extra in $extras) { Say ("  {0,-7} {1}{2}" -f $extra.Kind, $extra.Name, $(if (Test-Dropped $extra $dropped) { '  (batrix installed it; no longer in the repository)' } else { '' })) }
+  Say (T 'Remove one with: {0}' @("batrix extras <name>$(Get-ProjectArgument)"))
 }
 
 # ------------------------------------------------------------------ dropped
-# float.local.json's `installed` records, per kind (plugins, mcp, skills), what float-ai installed in
+# float.local.json's `installed` records, per kind (plugins, mcp, skills), what batrix installed in
 # this scope. One the repository no longer lists is "dropped": install and doctor point it
 # out, and install -Prune removes it, after a backup, as it deletes a file the repository no
-# longer has. A kind's first record, made over a setup float-ai installed before it kept one,
+# longer has. A kind's first record, made over a setup batrix installed before it kept one,
 # takes what the repository asks for that is here. After that a kind gains only what install
 # itself installs, written as it installs it, so one installed by hand is never dropped.
 
@@ -1991,7 +1991,7 @@ function Add-InstalledRecord([string] $Kind, [string] $Name) {
 }
 
 # The note dropped once a plugin, server or skill is removed: a later one of that name, such
-# as a skill folder you make yourself, was not installed by float-ai and is never pruned.
+# as a skill folder you make yourself, was not installed by batrix and is never pruned.
 function Remove-InstalledRecord([string] $Kind, [string] $Name) {
   if ($DryRun -or -not (Test-InstalledRecord $Kind)) { return }
   $names = @(Get-InstalledRecord $Kind)
@@ -2023,7 +2023,7 @@ function Save-InstalledRecord {
   }
 }
 
-# The extras float-ai installed itself, by its record: what the repository dropped.
+# The extras batrix installed itself, by its record: what the repository dropped.
 function Get-Dropped {
   $plugins = @(Get-InstalledRecord 'plugins')
   $mcp = @(Get-InstalledRecord 'mcp')
@@ -2067,14 +2067,14 @@ function Remove-Extras([string[]] $Only, [switch] $BackupsSaid) {
   foreach ($name in $Only) {
     $kind, $bare = if ($name -match '^(plugin|mcp|skill):(.+)$') { $Matches[1], $Matches[2] } else { '', $name }
     $found = @($extras | Where-Object { $_.Name -eq $bare -and (-not $kind -or $_.Kind -eq $kind) })
-    if ($found.Count -eq 0) { Warn (T '{0} is not something float-ai leaves unmanaged here (see float-ai extras)' @($name)); $failed++; continue }
-    # What float-ai manages under that name, in any case and of the kind typed, if one was.
+    if ($found.Count -eq 0) { Warn (T '{0} is not something batrix leaves unmanaged here (see batrix extras)' @($name)); $failed++; continue }
+    # What batrix manages under that name, in any case and of the kind typed, if one was.
     $owned = @(foreach ($k in 'plugin', 'mcp', 'skill') {
         if ($kind -and $k -ne $kind) { continue }
         foreach ($m in $managed[$k]) { if ($m -eq $bare) { [pscustomobject]@{ Kind = $k; Name = $m } } }
       })
-    $list = @(@($found | ForEach-Object { "$($_.Kind) $($_.Name)" }) + @($owned | ForEach-Object { "$($_.Kind) $($_.Name) (managed by float-ai)" })) -join ', '
-    # A name in two kinds, counting what float-ai manages, needs its kind, whatever the case it was typed in.
+    $list = @(@($found | ForEach-Object { "$($_.Kind) $($_.Name)" }) + @($owned | ForEach-Object { "$($_.Kind) $($_.Name) (managed by batrix)" })) -join ', '
+    # A name in two kinds, counting what batrix manages, needs its kind, whatever the case it was typed in.
     if (@(@($found) + @($owned) | ForEach-Object Kind | Sort-Object -Unique).Count -gt 1) {
       Warn (T '{0} names more than one thing here ({1}): add the kind, such as {2}' @($name, $list, (Format-Argument "$($found[0].Kind):$($found[0].Name)"))); $failed++; continue
     }
@@ -2084,7 +2084,7 @@ function Remove-Extras([string[]] $Only, [switch] $BackupsSaid) {
       Warn (T '{0} names more than one thing here ({1}): type one exactly: {2}' @($name, $list, (@($found | ForEach-Object { Format-Argument "$($_.Kind):$($_.Name)" }) -join ', '))); $failed++; continue
     }
     $extra = $found[0]
-    # When float-ai manages that name in some case, only the extra's exact name removes the extra.
+    # When batrix manages that name in some case, only the extra's exact name removes the extra.
     if ($owned.Count -gt 0 -and $extra.Name -cne $bare) {
       Warn (T '{0} names more than one thing here ({1}): to remove {2} {3}, type {4}' @($name, $list, $extra.Kind, $extra.Name, (Format-Argument "$($extra.Kind):$($extra.Name)"))); $failed++; continue
     }
@@ -2183,7 +2183,7 @@ function Show-List {
   & $row (T 'Permissions') (Get-PermissionMode)
   # float.local.json may hold only the menu language or skill updates (skillRefs): nothing chosen yet.
   if (-not @('components', 'mcp', 'plugins', 'skills' | Where-Object { $script:Local.Contains($_) })) {
-    Say 'Nothing chosen in float.local.json: everything in the repository is selected. Run float-ai setup to choose.'
+    Say 'Nothing chosen in float.local.json: everything in the repository is selected. Run batrix setup to choose.'
   }
   Show-Tools
 }
@@ -2272,7 +2272,7 @@ function Show-Tools {
     $line = "  {0,-12} {1}" -f $state.Name, (Format-ToolState $state)
     if ($state.Status -eq 'update') { Say (Paint ok $line) } else { Say $line }
   }
-  Say (T 'Update one with: {0}' @('float-ai tools <name>'))
+  Say (T 'Update one with: {0}' @('batrix tools <name>'))
 }
 
 # Runs each named tool's update command. Returns how many failed.
@@ -2315,7 +2315,7 @@ function Test-All {
   foreach ($tool in Get-Tools) {
     if (-not (Test-Tool $tool.name)) { Drift-Note (T 'missing {0}, needed by {1}. Install: {2}' @($tool.name, (T $tool.neededBy), $tool.install)); continue }
     $state = Get-ToolState $tool
-    if ($state.Status -eq 'update') { Update-Note (T '{0}: update available {1} {2} {3}' @($tool.name, $state.Installed, [char] 0x2192, $state.Latest)) "float-ai tools $($tool.name)" }
+    if ($state.Status -eq 'update') { Update-Note (T '{0}: update available {1} {2} {3}' @($tool.name, $state.Installed, [char] 0x2192, $state.Latest)) "batrix tools $($tool.name)" }
     else { Ok "$($tool.name) $($state.Installed)" }
   }
 
@@ -2374,7 +2374,7 @@ function Test-All {
     if ($Offline) { Ok $skill.name; continue }
     $latest = Get-LatestRef $skill.repo
     if ($null -eq $latest) { Warn (T 'skill {0}: could not reach {1}' @($skill.name, $skill.repo)) }
-    elseif ($latest -ne $skill.ref) { Update-Note (T 'skill {0}: update available {1} {2} {3}' @($skill.name, $skill.ref.Substring(0, 7), [char] 0x2192, $latest.Substring(0, 7))) "float-ai skills $($skill.name)$(Get-ProjectArgument)" }
+    elseif ($latest -ne $skill.ref) { Update-Note (T 'skill {0}: update available {1} {2} {3}' @($skill.name, $skill.ref.Substring(0, 7), [char] 0x2192, $latest.Substring(0, 7))) "batrix skills $($skill.name)$(Get-ProjectArgument)" }
     else { Ok (T '{0} (latest)' @($skill.name)) }
   }
 
@@ -2384,19 +2384,19 @@ function Test-All {
     if (Test-PluginInstalled $id) { Ok $id } else { Drift-Note (T 'not installed: {0}' @($id)) }
   }
 
-  # Differences: what float-ai installed and the repository dropped.
+  # Differences: what batrix installed and the repository dropped.
   $dropped = Get-Dropped
   if ($dropped.Count -gt 0) {
     Section 'No longer in the repository'
-    foreach ($extra in $dropped) { Drift-Note (T 'no longer in the repository: {0} {1} ({2} removes it)' @($extra.Kind, $extra.Name, "float-ai install -Prune$(Get-ProjectArgument)")) }
+    foreach ($extra in $dropped) { Drift-Note (T 'no longer in the repository: {0} {1} ({2} removes it)' @($extra.Kind, $extra.Name, "batrix install -Prune$(Get-ProjectArgument)")) }
   }
 
   # Not differences: things this machine has on its own. Shown so they can be removed on purpose.
   $extras = Get-Extras
   $extras = @($extras | Where-Object { -not (Test-Dropped $_ $dropped) })
   if ($extras.Count -gt 0) {
-    Section 'Not managed by float-ai'
-    foreach ($extra in $extras) { Say ((Paint muted "  $($extra.Kind) $($extra.Name)") + ' ' + (Paint faint "(float-ai extras $(Format-Argument "$($extra.Kind):$($extra.Name)")$(Get-ProjectArgument))")) }
+    Section 'Not managed by batrix'
+    foreach ($extra in $extras) { Say ((Paint muted "  $($extra.Kind) $($extra.Name)") + ' ' + (Paint faint "(batrix extras $(Format-Argument "$($extra.Kind):$($extra.Name)")$(Get-ProjectArgument))")) }
   }
 
   if ($script:Drift -eq 0) { Done 'In sync.' }
@@ -2409,12 +2409,12 @@ function Test-All {
 }
 
 # ------------------------------------------------------------------ menus
-# Arrow keys (or j/k) move, space marks, enter confirms, esc goes back. FLOAT_KEYS
+# Arrow keys (or j/k) move, space marks, enter confirms, esc goes back. BATRIX_KEYS
 # (comma-separated: Up, Down, Space, Enter, Escape, A, N) feeds the keys instead of the
 # keyboard, so the menus can be driven by tests.
 
 $script:KeyQueue = [System.Collections.Generic.Queue[string]]::new()
-if ($env:FLOAT_KEYS) { foreach ($key in $env:FLOAT_KEYS.Split(',')) { $script:KeyQueue.Enqueue($key.Trim()) } }
+if ($env:BATRIX_KEYS) { foreach ($key in $env:BATRIX_KEYS.Split(',')) { $script:KeyQueue.Enqueue($key.Trim()) } }
 $script:Scripted = $script:KeyQueue.Count -gt 0
 # Set while the menu waits for the background update check's answer (Start-UpdateCheck),
 # which is started once per run at most.
@@ -2423,7 +2423,7 @@ $script:CheckStarted = $false
 
 function Read-MenuKey {
   if ($script:Scripted) {
-    if ($script:KeyQueue.Count -eq 0) { throw 'FLOAT_KEYS ran out of keys' }
+    if ($script:KeyQueue.Count -eq 0) { throw 'BATRIX_KEYS ran out of keys' }
     return $script:KeyQueue.Dequeue()
   }
   # While the background update check runs, look for its answer between keys.
@@ -2514,7 +2514,7 @@ $Logo = @(
 
 # This checkout's branch and commit, as "main @ 778a520", or '' when it is not a git checkout.
 $script:Version = $null
-function Get-FloatVersion {
+function Get-BatrixVersion {
   if ($null -ne $script:Version) { return $script:Version }
   $script:Version = ''
   if (Test-Path -LiteralPath (Join-Path $Root '.git')) {
@@ -2536,10 +2536,10 @@ function Join-Row([string] $Left, [string] $Right, [int] $Width) {
 
 # ------------------------------------------------------------------ update check
 # check-updates asks git, the tools' sources and the skills' repositories what is newer, and
-# saves the answer in float.cache.json (not committed). The menu starts it in the background
+# saves the answer in batrix.cache.json (not committed). The menu starts it in the background
 # when the saved answer is missing or older than $CheckEvery, and draws again when it lands.
 
-$CachePath = Join-Path $Root 'float.cache.json'
+$CachePath = Join-Path $Root 'batrix.cache.json'
 $CheckEvery = [TimeSpan]::FromHours(6)
 $script:CacheRead = $null
 $script:CacheStamp = [datetime]::MinValue
@@ -2572,7 +2572,7 @@ function Get-CachedUpdates([string] $Kind) {
   return , @($value | Where-Object { $_ -is [string] })
 }
 
-# The header's word on float-ai itself: up to date, an update, or '' when nobody checked yet.
+# The header's word on batrix itself: up to date, an update, or '' when nobody checked yet.
 function Get-UpdateStatus {
   $behind = Get-CachedUpdates 'floatAi'
   if ($null -eq $behind) { return '' }
@@ -2622,16 +2622,16 @@ function Save-UpdateCheck {
 }
 
 # Starts check-updates in the background when the saved answer is missing or old, and returns
-# whether the menu should watch for it. Never with scripted keys or FLOAT_NO_UPDATE_CHECK set.
+# whether the menu should watch for it. Never with scripted keys or BATRIX_NO_UPDATE_CHECK set.
 function Start-UpdateCheck {
-  if ($script:CheckStarted -or $script:Scripted -or [Console]::IsOutputRedirected -or [Console]::IsInputRedirected -or $env:FLOAT_NO_UPDATE_CHECK) { return $script:WatchCache }
+  if ($script:CheckStarted -or $script:Scripted -or [Console]::IsOutputRedirected -or [Console]::IsInputRedirected -or $env:BATRIX_NO_UPDATE_CHECK) { return $script:WatchCache }
   $cache = Get-UpdateCache
   $checked = [datetime]::MinValue
   if ($null -ne $cache -and [datetime]::TryParse([string] $cache['checked'], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref] $checked) -and
     [string] $cache['scope'] -eq [string] $script:ProjectDir -and (Get-Date).ToUniversalTime() - $checked.ToUniversalTime() -lt $CheckEvery) { return $false }
   try {
     $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
-    $arguments = @('-NoProfile', '-NonInteractive', '-File', (Join-Path $Root 'float.ps1'), 'check-updates')
+    $arguments = @('-NoProfile', '-NonInteractive', '-File', (Join-Path $Root 'batrix.ps1'), 'check-updates')
     if ($script:ProjectDir) { $arguments += @('-Project', $script:ProjectDir) }
     foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
     # Its own input and output, so it never reads the keys or draws over the menu.
@@ -2672,7 +2672,7 @@ function Add-Header([switch] $Compact) {
     $side = Paint accent ([string] [char] 0x2551)
     $status = Get-UpdateStatus
     $tagText = T 'Your Claude Code setup, on any machine.'
-    # The scope (and whether float-ai is up to date) gets what the tagline leaves, at least 12.
+    # The scope (and whether batrix is up to date) gets what the tagline leaves, at least 12.
     $right = if ($status) { $status } else { '' }
     $room = $inner - $(if ($right) { (Get-VisibleLength $right) + 2 } else { 0 })
     $badge = Get-ScopeBadge ([Math]::Min([Math]::Max(12, $room - $tagText.Length - 2), [Math]::Max(3, $room)))
@@ -2681,7 +2681,7 @@ function Add-Header([switch] $Compact) {
     $tag = Paint muted (Limit-Text $tagText ([Math]::Max(1, $inner - (Get-VisibleLength $right) - 2)))
     $rows = @(
       (Paint-Gradient $Logo[0])
-      (Join-Row (Paint-Gradient $Logo[1]) (Paint faint (Get-FloatVersion)) $inner)
+      (Join-Row (Paint-Gradient $Logo[1]) (Paint faint (Get-BatrixVersion)) $inner)
       (Join-Row $tag $right $inner)
     )
     Add-Line ('  ' + (Paint accent ([string] [char] 0x2554 + $edge * ($inner + 2) + [char] 0x2557)))
@@ -2690,7 +2690,7 @@ function Add-Header([switch] $Compact) {
     return
   } else {
     $room = $width - 2 - 2
-    $left = (Paint accent ([string] [char] 0x25C6)) + ' ' + (Paint text 'float-ai' -Bold)
+    $left = (Paint accent ([string] [char] 0x25C6)) + ' ' + (Paint text 'batrix' -Bold)
     $sep = "  $([char] 0x203A)  "
     $crumbs = @($script:Crumbs)
     $crumbsLength = 0
@@ -3082,8 +3082,8 @@ function Save-Choices($Choices) {
 }
 
 # ------------------------------------------------------------------ api
-# float-ai api state: the choices, what can be chosen, the scope, the version and the saved
-# update check, as one JSON object. float-ai api save [<file>]: choices as JSON (from the file,
+# batrix api state: the choices, what can be chosen, the scope, the version and the saved
+# update check, as one JSON object. batrix api save [<file>]: choices as JSON (from the file,
 # else from standard input) merged over the current ones, checked, then saved to float.local.json.
 # Both answer in JSON; a refused save exits 1 with {"error": ...}.
 
@@ -3099,7 +3099,7 @@ function Get-ApiState {
     $components += , (& $option "mcp:$name" $name $(if ($descriptions.mcp.Contains($name)) { T $descriptions.mcp[$name] } else { '' }))
   }
   return [ordered]@{
-    version = Get-FloatVersion
+    version = Get-BatrixVersion
     scope = [ordered]@{ project = [string] $script:ProjectDir; label = Get-ScopeLabel }
     language = $script:Language
     choices = $choices
@@ -3243,7 +3243,7 @@ function Get-Summary($Choices) {
   return , (Format-BoxLines $rows.ToArray() $width)
 }
 
-# The folder float-ai was started from, offered as the project in the scope step.
+# The folder batrix was started from, offered as the project in the scope step.
 $StartDir = (Get-Location).Path
 
 # $Path with the home folder shown as ~, to keep the menus short.
@@ -3259,7 +3259,7 @@ function Select-Scope {
   )
   $intro = @(T 'Global sets up Claude Code for you everywhere. A project setup travels with the repository, so the whole team gets it.')
   if (Test-HomeFolder $here) {
-    $intro = @(T 'Global sets up Claude Code for you everywhere. To set up one project, open float-ai inside that project folder.')
+    $intro = @(T 'Global sets up Claude Code for you everywhere. To set up one project, open batrix inside that project folder.')
   } else {
     $options += New-Option 'project' (T 'This project') (Format-Home $here) (T 'Installs into .claude and .mcp.json inside this folder, so it applies to this folder only and can be committed with it. Themes and plugin options stay global, as Claude Code reads them only from your user folder.')
   }
@@ -3334,7 +3334,7 @@ function Invoke-Setup {
           $choices.plugins = $value; $step++
         }
         6 {
-          $kept = T 'Kept in float-ai'
+          $kept = T 'Kept in batrix'
           $remote = T 'From their own repositories'
           $options = @(foreach ($name in (Get-RepoSkillNames)) { New-Option $name $name (Get-SkillDescription $name) '' $kept }) +
             @(foreach ($skill in $Catalog) {
@@ -3396,7 +3396,7 @@ function Invoke-ToolsMenu {
     })
   $checked = @($states | Where-Object { $_.Status -eq 'update' -and $_.Command } | ForEach-Object Name)
   $script:Crumbs = @(T 'Update tools')
-  try { $chosen = Select-Many (T 'Update tools') $options $checked @(T 'The programs float-ai uses. Marked: the ones with a newer version and an update command.') }
+  try { $chosen = Select-Many (T 'Update tools') $options $checked @(T 'The programs batrix uses. Marked: the ones with a newer version and an update command.') }
   finally { $script:Crumbs = @() }
   if ($null -eq $chosen) { return }
   Show-Page (T 'Update tools')
@@ -3405,11 +3405,11 @@ function Invoke-ToolsMenu {
   if ($failed -gt 0) { Warn (T '{0} tool(s) could not be updated' @($failed)) } else { Say (T 'Done. Restart Claude Code so it uses the new versions.') }
 }
 
-# CLAUDE.md and backups: the .md files float-ai saved.
+# CLAUDE.md and backups: the .md files batrix saved.
 function Invoke-ClaudeMdMenu {
   $options = @(
-    New-Option 'backups' (T 'Show backups') (T 'the .md files float-ai saved before replacing them, with their paths')
-    New-Option 'optimize' (T 'Optimize your CLAUDE.md') (T "Claude tightens your own rules and finds the ones that clash with float-ai's (uses your Claude account's usage)")
+    New-Option 'backups' (T 'Show backups') (T 'the .md files batrix saved before replacing them, with their paths')
+    New-Option 'optimize' (T 'Optimize your CLAUDE.md') (T "Claude tightens your own rules and finds the ones that clash with batrix's (uses your Claude account's usage)")
   )
   $script:Crumbs = @(T 'CLAUDE.md and backups')
   try { $choice = Select-One (T 'CLAUDE.md and backups') $options 'backups' }
@@ -3425,7 +3425,7 @@ function Invoke-ClaudeMdMenu {
 function Invoke-ExtrasMenu {
   Show-Page (T 'Remove extras')
   $extras = Get-Extras
-  if ($extras.Count -eq 0) { Say (T 'Nothing here is outside float-ai.'); return }
+  if ($extras.Count -eq 0) { Say (T 'Nothing here is outside batrix.'); return }
   $options = @(foreach ($extra in $extras) {
       $detail = switch ($extra.Kind) {
         'plugin' { T 'Uninstalled with claude plugin uninstall; its data is kept.' }
@@ -3435,7 +3435,7 @@ function Invoke-ExtrasMenu {
       New-Option "$($extra.Kind):$($extra.Name)" $extra.Name '' $detail (Get-ExtraKind $extra.Kind)
     })
   $script:Crumbs = @(T 'Remove extras')
-  try { $chosen = Select-Many (T 'Remove extras') $options @() @(T 'Plugins, MCP servers and skills on this machine that float-ai does not manage. They still use context in every session. Mark the ones to remove.') }
+  try { $chosen = Select-Many (T 'Remove extras') $options @() @(T 'Plugins, MCP servers and skills on this machine that batrix does not manage. They still use context in every session. Mark the ones to remove.') }
   finally { $script:Crumbs = @() }
   if ($null -eq $chosen) { return }
   Show-Page (T 'Remove extras')
@@ -3450,13 +3450,13 @@ function Invoke-SkillsMenu {
   $states = @(foreach ($entry in $Catalog) { if (Test-SkillWanted $entry) { Get-SkillUpdateState $entry } })
   if ($states.Count -eq 0) { Say (T 'No skill from another repository is selected.'); return }
   $options = @(foreach ($state in $states) {
-      $detail = (T 'Repository: {0}' @($state.Skill.repo -replace '\.git$', '')) + "`n" + (T 'Pinned by float-ai: {0}' @($state.Pinned.Substring(0, 7)))
+      $detail = (T 'Repository: {0}' @($state.Skill.repo -replace '\.git$', '')) + "`n" + (T 'Pinned by batrix: {0}' @($state.Pinned.Substring(0, 7)))
       if ($state.Local) { $detail += "`n" + (T 'Updated on this machine: {0}' @($state.Skill.ref.Substring(0, 7))) }
       New-Option $state.Name $state.Name (Format-SkillUpdateState $state) $detail
     })
   $checked = @($states | Where-Object Status -in @('update', 'replaced') | ForEach-Object Name)
   $script:Crumbs = @(T 'Update skills')
-  try { $chosen = Select-Many (T 'Update skills') $options $checked @(T 'Skills installed from their own repositories. Marked: the ones with a newer commit. The update stays on this machine until float-ai pins another commit.') }
+  try { $chosen = Select-Many (T 'Update skills') $options $checked @(T 'Skills installed from their own repositories. Marked: the ones with a newer commit. The update stays on this machine until batrix pins another commit.') }
   finally { $script:Crumbs = @() }
   if ($null -eq $chosen) { return }
   Show-Page (T 'Update skills')
@@ -3477,7 +3477,7 @@ function Select-Language {
 
 # Asks for the language the first time the menus open on this machine.
 function Confirm-Language {
-  if ($env:FLOAT_LANG -or (Get-SavedLanguage)) { return }
+  if ($env:BATRIX_LANG -or (Get-SavedLanguage)) { return }
   [void] (Select-Language)
 }
 
@@ -3489,18 +3489,18 @@ function Get-MainOptions {
   $options = @(
     New-Option 'setup' (T 'Set up') (T 'choose where, persona, components, plugins, skills and models, then install') '' $setUp
     New-Option 'models' (T 'Subagent models') (T 'a preset, or a model and effort per agent') '' $setUp
-    New-Option 'upgrade' (T 'Update float-ai') (T 'get the latest version and reinstall with your choices') '' $keep (Get-UpdateBadge 'floatAi')
+    New-Option 'upgrade' (T 'Update batrix') (T 'get the latest version and reinstall with your choices') '' $keep (Get-UpdateBadge 'floatAi')
     New-Option 'tools' (T 'Update tools') (T 'claude, codegraph, engram, git, node: see versions and update them') '' $keep (Get-UpdateBadge 'tools')
     New-Option 'skills' (T 'Update skills') (T 'skills from their own repositories: see commits and update them') '' $keep (Get-UpdateBadge 'skills')
-    New-Option 'extras' (T 'Remove extras') (T 'plugins, MCP servers and skills float-ai does not manage') '' $keep
+    New-Option 'extras' (T 'Remove extras') (T 'plugins, MCP servers and skills batrix does not manage') '' $keep
     New-Option 'doctor' (T 'Check') (T 'what differs from your choices') '' $keep
-    New-Option 'list' (T 'List everything') (T 'what float-ai can install and what is installed') '' $keep
+    New-Option 'list' (T 'List everything') (T 'what batrix can install and what is installed') '' $keep
   )
   $options += New-Option 'claudemd' (T 'CLAUDE.md and backups') (T 'see the .md backups, or tighten your own rules with Claude') '' $more
   if (-not $script:ProjectDir) { $options += New-Option 'export' (T "Save this machine's changes") (T 'copy them into the repository, then review with git diff') '' $more }
   if ($script:ProjectDir) { $options += New-Option 'global' (T 'Switch to global') (T 'work on the setup for every project') '' $more }
   elseif ($StartDir -ne $Root -and -not (Test-HomeFolder $StartDir)) { $options += New-Option 'project' (T 'Switch to this project') (Format-Home $StartDir) '' $more }
-  if (-not (Test-Tool 'float-ai')) { $options += New-Option 'link' (T 'Add the float-ai command') (T 'open this menu from any folder by typing float-ai') '' $more }
+  if (-not (Test-Tool 'batrix')) { $options += New-Option 'link' (T 'Add the batrix command') (T 'open this menu from any folder by typing batrix') '' $more }
   $options += New-Option 'language' 'Language / Idioma' $(if ($script:Language -eq 'es') { 'Español' } else { 'English' }) '' $more
   $options += New-Option 'quit' (T 'Quit') '' '' $more
   return , $options
@@ -3522,7 +3522,7 @@ function Invoke-Menu {
       'upgrade' {
         $code = Invoke-Upgrade
         if ($code -ne 0) { Warn (T 'the update did not finish (exit code {0})' @($code)) }
-        elseif (-not $DryRun) { Say (T 'Updated. Quit and reopen float-ai so the new version runs: this menu is still running the old one.') }
+        elseif (-not $DryRun) { Say (T 'Updated. Quit and reopen batrix so the new version runs: this menu is still running the old one.') }
       }
       'tools' { Invoke-ToolsMenu }
       'skills' { Invoke-SkillsMenu }
@@ -3569,17 +3569,17 @@ function Invoke-Install([switch] $Preview) {
 
 # ------------------------------------------------------------------ upgrade and link
 
-# Pulls the latest float-ai, then installs it with a fresh process, so the new script runs.
+# Pulls the latest batrix, then installs it with a fresh process, so the new script runs.
 # Returns the exit code: 1 when the pull fails, otherwise the install's.
 function Invoke-Upgrade {
-  Section 'Update float-ai'
+  Section 'Update batrix'
   Step (T '{0} in {1}' @('git pull --ff-only', (Format-Home $Root)))
   if (-not $DryRun) {
     # A local branch with no remote branch to follow has nothing to pull: say so, instead of git's advice.
     $upstream = "$(git -C $Root rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null)".Trim()
     if ($LASTEXITCODE -ne 0 -or $upstream -eq '') {
       $branch = "$(git -C $Root rev-parse --abbrev-ref HEAD 2>$null)".Trim()
-      Warn (T 'the float-ai folder is on branch {0}, which follows no remote branch: run git -C "{1}" switch main, then try again' @($branch, $Root))
+      Warn (T 'the batrix folder is on branch {0}, which follows no remote branch: run git -C "{1}" switch main, then try again' @($branch, $Root))
       return 1
     }
     git -C $Root pull --ff-only | Out-Host
@@ -3587,7 +3587,7 @@ function Invoke-Upgrade {
     # The checkout is now at its upstream, whatever the install after it does: the saved check is stale.
     Clear-UpdateCache
   }
-  $arguments = @('-NoProfile', '-File', (Join-Path $Root 'float.ps1'), 'install')
+  $arguments = @('-NoProfile', '-File', (Join-Path $Root 'batrix.ps1'), 'install')
   if ($script:ProjectDir) { $arguments += @('-Project', $script:ProjectDir) }
   if ($Prune) { $arguments += '-Prune' }
   if ($SkipPlugins) { $arguments += '-SkipPlugins' }
@@ -3610,32 +3610,32 @@ function Invoke-Upgrade {
   return $code
 }
 
-# A float-ai command on the PATH that opens this checkout's menu from any folder.
+# A batrix command on the PATH that opens this checkout's menu from any folder.
 # Exit codes: 0 written and on PATH, 3 written but the folder is not on PATH (the line to add is printed).
-# Where the float-ai command goes and what it holds.
+# Where the batrix command goes and what it holds.
 function Get-LinkTarget {
-  $script = Join-Path $Root 'float.ps1'
-  $bin = if ($env:FLOAT_AI_BIN) { $env:FLOAT_AI_BIN }
-    elseif ($IsWindows) { Join-Path $env:LOCALAPPDATA 'float-ai/bin' }
+  $script = Join-Path $Root 'batrix.ps1'
+  $bin = if ($env:BATRIX_BIN) { $env:BATRIX_BIN }
+    elseif ($IsWindows) { Join-Path $env:LOCALAPPDATA 'batrix/bin' }
     else { Join-Path $HomeDir '.local/bin' }
-  $file = Join-Path $bin $(if ($IsWindows) { 'float-ai.cmd' } else { 'float-ai' })
+  $file = Join-Path $bin $(if ($IsWindows) { 'batrix.cmd' } else { 'batrix' })
   # Quotes and percent signs in the path would otherwise end the string or expand as variables.
   $text = if ($IsWindows) { "@echo off`r`npwsh -NoProfile -File `"$($script.Replace('%', '%%'))`" %*`r`n" }
     else { "#!/bin/sh`nexec pwsh -NoProfile -File '$($script.Replace("'", "'\''"))' `"`$@`"`n" }
   return [pscustomobject]@{ Bin = $bin; File = $file; Text = $text }
 }
 
-# Every install adds the float-ai command when it is missing, so it does not depend on the installer.
+# Every install adds the batrix command when it is missing, so it does not depend on the installer.
 function Install-LinkIfMissing {
   if ($script:ProjectDir) { return }
   $target = Get-LinkTarget
-  if ((Test-Tool 'float-ai') -or ((Test-Path -LiteralPath $target.File) -and [IO.File]::ReadAllText($target.File) -eq $target.Text)) { return }
-  Section 'float-ai command'
+  if ((Test-Tool 'batrix') -or ((Test-Path -LiteralPath $target.File) -and [IO.File]::ReadAllText($target.File) -eq $target.Text)) { return }
+  Section 'batrix command'
   [void] (Install-Link)
 }
 
 function Install-Link {
-  $script = Join-Path $Root 'float.ps1'
+  $script = Join-Path $Root 'batrix.ps1'
   $onWindows = $IsWindows
   $target = Get-LinkTarget
   $bin = $target.Bin
@@ -3647,7 +3647,7 @@ function Install-Link {
   [IO.File]::WriteAllText($file, $text, [Text.UTF8Encoding]::new($false))
   if (-not $onWindows) { chmod +x $file }
   $separator = [IO.Path]::PathSeparator
-  if ($onWindows -and -not $env:FLOAT_AI_BIN) {
+  if ($onWindows -and -not $env:BATRIX_BIN) {
     # Read the user PATH as stored (unexpanded, same value kind) so %VARS% in it survive.
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
     try {
@@ -3659,8 +3659,8 @@ function Install-Link {
         Step (T 'add {0} to your PATH' @($bin))
         $key.SetValue('Path', ((@($parts) + $bin) -join $separator), $kind)
         # Setting and removing a temporary variable broadcasts the change to running programs.
-        [Environment]::SetEnvironmentVariable('FLOAT_AI_PATH_REFRESH', '1', 'User')
-        [Environment]::SetEnvironmentVariable('FLOAT_AI_PATH_REFRESH', $null, 'User')
+        [Environment]::SetEnvironmentVariable('BATRIX_PATH_REFRESH', '1', 'User')
+        [Environment]::SetEnvironmentVariable('BATRIX_PATH_REFRESH', $null, 'User')
       }
     }
     finally { $key.Dispose() }
@@ -3676,7 +3676,7 @@ function Install-Link {
     return 3
   }
   # Inside a live install, the line joins install's summary box: Done there would close the screen early.
-  $next = 'Open a new terminal and run float-ai from any folder (float-ai setup -Project . for one project).'
+  $next = 'Open a new terminal and run batrix from any folder (batrix setup -Project . for one project).'
   if ($script:Live) { Note $next } else { Done (T 'Done. {0}' @(T $next)) }
   return 0
 }
@@ -3699,7 +3699,7 @@ $Interactive = $Command -in @('', 'setup', 'models') -and -not $script:Scripted 
 try {
   switch ($Command) {
     '' {
-      if ([Console]::IsInputRedirected -and -not $script:Scripted) { Say 'The menu needs a terminal. Run float-ai install, doctor, export or list instead.'; exit 2 }
+      if ([Console]::IsInputRedirected -and -not $script:Scripted) { Say 'The menu needs a terminal. Run batrix install, doctor, export or list instead.'; exit 2 }
       Clear-Screen
       Confirm-Language
       Invoke-Menu

@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# float-ai bootstrap installer for macOS and Linux.
+# batrix bootstrap installer for macOS and Linux.
 #
-#   curl -fsSL https://raw.githubusercontent.com/FloatBatti/float-ai/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/FloatBatti/batrix-ai/main/kit/install.sh | bash
 #
-# It checks git, PowerShell 7.5+ (pwsh) and Claude Code, clones float-ai (or updates an
-# existing clone), puts the float-ai command on PATH and opens the float-ai menu.
+# It checks git, PowerShell 7.5+ (pwsh) and Claude Code, clones batrix-ai (or updates an
+# existing clone), puts the batrix command on PATH and opens the batrix menu.
 # It never installs packages itself: when git or pwsh is missing it prints the command to run.
 #
 # Options (environment variables):
-#   FLOAT_AI_HOME        Folder to clone into. Default: $HOME/float-ai
-#   FLOAT_AI_REPO        Repository to clone. Default: https://github.com/FloatBatti/float-ai.git
-#   FLOAT_AI_SKIP_RUN=1  Only clone or update; do not run float.ps1.
+#   BATRIX_HOME        Folder to clone into. Default: $HOME/batrix
+#   BATRIX_REPO        Repository to clone. Default: https://github.com/FloatBatti/batrix-ai.git
+#   BATRIX_SKIP_RUN=1  Only clone or update; do not run kit/batrix.ps1.
 #
 # Everything runs inside main, called on the last line, so a partial download runs nothing.
 
@@ -18,8 +18,8 @@ set -u
 
 main() {
   local min_major=7 min_minor=5
-  local dir="${FLOAT_AI_HOME:-$HOME/float-ai}"
-  local repo="${FLOAT_AI_REPO:-https://github.com/FloatBatti/float-ai.git}"
+  local dir="${BATRIX_HOME:-$HOME/batrix}"
+  local repo="${BATRIX_REPO:-https://github.com/FloatBatti/batrix-ai.git}"
   local os
   os="$(uname -s 2>/dev/null || echo unknown)"
 
@@ -51,7 +51,7 @@ main() {
     fi
   }
 
-  printf '\n%sfloat-ai installer%s\n\n' "$c_title" "$c_reset"
+  printf '\n%sbatrix installer%s\n\n' "$c_title" "$c_reset"
 
   # 1. git
   if command -v git >/dev/null 2>&1; then
@@ -94,26 +94,26 @@ main() {
   if command -v claude >/dev/null 2>&1; then
     step ok 'Claude Code (claude)'
   else
-    step warning 'Claude Code (claude) was not found; float-ai sets it up, so install it too:'
+    step warning 'Claude Code (claude) was not found; batrix sets it up, so install it too:'
     hint 'https://code.claude.com/docs/en/setup'
   fi
 
   # 4. Clone or update
-  if [ -d "$dir/.git" ] && [ -f "$dir/float.ps1" ]; then
+  if [ -d "$dir/.git" ] && [ -f "$dir/kit/batrix.ps1" ]; then
     step updating "$dir (git pull --ff-only)"
     if git -C "$dir" pull --ff-only --quiet </dev/null; then
-      step ok "float-ai is up to date in $dir"
+      step ok "batrix is up to date in $dir"
     else
       step warning 'Could not update (local changes or no network?); keeping the current copy.'
     fi
   else
     if [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
-      step failed "$dir exists and is not a float-ai clone."
-      hint 'Move it away, or choose another folder with FLOAT_AI_HOME, and run this installer again.'
+      step failed "$dir exists and is not a batrix-ai clone."
+      hint 'Move it away, or choose another folder with BATRIX_HOME, and run this installer again.'
       return 1
     elif [ -e "$dir" ] && [ ! -d "$dir" ]; then
       step failed "$dir exists and is not a folder."
-      hint 'Choose another folder with FLOAT_AI_HOME and run this installer again.'
+      hint 'Choose another folder with BATRIX_HOME and run this installer again.'
       return 1
     fi
     step cloning "$repo -> $dir"
@@ -121,36 +121,37 @@ main() {
       step failed 'git clone failed'
       return 1
     fi
-    step ok "float-ai cloned into $dir"
+    step ok "batrix-ai cloned into $dir"
   fi
 
-  # 5. float-ai command and menu
-  local script="$dir/float.ps1"
-  if [ "${FLOAT_AI_SKIP_RUN:-}" = 1 ]; then
-    step skipped 'float.ps1 (FLOAT_AI_SKIP_RUN=1)'
-    printf '\n%sDone. Open the menu with: pwsh %s   (or float-ai, once linked)%s\n' "$c_title" "$script" "$c_reset"
+  # 5. batrix command and menu
+  # The kit lives in the kit/ folder of the batrix-ai repository.
+  local script="$dir/kit/batrix.ps1"
+  if [ "${BATRIX_SKIP_RUN:-}" = 1 ]; then
+    step skipped 'batrix.ps1 (BATRIX_SKIP_RUN=1)'
+    printf '\n%sDone. Open the menu with: pwsh %s   (or batrix, once linked)%s\n' "$c_title" "$script" "$c_reset"
     return 0
   fi
 
   local link_code=0 on_path=0
   with_tty pwsh -NoProfile -File "$script" link || link_code=$?
   if [ "$link_code" -eq 0 ]; then
-    step ok 'float-ai command added to PATH'
+    step ok 'batrix command added to PATH'
     on_path=1
   elif [ "$link_code" -eq 3 ]; then
-    step warning 'float-ai command written, but its folder is not on your PATH (see the line above).'
+    step warning 'batrix command written, but its folder is not on your PATH (see the line above).'
   else
-    step warning "Could not add the float-ai command (float.ps1 link exited with code $link_code)."
+    step warning "Could not add the batrix command (batrix.ps1 link exited with code $link_code)."
   fi
 
-  step opening 'float-ai menu'
+  step opening 'batrix menu'
   local menu_code=0
   with_tty pwsh -NoProfile -File "$script" || menu_code=$?
 
   if [ "$on_path" -eq 1 ]; then
-    printf '\n%sDone. Open the menu later with: float-ai   (in a new terminal)%s\n' "$c_title" "$c_reset"
+    printf '\n%sDone. Open the menu later with: batrix   (in a new terminal)%s\n' "$c_title" "$c_reset"
   else
-    printf '\n%sDone. Open the menu later with: pwsh %s   (or add the float-ai folder to your PATH)%s\n' "$c_title" "$script" "$c_reset"
+    printf '\n%sDone. Open the menu later with: pwsh %s   (or add its folder to your PATH)%s\n' "$c_title" "$script" "$c_reset"
   fi
   return "$menu_code"
 }
