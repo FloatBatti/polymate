@@ -173,12 +173,12 @@ pub fn run(
             window_min_size: Some(size(px(720.), px(480.))),
             window_background: crate::shared::themes::window_background(),
             titlebar: Some(TitlebarOptions {
-                title: Some("float-ai".into()),
+                title: Some("batrix-ai".into()),
                 appears_transparent: true,
                 // Centered in the 36 px title bar (workspace.rs).
                 traffic_light_position: Some(point(px(14.), px(11.))),
             }),
-            app_id: Some("dev.floatbatti.float-ai-ui".into()),
+            app_id: Some("dev.floatbatti.batrix-ai".into()),
             #[cfg(target_os = "linux")]
             icon: crate::platform::icons::window_icon(),
             ..TitleBar::window_options()
@@ -678,7 +678,7 @@ const TERMINAL_KEEPS: [&str; 26] = [
 /// registers): the labels are fixed when `cx.set_menus` receives them.
 fn set_menus(cx: &mut App) {
     let menu = Menu {
-        name: "float-ai".into(),
+        name: "batrix-ai".into(),
         items: vec![
             MenuItem::action(language::text(cx, "menu.new_tab"), NewTab),
             MenuItem::action(language::text(cx, "menu.new_terminal_tab"), NewTerminalTab),

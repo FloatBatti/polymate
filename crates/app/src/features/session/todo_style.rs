@@ -101,6 +101,6 @@ fn save(key: &str, value: serde_json::Value) {
     if let Some(path) = crate::shared::themes::store_path()
         && let Err(err) = crate::shared::themes::write_key(&path, key, value)
     {
-        eprintln!("float-ai-ui: could not save the task list setting: {err}");
+        eprintln!("batrix-ai: could not save the task list setting: {err}");
     }
 }

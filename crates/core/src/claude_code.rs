@@ -1,0 +1,661 @@
+//! Claude Code as the agent engine: the pure half of its adapter.
+//!
+//! Claude Code runs headless (`claude -p --input-format stream-json
+//! --output-format stream-json`) and speaks JSON lines. The app's session
+//! layer was written against Pi's RPC events, so [`Translator`] turns Claude
+//! Code's records into the Pi-shaped events [`crate::transcript::Transcript`]
+//! already applies, and [`user_input`] turns the app's `prompt` command into
+//! the user line Claude Code reads. No processes here: the transport lives
+//! in `pi-rpc`.
+
+use std::collections::HashMap;
+
+use serde_json::{Value, json};
+
+/// The provider name the app shows for Claude Code's models.
+pub const PROVIDER: &str = "anthropic";
+
+/// Claude Code's stdin line for the app's `prompt` command
+/// (`{"type":"prompt","message":…,"images":[{"type":"image","data":…,"mimeType":…}]}`).
+/// `None` for any other command.
+pub fn user_input(command: &Value) -> Option<Value> {
+    if command["type"] != "prompt" {
+        return None;
+    }
+    let text = command["message"].as_str().unwrap_or_default();
+    let images: Vec<Value> = command["images"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|image| {
+            Some(json!({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": image["mimeType"].as_str()?,
+                    "data": image["data"].as_str()?,
+                },
+            }))
+        })
+        .collect();
+    let content = if images.is_empty() {
+        Value::String(text.to_string())
+    } else {
+        let mut blocks = images;
+        if !text.is_empty() {
+            blocks.push(json!({"type": "text", "text": text}));
+        }
+        Value::Array(blocks)
+    };
+    Some(json!({
+        "type": "user",
+        "message": {"role": "user", "content": content},
+        "parent_tool_use_id": null,
+    }))
+}
+
+/// A Claude Code tool call as the app's tool cards know it: Pi's tool name
+/// and argument keys where Pi has the same tool, else Claude Code's own.
+pub fn tool_call(name: &str, input: &Value) -> (String, Value) {
+    let path = || input["file_path"].clone();
+    match name {
+        "Bash" => (
+            "bash".into(),
+            json!({"command": input["command"], "description": input["description"]}),
+        ),
+        "Read" => ("read".into(), json!({"path": path()})),
+        "Write" => (
+            "write".into(),
+            json!({"path": path(), "content": input["content"]}),
+        ),
+        "Edit" => ("edit".into(), json!({"path": path()})),
+        "Grep" => (
+            "grep".into(),
+            json!({"pattern": input["pattern"], "path": input["path"]}),
+        ),
+        "Glob" => (
+            "find".into(),
+            json!({"pattern": input["pattern"], "path": input["path"]}),
+        ),
+        _ => (name.to_string(), input.clone()),
+    }
+}
+
+/// The diff an `Edit` card shows: the old lines removed, the new ones added.
+fn edit_diff(input: &Value) -> Option<String> {
+    let old = input["old_string"].as_str()?;
+    let new = input["new_string"].as_str()?;
+    let lines = old
+        .lines()
+        .map(|line| format!("-{line}"))
+        .chain(new.lines().map(|line| format!("+{line}")));
+    Some(lines.collect::<Vec<_>>().join("\n"))
+}
+
+/// Claude Code content blocks as Pi content: text stays, images take Pi's
+/// `{"type":"image","data","mimeType"}` shape, anything else is dropped.
+fn pi_content(content: &Value) -> Value {
+    match content {
+        Value::String(text) => json!([{"type": "text", "text": text}]),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| match block["type"].as_str() {
+                Some("text") => Some(json!({"type": "text", "text": block["text"]})),
+                Some("image") => Some(json!({
+                    "type": "image",
+                    "data": block["source"]["data"],
+                    "mimeType": block["source"]["media_type"],
+                })),
+                _ => None,
+            })
+            .collect(),
+        _ => json!([]),
+    }
+}
+
+/// An assistant message's blocks as Pi's: `text`, `thinking`, and a
+/// `toolCall` placeholder that keeps the block indices.
+fn pi_blocks(content: &Value) -> Vec<Value> {
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|block| match block["type"].as_str() {
+            Some("text") => json!({"type": "text", "text": block["text"]}),
+            Some("thinking") => json!({"type": "thinking", "thinking": block["thinking"]}),
+            _ => json!({"type": "toolCall"}),
+        })
+        .collect()
+}
+
+/// Anthropic's usage as Pi's (`input`, `output`, `cacheRead`, `cacheWrite`).
+fn pi_usage(usage: &Value) -> Value {
+    json!({
+        "input": usage["input_tokens"].as_u64().unwrap_or(0),
+        "output": usage["output_tokens"].as_u64().unwrap_or(0),
+        "cacheRead": usage["cache_read_input_tokens"].as_u64().unwrap_or(0),
+        "cacheWrite": usage["cache_creation_input_tokens"].as_u64().unwrap_or(0),
+    })
+}
+
+/// What the session learned from Claude Code's `system`/`init` record and
+/// its `initialize` answer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Session {
+    pub id: Option<String>,
+    pub model: Option<String>,
+    pub permission_mode: Option<String>,
+    /// `(value, display name)` of each model the account can pick.
+    pub models: Vec<(String, String)>,
+    /// `(name, description)` of each slash command.
+    pub commands: Vec<(String, String)>,
+    /// What the session has cost so far, as Claude Code estimates it (USD).
+    pub cost: f64,
+}
+
+impl Session {
+    /// Fill in from the `initialize` answer.
+    pub fn initialized(&mut self, answer: &Value) {
+        self.models = answer["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|model| {
+                let value = model["value"].as_str()?;
+                let name = model["displayName"].as_str().unwrap_or(value);
+                Some((value.to_string(), name.to_string()))
+            })
+            .collect();
+        self.commands = commands(&answer["commands"]);
+        if let Some(mode) = answer["current_permission_mode"].as_str() {
+            self.permission_mode = Some(mode.to_string());
+        }
+    }
+
+    /// The model as Pi's `get_state` names it.
+    pub fn model_info(&self) -> Value {
+        match &self.model {
+            Some(id) => {
+                let name = self
+                    .models
+                    .iter()
+                    .find(|(value, _)| value == id)
+                    .map_or(id.as_str(), |(_, name)| name.as_str());
+                json!({"provider": PROVIDER, "id": id, "name": name, "input": ["text", "image"]})
+            }
+            None => Value::Null,
+        }
+    }
+}
+
+fn commands(list: &Value) -> Vec<(String, String)> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|command| match command {
+            Value::String(name) => Some((name.clone(), String::new())),
+            _ => Some((
+                command["name"].as_str()?.to_string(),
+                command["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            )),
+        })
+        .collect()
+}
+
+/// The streamed assistant message being built from `stream_event`s.
+#[derive(Default)]
+struct Live {
+    blocks: Vec<Value>,
+    usage: Value,
+    stop_reason: Option<String>,
+}
+
+/// Turns Claude Code's stdout records into Pi-shaped session events.
+#[derive(Default)]
+pub struct Translator {
+    pub session: Session,
+    running: bool,
+    live: Option<Live>,
+    /// Ids of assistant messages already shown from their stream.
+    streamed: Vec<String>,
+    /// Each tool call's Claude Code name and input, for its result.
+    calls: HashMap<String, (String, Value)>,
+}
+
+impl Translator {
+    /// The Pi events for one Claude Code record. Control records are the
+    /// transport's business and give none.
+    pub fn record(&mut self, record: &Value) -> Vec<Value> {
+        let mut out = Vec::new();
+        match record["type"].as_str() {
+            Some("system") => self.system(record, &mut out),
+            Some("stream_event") if record["parent_tool_use_id"].is_null() => {
+                self.stream(&record["event"], &mut out)
+            }
+            Some("assistant") if record["parent_tool_use_id"].is_null() => {
+                self.assistant(&record["message"], &mut out)
+            }
+            Some("user") if record["parent_tool_use_id"].is_null() => {
+                self.user(&record["message"], &mut out)
+            }
+            Some("result") => {
+                if let Some(cost) = record["total_cost_usd"].as_f64() {
+                    self.session.cost = cost;
+                }
+                if record["is_error"] == true {
+                    let text = record["result"]
+                        .as_str()
+                        .filter(|text| !text.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| {
+                            record["errors"]
+                                .as_array()
+                                .and_then(|errors| errors.first())
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                        })
+                        .unwrap_or_else(|| format!("Claude Code stopped: {}", record["subtype"]));
+                    out.push(json!({
+                        "type": "message_end",
+                        "message": {"role": "custom", "customType": "error", "content": text},
+                    }));
+                }
+                self.settle(&mut out);
+            }
+            _ => {}
+        }
+        out
+    }
+
+    fn start(&mut self, out: &mut Vec<Value>) {
+        if !self.running {
+            self.running = true;
+            out.push(json!({"type": "agent_start"}));
+        }
+    }
+
+    fn settle(&mut self, out: &mut Vec<Value>) {
+        if self.live.take().is_some() {
+            out.push(json!({"type": "message_end", "message": {"role": "assistant", "stopReason": "aborted", "content": []}}));
+        }
+        if self.running {
+            self.running = false;
+            out.push(json!({"type": "agent_settled"}));
+        }
+    }
+
+    fn system(&mut self, record: &Value, out: &mut Vec<Value>) {
+        match record["subtype"].as_str() {
+            Some("init") => {
+                let session = &mut self.session;
+                session.id = record["session_id"].as_str().map(str::to_string);
+                session.model = record["model"].as_str().map(str::to_string);
+                session.permission_mode = record["permissionMode"].as_str().map(str::to_string);
+                if session.commands.is_empty() {
+                    session.commands = commands(&record["slash_commands"]);
+                }
+            }
+            Some("api_retry") => out.push(json!({
+                "type": "auto_retry_start",
+                "attempt": record["attempt"],
+                "maxAttempts": record["max_retries"],
+                "errorMessage": record["error"],
+            })),
+            Some("status") if record["status"] == "compacting" => {
+                out.push(json!({"type": "compaction_start"}))
+            }
+            Some("compact_boundary") => out.push(json!({
+                "type": "compaction_end",
+                "result": {"tokensBefore": record["compact_metadata"]["pre_tokens"]},
+            })),
+            _ => {}
+        }
+    }
+
+    fn stream(&mut self, event: &Value, out: &mut Vec<Value>) {
+        match event["type"].as_str() {
+            Some("message_start") => {
+                self.start(out);
+                if let Some(id) = event["message"]["id"].as_str() {
+                    self.streamed.push(id.to_string());
+                }
+                self.live = Some(Live {
+                    usage: event["message"]["usage"].clone(),
+                    ..Live::default()
+                });
+                out.push(json!({"type": "message_start", "message": {"role": "assistant", "content": []}}));
+            }
+            Some("content_block_start") => {
+                let Some(live) = &mut self.live else { return };
+                let index = event["index"].as_u64().unwrap_or(0) as usize;
+                let block = &event["content_block"];
+                let (kind, pi) = match block["type"].as_str() {
+                    Some("text") => ("text_start", json!({"type": "text", "text": ""})),
+                    Some("thinking") => (
+                        "thinking_start",
+                        json!({"type": "thinking", "thinking": ""}),
+                    ),
+                    _ => ("toolcall_start", json!({"type": "toolCall"})),
+                };
+                while live.blocks.len() <= index {
+                    live.blocks.push(json!({"type": "toolCall"}));
+                }
+                live.blocks[index] = pi;
+                out.push(update(json!({"type": kind, "contentIndex": index})));
+            }
+            Some("content_block_delta") => {
+                let Some(live) = &mut self.live else { return };
+                let index = event["index"].as_u64().unwrap_or(0) as usize;
+                let delta = &event["delta"];
+                let (kind, key, text) = match delta["type"].as_str() {
+                    Some("text_delta") => ("text_delta", "text", &delta["text"]),
+                    Some("thinking_delta") => ("thinking_delta", "thinking", &delta["thinking"]),
+                    _ => return,
+                };
+                let text = text.as_str().unwrap_or_default();
+                if let Some(block) = live.blocks.get_mut(index)
+                    && let Some(so_far) = block[key].as_str()
+                {
+                    block[key] = Value::String(format!("{so_far}{text}"));
+                }
+                out.push(update(
+                    json!({"type": kind, "contentIndex": index, "delta": text}),
+                ));
+            }
+            Some("message_delta") => {
+                if let Some(live) = &mut self.live {
+                    if let Some(output) = event["usage"]["output_tokens"].as_u64() {
+                        live.usage["output_tokens"] = output.into();
+                    }
+                    live.stop_reason = event["delta"]["stop_reason"].as_str().map(str::to_string);
+                }
+            }
+            Some("message_stop") => {
+                if let Some(live) = self.live.take() {
+                    let stop = match live.stop_reason.as_deref() {
+                        Some("tool_use") => "toolUse",
+                        Some("max_tokens") => "length",
+                        _ => "stop",
+                    };
+                    out.push(json!({
+                        "type": "message_end",
+                        "message": {
+                            "role": "assistant",
+                            "content": live.blocks,
+                            "usage": pi_usage(&live.usage),
+                            "stopReason": stop,
+                        },
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn assistant(&mut self, message: &Value, out: &mut Vec<Value>) {
+        self.start(out);
+        let id = message["id"].as_str().unwrap_or_default();
+        // Without a stream (no partial messages) the message shows whole.
+        if !self.streamed.iter().any(|seen| seen == id) {
+            let blocks: Vec<Value> = pi_blocks(&message["content"])
+                .into_iter()
+                .filter(|block| block["type"] != "toolCall")
+                .collect();
+            if !blocks.is_empty() {
+                let message = json!({
+                    "role": "assistant",
+                    "content": blocks,
+                    "usage": pi_usage(&message["usage"]),
+                    "stopReason": "stop",
+                });
+                out.push(json!({"type": "message_start", "message": message}));
+                out.push(json!({"type": "message_end", "message": message}));
+            }
+        }
+        for block in message["content"].as_array().into_iter().flatten() {
+            if block["type"] != "tool_use" {
+                continue;
+            }
+            let Some(call_id) = block["id"].as_str() else {
+                continue;
+            };
+            if self.calls.contains_key(call_id) {
+                continue;
+            }
+            let name = block["name"].as_str().unwrap_or_default();
+            let (pi_name, args) = tool_call(name, &block["input"]);
+            self.calls.insert(
+                call_id.to_string(),
+                (name.to_string(), block["input"].clone()),
+            );
+            out.push(json!({
+                "type": "tool_execution_start",
+                "toolCallId": call_id,
+                "toolName": pi_name,
+                "args": args,
+            }));
+        }
+    }
+
+    fn user(&mut self, message: &Value, out: &mut Vec<Value>) {
+        let content = &message["content"];
+        let results: Vec<&Value> = content
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|block| block["type"] == "tool_result")
+            .collect();
+        if results.is_empty() {
+            // The prompt, echoed back by `--replay-user-messages`.
+            self.start(out);
+            let content = match content {
+                Value::String(_) => content.clone(),
+                _ => pi_content(content),
+            };
+            out.push(
+                json!({"type": "message_start", "message": {"role": "user", "content": content}}),
+            );
+            return;
+        }
+        for result in results {
+            let call_id = result["tool_use_id"].as_str().unwrap_or_default();
+            let details = match self.calls.get(call_id) {
+                Some((name, input)) if name == "Edit" => {
+                    edit_diff(input).map_or(Value::Null, |diff| json!({"diff": diff}))
+                }
+                _ => Value::Null,
+            };
+            out.push(json!({
+                "type": "tool_execution_end",
+                "toolCallId": call_id,
+                "isError": result["is_error"].as_bool().unwrap_or(false),
+                "result": {"content": pi_content(&result["content"]), "details": details},
+            }));
+        }
+    }
+}
+
+fn update(event: Value) -> Value {
+    json!({"type": "message_update", "assistantMessageEvent": event})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transcript::Transcript;
+
+    fn feed(translator: &mut Translator, records: &[Value]) -> Vec<Value> {
+        records.iter().flat_map(|r| translator.record(r)).collect()
+    }
+
+    fn stream(event: Value) -> Value {
+        json!({"type": "stream_event", "event": event, "parent_tool_use_id": null})
+    }
+
+    #[test]
+    fn prompt_becomes_a_user_line_with_images_first() {
+        let line = user_input(&json!({
+            "type": "prompt",
+            "message": "what is this?",
+            "images": [{"type": "image", "data": "AAA", "mimeType": "image/png"}],
+        }))
+        .unwrap();
+        assert_eq!(line["type"], "user");
+        assert_eq!(line["parent_tool_use_id"], Value::Null);
+        let content = &line["message"]["content"];
+        assert_eq!(content[0]["source"]["media_type"], "image/png");
+        assert_eq!(content[0]["source"]["data"], "AAA");
+        assert_eq!(content[1]["text"], "what is this?");
+        assert_eq!(
+            user_input(&json!({"type": "prompt", "message": "hi"})).unwrap()["message"]["content"],
+            "hi"
+        );
+        assert!(user_input(&json!({"type": "abort"})).is_none());
+    }
+
+    #[test]
+    fn tools_take_pi_names_and_keys() {
+        let (name, args) = tool_call("Edit", &json!({"file_path": "src/a.rs"}));
+        assert_eq!((name.as_str(), &args["path"]), ("edit", &json!("src/a.rs")));
+        assert_eq!(tool_call("Glob", &json!({"pattern": "*.rs"})).0, "find");
+        let (name, args) = tool_call("WebFetch", &json!({"url": "u"}));
+        assert_eq!((name.as_str(), &args["url"]), ("WebFetch", &json!("u")));
+    }
+
+    #[test]
+    fn init_names_the_session_and_initialize_the_models() {
+        let mut t = Translator::default();
+        t.record(&json!({
+            "type": "system", "subtype": "init", "session_id": "s1",
+            "model": "claude-opus-5", "permissionMode": "default",
+            "slash_commands": ["review", "compact"],
+        }));
+        t.session.initialized(&json!({
+            "models": [{"value": "claude-opus-5", "displayName": "Opus"}],
+            "commands": [{"name": "review", "description": "Review"}],
+            "current_permission_mode": "acceptEdits",
+        }));
+        assert_eq!(t.session.id.as_deref(), Some("s1"));
+        assert_eq!(t.session.model_info()["name"], "Opus");
+        assert_eq!(t.session.model_info()["provider"], PROVIDER);
+        assert_eq!(t.session.commands, vec![("review".into(), "Review".into())]);
+        assert_eq!(t.session.permission_mode.as_deref(), Some("acceptEdits"));
+    }
+
+    #[test]
+    fn a_streamed_turn_with_a_tool_reads_as_pi_events_in_the_transcript() {
+        let mut t = Translator::default();
+        let events = feed(
+            &mut t,
+            &[
+                json!({"type": "user", "message": {"role": "user", "content": "fix it"}, "parent_tool_use_id": null}),
+                stream(
+                    json!({"type": "message_start", "message": {"id": "m1", "usage": {"input_tokens": 10}}}),
+                ),
+                stream(
+                    json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+                ),
+                stream(
+                    json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "On "}}),
+                ),
+                stream(
+                    json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "it."}}),
+                ),
+                stream(
+                    json!({"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use"}}),
+                ),
+                stream(
+                    json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 7}}),
+                ),
+                stream(json!({"type": "message_stop"})),
+                json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m1", "content": [
+                    {"type": "text", "text": "On it."},
+                    {"type": "tool_use", "id": "t1", "name": "Edit", "input": {"file_path": "a.rs", "old_string": "x", "new_string": "y"}},
+                ]}}),
+                json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "t1", "content": "done"},
+                ]}}),
+                json!({"type": "result", "subtype": "success", "is_error": false}),
+            ],
+        );
+        let kinds: Vec<&str> = events.iter().filter_map(|e| e["type"].as_str()).collect();
+        assert_eq!(kinds.first(), Some(&"agent_start"));
+        assert_eq!(kinds.last(), Some(&"agent_settled"));
+        assert_eq!(kinds.iter().filter(|k| **k == "agent_start").count(), 1);
+
+        let mut transcript = Transcript::default();
+        for event in &events {
+            transcript.apply(event);
+        }
+        let text = format!("{:?}", transcript.items);
+        assert!(text.contains("fix it"), "{text}");
+        assert!(text.contains("On it."), "{text}");
+        assert!(text.contains("-x\\n+y"), "{text}");
+        let end = events
+            .iter()
+            .find(|e| e["type"] == "message_end" && e["message"]["role"] == "assistant")
+            .unwrap();
+        assert_eq!(end["message"]["usage"]["output"], 7);
+        assert_eq!(end["message"]["stopReason"], "toolUse");
+    }
+
+    #[test]
+    fn a_message_without_a_stream_shows_whole_and_subagents_stay_out() {
+        let mut t = Translator::default();
+        let events = feed(
+            &mut t,
+            &[
+                json!({"type": "assistant", "parent_tool_use_id": "agent1", "message": {"id": "s", "content": [{"type": "text", "text": "inside"}]}}),
+                json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m", "content": [{"type": "text", "text": "hello"}]}}),
+            ],
+        );
+        let shown: Vec<&Value> = events
+            .iter()
+            .filter(|e| e["type"] == "message_end")
+            .collect();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0]["message"]["content"][0]["text"], "hello");
+    }
+
+    /// A real turn recorded from Claude Code 2.1.337 (Haiku, one Bash call),
+    /// stripped to the records the translator reads.
+    #[test]
+    fn a_recorded_turn_ends_settled_with_its_tool_and_answer() {
+        let mut t = Translator::default();
+        let mut transcript = Transcript::default();
+        let mut kinds = Vec::new();
+        for line in include_str!("../tests/fixtures/claude_code_turn.jsonl").lines() {
+            let record: Value = serde_json::from_str(line).unwrap();
+            for event in t.record(&record) {
+                kinds.push(event["type"].as_str().unwrap_or_default().to_string());
+                transcript.apply(&event);
+            }
+        }
+        assert_eq!(kinds.first().map(String::as_str), Some("agent_start"));
+        assert_eq!(kinds.last().map(String::as_str), Some("agent_settled"));
+        assert!(!transcript.running);
+        assert_eq!(transcript.running_tools(), 0);
+        let items = format!("{:?}", transcript.items);
+        assert!(items.contains("float-probe"), "{items}");
+        assert!(items.contains("Done") || items.contains("done"), "{items}");
+        assert!(t.session.cost > 0.0);
+    }
+
+    #[test]
+    fn a_failed_turn_says_why_and_settles() {
+        let mut t = Translator::default();
+        t.record(&stream(
+            json!({"type": "message_start", "message": {"id": "m"}}),
+        ));
+        let events = t.record(&json!({
+            "type": "result", "subtype": "error_during_execution", "is_error": true,
+            "result": "", "errors": ["Interrupted"],
+        }));
+        assert_eq!(events[0]["message"]["content"], "Interrupted");
+        assert_eq!(events[1]["message"]["stopReason"], "aborted");
+        assert_eq!(events[2]["type"], "agent_settled");
+    }
+}

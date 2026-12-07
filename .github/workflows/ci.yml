@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # float-ai-ui is a private fork: macOS and Linux runners cost more of
+        # batrix-ai is a private fork: macOS and Linux runners cost more of
         # its Actions minutes, so CI tests on Windows only.
         os: [windows-latest]
     runs-on: ${{ matrix.os }}

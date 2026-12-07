@@ -1494,7 +1494,7 @@ pub(super) mod tests {
             "USERPROFILE",
             "APPDATA",
             "LOCALAPPDATA",
-            "FLOAT_AI_UI_DATA_DIR",
+            "BATRIX_AI_DATA_DIR",
             "GENTLE_SHELL_HOME",
             "PI_CODING_AGENT_DIR",
             "GENTLE_PI_CONFIG_HOME",
@@ -1677,7 +1677,7 @@ pub(super) mod tests {
             });
             let _ = window.draw(cx);
         });
-        let data = std::path::PathBuf::from(std::env::var_os("FLOAT_AI_UI_DATA_DIR").unwrap());
+        let data = std::path::PathBuf::from(std::env::var_os("BATRIX_AI_DATA_DIR").unwrap());
         assert!(!data.join("toolchain/bin/gsd").exists());
         for (marker, expected) in [
             ("ordinary", data.join("terminal/bin/gsd")),
@@ -1802,7 +1802,7 @@ pub(super) mod tests {
         cx.simulate_keystrokes("enter");
         let inherited = std::env::var("PATH").unwrap();
         wait_for_shell_output("pane-backend", &inherited);
-        let data = std::env::var("FLOAT_AI_UI_DATA_DIR").unwrap();
+        let data = std::env::var("BATRIX_AI_DATA_DIR").unwrap();
         wait_for_shell_output("shell-ready", &format!("{inherited}:{data}/terminal/bin"));
         cx.update(|window, cx| {
             ws.update(cx, |ws, cx| {

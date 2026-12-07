@@ -10,7 +10,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
     {
-        println!("cargo:rustc-link-arg-bin=float-ai-ui=/STACK:8388608");
+        println!("cargo:rustc-link-arg-bin=batrix-ai=/STACK:8388608");
     }
     #[cfg(windows)]
     {
@@ -59,11 +59,11 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "CompanyName", "FloatBatti"
-      VALUE "FileDescription", "float-ai-ui"
+      VALUE "FileDescription", "batrix-ai"
       VALUE "FileVersion", "{version}"
-      VALUE "InternalName", "float-ai-ui"
-      VALUE "OriginalFilename", "float-ai-ui.exe"
-      VALUE "ProductName", "float-ai-ui"
+      VALUE "InternalName", "batrix-ai"
+      VALUE "OriginalFilename", "batrix-ai.exe"
+      VALUE "ProductName", "batrix-ai"
       VALUE "ProductVersion", "{version}"
       VALUE "LegalCopyright", "MIT License"
     END
@@ -75,7 +75,7 @@ BEGIN
 END
 "#
     );
-    let path = PathBuf::from(env("OUT_DIR")).join("float-ai-ui.rc");
+    let path = PathBuf::from(env("OUT_DIR")).join("batrix-ai.rc");
     std::fs::write(&path, rc).expect("writing the resource script");
     embed_resource::compile(&path, embed_resource::NONE)
         .manifest_optional()

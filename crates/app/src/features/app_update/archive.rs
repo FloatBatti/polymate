@@ -179,10 +179,10 @@ mod tests {
         let archive = dir.join("a.zip");
         let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
         let options = SimpleFileOptions::default();
-        zip.add_directory("float-ai-ui.app/Contents/MacOS/", options)
+        zip.add_directory("batrix-ai.app/Contents/MacOS/", options)
             .unwrap();
         zip.start_file(
-            "float-ai-ui.app/Contents/MacOS/float-ai-ui",
+            "batrix-ai.app/Contents/MacOS/batrix-ai",
             options.unix_permissions(0o755),
         )
         .unwrap();
@@ -190,17 +190,16 @@ mod tests {
         // A `.app` carries symlinks, but only Unix builds extract them; off
         // Unix a symlink is refused (see `refuses_symlinks_off_unix`).
         #[cfg(unix)]
-        zip.add_symlink("float-ai-ui.app/Contents/Current", "MacOS", options)
+        zip.add_symlink("batrix-ai.app/Contents/Current", "MacOS", options)
             .unwrap();
-        zip.start_file("__MACOSX/._float-ai-ui.app", options)
-            .unwrap();
+        zip.start_file("__MACOSX/._batrix-ai.app", options).unwrap();
         zip.write_all(b"fork").unwrap();
         zip.finish().unwrap();
 
         let text = Extraction::english();
         let out = dir.join("out");
         extract_zip(&archive, &out, &text).unwrap();
-        let binary = out.join("float-ai-ui.app/Contents/MacOS/float-ai-ui");
+        let binary = out.join("batrix-ai.app/Contents/MacOS/batrix-ai");
         assert_eq!(fs::read(&binary).unwrap(), b"binary");
         #[cfg(unix)]
         {
@@ -209,13 +208,13 @@ mod tests {
                 fs::metadata(&binary).unwrap().permissions().mode() & 0o777,
                 0o755
             );
-            let link = out.join("float-ai-ui.app/Contents/Current");
+            let link = out.join("batrix-ai.app/Contents/Current");
             assert_eq!(fs::read_link(&link).unwrap(), Path::new("MacOS"));
         }
         assert!(!out.join("__MACOSX").exists());
         assert_eq!(
             find_payload("macos", &out, "0.2.0", &Words::english()).unwrap(),
-            out.join("float-ai-ui.app")
+            out.join("batrix-ai.app")
         );
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -243,7 +242,7 @@ mod tests {
     fn extracts_ditto_zip() {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = temp_dir("ditto");
-        let bundle = fake_bundle(&dir.join("src"), "float-ai-ui.app", "binary");
+        let bundle = fake_bundle(&dir.join("src"), "batrix-ai.app", "binary");
         let binary = bundle.join("Contents/MacOS").join(BINARY);
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
         std::os::unix::fs::symlink("MacOS", bundle.join("Contents/Current")).unwrap();
@@ -330,7 +329,7 @@ mod tests {
             header.set_size(6);
             header.set_mode(0o755);
             header.set_cksum();
-            tar.append_data(&mut header, "float-ai-ui-0.2.0/float-ai-ui", &b"binary"[..])
+            tar.append_data(&mut header, "batrix-ai-0.2.0/batrix-ai", &b"binary"[..])
                 .unwrap();
             tar.into_inner().unwrap().finish().unwrap();
         }

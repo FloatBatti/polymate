@@ -1,0 +1,125 @@
+{
+  "comment": "Model and effort for each subagent. Models: fable, opus, sonnet, haiku. Effort: low, medium, high, xhigh, max, or empty for the model's default (haiku takes none). The repository's agent files use the default preset; each machine can pick another one or its own per agent with ./batrix.ps1 setup.",
+  "default": "balanced",
+  "presets": {
+    "balanced": {
+      "description": "Opus where judgment matters most, Sonnet for the rest",
+      "agents": {
+        "odd-explorer": {
+          "model": "sonnet",
+          "effort": "medium"
+        },
+        "odd-worker": {
+          "model": "opus",
+          "effort": "high"
+        },
+        "odd-verify": {
+          "model": "sonnet",
+          "effort": "low"
+        },
+        "jd-judge-a": {
+          "model": "opus",
+          "effort": "high"
+        },
+        "jd-judge-b": {
+          "model": "sonnet",
+          "effort": "high"
+        },
+        "jd-fix-agent": {
+          "model": "sonnet",
+          "effort": "medium"
+        }
+      }
+    },
+    "performance": {
+      "description": "Opus everywhere it helps, higher effort",
+      "agents": {
+        "odd-explorer": {
+          "model": "sonnet",
+          "effort": "high"
+        },
+        "odd-worker": {
+          "model": "opus",
+          "effort": "high"
+        },
+        "odd-verify": {
+          "model": "opus",
+          "effort": "medium"
+        },
+        "jd-judge-a": {
+          "model": "opus",
+          "effort": "high"
+        },
+        "jd-judge-b": {
+          "model": "opus",
+          "effort": "high"
+        },
+        "jd-fix-agent": {
+          "model": "opus",
+          "effort": "high"
+        }
+      }
+    },
+    "economy": {
+      "description": "Sonnet and Haiku, lowest cost",
+      "agents": {
+        "odd-explorer": {
+          "model": "haiku",
+          "effort": ""
+        },
+        "odd-worker": {
+          "model": "sonnet",
+          "effort": "medium"
+        },
+        "odd-verify": {
+          "model": "haiku",
+          "effort": ""
+        },
+        "jd-judge-a": {
+          "model": "sonnet",
+          "effort": "medium"
+        },
+        "jd-judge-b": {
+          "model": "haiku",
+          "effort": ""
+        },
+        "jd-fix-agent": {
+          "model": "sonnet",
+          "effort": "low"
+        }
+      }
+    }
+  },
+  "roles": {
+    "odd-explorer": {
+      "label": "Explorer",
+      "summary": "reads the code before a change and maps it",
+      "detail": "Reads code and docs before a change and hands back a short map with file:line evidence. Runs when understanding a task needs more than a few lookups. Read-only, so a fast model is usually enough."
+    },
+    "odd-worker": {
+      "label": "Worker",
+      "summary": "writes one part of a split change",
+      "detail": "Writes one piece of a change (code, tests and docs) when the work is split into parallel parts. It does the heavy lifting, so it gains the most from a strong model."
+    },
+    "odd-verify": {
+      "label": "Verifier",
+      "summary": "checks finished risky work against your request",
+      "detail": "Checks a finished feature against what you asked for, with fresh eyes, and reports pass or fail per requirement. Runs only for risky changes."
+    },
+    "jd-judge-a": {
+      "label": "Review judge A",
+      "summary": "first blind reviewer of risky changes",
+      "detail": "One of two blind reviewers that look for bugs, security and design problems in a risky change. A different model than judge B gives more varied findings."
+    },
+    "jd-judge-b": {
+      "label": "Review judge B",
+      "summary": "second blind reviewer",
+      "detail": "The second blind reviewer. Only problems both judges find get fixed, so a cheaper or different model here still adds a useful second opinion."
+    },
+    "jd-fix-agent": {
+      "label": "Fixer",
+      "summary": "applies only the fixes both judges agreed on",
+      "detail": "Applies only the fixes both judges agreed on, and nothing else. Small, focused edits."
+    }
+  }
+}

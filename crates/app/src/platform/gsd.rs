@@ -14,7 +14,10 @@ use std::path::{Path, PathBuf};
 
 /// The line that marks a `gsd` file as ours, so it is never overwritten or
 /// refreshed when it belongs to something else.
-const MARKER: &str = "float-ai-ui gsd shim";
+const MARKER: &str = "batrix-ai gsd shim";
+/// The marker of shims written before the app was renamed batrix-ai: still
+/// ours, so they are refreshed (and get the new marker) instead of orphaned.
+const FORMER_MARKER: &str = "float-ai-ui gsd shim";
 
 /// Where the app keeps the shim: `~/.local/bin` on macOS and Linux (usually on
 /// PATH already), its own data folder on Windows.
@@ -48,7 +51,8 @@ fn shim_body(exe: &Path) -> String {
 }
 
 fn is_ours(path: &Path) -> bool {
-    std::fs::read_to_string(path).is_ok_and(|body| body.contains(MARKER))
+    std::fs::read_to_string(path)
+        .is_ok_and(|body| body.contains(MARKER) || body.contains(FORMER_MARKER))
 }
 
 /// The local shell may append to PATH in its profile, after our fallback.
@@ -68,7 +72,7 @@ while [ -n "$remaining" ]; do
     candidate=$dir/gsd
     [ -f "$candidate" ] && [ -x "$candidate" ] || continue
     [ "$candidate" -ef "$0" ] && continue
-    command -p grep -Fqx '# {MARKER}' 2>/dev/null < "$candidate" && break
+    command -p grep -Fqx -e '# {MARKER}' -e '# {FORMER_MARKER}' 2>/dev/null < "$candidate" && break
     exec "$candidate" "$@"
 done
 "#
@@ -100,7 +104,7 @@ fn write_shim_body(path: &Path, body: String) -> std::io::Result<()> {
 
 /// At startup: point an installed shim at this executable again (an update
 /// or a moved app changes its path). Never creates one, and an isolated copy
-/// (`FLOAT_AI_UI_DATA_DIR`) leaves the user's `gsd` alone.
+/// (`BATRIX_AI_DATA_DIR`) leaves the user's `gsd` alone.
 pub fn refresh() {
     if crate::shared::data_dir::overridden() {
         return;
@@ -110,6 +114,86 @@ pub fn refresh() {
     };
     if is_ours(&path) {
         let _ = write_shim(&path, &exe);
+        #[cfg(windows)]
+        repoint_former_path(&path);
+    }
+}
+
+/// The shim's folder moved with the data folder (`data_dir::app`, former
+/// name): the user PATH entry `install` added for the former folder now
+/// names nothing, so point it at the new one. Only while this process's
+/// PATH still has that entry, and off the startup path (it runs PowerShell).
+#[cfg(windows)]
+fn repoint_former_path(shim: &Path) {
+    let (Some(dir), Some(former)) = (
+        shim.parent(),
+        crate::shared::data_dir::former().map(|dir| dir.join("bin")),
+    ) else {
+        return;
+    };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if !names_former(&path, &former, dir) {
+        return;
+    }
+    let dir = dir.to_path_buf();
+    std::thread::spawn(move || {
+        if let Err(error) = replace_on_path(&former, &dir) {
+            eprintln!("{error}");
+        }
+    });
+}
+
+/// Whether `path` (a PATH value) still has `former` while the shim lives in
+/// `dir`, a different folder. Windows paths compare without case and
+/// without a trailing separator.
+#[cfg(windows)]
+fn names_former(path: &std::ffi::OsStr, former: &Path, dir: &Path) -> bool {
+    let key = |p: &Path| {
+        p.to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_lowercase()
+    };
+    key(former) != key(dir) && std::env::split_paths(path).any(|p| key(&p) == key(former))
+}
+
+/// Replaces the user PATH entry `former` with `dir` (only dropping it when
+/// `dir` is there already), reading and writing the raw value as
+/// `add_to_path` does.
+#[cfg(windows)]
+fn replace_on_path(former: &Path, dir: &Path) -> Result<(), String> {
+    const SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$former = $env:GSD_FORMER_DIR.TrimEnd('\')
+$dir = $env:GSD_DIR
+$key = Get-Item 'HKCU:\Environment'
+$raw = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+$entries = @($raw -split ';' | Where-Object { $_ -ne '' })
+if (-not ($entries | Where-Object { $_.TrimEnd('\') -ieq $former })) { exit 0 }
+$present = [bool] ($entries | Where-Object { $_.TrimEnd('\') -ieq $dir.TrimEnd('\') })
+$value = @(foreach ($entry in $entries) {
+  if ($entry.TrimEnd('\') -ine $former) { $entry }
+  elseif (-not $present) { $dir; $present = $true }
+}) -join ';'
+[Microsoft.Win32.Registry]::SetValue('HKEY_CURRENT_USER\Environment', 'Path', $value, 'ExpandString')
+[Environment]::SetEnvironmentVariable('GSD_PATH_BROADCAST', '1', 'User')
+[Environment]::SetEnvironmentVariable('GSD_PATH_BROADCAST', $null, 'User')
+"#;
+    let out = pi_rpc::command("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .env("GSD_FORMER_DIR", former)
+        .env("GSD_DIR", dir)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not run PowerShell: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Could not point your PATH from {} to {}: {}",
+            former.display(),
+            dir.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
     }
 }
 
@@ -200,7 +284,7 @@ mod tests {
     fn shim_passes_cwd_and_is_recognized_as_ours() {
         let dir = std::env::temp_dir().join(format!("gsd-shim-test-{}", std::process::id()));
         let path = dir.join("gsd");
-        let exe = std::path::Path::new("/Apps/Gentle Shell/float-ai-ui");
+        let exe = std::path::Path::new("/Apps/Gentle Shell/batrix-ai");
         write_shim(&path, exe).unwrap();
         let body = std::fs::read_to_string(&path).unwrap();
         assert_eq!(body, shim_body(exe));
@@ -212,6 +296,37 @@ mod tests {
         std::fs::write(&path, "#!/bin/sh\necho other\n").unwrap();
         assert!(!is_ours(&path));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_shim_from_before_the_rename_is_ours_and_gets_the_new_marker() {
+        use super::{FORMER_MARKER, MARKER};
+        let scratch = crate::TestDir::new();
+        let path = scratch.0.join("gsd");
+        let old =
+            shim_body(std::path::Path::new("/Apps/float-ai-ui")).replace(MARKER, FORMER_MARKER);
+        std::fs::write(&path, &old).unwrap();
+        assert!(is_ours(&path));
+        // What `refresh` does with a shim that is ours.
+        let exe = std::path::Path::new("/Apps/batrix-ai");
+        write_shim(&path, exe).unwrap();
+        let body = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(body, shim_body(exe));
+        assert!(body.contains(MARKER) && !body.contains(FORMER_MARKER));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_path_that_still_names_the_former_folder_is_repointed() {
+        use super::names_former;
+        use std::{ffi::OsStr, path::Path};
+        let former = Path::new(r"C:\Users\a\AppData\Roaming\float-ai-ui\bin");
+        let dir = Path::new(r"C:\Users\a\AppData\Roaming\batrix-ai\bin");
+        let path = OsStr::new(r"C:\Windows;c:\users\a\appdata\roaming\FLOAT-AI-UI\bin\;C:\x");
+        assert!(names_former(path, former, dir));
+        assert!(!names_former(OsStr::new(r"C:\Windows;C:\x"), former, dir));
+        // A move that failed keeps the shim in the former folder: nothing to do.
+        assert!(!names_former(path, former, former));
     }
 
     #[cfg(windows)]
@@ -317,6 +432,14 @@ mod tests {
         assert_desktop();
         let other = scratch.0.join("gsd");
         write_shim(&other, &scratch.0.join("missing Desktop")).unwrap();
+        assert_desktop();
+        // A shim from before the rename is ours too.
+        executable(
+            &other,
+            super::shim_body(&scratch.0.join("missing Desktop"))
+                .replace(super::MARKER, super::FORMER_MARKER)
+                .as_str(),
+        );
         assert_desktop();
         executable(
             &other,

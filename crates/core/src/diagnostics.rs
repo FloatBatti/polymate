@@ -303,7 +303,7 @@ pub fn crash_entry(crash: &Crash) -> String {
         crash.message.to_string()
     };
     let mut entry = format!(
-        "=== {year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z float-ai-ui {} ({} {})\n\
+        "=== {year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z batrix-ai {} ({} {})\n\
          thread '{}' panicked at {}:\n{message}\n",
         of_day / 3600,
         of_day / 60 % 60,
@@ -451,7 +451,7 @@ pub fn report(recording: &str) -> String {
     };
     if let Some(h) = &header {
         line(format!(
-            "float-ai-ui {} on {} {}, {} cores, {:.0} MB",
+            "batrix-ai {} on {} {}, {} cores, {:.0} MB",
             h.version, h.os, h.arch, h.cores, h.memory_mb
         ));
     }
@@ -645,7 +645,7 @@ mod tests {
     fn trees_group_every_descendant_under_the_apps_direct_child() {
         let table = [
             process(1, None, "launchd", 0., 1),
-            process(100, Some(1), "float-ai-ui", 30., 500),
+            process(100, Some(1), "batrix-ai", 30., 500),
             // A tab's backend, its subagents and a build one agent started.
             process(200, Some(100), "gentle-shell", 2., 50),
             process(201, Some(200), "node", 90., 400),
@@ -750,7 +750,7 @@ mod tests {
         let report = report(&recording);
         assert!(
             report.starts_with(
-                "float-ai-ui 0.1.23 on linux x86_64, 8 cores, 16384 MB\n\
+                "batrix-ai 0.1.23 on linux x86_64, 8 cores, 16384 MB\n\
                  2 samples over 1m00s (1 unreadable lines skipped)"
             ),
             "{report}"
@@ -911,7 +911,7 @@ mod tests {
         assert_eq!(
             entry,
             format!(
-                "=== 2026-12-02T09:49:33.042Z float-ai-ui 0.1.30 {platform}\n\
+                "=== 2026-12-02T09:49:33.042Z batrix-ai 0.1.30 {platform}\n\
                  thread 'main' panicked at crates/app/src/main.rs:12:5:\n\
                  index out of bounds\n\
                  backtrace:\n   0: std::backtrace::Backtrace::force_capture\n\n"

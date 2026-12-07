@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds dist/float-ai-ui-<version>-linux-<arch>.tar.gz containing
-# float-ai-ui-<version>/{float-ai-ui,float-ai-ui.desktop,float-ai-ui.png}.
+# Builds dist/batrix-ai-<version>-linux-<arch>.tar.gz containing
+# batrix-ai-<version>/{batrix-ai,batrix-ai.desktop,batrix-ai.png}.
 #
 #   packaging/linux/package.sh x86_64-unknown-linux-gnu 0.1.0
 #
@@ -26,18 +26,21 @@ cd "$root"
 if [[ -n "${GENTLE_BIN:-}" ]]; then
   binary="$GENTLE_BIN"
 else
-  cargo build --profile dist --locked -p float-ai-ui --target "$target"
-  binary="target/$target/dist/float-ai-ui"
+  cargo build --profile dist --locked -p batrix-ai --target "$target"
+  binary="target/$target/dist/batrix-ai"
 fi
 [[ -x "$binary" ]] || { echo "missing binary: $binary" >&2; exit 1; }
 
-name="float-ai-ui-$version"
+name="batrix-ai-$version"
 stage="dist/$name"
 rm -rf "$stage"
 mkdir -p "$stage"
-install -m 755 "$binary" "$stage/float-ai-ui"
-install -m 644 packaging/linux/float-ai-ui.desktop "$stage/float-ai-ui.desktop"
-install -m 644 packaging/icons/icon-512.png "$stage/float-ai-ui.png"
+install -m 755 "$binary" "$stage/batrix-ai"
+install -m 644 packaging/linux/batrix-ai.desktop "$stage/batrix-ai.desktop"
+install -m 644 packaging/icons/icon-512.png "$stage/batrix-ai.png"
+# The batrix kit, found next to the app (crates/app/src/features/kit/mod.rs),
+# without its tests.
+tar --exclude=kit/tests --exclude=kit/.github --exclude=kit/.gitignore -cf - kit | tar -C "$stage" -xf -
 
 tarball="dist/$name-linux-$arch.tar.gz"
 rm -f "$tarball"

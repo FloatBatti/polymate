@@ -590,7 +590,7 @@ mod tests {
 
     fn bridge() -> Bridge {
         Bridge::new(
-            "float-ai-ui",
+            "batrix-ai",
             "1.0.0",
             capabilities(json!({})),
             json!({ "theme": "dark", "displayMode": "inline" }),
@@ -629,7 +629,7 @@ mod tests {
         let result = &step.post[0]["result"];
         assert_eq!(step.post[0]["id"], "a");
         assert_eq!(result["protocolVersion"], PROTOCOL_VERSION);
-        assert_eq!(result["hostInfo"]["name"], "float-ai-ui");
+        assert_eq!(result["hostInfo"]["name"], "batrix-ai");
         assert_eq!(result["hostContext"]["theme"], "dark");
         assert!(result["hostCapabilities"]["openLinks"].is_object());
         assert!(result["hostCapabilities"].get("serverTools").is_none());
@@ -846,7 +846,7 @@ mod tests {
             font_mono: "Menlo, monospace",
             rem: 16.,
         };
-        let context = host_context(&palette, 640.4, 900., Some("es-AR"), "float-ai-ui/1");
+        let context = host_context(&palette, 640.4, 900., Some("es-AR"), "batrix-ai/1");
         let vars = &context["styles"]["variables"];
         assert_eq!(context["theme"], "dark");
         assert_eq!(vars["--color-background-primary"], "#111111");

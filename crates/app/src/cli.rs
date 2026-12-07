@@ -1,9 +1,9 @@
-//! Command line: `float-ai-ui [FOLDER] [--cwd] [-p|--prompt TEXT]
+//! Command line: `batrix-ai [FOLDER] [--cwd] [-p|--prompt TEXT]
 //! [--open-url URL] [--diagnostics]`.
 
 use std::path::{Path, PathBuf};
 
-/// `float-ai-ui [FOLDER] [--cwd] [-p|--prompt TEXT]`
+/// `batrix-ai [FOLDER] [--cwd] [-p|--prompt TEXT]`
 pub struct Cli {
     pub folder: Option<PathBuf>,
     /// `--cwd`: without `FOLDER`, open the folder the app was launched in

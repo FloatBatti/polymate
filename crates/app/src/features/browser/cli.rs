@@ -1,12 +1,12 @@
 //! `gentle-browser`: how agents drive pages in the app's browser. The shim
-//! runs `float-ai-ui --browser …`; this process hands the operation to
+//! runs `batrix-ai --browser …`; this process hands the operation to
 //! the running app and prints its JSON answer.
 
 use gentle_core::browser::parse_args;
 
 use crate::platform::instance;
 
-/// `float-ai-ui --browser <args>`: the exit code (1 for an error the
+/// `batrix-ai --browser <args>`: the exit code (1 for an error the
 /// app answered, 2 for bad arguments, 124 for a timeout).
 pub fn run(args: Vec<String>) -> i32 {
     let op = match parse_args(&args) {

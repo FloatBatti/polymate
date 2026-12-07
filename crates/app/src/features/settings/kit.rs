@@ -1,13 +1,13 @@
-//! Configuration › Agents › float-ai: the Claude Code setup float-ai keeps,
-//! chosen and run from the app. The choices come from `float-ai api state`
-//! and go back through `float-ai api save`; Install, Check and the updates
-//! run float-ai with JSON events, shown as they arrive. The work itself is
-//! `features::float_ai`.
+//! Configuration › Agents › batrix: the Claude Code setup batrix keeps,
+//! chosen and run from the app. The choices come from `batrix api state`
+//! and go back through `batrix api save`; Install, Check and the updates
+//! run batrix with JSON events, shown as they arrive. The work itself is
+//! `features::kit`.
 
 use std::path::PathBuf;
 
 use crate::shared::button::ActionButton;
-use gentle_core::float_ai::{Action, CUSTOM_PRESET, Choices, Event, EventKind, State};
+use gentle_core::kit::{Action, CUSTOM_PRESET, Choices, Event, EventKind, State};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
@@ -16,7 +16,7 @@ use gpui_kit::*;
 
 use super::SettingsView;
 use super::layout::{Tone, actions, note, row, section_described, setting, stacked, switch};
-use crate::features::float_ai::{self, FloatAi, Missing};
+use crate::features::kit::{self, Kit, Missing};
 use crate::shared::{language, ui};
 
 /// Output lines kept on screen.
@@ -24,38 +24,38 @@ const LOG_KEEP: usize = 400;
 
 /// Each subagent's model and effort pickers (ids must be static).
 const MODEL_IDS: [&str; 12] = [
-    "float-ai-model-0",
-    "float-ai-model-1",
-    "float-ai-model-2",
-    "float-ai-model-3",
-    "float-ai-model-4",
-    "float-ai-model-5",
-    "float-ai-model-6",
-    "float-ai-model-7",
-    "float-ai-model-8",
-    "float-ai-model-9",
-    "float-ai-model-10",
-    "float-ai-model-11",
+    "batrix-model-0",
+    "batrix-model-1",
+    "batrix-model-2",
+    "batrix-model-3",
+    "batrix-model-4",
+    "batrix-model-5",
+    "batrix-model-6",
+    "batrix-model-7",
+    "batrix-model-8",
+    "batrix-model-9",
+    "batrix-model-10",
+    "batrix-model-11",
 ];
 const EFFORT_IDS: [&str; 12] = [
-    "float-ai-effort-0",
-    "float-ai-effort-1",
-    "float-ai-effort-2",
-    "float-ai-effort-3",
-    "float-ai-effort-4",
-    "float-ai-effort-5",
-    "float-ai-effort-6",
-    "float-ai-effort-7",
-    "float-ai-effort-8",
-    "float-ai-effort-9",
-    "float-ai-effort-10",
-    "float-ai-effort-11",
+    "batrix-effort-0",
+    "batrix-effort-1",
+    "batrix-effort-2",
+    "batrix-effort-3",
+    "batrix-effort-4",
+    "batrix-effort-5",
+    "batrix-effort-6",
+    "batrix-effort-7",
+    "batrix-effort-8",
+    "batrix-effort-9",
+    "batrix-effort-10",
+    "batrix-effort-11",
 ];
 
 #[derive(Default)]
-pub(super) struct FloatAiUi {
-    /// float-ai and PowerShell 7 on this machine, once looked for.
-    found: Option<Result<FloatAi, Missing>>,
+pub(super) struct KitUi {
+    /// batrix and PowerShell 7 on this machine, once looked for.
+    found: Option<Result<Kit, Missing>>,
     /// `api state`'s answer, or why it failed.
     state: Option<Result<State, String>>,
     /// The choices as edited here; `None` until something changes.
@@ -72,7 +72,7 @@ pub(super) struct FloatAiUi {
     task: Option<Task<()>>,
 }
 
-impl FloatAiUi {
+impl KitUi {
     fn busy(&self) -> bool {
         self.loading || self.saving || self.job.is_some()
     }
@@ -97,26 +97,26 @@ impl FloatAiUi {
 }
 
 impl SettingsView {
-    fn float_ai_project(&self) -> Option<PathBuf> {
-        self.float_ai.project.then(|| self.cwd.clone())
+    fn kit_project(&self) -> Option<PathBuf> {
+        self.kit.project.then(|| self.cwd.clone())
     }
 
-    /// Looks for float-ai (the first time) and reads its state.
-    pub(super) fn load_float_ai(&mut self, cx: &mut Context<Self>) {
-        if self.float_ai.busy() {
+    /// Looks for batrix (the first time) and reads its state.
+    pub(super) fn load_kit(&mut self, cx: &mut Context<Self>) {
+        if self.kit.busy() {
             return;
         }
-        self.float_ai.loading = true;
-        let project = self.float_ai_project();
+        self.kit.loading = true;
+        let project = self.kit_project();
         let language = language::code(cx);
-        let found = self.float_ai.found.clone();
-        self.float_ai.task = Some(cx.spawn(async move |this, cx| {
+        let found = self.kit.found.clone();
+        self.kit.task = Some(cx.spawn(async move |this, cx| {
             let (found, state) = cx
                 .background_executor()
                 .spawn(async move {
                     let found = match found {
                         Some(Ok(found)) => Ok(found),
-                        _ => float_ai::locate(),
+                        _ => kit::locate(),
                     };
                     let state = found
                         .as_ref()
@@ -126,7 +126,7 @@ impl SettingsView {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let ui = &mut this.float_ai;
+                let ui = &mut this.kit;
                 ui.loading = false;
                 ui.found = Some(found);
                 ui.state = state;
@@ -137,75 +137,69 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Opening the page reads float-ai's state the first time.
-    pub(super) fn float_ai_opened(&mut self, cx: &mut Context<Self>) {
-        if self.float_ai.state.is_none() && !self.float_ai.busy() {
-            self.load_float_ai(cx);
+    /// Opening the page reads batrix's state the first time.
+    pub(super) fn kit_opened(&mut self, cx: &mut Context<Self>) {
+        if self.kit.state.is_none() && !self.kit.busy() {
+            self.load_kit(cx);
         }
     }
 
-    fn edit_float_ai(&mut self, edit: impl FnOnce(&mut Choices, &State), cx: &mut Context<Self>) {
-        let Some(state) = self.float_ai.state().cloned() else {
+    fn edit_kit(&mut self, edit: impl FnOnce(&mut Choices, &State), cx: &mut Context<Self>) {
+        let Some(state) = self.kit.state().cloned() else {
             return;
         };
-        let draft = self
-            .float_ai
-            .draft
-            .get_or_insert_with(|| state.choices.clone());
+        let draft = self.kit.draft.get_or_insert_with(|| state.choices.clone());
         edit(draft, &state);
-        self.float_ai.note = None;
+        self.kit.note = None;
         cx.notify();
     }
 
-    fn save_float_ai(&mut self, cx: &mut Context<Self>) {
-        let (Some(Ok(found)), Some(draft)) = (&self.float_ai.found, &self.float_ai.draft) else {
+    fn save_kit(&mut self, cx: &mut Context<Self>) {
+        let (Some(Ok(found)), Some(draft)) = (&self.kit.found, &self.kit.draft) else {
             return;
         };
-        if self.float_ai.busy() {
+        if self.kit.busy() {
             return;
         }
         let (found, draft) = (found.clone(), draft.clone());
-        let project = self.float_ai_project();
+        let project = self.kit_project();
         let language = language::code(cx);
-        self.float_ai.saving = true;
-        self.float_ai.task = Some(cx.spawn(async move |this, cx| {
+        self.kit.saving = true;
+        self.kit.task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { found.save(&draft, project.as_deref(), &language) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.float_ai.saving = false;
-                this.float_ai.note = Some(match result {
-                    Ok(_) => (language::text(cx, "settings.float_ai.saved"), true),
+                this.kit.saving = false;
+                this.kit.note = Some(match result {
+                    Ok(_) => (language::text(cx, "settings.kit.saved"), true),
                     Err(error) => (
-                        format!(
-                            "{} {error}",
-                            language::text(cx, "settings.float_ai.save_failed")
-                        ),
+                        format!("{} {error}", language::text(cx, "settings.kit.save_failed")),
                         false,
                     ),
                 });
-                this.load_float_ai(cx);
+                this.load_kit(cx);
             });
         }));
         cx.notify();
     }
 
-    fn run_float_ai(&mut self, action: Action, label: String, cx: &mut Context<Self>) {
-        let Some(Ok(found)) = self.float_ai.found.clone() else {
+    fn run_kit(&mut self, action: Action, label: String, cx: &mut Context<Self>) {
+        let Some(Ok(found)) = self.kit.found.clone() else {
             return;
         };
-        if self.float_ai.busy() {
+        if self.kit.busy() {
             return;
         }
-        self.float_ai.job = Some(label.clone());
-        self.float_ai.log.clear();
-        self.float_ai.note = None;
-        let project = self.float_ai_project();
+        self.kit.job = Some(label.clone());
+        self.kit.log.clear();
+        self.kit.note = None;
+        let project = self.kit_project();
         let language = language::code(cx);
         let reload = action.changes_state();
         let (tx, rx) = async_channel::unbounded::<Event>();
-        self.float_ai.task = Some(cx.spawn(async move |this, cx| {
+        self.kit.task = Some(cx.spawn(async move |this, cx| {
             let done = cx.background_executor().spawn(async move {
                 let send = move |event: Event| {
                     let _ = tx.send_blocking(event);
@@ -214,7 +208,7 @@ impl SettingsView {
             });
             while let Ok(event) = rx.recv().await {
                 let alive = this.update(cx, |this, cx| {
-                    let log = &mut this.float_ai.log;
+                    let log = &mut this.kit.log;
                     log.push(event);
                     let extra = log.len().saturating_sub(LOG_KEEP);
                     log.drain(..extra);
@@ -226,25 +220,22 @@ impl SettingsView {
             }
             let result = done.await;
             let _ = this.update(cx, |this, cx| {
-                this.float_ai.job = None;
-                this.float_ai.note = Some(match result {
+                this.kit.job = None;
+                this.kit.note = Some(match result {
                     Ok(()) => (
-                        format!(
-                            "{label}: {}",
-                            language::text(cx, "settings.float_ai.finished")
-                        ),
+                        format!("{label}: {}", language::text(cx, "settings.kit.finished")),
                         true,
                     ),
                     Err(error) => (
                         format!(
                             "{label}: {} ({error})",
-                            language::text(cx, "settings.float_ai.failed")
+                            language::text(cx, "settings.kit.failed")
                         ),
                         false,
                     ),
                 });
                 if reload {
-                    this.load_float_ai(cx);
+                    this.load_kit(cx);
                 } else {
                     cx.notify();
                 }
@@ -253,41 +244,41 @@ impl SettingsView {
         cx.notify();
     }
 
-    pub(super) fn float_ai_page(&self, cx: &mut Context<Self>) -> Div {
-        let ui = &self.float_ai;
+    pub(super) fn kit_page(&self, cx: &mut Context<Self>) -> Div {
+        let ui = &self.kit;
         let head = section_described(
             IconName::Wrench,
-            "float-ai",
-            language::text(cx, "settings.float_ai.description"),
+            "batrix",
+            language::text(cx, "settings.kit.description"),
         );
         match &ui.found {
             None => return head.child(looking(cx)),
             Some(Err(missing)) => {
                 let key = match missing {
-                    Missing::Script => "settings.float_ai.missing_script",
-                    Missing::Pwsh => "settings.float_ai.missing_pwsh",
+                    Missing::Script => "settings.kit.missing_script",
+                    Missing::Pwsh => "settings.kit.missing_pwsh",
                 };
                 return head
                     .child(note(Tone::Warning, language::text(cx, key)))
-                    .child(actions().mt_3().child(self.float_ai_button(
-                        "float-ai-retry",
+                    .child(actions().mt_3().child(self.kit_button(
+                        "batrix-retry",
                         IconName::RefreshCw,
-                        language::text(cx, "settings.float_ai.check_again"),
+                        language::text(cx, "settings.kit.check_again"),
                         cx,
                         |this, cx| {
-                            this.float_ai.found = None;
-                            this.load_float_ai(cx);
+                            this.kit.found = None;
+                            this.load_kit(cx);
                         },
                     )))
                     .child(
                         actions().mt_2().child(
-                            ActionButton::new("float-ai-docs")
+                            ActionButton::new("batrix-docs")
                                 .small()
                                 .secondary()
                                 .icon(Icon::new(IconName::ExternalLink))
-                                .label(language::text(cx, "settings.float_ai.get_it"))
+                                .label(language::text(cx, "settings.kit.get_it"))
                                 .on_click(|_, _, cx| {
-                                    cx.open_url("https://github.com/FloatBatti/float-ai")
+                                    cx.open_url("https://learn.microsoft.com/powershell/scripting/install/installing-powershell")
                                 }),
                         ),
                     );
@@ -300,29 +291,26 @@ impl SettingsView {
                 return head
                     .child(note(
                         Tone::Danger,
-                        format!(
-                            "{} {error}",
-                            language::text(cx, "settings.float_ai.read_failed")
-                        ),
+                        format!("{} {error}", language::text(cx, "settings.kit.read_failed")),
                     ))
-                    .child(actions().mt_3().child(self.float_ai_button(
-                        "float-ai-retry",
+                    .child(actions().mt_3().child(self.kit_button(
+                        "batrix-retry",
                         IconName::RefreshCw,
-                        language::text(cx, "settings.float_ai.check_again"),
+                        language::text(cx, "settings.kit.check_again"),
                         cx,
-                        |this, cx| this.load_float_ai(cx),
+                        |this, cx| this.load_kit(cx),
                     )));
             }
             None => return head.child(looking(cx)),
         };
         v_flex()
             .gap_3()
-            .child(self.float_ai_overview(head, state, cx))
-            .child(self.float_ai_choices(state, cx))
-            .child(self.float_ai_models(state, cx))
+            .child(self.kit_overview(head, state, cx))
+            .child(self.kit_choices(state, cx))
+            .child(self.kit_models(state, cx))
     }
 
-    fn float_ai_button(
+    fn kit_button(
         &self,
         id: &'static str,
         icon: IconName,
@@ -335,31 +323,31 @@ impl SettingsView {
             .secondary()
             .icon(Icon::new(icon))
             .label(label)
-            .disabled(self.float_ai.busy())
+            .disabled(self.kit.busy())
             .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
     }
 
     /// Version, scope, updates, the actions and their output.
-    fn float_ai_overview(&self, head: Div, state: &State, cx: &mut Context<Self>) -> Div {
-        let ui = &self.float_ai;
+    fn kit_overview(&self, head: Div, state: &State, cx: &mut Context<Self>) -> Div {
+        let ui = &self.kit;
         let updates = &state.updates;
         let scopes = vec![
-            language::text(cx, "settings.float_ai.scope_global"),
-            language::text(cx, "settings.float_ai.scope_project"),
+            language::text(cx, "settings.kit.scope_global"),
+            language::text(cx, "settings.kit.scope_project"),
         ];
         let tools = updates.tools().to_vec();
         let skills = updates.skills().to_vec();
         let mut chips = h_flex().gap_2().flex_wrap();
-        match updates.float_ai {
+        match updates.kit {
             Some(0) => {
                 chips = chips.child(ui::chip(
-                    language::text(cx, "settings.float_ai.up_to_date"),
+                    language::text(cx, "settings.kit.up_to_date"),
                     ui::success(),
                 ))
             }
             Some(_) => {
                 chips = chips.child(ui::chip(
-                    language::text(cx, "settings.float_ai.update_available"),
+                    language::text(cx, "settings.kit.update_available"),
                     ui::warning(),
                 ))
             }
@@ -372,13 +360,13 @@ impl SettingsView {
             chips = chips.child(ui::chip(
                 format!(
                     "★ {} {skill}",
-                    language::text(cx, "settings.float_ai.skill_chip")
+                    language::text(cx, "settings.kit.skill_chip")
                 ),
                 ui::warning(),
             ));
         }
         head.child(row(
-            language::text(cx, "settings.float_ai.version"),
+            language::text(cx, "settings.kit.version"),
             if state.version.is_empty() {
                 "—".to_string()
             } else {
@@ -386,17 +374,17 @@ impl SettingsView {
             },
         ))
         .child(setting(
-            language::text(cx, "settings.float_ai.scope"),
+            language::text(cx, "settings.kit.scope"),
             Some(state.scope.label.clone().into()),
             ui::segmented(
-                "float-ai-scope",
+                "batrix-scope",
                 &scopes,
                 Some(usize::from(ui.project)),
                 cx.listener(|this, index: &usize, _, cx| {
                     let project = *index == 1;
-                    if this.float_ai.project != project && !this.float_ai.busy() {
-                        this.float_ai.project = project;
-                        this.load_float_ai(cx);
+                    if this.kit.project != project && !this.kit.busy() {
+                        this.kit.project = project;
+                        this.load_kit(cx);
                     }
                 }),
             ),
@@ -406,91 +394,95 @@ impl SettingsView {
             actions()
                 .mt_3()
                 .child(
-                    ActionButton::new("float-ai-install")
+                    ActionButton::new("batrix-install")
                         .small()
                         .primary()
                         .icon(Icon::new(IconName::ArrowDown))
-                        .label(language::text(cx, "settings.float_ai.install"))
-                        .tooltip(language::text(cx, "settings.float_ai.install_tooltip"))
+                        .label(language::text(cx, "settings.kit.install"))
+                        .tooltip(language::text(cx, "settings.kit.install_tooltip"))
                         .disabled(ui.busy() || ui.edited())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            let label = language::text(cx, "settings.float_ai.install");
-                            this.run_float_ai(Action::Install, label, cx)
+                            let label = language::text(cx, "settings.kit.install");
+                            this.run_kit(Action::Install, label, cx)
                         })),
                 )
                 .child(
-                    self.float_ai_button(
-                        "float-ai-doctor",
+                    self.kit_button(
+                        "batrix-doctor",
                         IconName::ListChecks,
-                        language::text(cx, "settings.float_ai.doctor"),
+                        language::text(cx, "settings.kit.doctor"),
                         cx,
                         |this, cx| {
-                            let label = language::text(cx, "settings.float_ai.doctor");
-                            this.run_float_ai(Action::Doctor, label, cx)
+                            let label = language::text(cx, "settings.kit.doctor");
+                            this.run_kit(Action::Doctor, label, cx)
                         },
                     )
-                    .tooltip(language::text(cx, "settings.float_ai.doctor_tooltip")),
+                    .tooltip(language::text(cx, "settings.kit.doctor_tooltip")),
                 )
-                .when(updates.float_ai_behind(), |d| {
-                    d.child(self.float_ai_button(
-                        "float-ai-upgrade",
-                        IconName::Rocket,
-                        language::text(cx, "settings.float_ai.upgrade"),
-                        cx,
-                        |this, cx| {
-                            let label = language::text(cx, "settings.float_ai.upgrade");
-                            this.run_float_ai(Action::Upgrade, label, cx)
-                        },
-                    ))
-                })
+                // The kit that ships with the app updates with the app.
+                .when(
+                    updates.kit_behind() && !matches!(&ui.found, Some(Ok(found)) if found.bundled),
+                    |d| {
+                        d.child(self.kit_button(
+                            "batrix-upgrade",
+                            IconName::Rocket,
+                            language::text(cx, "settings.kit.upgrade"),
+                            cx,
+                            |this, cx| {
+                                let label = language::text(cx, "settings.kit.upgrade");
+                                this.run_kit(Action::Upgrade, label, cx)
+                            },
+                        ))
+                    },
+                )
                 .when(!tools.is_empty(), |d| {
                     let tools = tools.clone();
-                    d.child(self.float_ai_button(
-                        "float-ai-tools",
+                    d.child(self.kit_button(
+                        "batrix-tools",
                         IconName::Package,
-                        language::text(cx, "settings.float_ai.update_tools"),
+                        language::text(cx, "settings.kit.update_tools"),
                         cx,
                         move |this, cx| {
-                            let label = language::text(cx, "settings.float_ai.update_tools");
-                            this.run_float_ai(Action::UpdateTools(tools.clone()), label, cx)
+                            let label = language::text(cx, "settings.kit.update_tools");
+                            this.run_kit(Action::UpdateTools(tools.clone()), label, cx)
                         },
                     ))
                 })
                 .when(!skills.is_empty(), |d| {
                     let skills = skills.clone();
-                    d.child(self.float_ai_button(
-                        "float-ai-skills",
+                    d.child(self.kit_button(
+                        "batrix-skills",
                         IconName::Sparkles,
-                        language::text(cx, "settings.float_ai.update_skills"),
+                        language::text(cx, "settings.kit.update_skills"),
                         cx,
                         move |this, cx| {
-                            let label = language::text(cx, "settings.float_ai.update_skills");
-                            this.run_float_ai(Action::UpdateSkills(skills.clone()), label, cx)
+                            let label = language::text(cx, "settings.kit.update_skills");
+                            this.run_kit(Action::UpdateSkills(skills.clone()), label, cx)
                         },
                     ))
                 })
-                .child(self.float_ai_button(
-                    "float-ai-check-updates",
+                .child(self.kit_button(
+                    "batrix-check-updates",
                     IconName::CloudDownload,
-                    language::text(cx, "settings.float_ai.check_updates"),
+                    language::text(cx, "settings.kit.check_updates"),
                     cx,
                     |this, cx| {
-                        let label = language::text(cx, "settings.float_ai.check_updates");
-                        this.run_float_ai(Action::CheckUpdates, label, cx)
+                        let label = language::text(cx, "settings.kit.check_updates");
+                        this.run_kit(Action::CheckUpdates, label, cx)
                     },
                 ))
-                .child(self.float_ai_button(
-                    "float-ai-refresh",
+                .child(self.kit_button(
+                    "batrix-refresh",
                     IconName::RefreshCw,
-                    language::text(cx, "settings.float_ai.check_again"),
+                    language::text(cx, "settings.kit.check_again"),
                     cx,
-                    |this, cx| this.load_float_ai(cx),
+                    |this, cx| this.load_kit(cx),
                 )),
         )
         .when(ui.edited(), |d| {
             d.child(div().pt_2().child(note(
                 Tone::Info,
-                language::text(cx, "settings.float_ai.save_first"),
+                language::text(cx, "settings.kit.save_first"),
             )))
         })
         .when(ui.loading || ui.saving, |d| {
@@ -518,15 +510,15 @@ impl SettingsView {
     }
 
     /// Persona, answers, permissions, components, plugins and skills.
-    fn float_ai_choices(&self, state: &State, cx: &mut Context<Self>) -> Div {
-        let ui = &self.float_ai;
+    fn kit_choices(&self, state: &State, cx: &mut Context<Self>) -> Div {
+        let ui = &self.kit;
         let Some(choices) = ui.choices().cloned() else {
             return div();
         };
         let options = &state.options;
         let single = |id: &'static str,
                       title: &'static str,
-                      list: &[gentle_core::float_ai::Choice],
+                      list: &[gentle_core::kit::Choice],
                       current: &str,
                       pick: fn(&mut Choices, String),
                       cx: &mut Context<Self>| {
@@ -543,7 +535,7 @@ impl SettingsView {
                     selected,
                     cx.listener(move |this, index: &usize, _, cx| {
                         if let Some(value) = values.get(*index).cloned() {
-                            this.edit_float_ai(|choices, _| pick(choices, value), cx);
+                            this.edit_kit(|choices, _| pick(choices, value), cx);
                         }
                     }),
                 ),
@@ -551,38 +543,35 @@ impl SettingsView {
         };
         let mut section = section_described(
             IconName::Settings2,
-            language::text(cx, "settings.float_ai.choices"),
-            language::text(cx, "settings.float_ai.choices_description"),
+            language::text(cx, "settings.kit.choices"),
+            language::text(cx, "settings.kit.choices_description"),
         )
         .child(single(
-            "float-ai-persona",
-            "settings.float_ai.persona",
+            "batrix-persona",
+            "settings.kit.persona",
             &options.personas,
             &choices.persona,
             |c, v| c.persona = v,
             cx,
         ))
         .child(single(
-            "float-ai-verbosity",
-            "settings.float_ai.verbosity",
+            "batrix-verbosity",
+            "settings.kit.verbosity",
             &options.verbosity,
             &choices.verbosity,
             |c, v| c.verbosity = v,
             cx,
         ))
         .child(single(
-            "float-ai-permissions",
-            "settings.float_ai.permissions",
+            "batrix-permissions",
+            "settings.kit.permissions",
             &options.permissions,
             &choices.permissions,
             |c, v| c.permissions = v,
             cx,
         ));
 
-        section = section.child(group_title(language::text(
-            cx,
-            "settings.float_ai.components",
-        )));
+        section = section.child(group_title(language::text(cx, "settings.kit.components")));
         let all_components: Vec<String> =
             options.components.iter().map(|c| c.value.clone()).collect();
         for (index, component) in options.components.iter().enumerate() {
@@ -592,11 +581,11 @@ impl SettingsView {
                 component.label.clone(),
                 Some(component.detail.clone().into()),
                 switch(
-                    ("float-ai-component", index),
+                    ("batrix-component", index),
                     choices.components.contains(&component.value),
                     cx.listener(move |this, _: &bool, _, cx| {
                         let (value, all) = (value.clone(), all.clone());
-                        this.edit_float_ai(
+                        this.edit_kit(
                             move |c, _| Choices::toggle(&mut c.components, &value, &all),
                             cx,
                         );
@@ -605,18 +594,18 @@ impl SettingsView {
             ));
         }
 
-        section = section.child(group_title(language::text(cx, "settings.float_ai.plugins")));
+        section = section.child(group_title(language::text(cx, "settings.kit.plugins")));
         for (index, plugin) in options.plugins.iter().enumerate() {
             let id = plugin.id.clone();
             section = section.child(setting(
                 plugin.name.clone(),
                 Some(plugin.source.clone().into()),
                 switch(
-                    ("float-ai-plugin", index),
+                    ("batrix-plugin", index),
                     choices.plugins.contains(&plugin.id),
                     cx.listener(move |this, _: &bool, _, cx| {
                         let id = id.clone();
-                        this.edit_float_ai(
+                        this.edit_kit(
                             move |c, s| {
                                 Choices::toggle(&mut c.plugins, &id, &s.choices.all_plugins)
                             },
@@ -627,18 +616,18 @@ impl SettingsView {
             ));
         }
 
-        section = section.child(group_title(language::text(cx, "settings.float_ai.skills")));
+        section = section.child(group_title(language::text(cx, "settings.kit.skills")));
         for (index, skill) in options.skills.iter().enumerate() {
             let name = skill.name.clone();
             section = section.child(setting(
                 skill.name.clone(),
                 Some(skill.description.clone().into()),
                 switch(
-                    ("float-ai-skill", index),
+                    ("batrix-skill", index),
                     choices.skills.contains(&skill.name),
                     cx.listener(move |this, _: &bool, _, cx| {
                         let name = name.clone();
-                        this.edit_float_ai(
+                        this.edit_kit(
                             move |c, s| {
                                 Choices::toggle(&mut c.skills, &name, &s.choices.all_skills)
                             },
@@ -648,13 +637,13 @@ impl SettingsView {
                 ),
             ));
         }
-        section.child(self.float_ai_save_row(cx))
+        section.child(self.kit_save_row(cx))
     }
 
     /// The subagents' model preset and, for the custom one, each agent's
     /// model and effort.
-    fn float_ai_models(&self, state: &State, cx: &mut Context<Self>) -> Div {
-        let Some(choices) = self.float_ai.choices().cloned() else {
+    fn kit_models(&self, state: &State, cx: &mut Context<Self>) -> Div {
+        let Some(choices) = self.kit.choices().cloned() else {
             return div();
         };
         let presets = &state.options.model_presets;
@@ -670,19 +659,19 @@ impl SettingsView {
         let picks = names.clone();
         let mut section = section_described(
             IconName::Bot,
-            language::text(cx, "settings.float_ai.models"),
-            language::text(cx, "settings.float_ai.models_description"),
+            language::text(cx, "settings.kit.models"),
+            language::text(cx, "settings.kit.models_description"),
         )
         .child(stacked(
-            language::text(cx, "settings.float_ai.preset"),
+            language::text(cx, "settings.kit.preset"),
             hint,
             ui::segmented(
-                "float-ai-preset",
+                "batrix-preset",
                 &names,
                 selected,
                 cx.listener(move |this, index: &usize, _, cx| {
                     if let Some(preset) = picks.get(*index).cloned() {
-                        this.edit_float_ai(
+                        this.edit_kit(
                             move |c, s| c.pick_preset(&preset, &s.options.model_presets),
                             cx,
                         );
@@ -728,7 +717,7 @@ impl SettingsView {
                         cx.listener(move |this, i: &usize, _, cx| {
                             let (agent, model) = (agent_m.clone(), models_m.get(*i).cloned());
                             if let Some(model) = model {
-                                this.edit_float_ai(
+                                this.edit_kit(
                                     move |c, _| set_model(c, &agent, Some(model), None),
                                     cx,
                                 );
@@ -743,7 +732,7 @@ impl SettingsView {
                             cx.listener(move |this, i: &usize, _, cx| {
                                 let (agent, effort) = (agent_e.clone(), efforts_e.get(*i).cloned());
                                 if let Some(effort) = effort {
-                                    this.edit_float_ai(
+                                    this.edit_kit(
                                         move |c, _| set_model(c, &agent, None, Some(effort)),
                                         cx,
                                     );
@@ -753,33 +742,33 @@ impl SettingsView {
                     }),
             ));
         }
-        section.child(self.float_ai_save_row(cx))
+        section.child(self.kit_save_row(cx))
     }
 
-    fn float_ai_save_row(&self, cx: &mut Context<Self>) -> Div {
-        let ui = &self.float_ai;
+    fn kit_save_row(&self, cx: &mut Context<Self>) -> Div {
+        let ui = &self.kit;
         actions()
             .mt_3()
             .when(ui.edited(), |d| {
-                d.child(self.float_ai_button(
-                    "float-ai-discard",
+                d.child(self.kit_button(
+                    "batrix-discard",
                     IconName::Undo2,
-                    language::text(cx, "settings.float_ai.discard"),
+                    language::text(cx, "settings.kit.discard"),
                     cx,
                     |this, cx| {
-                        this.float_ai.draft = None;
+                        this.kit.draft = None;
                         cx.notify();
                     },
                 ))
             })
             .child(
-                ActionButton::new("float-ai-save")
+                ActionButton::new("batrix-save")
                     .small()
                     .primary()
                     .icon(Icon::new(IconName::Save))
-                    .label(language::text(cx, "settings.float_ai.save"))
+                    .label(language::text(cx, "settings.kit.save"))
                     .disabled(!ui.edited() || ui.busy())
-                    .on_click(cx.listener(|this, _, _, cx| this.save_float_ai(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.save_kit(cx))),
             )
     }
 }
@@ -804,7 +793,7 @@ fn looking(cx: &App) -> Div {
         .text_xs()
         .text_color(ui::muted())
         .child(Spinner::new().xsmall().color(ui::accent()))
-        .child(language::text(cx, "settings.float_ai.looking"))
+        .child(language::text(cx, "settings.kit.looking"))
 }
 
 fn group_title(text: String) -> Div {
@@ -820,7 +809,7 @@ fn group_title(text: String) -> Div {
 /// The action's output, one line per event, colored by kind.
 fn log_view(log: &[Event]) -> impl IntoElement {
     ui::well_box()
-        .id("float-ai-log")
+        .id("batrix-log")
         .mt_2()
         .px_3()
         .py_2()

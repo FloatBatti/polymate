@@ -158,10 +158,8 @@ impl LoginHelper {
             Some(bundled) => bundled.node.clone(),
             None => resolve_node(&spec.cwd)?,
         };
-        let script = std::env::temp_dir().join(format!(
-            "float-ai-ui-login-{}.mjs",
-            env!("CARGO_PKG_VERSION")
-        ));
+        let script =
+            std::env::temp_dir().join(format!("batrix-ai-login-{}.mjs", env!("CARGO_PKG_VERSION")));
         if std::fs::read_to_string(&script).ok().as_deref() != Some(SCRIPT) {
             std::fs::write(&script, SCRIPT)?;
         }

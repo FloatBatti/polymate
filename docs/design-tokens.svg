@@ -4,7 +4,7 @@
 <text x="20" y="34" class="b t" fill="#f4f4f6">Gentle Shell Desktop · design tokens</text>
 <text x="20" y="58" fill="#b4b4bc">Glass: transparency 0.60, blur 0.00, opacity 0.00 (the macOS and Windows defaults; Linux starts at 0.15). Glass is shown over each theme&apos;s own background.</text>
 <text x="20" y="80" fill="#b4b4bc">Generated from the palette code (ui::Palette::new) and checked on every pull request, so it depicts the code at this commit. Regenerate with:</text>
-<text x="20" y="100" class="m" fill="#8c8c96">UPDATE_DESIGN_TOKENS=1 cargo test -p float-ai-ui --bin float-ai-ui design_tokens</text>
+<text x="20" y="100" class="m" fill="#8c8c96">UPDATE_DESIGN_TOKENS=1 cargo test -p batrix-ai --bin batrix-ai design_tokens</text>
 <g>
 <rect x="20" y="136" width="960" height="522" rx="14" fill="#060407"/>
 <rect x="20" y="136" width="960" height="522" rx="14" fill="#0d0b0e" fill-opacity="0.54"/>

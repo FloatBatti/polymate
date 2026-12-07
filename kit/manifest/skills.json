@@ -1,0 +1,52 @@
+{
+  "skills": [
+    {
+      "name": "anatomy",
+      "description": "Interactive isometric SVG figures that explain technical ideas",
+      "repo": "https://github.com/wheresryan22/anatomy.git",
+      "path": "",
+      "ref": "1482e8469b0a9e0d8cc18ea2740a01423d29ae80",
+      "install": true
+    },
+    {
+      "name": "find-skills",
+      "description": "Find and install agent skills from skills.sh",
+      "repo": "https://github.com/vercel-labs/skills.git",
+      "path": "skills/find-skills",
+      "ref": "57217cf86ba38148a57af9e90d14a4c049558330",
+      "install": true
+    },
+    {
+      "name": "bang-motion",
+      "description": "Cinematic motion graphics in the browser with GSAP",
+      "repo": "https://github.com/bangtutorial/bang-motion.git",
+      "path": "",
+      "ref": "c1aa65e921c970d858705fcb4a53a8294d1a4131",
+      "install": true
+    },
+    {
+      "name": "brag",
+      "description": "Launch videos from a project with Hyperframes, or its bundled slim mode on recent models",
+      "repo": "https://github.com/latent-spaces/brag.git",
+      "path": "skills/brag",
+      "ref": "06379432a9243c951dfcc051153be18d2d261044",
+      "install": true
+    },
+    {
+      "name": "archify",
+      "description": "Architecture, flow, sequence, ERD and other diagrams as interactive HTML",
+      "repo": "https://github.com/tt-a1i/archify.git",
+      "path": "archify",
+      "ref": "a6bc02e150bc12c9394433d16fb063d03a046769",
+      "install": true
+    },
+    {
+      "name": "archify-pr",
+      "description": "Explain a pull request or diff with Archify change diagrams",
+      "repo": "https://github.com/tt-a1i/archify.git",
+      "path": "archify-pr",
+      "ref": "a6bc02e150bc12c9394433d16fb063d03a046769",
+      "install": true
+    }
+  ]
+}

@@ -11,7 +11,7 @@ use std::ffi::OsStr;
 /// Any value but empty or `0` keeps the window on Wayland under a Wayland
 /// session, at the cost of the in-app browser; `0` keeps it on XWayland,
 /// WSLg's frame included.
-pub const NATIVE_WAYLAND_ENV: &str = "FLOAT_AI_UI_WAYLAND";
+pub const NATIVE_WAYLAND_ENV: &str = "BATRIX_AI_WAYLAND";
 
 /// The display server a Linux window connects to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

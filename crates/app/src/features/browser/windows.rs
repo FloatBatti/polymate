@@ -287,7 +287,7 @@ impl NativeView {
             )
         };
         if let Err(error) = started {
-            eprintln!("float-ai-ui: CapturePreview failed: {error}");
+            eprintln!("batrix-ai: CapturePreview failed: {error}");
         }
     }
 

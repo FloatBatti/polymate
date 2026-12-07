@@ -57,7 +57,30 @@ fn music_dir() -> Option<PathBuf> {
 fn app_player() -> Option<PathBuf> {
     music_dir()
         .map(|dir| dir.join("bin").join("gentle-stream"))
-        .filter(|path| path.is_file())
+        .filter(|path| path.is_file() && interpreter_exists(path))
+}
+
+/// The Python the player's script names still exists. uv records it as an
+/// absolute path in the tool's environment: after the app's data folder
+/// moved (`data_dir::app`) it names the former folder, and the player counts
+/// as missing, so Settings installs it again.
+fn interpreter_exists(player: &Path) -> bool {
+    std::fs::read(player)
+        .ok()
+        .and_then(|bytes| interpreter(&String::from_utf8_lossy(&bytes[..bytes.len().min(4096)])))
+        .is_none_or(|python| python.exists())
+}
+
+/// The interpreter a script's first lines name: `#!<python>`, or, for a
+/// path with spaces, the `/bin/sh` form uv writes (`'''exec' '<python>' …`).
+fn interpreter(head: &str) -> Option<PathBuf> {
+    let mut lines = head.lines();
+    let first = lines.next()?.strip_prefix("#!")?.trim();
+    if first == "/bin/sh" {
+        let rest = lines.next()?.strip_prefix("'''exec' '")?;
+        return Some(PathBuf::from(&rest[..rest.find('\'')?]));
+    }
+    first.split_whitespace().next().map(PathBuf::from)
 }
 
 /// The player: the app's own, the one on the PATH (`uv tool install`), or
@@ -189,7 +212,7 @@ fn remote_player(choice: &Backend) -> Option<PathBuf> {
 
 /// uv and gentle-stream in a backend, the way [`install`] does here: uv
 /// for its machine is downloaded and verified here, copied there, and run
-/// there with everything inside `~/.local/share/float-ai-ui/music`.
+/// there with everything inside `~/.local/share/batrix-ai/music`.
 fn remote_install(choice: &Backend, log: &Log, words: &Words) -> Result<(), String> {
     let label = choice.label();
     let reach = || format!("{} {label}.", words.error_reach);
@@ -370,7 +393,7 @@ pub fn remove(log: &Log, words: &Words) -> Result<(), String> {
 }
 
 /// [`remove`] in a backend: what the app installed under
-/// `~/.local/share/float-ai-ui/music` there.
+/// `~/.local/share/batrix-ai/music` there.
 fn remote_remove(choice: &Backend, log: &Log, words: &Words) -> Result<(), String> {
     let music = format!(
         "{}/music",
@@ -436,5 +459,40 @@ mod tests {
         std::fs::write(&bundled, b"#!/bin/sh\n").unwrap();
         assert_eq!(pick_player(None, None, bundled.clone()), Some(bundled));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reads_the_interpreter_uv_writes_into_the_player() {
+        assert_eq!(
+            interpreter("#!/tc/music/tools/gentle-stream/bin/python\nimport sys\n"),
+            Some(PathBuf::from("/tc/music/tools/gentle-stream/bin/python"))
+        );
+        assert_eq!(
+            interpreter(
+                "#!/bin/sh\n'''exec' '/Users/a/Library/Application Support/batrix-ai/toolchain/music/tools/gentle-stream/bin/python' \"$0\" \"$@\"\n' '''\n"
+            ),
+            Some(PathBuf::from(
+                "/Users/a/Library/Application Support/batrix-ai/toolchain/music/tools/gentle-stream/bin/python"
+            ))
+        );
+        assert_eq!(interpreter("#!/bin/sh\necho hi\n"), None);
+        assert_eq!(interpreter("\u{7f}ELF"), None);
+    }
+
+    #[test]
+    fn a_player_whose_python_moved_away_is_missing() {
+        let scratch = crate::TestDir::new();
+        let python = scratch.0.join("python");
+        std::fs::write(&python, "").unwrap();
+        let player = scratch.0.join("gentle-stream");
+        std::fs::write(&player, format!("#!{}\n", python.display())).unwrap();
+        assert!(interpreter_exists(&player));
+        // The data folder moved: the recorded Python is in the former one.
+        let gone = scratch.0.join("former").join("python");
+        std::fs::write(&player, format!("#!{}\n", gone.display())).unwrap();
+        assert!(!interpreter_exists(&player));
+        // A player with no interpreter line (a binary) is taken as it is.
+        std::fs::write(&player, b"\x7fELF").unwrap();
+        assert!(interpreter_exists(&player));
     }
 }

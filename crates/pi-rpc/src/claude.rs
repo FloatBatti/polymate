@@ -1,0 +1,444 @@
+//! Claude Code as the backend of a [`PiProcess`]: the transport half of its
+//! adapter (`gentle_core::claude_code` is the pure half).
+//!
+//! The child is `claude -p` with JSON lines on both pipes. Its stdout records
+//! become the Pi-shaped events the session already reads; the app's Pi
+//! commands are answered here, written to Claude Code as a user line, or
+//! sent as a control request (`interrupt`, `set_model`). A tool Claude Code
+//! asks permission for (`can_use_tool`) becomes a confirm dialog, and the
+//! answer goes back as a control response.
+//!
+//! The control envelope (`control_request`/`control_response` with a
+//! `request_id`) is the one the Claude Agent SDK writes; Claude Code does
+//! not document it as a public contract.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use anyhow::{Result, anyhow};
+use gentle_core::claude_code::{Translator, user_input};
+use serde_json::{Value, json};
+
+use crate::{Incoming, LaunchSpec, Response, UiMethod, UiRequest};
+
+/// Set to `claude` to run new tabs on Claude Code instead of Gentle Shell.
+pub const ENGINE_ENV: &str = "BATRIX_AI_ENGINE";
+
+/// Whether new tabs run on Claude Code.
+pub fn selected() -> bool {
+    std::env::var(ENGINE_ENV).is_ok_and(|engine| engine.eq_ignore_ascii_case("claude"))
+}
+
+/// The arguments of a headless Claude Code session the app drives.
+pub fn args(resume: Option<&str>) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--replay-user-messages",
+        "--permission-prompts",
+        "host",
+    ]
+    .map(String::from)
+    .into();
+    if let Some(id) = resume {
+        args.extend(["--resume".into(), id.into()]);
+    }
+    args
+}
+
+/// The launch of `claude` for a tab working in `cwd`.
+pub fn launch_spec(cwd: &Path, resume: Option<&str>) -> Result<LaunchSpec> {
+    let program = crate::find_program("claude")
+        .ok_or_else(|| anyhow!("Claude Code is not installed: `claude` is not on PATH"))?;
+    Ok(LaunchSpec {
+        launcher: program.clone(),
+        program,
+        args: args(resume),
+        cwd: cwd.to_path_buf(),
+        env: Vec::new(),
+        bundled: None,
+    })
+}
+
+/// What the app's command turns into.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Plan {
+    /// Answered here, with this `data`.
+    Reply(Value),
+    /// Refused, with this error.
+    Fail(String),
+    /// Written to Claude Code's stdin; answered at once.
+    Write(Value),
+    /// Sent as a control request; answered by its control response.
+    Control(Value),
+}
+
+/// A control request still waiting: the app command it answers, the
+/// request itself, and where the answer goes (`None` for the app's own
+/// `initialize`).
+type Waiting = (String, Value, Option<async_channel::Sender<Response>>);
+
+/// The Claude Code side of a running [`crate::PiProcess`].
+#[derive(Default)]
+pub(crate) struct Engine {
+    pub(crate) translator: Mutex<Translator>,
+    next: AtomicU64,
+    /// Each control request still waiting, by id.
+    control: Mutex<HashMap<String, Waiting>>,
+    /// Each permission dialog shown: its control request and the tool input.
+    prompts: Mutex<HashMap<String, (String, Value)>>,
+}
+
+impl Engine {
+    pub(crate) fn plan(&self, command: &Value) -> Plan {
+        let kind = command["type"].as_str().unwrap_or_default();
+        let translator = self.translator.lock().unwrap();
+        let session = &translator.session;
+        match kind {
+            "prompt" => {
+                let message = command["message"].as_str().unwrap_or_default();
+                if message.starts_with("/gentle:") {
+                    return Plan::Fail(format!(
+                        "{} is a Gentle Shell command; this tab runs on Claude Code",
+                        message.split_whitespace().next().unwrap_or(message)
+                    ));
+                }
+                user_input(command).map_or_else(|| Plan::Fail("empty prompt".into()), Plan::Write)
+            }
+            "abort" => Plan::Control(json!({"subtype": "interrupt"})),
+            "set_model" => Plan::Control(json!({
+                "subtype": "set_model",
+                "model": command["modelId"].as_str().or(command["model"].as_str()),
+            })),
+            "get_state" => Plan::Reply(json!({
+                "model": session.model_info(),
+                "thinkingLevel": "off",
+                "sessionName": null,
+                "sessionFile": null,
+                "sessionId": session.id,
+                "autoCompactionEnabled": true,
+            })),
+            "get_messages" => Plan::Reply(json!({"messages": []})),
+            "get_commands" => Plan::Reply(json!({
+                "commands": session.commands.iter().map(|(name, description)| {
+                    json!({"name": name, "description": description, "source": "extension"})
+                }).collect::<Vec<_>>(),
+            })),
+            "get_available_models" => {
+                let models: Vec<Value> = session
+                    .models
+                    .iter()
+                    .map(|(id, name)| {
+                        json!({"provider": gentle_core::claude_code::PROVIDER, "id": id, "name": name, "input": ["text", "image"]})
+                    })
+                    .collect();
+                Plan::Reply(json!({"models": models}))
+            }
+            "get_available_thinking_levels" => Plan::Reply(json!({"levels": ["off"]})),
+            "get_session_stats" => Plan::Reply(json!({"cost": session.cost})),
+            "get_last_assistant_text" => Plan::Reply(json!({"text": null})),
+            _ => Plan::Fail(format!("`{kind}` is not available on Claude Code yet")),
+        }
+    }
+
+    /// A control request for `request`, waiting under a fresh id.
+    pub(crate) fn control(
+        &self,
+        command: &str,
+        request: Value,
+        reply: Option<async_channel::Sender<Response>>,
+    ) -> Value {
+        let id = format!("fa-{}", self.next.fetch_add(1, Ordering::Relaxed));
+        self.control
+            .lock()
+            .unwrap()
+            .insert(id.clone(), (command.to_string(), request.clone(), reply));
+        json!({"type": "control_request", "request_id": id, "request": request})
+    }
+
+    /// Forget a control request that could not be written.
+    pub(crate) fn forget(&self, record: &Value) {
+        if let Some(id) = record["request_id"].as_str() {
+            self.control.lock().unwrap().remove(id);
+        }
+    }
+
+    /// What one stdout line means for the app.
+    pub(crate) fn line(&self, record: &Value) -> Vec<Incoming> {
+        match record["type"].as_str() {
+            Some("control_response") => {
+                self.answered(&record["response"]);
+                Vec::new()
+            }
+            Some("control_request") => self.asked(record).into_iter().collect(),
+            _ => self
+                .translator
+                .lock()
+                .unwrap()
+                .record(record)
+                .into_iter()
+                .map(Incoming::Event)
+                .collect(),
+        }
+    }
+
+    fn answered(&self, response: &Value) {
+        let Some(id) = response["request_id"].as_str() else {
+            return;
+        };
+        let Some((command, request, reply)) = self.control.lock().unwrap().remove(id) else {
+            return;
+        };
+        let success = response["subtype"] == "success";
+        let data = response["response"].clone();
+        if success {
+            let mut translator = self.translator.lock().unwrap();
+            match command.as_str() {
+                "initialize" => translator.session.initialized(&data),
+                "set_model" => {
+                    translator.session.model = request["model"].as_str().map(str::to_string)
+                }
+                _ => {}
+            }
+        }
+        if let Some(reply) = reply {
+            let _ = reply.send_blocking(Response {
+                id: Some(id.to_string()),
+                command,
+                success,
+                data,
+                error: response["error"].as_str().map(str::to_string),
+            });
+        }
+    }
+
+    /// A control request from Claude Code: a tool waiting for permission
+    /// becomes a confirm dialog.
+    fn asked(&self, record: &Value) -> Option<Incoming> {
+        let request = &record["request"];
+        if request["subtype"] != "can_use_tool" {
+            return None;
+        }
+        let request_id = record["request_id"].as_str()?.to_string();
+        let tool = request["tool_name"].as_str().unwrap_or("a tool");
+        let input = request["input"].clone();
+        let id = format!("cc-{request_id}");
+        self.prompts
+            .lock()
+            .unwrap()
+            .insert(id.clone(), (request_id, input.clone()));
+        Some(Incoming::Ui(UiRequest {
+            id,
+            timeout: None,
+            method: UiMethod::Confirm {
+                title: format!("Allow {tool}?"),
+                message: subject(&input),
+            },
+        }))
+    }
+
+    /// The control response for a permission dialog's answer; `None` for a
+    /// dialog this engine did not show.
+    pub(crate) fn decided(&self, id: &str, allow: bool) -> Option<Value> {
+        let (request_id, input) = self.prompts.lock().unwrap().remove(id)?;
+        let decision = if allow {
+            json!({"behavior": "allow", "updatedInput": input})
+        } else {
+            json!({"behavior": "deny", "message": "The person declined this tool call."})
+        };
+        Some(json!({
+            "type": "control_response",
+            "response": {"subtype": "success", "request_id": request_id, "response": decision},
+        }))
+    }
+}
+
+/// What a permission dialog says the tool will do.
+fn subject(input: &Value) -> String {
+    [
+        "command",
+        "file_path",
+        "path",
+        "url",
+        "pattern",
+        "description",
+    ]
+    .iter()
+    .find_map(|key| input[*key].as_str())
+    .map(str::to_string)
+    .unwrap_or_else(|| {
+        let mut text = input.to_string();
+        if text.len() > 300 {
+            let mut cut = 300;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            text.truncate(cut);
+            text.push('…');
+        }
+        text
+    })
+}
+
+/// Read Claude Code's stdout until it closes.
+pub(crate) fn read(
+    stdout: impl Read,
+    engine: &Engine,
+    on_line: impl Fn(usize),
+    tx: &async_channel::Sender<Incoming>,
+) {
+    let mut reader = BufReader::new(stdout);
+    let mut line = Vec::with_capacity(4096);
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => on_line(n),
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let incoming = match serde_json::from_slice::<Value>(&line) {
+            Ok(record) => engine.line(&record),
+            Err(error) => vec![Incoming::Stderr(format!(
+                "unparseable Claude Code record: {error}"
+            ))],
+        };
+        for incoming in incoming {
+            if tx.send_blocking(incoming).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn args_drive_a_headless_session_and_resume_by_id() {
+        let args = args(Some("abc"));
+        for flag in [
+            "-p",
+            "--input-format",
+            "--output-format",
+            "--replay-user-messages",
+            "--include-partial-messages",
+        ] {
+            assert!(args.iter().any(|a| a == flag), "{flag}");
+        }
+        assert_eq!(args[args.len() - 2..], ["--resume", "abc"]);
+        assert!(!super::args(None).contains(&"--resume".to_string()));
+    }
+
+    #[test]
+    fn prompts_are_written_and_gentle_commands_refused() {
+        let engine = Engine::default();
+        let Plan::Write(line) = engine.plan(&json!({"type": "prompt", "message": "hi"})) else {
+            panic!("a prompt is written");
+        };
+        assert_eq!(line["message"]["content"], "hi");
+        assert!(matches!(
+            engine.plan(&json!({"type": "prompt", "message": "/gentle:desktop {}"})),
+            Plan::Fail(_)
+        ));
+        assert!(matches!(
+            engine.plan(&json!({"type": "abort"})),
+            Plan::Control(request) if request["subtype"] == "interrupt"
+        ));
+        assert!(matches!(
+            engine.plan(&json!({"type": "fork"})),
+            Plan::Fail(_)
+        ));
+    }
+
+    #[test]
+    fn reads_are_answered_from_the_session() {
+        let engine = Engine::default();
+        let init = engine.control("initialize", json!({"subtype": "initialize"}), None);
+        engine.line(&json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": init["request_id"],
+                "response": {
+                    "models": [{"value": "opus", "displayName": "Opus"}],
+                    "commands": [{"name": "review", "description": "Review a change"}],
+                },
+            },
+        }));
+        let Plan::Reply(models) = engine.plan(&json!({"type": "get_available_models"})) else {
+            panic!();
+        };
+        assert_eq!(models["models"][0]["id"], "opus");
+        let Plan::Reply(commands) = engine.plan(&json!({"type": "get_commands"})) else {
+            panic!();
+        };
+        assert_eq!(commands["commands"][0]["name"], "review");
+    }
+
+    #[test]
+    fn control_answers_reach_the_waiting_command() {
+        let engine = Engine::default();
+        let (tx, rx) = async_channel::bounded(1);
+        let record = engine.control("abort", json!({"subtype": "interrupt"}), Some(tx));
+        engine.line(&json!({
+            "type": "control_response",
+            "response": {"subtype": "error", "request_id": record["request_id"], "error": "no turn"},
+        }));
+        let response = rx.try_recv().unwrap();
+        assert!(!response.success);
+        assert_eq!(response.error.as_deref(), Some("no turn"));
+    }
+
+    #[test]
+    fn a_permission_request_is_a_dialog_and_its_answer_a_control_response() {
+        let engine = Engine::default();
+        let shown = engine.line(&json!({
+            "type": "control_request",
+            "request_id": "r9",
+            "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm -rf build"}},
+        }));
+        let [Incoming::Ui(request)] = shown.as_slice() else {
+            panic!("{shown:?}");
+        };
+        let UiMethod::Confirm { title, message } = &request.method else {
+            panic!();
+        };
+        assert_eq!(
+            (title.as_str(), message.as_str()),
+            ("Allow Bash?", "rm -rf build")
+        );
+        let allow = engine.decided(&request.id, true).unwrap();
+        assert_eq!(allow["response"]["request_id"], "r9");
+        assert_eq!(allow["response"]["response"]["behavior"], "allow");
+        assert_eq!(
+            allow["response"]["response"]["updatedInput"]["command"],
+            "rm -rf build"
+        );
+        assert!(
+            engine.decided(&request.id, false).is_none(),
+            "answered once"
+        );
+    }
+
+    #[test]
+    fn session_events_are_translated() {
+        let engine = Engine::default();
+        let events = engine.line(&json!({"type": "result", "subtype": "success", "is_error": false, "total_cost_usd": 0.5}));
+        assert!(events.is_empty(), "nothing was running");
+        let Plan::Reply(stats) = engine.plan(&json!({"type": "get_session_stats"})) else {
+            panic!();
+        };
+        assert_eq!(stats["cost"], 0.5);
+    }
+}

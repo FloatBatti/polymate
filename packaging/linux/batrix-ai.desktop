@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=batrix-ai
+GenericName=AI Coding Shell
+Comment=Desktop app for AI coding agents with its Claude Code kit
+Exec=batrix-ai %f
+Icon=batrix-ai
+Terminal=false
+Categories=Development;IDE;
+Keywords=terminal;ai;agent;shell;
+StartupNotify=true
+StartupWMClass=dev.floatbatti.batrix-ai
