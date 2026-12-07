@@ -644,6 +644,10 @@ Describe 'the machine interface: api state, api save and JSON events' {
     @($state['choices']['skills']) | Should -Contain 'demo'
     @($state['options']['personas'] | ForEach-Object { $_['value'] }) | Should -Contain 'neutral'
     @($state['options']['skills'] | ForEach-Object { $_['name'] }) | Should -Contain 'demo'
+    # Nothing installed yet, and no Gentle Shell on this machine.
+    $demo = @($state['options']['skills'] | Where-Object { $_['name'] -eq 'demo' })[0]
+    $demo['installed']['claude'] | Should -Be 'missing'
+    $demo['installed']['gentle'] | Should -BeNullOrEmpty
     @($state['options']['modelPresets'] | ForEach-Object { $_['value'] }) | Should -Contain 'balanced'
     $state['scope']['project'] | Should -BeNullOrEmpty
     $state.Contains('version') | Should -BeTrue
@@ -1867,6 +1871,24 @@ Describe 'Gentle Shell: the same skills and agents for both engines' {
     $skill = @($state['options']['skills'] | Where-Object { $_['name'] -eq 'judgment-day' })
     $skill.Count | Should -Be 1
     $skill[0]['description'] | Should -Match "Gentle Shell's judgment-day"
+  }
+
+  It 'says where each skill is installed: in the Claude Code folder, and in Gentle Shell or with it' {
+    $installed = {
+      $state = (Invoke-Batrix $sb @('api', 'state') -Environment $vars).Text | ConvertFrom-Json -AsHashtable
+      $byName = @{}
+      foreach ($skill in $state['options']['skills']) { $byName[$skill['name']] = $skill['installed'] }
+      return $byName
+    }
+    $now = & $installed
+    $now['demo']['claude'] | Should -Be 'ok'
+    $now['demo']['gentle'] | Should -Be 'ok'
+    $now['judgment-day']['claude'] | Should -Be 'ok'
+    $now['judgment-day']['gentle'] | Should -Be 'builtin'
+    Add-Content -LiteralPath (Join-Path $sb.Home 'skills/judgment-day/SKILL.md') -Value 'edited by hand'
+    (& $installed)['judgment-day']['claude'] | Should -Be 'outdated'
+    (Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars).ExitCode | Should -Be 0
+    (& $installed)['judgment-day']['claude'] | Should -Be 'ok'
   }
 
   It 'gives the agents the model preset chosen later' {
