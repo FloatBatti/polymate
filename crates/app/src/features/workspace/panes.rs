@@ -671,7 +671,13 @@ impl Workspace {
         let id = match saved.kind {
             PaneKind::Browser => return None,
             PaneKind::Agent => {
-                let engine = saved.engine.unwrap_or_else(pi_rpc::Engine::for_new_tabs);
+                // A tab that follows a server session runs Gentle Shell, as
+                // the server does, whatever engine it was saved with.
+                let engine = if saved.served.is_some() {
+                    pi_rpc::Engine::Gentle
+                } else {
+                    saved.engine.unwrap_or_else(pi_rpc::Engine::for_new_tabs)
+                };
                 // A Claude Code tab resumes from the transcript Claude Code
                 // saved; a Gentle Shell tab, from its session file.
                 let resume = match engine {

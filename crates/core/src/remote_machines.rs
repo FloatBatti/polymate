@@ -606,7 +606,8 @@ pub fn session_status(
 /// Why this machine's `batrix-ai-server` isn't found: neither beside the
 /// app's program nor on the PATH. Said with how to get it: a development
 /// build (`cargo_build`: the app runs from Cargo's build folder) builds it,
-/// an installed app gets it from its installers and updater.
+/// an installed app gets it by installing batrix-ai again or by putting the
+/// server beside it or on the PATH.
 pub fn server_missing(cargo_build: bool) -> String {
     let missing = "batrix-ai-server isn't beside this app nor on the PATH.";
     if cargo_build {
@@ -616,8 +617,8 @@ pub fn server_missing(cargo_build: bool) -> String {
         )
     } else {
         format!(
-            "{missing} Install Gentle Shell GPUI again or update it: its installers and the \
-             updater put the server beside the app"
+            "{missing} Install batrix-ai again, or put batrix-ai-server beside the app or \
+             on the PATH"
         )
     }
 }
@@ -1100,8 +1101,8 @@ mod tests {
     fn a_missing_server_says_how_to_get_it() {
         assert_eq!(
             server_missing(false),
-            "batrix-ai-server isn't beside this app nor on the PATH. Install Gentle Shell \
-             GPUI again or update it: its installers and the updater put the server beside the app"
+            "batrix-ai-server isn't beside this app nor on the PATH. Install batrix-ai \
+             again, or put batrix-ai-server beside the app or on the PATH"
         );
         // A development build: the app's own folder is Cargo's.
         assert_eq!(

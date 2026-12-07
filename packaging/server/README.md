@@ -1,6 +1,6 @@
 # batrix-ai-server
 
-The headless Gentle Shell server: agent sessions on a machine without a desktop (a build box, a cloud VM, a home server) that keep running while no Gentle Shell Desktop is connected. Desktop reaches it over SSH or Tailscale, opens sessions there, and finds them again after you disconnect.
+The headless Gentle Shell server: agent sessions on a machine without a desktop (a build box, a cloud VM, a home server) that keep running while no batrix-ai is connected. The app reaches it over SSH or Tailscale, opens sessions there, and finds them again after you disconnect.
 
 ## Install
 
@@ -45,7 +45,7 @@ How it all works, with diagrams: [`docs/remote.md`](../../docs/remote.md).
 
 ## Connect
 
-In Gentle Shell Desktop: Configuration → Remote access → Machines → Server address:
+In batrix-ai: Configuration → Remote access → Machines → Server address:
 
 - `ssh://user@host`: your own `ssh`, keys and `known_hosts`. Nothing listens on the network but sshd. On Windows the machine needs OpenSSH Server.
 - `tailscale://host`: when the server runs with `--tailnet` and both machines are on your tailnet. Only the Tailscale user who owns the server machine gets in, unless it runs with `--tailnet-allow-identified`.

@@ -571,7 +571,7 @@ impl SessionView {
                 // app, and never in the app: a tab whose server is down says
                 // why, and its Try again asks the server again. A WSL distro or
                 // a container runs its agent from the app, as before.
-                let here = matches!(runs_on, gentle_core::backend::Backend::Local);
+                let here = runs_in_server(claude, &runs_on);
                 if here && let Err(why) = this_machine_up(&this, cx).await {
                     let _ = this.update(cx, |this, cx| {
                         this.backend.status = BackendStatus::Failed(why);
@@ -975,6 +975,13 @@ impl SessionView {
     }
 }
 
+/// Whether a tab's agent runs in this machine's server: a Gentle Shell tab
+/// on this computer does. A Claude Code tab never does (it runs from the
+/// app), nor does a WSL distro or a container.
+fn runs_in_server(claude: bool, runs_on: &gentle_core::backend::Backend) -> bool {
+    !claude && matches!(runs_on, gentle_core::backend::Backend::Local)
+}
+
 /// Wait while this machine's server is still being reached (the app just
 /// started; the bridge starts the server when none runs), within
 /// [`THIS_MACHINE_WAIT`]: up, or what the tab says instead.
@@ -1219,6 +1226,77 @@ mod tests {
             view.backend.started = true;
             view.set_engine(pi_rpc::Engine::Gentle);
             assert_eq!(view.engine(), pi_rpc::Engine::Claude);
+        });
+    }
+
+    /// Only a Gentle Shell tab on this computer runs in this machine's
+    /// server: a Claude Code tab never does, wherever it runs.
+    #[test]
+    fn claude_code_tabs_never_run_in_this_machine_s_server() {
+        use super::runs_in_server;
+        use gentle_core::backend::Backend;
+        let wsl = Backend::Wsl {
+            distro: "Ubuntu".into(),
+        };
+        assert!(runs_in_server(false, &Backend::Local));
+        assert!(!runs_in_server(true, &Backend::Local));
+        assert!(!runs_in_server(true, &wsl));
+        assert!(!runs_in_server(false, &wsl));
+    }
+
+    /// A tab that follows a server session, this machine's or another's, or
+    /// is restored following one, runs Gentle Shell even when new tabs
+    /// start on Claude Code; one that follows none keeps its engine.
+    #[gpui::test]
+    fn tabs_that_follow_a_server_session_run_gentle_shell(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        cx.update(|cx| cx.set_global(super::super::InertTestBackend(Default::default())));
+        let cwd = std::env::temp_dir();
+        let (restored, cx) = cx.add_window_view(|window, cx| {
+            // As a restored Claude Code pane is made before it follows.
+            let mut view = super::SessionView::new(cwd.clone(), None, window, cx, false);
+            view.set_engine(pi_rpc::Engine::Claude);
+            view.follow_served(Some("served-1".into()));
+            view
+        });
+        restored.read_with(cx, |view, _| {
+            assert_eq!(view.engine(), pi_rpc::Engine::Gentle);
+            assert_eq!(view.served(), Some("served-1"));
+        });
+        let unserved = cx.update(|window, cx| {
+            cx.new(|cx| {
+                let mut view = super::SessionView::new(cwd.clone(), None, window, cx, false);
+                view.set_engine(pi_rpc::Engine::Claude);
+                view.follow_served(None);
+                view
+            })
+        });
+        unserved.read_with(cx, |view, _| {
+            assert_eq!(view.engine(), pi_rpc::Engine::Claude);
+        });
+        let served = cx.update(|window, cx| {
+            cx.new(|cx| super::SessionView::new_served(cwd.clone(), "served-2".into(), window, cx))
+        });
+        served.read_with(cx, |view, _| {
+            assert_eq!(view.engine(), pi_rpc::Engine::Gentle);
+            assert_eq!(view.served(), Some("served-2"));
+        });
+        let at = crate::features::remote::SessionRef {
+            machine: "fingerprint".into(),
+            machine_name: "desk".into(),
+            session: "remote-1".into(),
+            title: "work".into(),
+        };
+        let remote = cx.update(|window, cx| {
+            cx.new(|cx| super::SessionView::new_remote(cwd.clone(), at, window, cx))
+        });
+        remote.read_with(cx, |view, _| {
+            assert_eq!(view.engine(), pi_rpc::Engine::Gentle);
+            assert!(view.is_remote());
         });
     }
 

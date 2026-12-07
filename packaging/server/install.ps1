@@ -96,7 +96,7 @@ try {
         Write-Output "      Install it and sign in to a provider on this machine first."
     }
     if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
-        Write-Output "note: OpenSSH Server is not installed; Gentle Shell Desktop reaches this machine over SSH or Tailscale."
+        Write-Output "note: OpenSSH Server is not installed; batrix-ai reaches this machine over SSH or Tailscale."
         Write-Output "      As administrator: Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0; Start-Service sshd"
     }
 
@@ -109,7 +109,7 @@ try {
         }
     } elseif (-not $DryRun) {
         Write-Output "Next: 'batrix-ai-server install' starts it now and when you sign in; or connect from"
-        Write-Output "Gentle Shell Desktop with ssh://$env:USERNAME@$env:COMPUTERNAME, which starts it on demand."
+        Write-Output "batrix-ai with ssh://$env:USERNAME@$env:COMPUTERNAME, which starts it on demand."
     }
 } finally {
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp

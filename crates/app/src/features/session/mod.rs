@@ -638,7 +638,8 @@ impl SessionView {
     }
 
     /// A tab following another machine's session `at`; `cwd` is the
-    /// workspace's folder. It attaches when first shown.
+    /// workspace's folder. It attaches when first shown. A server session
+    /// runs Gentle Shell, so the tab does too, whatever new tabs start on.
     pub fn new_remote(
         cwd: PathBuf,
         at: crate::features::remote::SessionRef,
@@ -646,6 +647,7 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::new(cwd, None, window, cx, false);
+        this.set_engine(pi_rpc::Engine::Gentle);
         this.remote = Some(at);
         this
     }
@@ -659,8 +661,7 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::new(cwd, None, window, cx, false);
-        this.served = Some(id);
-        this.attach_served = true;
+        this.follow_served(Some(id));
         this
     }
 
@@ -707,8 +708,13 @@ impl SessionView {
     }
 
     /// Follow the server session `served` when it still runs there, on the
-    /// first start of a tab restored from the saved workspace.
+    /// first start of a tab restored from the saved workspace. A tab that
+    /// follows one runs Gentle Shell, as the server does, never Claude Code;
+    /// set before the tab first starts.
     pub fn follow_served(&mut self, served: Option<String>) {
+        if served.is_some() {
+            self.set_engine(pi_rpc::Engine::Gentle);
+        }
         self.attach_served = served.is_some();
         self.served = served;
     }
