@@ -1951,6 +1951,86 @@ Describe 'Gentle Shell: a copied skill keeps what is yours' {
   }
 }
 
+Describe 'Gentle Shell: what the repository dropped' {
+  BeforeAll {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'gentle-dropped')
+    $gentle = Join-Path $TestDrive 'gentle-dropped/gentle-home'
+    $mcpFile = Join-Path $gentle 'mcp.json'
+    # Servers set up in Gentle Shell by hand: context7 with other arguments than the
+    # repository's, and one the repository never lists. Neither is batrix's to remove.
+    Write-TestJson $mcpFile ([ordered]@{ mcpServers = [ordered]@{ context7 = [ordered]@{ command = 'npx'; args = @('mine') }; mine = [ordered]@{ command = 'mine' } } })
+    # A skill folder made by hand.
+    New-Item -ItemType Directory -Force -Path (Join-Path $gentle 'skills/own') | Out-Null
+    Set-Content -LiteralPath (Join-Path $gentle 'skills/own/SKILL.md') -Value "---`nname: own`n---`nmine"
+    $vars = @{ BATRIX_GENTLE_DIR = $gentle }
+    $local = Join-Path $sb.Repo 'float.local.json'
+    $first = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars
+  }
+
+  It "records the catalog skills and MCP servers it puts in Gentle Shell's folder, and none set up by hand" {
+    $first.ExitCode | Should -Be 0 -Because $first.Text
+    $installed = (Read-TestJson $local)['installed']
+    @($installed['gentleSkills']) | Should -Contain 'demo'
+    @($installed['gentleSkills']) | Should -Not -Contain 'own'
+    @($installed['gentleMcp']) | Should -Contain 'codegraph'
+    @($installed['gentleMcp']) | Should -Not -Contain 'context7'
+    @($installed['gentleMcp']) | Should -Not -Contain 'mine'
+  }
+
+  It 'points out what the repository dropped from Gentle Shell, and removes nothing without -Prune' {
+    $skills = Join-Path $sb.Repo 'manifest/skills.json'
+    $manifest = Read-TestJson $skills
+    $manifest['skills'] = @()
+    Write-TestJson $skills $manifest
+    $repoMcp = Join-Path $sb.Repo 'manifest/mcp.json'
+    $mcp = Read-TestJson $repoMcp
+    $mcp['mcpServers'].Remove('codegraph')
+    $mcp['mcpServers'].Remove('context7')
+    Write-TestJson $repoMcp $mcp
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $run.Text | Should -Match 'no longer in the repository: skill demo in Gentle Shell \(use -Prune to remove it\)'
+    $run.Text | Should -Match 'no longer in the repository: mcp codegraph in Gentle Shell \(use -Prune to remove it\)'
+    $run.Text | Should -Not -Match '(context7|mine|own) in Gentle Shell'
+    Join-Path $gentle 'skills/demo/SKILL.md' | Should -Exist
+    (Read-TestJson $mcpFile)['mcpServers'].Contains('codegraph') | Should -BeTrue
+  }
+
+  It 'counts them as differences in doctor' {
+    $doctor = Invoke-Batrix $sb @('doctor', '-Offline') -Environment $vars
+    $doctor.ExitCode | Should -Be 1
+    $doctor.Text | Should -Match 'no longer in the repository: skill demo in Gentle Shell \(batrix install -Prune removes it\)'
+    $doctor.Text | Should -Match 'no longer in the repository: mcp codegraph in Gentle Shell'
+  }
+
+  It 'removes nothing with -Prune -DryRun' {
+    (Invoke-Batrix $sb @('install', '-SkipPlugins', '-Prune', '-DryRun') -Environment $vars).ExitCode | Should -Be 0
+    Join-Path $gentle 'skills/demo/SKILL.md' | Should -Exist
+    (Read-TestJson $mcpFile)['mcpServers'].Contains('codegraph') | Should -BeTrue
+  }
+
+  It 'removes them with -Prune, after a backup, and leaves what was set up by hand' {
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins', '-Prune') -Environment $vars
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $run.Text | Should -Match 'removed skill demo from Gentle Shell'
+    $run.Text | Should -Match 'removed mcp codegraph from Gentle Shell'
+    Join-Path $gentle 'skills/demo' | Should -Not -Exist
+    Join-Path $gentle 'skills/own/SKILL.md' | Should -Exist
+    $servers = (Read-TestJson $mcpFile)['mcpServers']
+    $servers.Contains('codegraph') | Should -BeFalse
+    $servers['context7']['args'] | Should -Be @('mine')
+    $servers.Contains('mine') | Should -BeTrue
+    $backups = Join-Path $sb.Home 'backups'
+    @(Get-ChildItem -Recurse -Force -Filter 'SKILL.md' $backups | Where-Object { $_.FullName -match 'gentle-home' -and $_.FullName -match 'demo' }) | Should -Not -BeNullOrEmpty
+    @(Get-ChildItem -Recurse -Force -Filter 'mcp*.json' $backups | Where-Object { (Read-TestJson $_.FullName)['mcpServers'].Contains('codegraph') }) | Should -Not -BeNullOrEmpty
+    $installed = (Read-TestJson $local)['installed']
+    @($installed['gentleSkills']) | Should -Not -Contain 'demo'
+    @($installed['gentleMcp']) | Should -Not -Contain 'codegraph'
+    $doctor = Invoke-Batrix $sb @('doctor', '-Offline') -Environment $vars
+    $doctor.ExitCode | Should -Be 0 -Because $doctor.Text
+  }
+}
+
 Describe 'Gentle Shell missing or out of scope' {
   It 'copies nothing without a package, names what is missing, and keeps what an earlier install copied' {
     $sb = New-BatrixSandbox (Join-Path $TestDrive 'no-gentle')
