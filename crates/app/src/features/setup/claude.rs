@@ -18,10 +18,21 @@ pub(super) fn installer() -> &'static str {
 
 /// PowerShell 7's install command for this OS: the kit runs on it.
 pub(super) fn pwsh_installer() -> &'static str {
-    if cfg!(windows) {
-        "winget install --id Microsoft.PowerShell --source winget"
-    } else {
-        "https://learn.microsoft.com/powershell/scripting/install/installing-powershell"
+    pwsh_installer_for(std::env::consts::OS)
+}
+
+/// The command for `os` (`std::env::consts::OS`): winget on Windows; on
+/// macOS and Linux, where no package manager has it by default, a command
+/// that opens Microsoft's install page, as a terminal runs it.
+fn pwsh_installer_for(os: &str) -> &'static str {
+    match os {
+        "windows" => "winget install --id Microsoft.PowerShell --source winget",
+        "macos" => {
+            "open https://learn.microsoft.com/powershell/scripting/install/installing-powershell"
+        }
+        _ => {
+            "xdg-open https://learn.microsoft.com/powershell/scripting/install/installing-powershell"
+        }
     }
 }
 
@@ -86,6 +97,18 @@ mod tests {
         let (status, fix) = check_claude(None, &words);
         assert_eq!(status, Status::Missing(words.not_installed.clone()));
         assert_eq!(fix, Fix::Terminal(installer().into()));
+    }
+
+    #[test]
+    fn the_powershell_fix_is_a_command_a_terminal_runs_on_every_os() {
+        for (os, program) in [
+            ("windows", "winget"),
+            ("macos", "open"),
+            ("linux", "xdg-open"),
+        ] {
+            let fix = pwsh_installer_for(os);
+            assert_eq!(fix.split_whitespace().next(), Some(program), "{os}: {fix}");
+        }
     }
 
     #[test]

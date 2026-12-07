@@ -418,7 +418,7 @@
   "settings.nav.agents.profiles": "Claude profiles",
   "settings.nav.agents.profiles.description": "Separate Claude Code setups, one per kind of work",
   "settings.profiles.description": "Each profile is its own Claude Code setup, kept in the app's data folder.",
-  "settings.profiles.claude_only": "Claude profiles apply only while Claude Code is the engine.",
+  "settings.profiles.claude_only": "Claude profiles are managed here while Claude Code is the engine. With Gentle Shell, the Kit page still installs into one: the default profile, unless you choose another there.",
   "settings.profiles.explain": "Each profile has its own sign-in, skills, plugins, MCP servers and conversations. A workspace picks its profile from its menu (right-click it). ~/.claude is not used.",
   "settings.profiles.default_name": "Default",
   "settings.profiles.new_placeholder": "New profile name (for example, Unity)",

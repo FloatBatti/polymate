@@ -418,7 +418,7 @@
   "settings.nav.agents.profiles": "Perfiles de Claude",
   "settings.nav.agents.profiles.description": "Configuraciones de Claude Code separadas, una por tipo de trabajo",
   "settings.profiles.description": "Cada perfil es su propia configuración de Claude Code, guardada en la carpeta de datos de la aplicación.",
-  "settings.profiles.claude_only": "Los perfiles de Claude se aplican solo cuando Claude Code es el motor.",
+  "settings.profiles.claude_only": "Los perfiles de Claude se administran aquí cuando Claude Code es el motor. Con Gentle Shell, la página Kit igual instala en uno: el perfil predeterminado, salvo que elijas otro allí.",
   "settings.profiles.explain": "Cada perfil tiene su propio inicio de sesión, skills, plugins, servidores MCP y conversaciones. Cada workspace elige su perfil desde su menú (clic derecho). No se usa ~/.claude.",
   "settings.profiles.default_name": "Predeterminado",
   "settings.profiles.new_placeholder": "Nombre del perfil nuevo (por ejemplo, Unity)",

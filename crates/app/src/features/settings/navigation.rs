@@ -474,8 +474,9 @@ impl SettingsPage {
     }
 
     /// Whether the page is offered when Claude Code is the engine (`claude`)
-    /// or not: Claude profiles only with Claude Code (with Pi nothing uses
-    /// them), the Gentle Shell-only pages only without it.
+    /// or not: the Claude profiles page only with Claude Code (with Pi only
+    /// the Kit page uses a profile, and picks it there), the Gentle
+    /// Shell-only pages only without it.
     pub fn available_for(self, claude: bool) -> bool {
         if claude {
             !Self::GENTLE_SHELL_ONLY.contains(&self)

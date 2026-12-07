@@ -1,5 +1,5 @@
-//! Configuration › Agents › batrix: the Claude Code setup batrix keeps,
-//! chosen and run from the app. The choices come from `batrix api state`
+//! Configuration › Agents › batrix: the setup batrix keeps for Claude Code
+//! and Gentle Shell, chosen and run from the app. The choices come from `batrix api state`
 //! and go back through `batrix api save`; Install, Check and the updates
 //! run batrix with JSON events, shown as they arrive. The work itself is
 //! `features::kit`.
