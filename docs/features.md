@@ -186,7 +186,7 @@ Each skill row, here and in the composer's `/` list, says where the skill comes 
 
 <br>
 
-`/gentle:customize` opens Configuration, `/history` searches the current tab's prompt history, `/gentle:persona` and `/gentle:status` open the corresponding settings, and bare permission and review-mode commands open their existing chips. Explicit RPC arguments keep their backend semantics. `/gentle:music` opens the existing native player (or its installation settings); explicit controls and mood text use the same gentle-stream client. Commands without a native implementation or RPC support are visible but disabled with a SOON label in both command menus. Internal transport commands and the terminal-only `/gentle:guide` and `/gentle:panel` are hidden. Double-click an agent tab to rename its session.
+`/gentle:customize` opens Configuration, `/history` searches the current tab's prompt history, `/gentle:persona` and `/gentle:status` open the corresponding settings, and bare permission and review-mode commands open their existing chips. Explicit RPC arguments keep their backend semantics. `/gentle:music` opens the existing native player (or its installation settings); explicit controls and mood text use the same gentle-stream client. On Claude Code tabs the player is `/music`, and a typed `/gentle:…` command says it is Gentle Shell's instead of running. Commands without a native implementation or RPC support are visible but disabled with a SOON label in both command menus. Internal transport commands and the terminal-only `/gentle:guide` and `/gentle:panel` are hidden. Double-click an agent tab to rename its session.
 
 </details>
 
@@ -495,7 +495,7 @@ A profile Gentle Shell binds to a Claude account in `claude-profile-accounts.jso
 
 Normal / Auto / YOLO / Super YOLO picker. With Gentle Shell 4.8+ the live mode and the default come from Shell (`get_permission_mode`), and the choice applies to the live session through `set_permission_mode` (and is saved as the default), with no restart; an older Shell gets the previous behavior: the app reads and saves `permission-mode.json` and starts a new session.
 
-On Claude Code tabs the picker switches this conversation's mode live, with Claude Code's `set_permission_mode`, and marks the mode Claude Code reports: Normal is its `default` mode, Auto its `auto` mode and YOLO `acceptEdits`. Super YOLO (`bypassPermissions`) is refused, since the tab does not start with Claude Code's skip-permissions flag. New tabs start in the mode the Claude profile's settings name. A restart (`/reload`, or **Restart** after Claude Code stopped) resumes the same conversation (`--resume`), and the conversation stays on screen.
+On Claude Code tabs the picker switches this conversation's mode live, with Claude Code's `set_permission_mode`, and marks the mode Claude Code reports: Normal is its `default` mode, Auto its `auto` mode and YOLO `acceptEdits`, which edits files without asking while shell commands still ask (the picker says so). Super YOLO (`bypassPermissions`) is refused, since the tab does not start with Claude Code's skip-permissions flag. New tabs start in the mode the Claude profile's settings name. A restart (`/reload`, or **Restart** after Claude Code stopped) resumes the same conversation (`--resume`), and the conversation stays on screen.
 
 <details>
 <summary><kbd>More</kbd> <strong>Live modes and older Shells</strong></summary>

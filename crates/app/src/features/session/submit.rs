@@ -77,9 +77,19 @@ impl SessionView {
         // command alone, as `send` intercepts, so no paste, image or file
         // is dropped with its token or left without one.
         let alone = self.pasted.is_empty() && self.attachments.is_empty() && self.files.is_empty();
+        // Claude Code runs no Gentle Shell command (`/gentle:…`): said here
+        // instead of opening its screen or sending it.
+        if let Some((name, _)) = builtins::split_command(&typed)
+            && pi_rpc::claude::selected()
+            && builtins::left_out(name, true)
+        {
+            let refused = command_note(name, "session.submit.gentle_only", cx);
+            self.note(refused, cx);
+            return;
+        }
         if alone
             && let Some((name, _)) = builtins::split_command(&typed)
-            && matches!(name, "bug" | "gentle:music")
+            && matches!(name, "bug" | "gentle:music" | "music")
         {
             self.open_screen_command(typed.trim_start_matches('/'), window, cx);
             return;

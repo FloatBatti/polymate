@@ -137,7 +137,10 @@ impl SessionView {
                                         div()
                                             .text_size(rems(12. / 16.))
                                             .text_color(ui::muted())
-                                            .child(language::text(cx, mode.description_key())),
+                                            .child(language::text(
+                                                cx,
+                                                mode_description(mode, pi_rpc::claude::selected()),
+                                            )),
                                     ),
                             )
                             .when(is_current, |this| {
@@ -216,5 +219,46 @@ fn mode_style(mode: Option<PermissionMode>) -> (IconName, Hsla) {
         Some(PermissionMode::Yolo) => (IconName::Zap, ui::warning()),
         Some(PermissionMode::SuperYolo) => (IconName::Flame, ui::danger()),
         None => (IconName::Shield, ui::faint()),
+    }
+}
+
+/// What a mode does, for the picker: on Claude Code (`claude`) YOLO is
+/// Claude Code's `acceptEdits`, which still asks before shell commands.
+fn mode_description(mode: PermissionMode, claude: bool) -> &'static str {
+    match mode {
+        PermissionMode::Yolo if claude => "session.permissions.mode_yolo_description.claude",
+        mode => mode.description_key(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gentle_core::gentle_state::PermissionMode;
+
+    use super::mode_description;
+
+    #[test]
+    fn yolo_says_what_it_does_on_claude_code() {
+        assert_eq!(
+            mode_description(PermissionMode::Yolo, true),
+            "session.permissions.mode_yolo_description.claude"
+        );
+        // Gentle Shell's text stays, and the other modes keep theirs.
+        assert_eq!(
+            mode_description(PermissionMode::Yolo, false),
+            PermissionMode::Yolo.description_key()
+        );
+        for mode in [PermissionMode::Normal, PermissionMode::Auto] {
+            assert_eq!(mode_description(mode, true), mode.description_key());
+        }
+        let catalog = gentle_core::locale::Catalog::builtin();
+        for language in gentle_core::locale::LANGUAGES {
+            for key in [
+                "session.permissions.mode_yolo_description.claude",
+                "session.submit.gentle_only",
+            ] {
+                assert_ne!(catalog.text(language.code(), key), key, "{key}");
+            }
+        }
     }
 }
