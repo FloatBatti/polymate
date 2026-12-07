@@ -17,6 +17,43 @@ use crate::launch::{LaunchSpec, child_path, resolve_node};
 
 const SCRIPT: &str = include_str!("login-helper.mjs");
 
+/// Providers whose account (subscription) sign-in this app does not offer.
+/// Anthropic allows Claude Pro/Max sign-in only in Claude Code and Claude.ai;
+/// other apps use an API key (code.claude.com/docs/en/legal-and-compliance).
+const SIGN_IN_WITHHELD: &[&str] = &["anthropic"];
+
+/// This app withholds `provider`'s account sign-in; its API key still works.
+pub fn sign_in_withheld(provider: &str) -> bool {
+    SIGN_IN_WITHHELD.contains(&provider)
+}
+
+/// Drop the account sign-in of the providers in [`SIGN_IN_WITHHELD`], and
+/// the providers then left with no way to sign in, unless signed in already
+/// (so they can still be signed out).
+fn withhold_sign_ins(mut list: Vec<ProviderInfo>) -> Vec<ProviderInfo> {
+    for provider in &mut list {
+        if sign_in_withheld(&provider.id) {
+            provider.oauth = None;
+        }
+    }
+    list.retain(|p| p.configured || p.oauth.is_some() || p.api_key.is_some());
+    list
+}
+
+/// The helper's `login` request, refused for a withheld account sign-in.
+fn login_request(provider: &str, oauth: bool) -> Result<Value> {
+    if oauth && sign_in_withheld(provider) {
+        return Err(anyhow!(
+            "{provider} allows its subscription sign-in only in its own apps: sign in with an API key"
+        ));
+    }
+    Ok(json!({
+        "type": "login",
+        "provider": provider,
+        "authType": if oauth { "oauth" } else { "api_key" },
+    }))
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct ProviderInfo {
     pub id: String,
@@ -26,6 +63,10 @@ pub struct ProviderInfo {
     pub oauth: Option<OAuthInfo>,
     #[serde(rename = "apiKey")]
     pub api_key: Option<ApiKeyInfo>,
+    /// Signed in with an account (OAuth), not a key; false from a helper
+    /// that does not say.
+    #[serde(default, rename = "usingOAuth")]
+    pub using_oauth: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -106,9 +147,9 @@ fn parse(line: &str) -> Option<LoginMessage> {
     let value: Value = serde_json::from_str(line).ok()?;
     Some(match value["type"].as_str()? {
         "ready" => LoginMessage::Ready,
-        "providers" => {
-            LoginMessage::Providers(serde_json::from_value(value["providers"].clone()).ok()?)
-        }
+        "providers" => LoginMessage::Providers(withhold_sign_ins(
+            serde_json::from_value(value["providers"].clone()).ok()?,
+        )),
         "prompt" => LoginMessage::Prompt {
             id: value["id"].as_u64()?,
             prompt: serde_json::from_value(value["prompt"].clone()).ok()?,
@@ -215,7 +256,7 @@ impl LoginHelper {
         self.send(json!({"type": "list"}))
     }
     pub fn login(&self, provider: &str, oauth: bool) -> Result<()> {
-        self.send(json!({"type": "login", "provider": provider, "authType": if oauth { "oauth" } else { "api_key" }}))
+        self.send(login_request(provider, oauth)?)
     }
     pub fn logout(&self, provider: &str) -> Result<()> {
         self.send(json!({"type": "logout", "provider": provider}))
@@ -266,15 +307,83 @@ mod tests {
         );
     }
 
+    /// Anthropic allows Claude Pro/Max sign-in only in Claude Code and
+    /// Claude.ai: the list keeps Anthropic's API key and drops its account
+    /// sign-in, and a provider left with no way to sign in is not listed.
+    #[test]
+    fn the_anthropic_subscription_sign_in_is_withheld() {
+        let providers = r#"{"type":"providers","providers":[
+            {"id":"anthropic","name":"Anthropic","configured":false,"source":null,"oauth":{"label":"Anthropic (Claude Pro/Max)","subscription":true},"apiKey":{"interactive":true}},
+            {"id":"github-copilot","name":"GitHub Copilot","configured":false,"source":null,"oauth":{"label":"GitHub Copilot","subscription":true},"apiKey":null}
+        ]}"#;
+        let LoginMessage::Providers(list) = parse(providers).unwrap() else {
+            panic!()
+        };
+        let anthropic = list.iter().find(|p| p.id == "anthropic").unwrap();
+        assert_eq!(anthropic.oauth, None);
+        assert_eq!(anthropic.api_key, Some(ApiKeyInfo { interactive: true }));
+        let copilot = list.iter().find(|p| p.id == "github-copilot").unwrap();
+        assert_eq!(
+            copilot.oauth.as_ref().map(|o| o.label.as_str()),
+            Some("GitHub Copilot"),
+            "other providers keep their account sign-in"
+        );
+
+        let oauth_only = r#"{"type":"providers","providers":[
+            {"id":"anthropic","name":"Anthropic","configured":false,"source":null,"oauth":{"label":"Anthropic (Claude Pro/Max)","subscription":true},"apiKey":null},
+            {"id":"anthropic","name":"Anthropic","configured":true,"source":"stored","oauth":{"label":"Anthropic (Claude Pro/Max)","subscription":true},"apiKey":null}
+        ]}"#;
+        let LoginMessage::Providers(list) = parse(oauth_only).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            list.len(),
+            1,
+            "a signed-in provider stays listed, so it can be signed out"
+        );
+        assert!(list[0].configured);
+    }
+
+    /// `usingOAuth` says a stored sign-in is an account one; a helper from
+    /// before it (no field) reads as not.
+    #[test]
+    fn a_stored_account_sign_in_is_read() {
+        let providers = r#"{"type":"providers","providers":[
+            {"id":"anthropic","name":"Anthropic","configured":true,"source":"stored","usingOAuth":true,"oauth":{"label":"Anthropic (Claude Pro/Max)","subscription":true},"apiKey":{"interactive":true}},
+            {"id":"groq","name":"Groq","configured":true,"source":"stored","oauth":null,"apiKey":{"interactive":true}}
+        ]}"#;
+        let LoginMessage::Providers(list) = parse(providers).unwrap() else {
+            panic!()
+        };
+        assert!(list[0].using_oauth, "withholding keeps the stored kind");
+        assert_eq!(list[0].oauth, None);
+        assert!(!list[1].using_oauth);
+    }
+
+    #[test]
+    fn a_login_request_refuses_the_anthropic_subscription_sign_in() {
+        assert!(login_request("anthropic", true).is_err());
+        assert_eq!(
+            login_request("anthropic", false).unwrap(),
+            json!({"type": "login", "provider": "anthropic", "authType": "api_key"})
+        );
+        assert_eq!(
+            login_request("github-copilot", true).unwrap(),
+            json!({"type": "login", "provider": "github-copilot", "authType": "oauth"})
+        );
+        assert!(sign_in_withheld("anthropic"));
+        assert!(!sign_in_withheld("github-copilot"));
+    }
+
     #[test]
     fn helper_records_parse() {
-        let providers = r#"{"type":"providers","providers":[{"id":"anthropic","name":"Anthropic","configured":false,"source":null,"oauth":{"label":"Anthropic (Claude Pro/Max)","subscription":true},"apiKey":{"interactive":true}}]}"#;
+        let providers = r#"{"type":"providers","providers":[{"id":"openai-codex","name":"OpenAI","configured":false,"source":null,"oauth":{"label":"ChatGPT Plus/Pro (Codex)","subscription":true},"apiKey":{"interactive":true}}]}"#;
         let LoginMessage::Providers(list) = parse(providers).unwrap() else {
             panic!()
         };
         assert_eq!(
             list[0].oauth.as_ref().unwrap().label,
-            "Anthropic (Claude Pro/Max)"
+            "ChatGPT Plus/Pro (Codex)"
         );
         assert!(list[0].api_key.as_ref().unwrap().interactive);
 

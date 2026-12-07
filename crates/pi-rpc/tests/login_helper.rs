@@ -344,6 +344,8 @@ fn published_providers_are_registered_and_listed() {
     // Nothing was signed in yet, and nothing crossed from the helper to Rust.
     assert_eq!(nan["configured"], false);
     assert_eq!(nan["source"], Value::Null);
+    // A Pi without `isUsingOAuth`: no provider reads as an account sign-in.
+    assert_eq!(nan["usingOAuth"], false);
     // Nothing about the optional step reached stdout beyond the list itself.
     assert!(
         helper
@@ -353,6 +355,53 @@ fn published_providers_are_registered_and_listed() {
         "{:?}",
         helper.output()
     );
+}
+
+// ---------------------------------------------------------------------------
+// A stored account (OAuth) sign-in is reported
+// ---------------------------------------------------------------------------
+
+/// Methods that replace the fake's: Anthropic is signed in with an account.
+const SIGNED_IN_WITH_AN_ACCOUNT: &str = r#"	getProviderAuthStatus() {
+		return { configured: true, source: "stored" };
+	}
+	isUsingOAuth(providerId) {
+		return providerId === "anthropic";
+	}
+"#;
+
+/// The app tells a Claude Pro/Max sign-in it no longer offers from an API key
+/// by `usingOAuth`, Pi's `isUsingOAuth` for a signed-in provider.
+#[test]
+fn a_stored_account_sign_in_is_reported() {
+    let Some(scratch) = Scratch::new("account") else {
+        return;
+    };
+    let pi = write_pi(&scratch, Some(SIGNED_IN_WITH_AN_ACCOUNT.into()));
+    let mut helper = Helper::spawn(&scratch, &pi, None);
+    helper.ready();
+    let providers = helper.providers();
+    assert_eq!(ids(&providers), today());
+    assert_eq!(providers[0]["configured"], true);
+    assert_eq!(providers[0]["usingOAuth"], true, "{providers:?}");
+}
+
+/// A Pi whose `isUsingOAuth` throws still lists every provider.
+#[test]
+fn an_is_using_oauth_that_throws_keeps_the_list() {
+    let Some(scratch) = Scratch::new("account-throws") else {
+        return;
+    };
+    let methods = SIGNED_IN_WITH_AN_ACCOUNT.replace(
+        "return providerId === \"anthropic\";",
+        "throw new Error(`no auth for ${providerId}`);",
+    );
+    let pi = write_pi(&scratch, Some(methods));
+    let mut helper = Helper::spawn(&scratch, &pi, None);
+    helper.ready();
+    let providers = helper.providers();
+    assert_eq!(ids(&providers), today());
+    assert_eq!(providers[0]["usingOAuth"], false, "{providers:?}");
 }
 
 // ---------------------------------------------------------------------------
