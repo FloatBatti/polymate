@@ -55,7 +55,7 @@ mod upgrade;
 mod view;
 mod workspaces;
 
-pub use claude::forget_claude_auth;
+pub use claude::{forget_claude_auth, profile_signed_in};
 pub use events::SettingsEvent;
 pub use snapshot::npm_name;
 

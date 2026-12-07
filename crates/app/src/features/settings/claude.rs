@@ -66,6 +66,12 @@ pub fn profile_auth_status(
     probe_auth(&profile.env())
 }
 
+/// Whether `claude auth status` says Claude profile `profile` is signed in.
+/// Blocking.
+pub fn profile_signed_in(profile: &crate::features::claude_profile::Profile) -> bool {
+    matches!(profile_auth_status(profile), Some(ClaudeAuth::SignedIn(_)))
+}
+
 /// `claude auth status` with `env` on top of the app's own.
 fn probe_auth(env: &[(String, String)]) -> Option<ClaudeAuth> {
     let Some(program) = pi_rpc::claude::program() else {

@@ -852,7 +852,7 @@ impl SessionView {
         self.request(
             json!({"type": "get_available_models"}),
             cx,
-            |this, result, _| {
+            |this, result, cx| {
                 this.models.loaded = true;
                 this.models.rev += 1;
                 if let Some(data) = this.report(result) {
@@ -863,6 +863,7 @@ impl SessionView {
                         .filter_map(ModelInfo::parse)
                         .collect();
                 }
+                this.watch_sign_in(cx);
             },
         );
     }
