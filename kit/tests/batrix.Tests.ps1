@@ -1764,8 +1764,8 @@ Describe 'Gentle Shell: the same skills and agents for both engines' {
     $package = Join-Path $TestDrive 'gentle/gentle-pi'
     New-GentlePackage $package
     $gentle = Join-Path $TestDrive 'gentle/gentle-home'
-    # An engram server set up in Gentle Shell by hand: install leaves it as it is.
-    Write-TestJson (Join-Path $gentle 'mcp.json') ([ordered]@{ mcpServers = [ordered]@{ engram = [ordered]@{ command = 'engram'; args = @('mcp', '--mine') } } })
+    # A context7 server set up in Gentle Shell by hand: install leaves it as it is.
+    Write-TestJson (Join-Path $gentle 'mcp.json') ([ordered]@{ mcpServers = [ordered]@{ context7 = [ordered]@{ command = 'npx'; args = @('mine') } } })
     $vars = @{ BATRIX_GENTLE_PACKAGE = $package; BATRIX_GENTLE_DIR = $gentle }
     $local = Join-Path $sb.Repo 'float.local.json'
     $install = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars
@@ -1806,13 +1806,19 @@ Describe 'Gentle Shell: the same skills and agents for both engines' {
     Get-Content -Raw (Join-Path $gentle 'skills/demo/SKILL.md') | Should -Match 'Version A'
   }
 
-  It "adds the MCP servers to Gentle Shell's mcp.json without Claude Code's own keys, and leaves one it already lists" {
+  It "adds the MCP servers to Gentle Shell's mcp.json without Claude Code's own keys, leaves one it already lists, and skips engram, which Gentle Shell brings" {
     $servers = (Read-TestJson (Join-Path $gentle 'mcp.json'))['mcpServers']
-    $servers['engram']['args'] | Should -Be @('mcp', '--mine')
+    $servers['context7']['args'] | Should -Be @('mine')
     $servers['codegraph']['command'] | Should -Be 'codegraph'
     $servers['codegraph']['args'] | Should -Be @('serve', '--mcp')
     $servers['codegraph'].Contains('alwaysLoad') | Should -BeFalse
-    $servers['context7']['command'] | Should -Be 'npx'
+    $servers.Contains('engram') | Should -BeFalse
+  }
+
+  It 'names the copied skills as the Claude Code folder does inside them too' {
+    $text = Get-Content -Raw (Join-Path $sb.Home 'skills/skill-improver/SKILL.md')
+    $text | Should -Match 'go through skill-creator\.'
+    $text | Should -Not -Match 'gentle-ai-'
   }
 
   It 'leaves nothing for doctor to report, and changes nothing when it runs again' {
@@ -1863,16 +1869,54 @@ Describe 'Gentle Shell: the same skills and agents for both engines' {
 }
 
 Describe 'Gentle Shell missing or out of scope' {
-  It 'copies nothing and says nothing without a package, and keeps what an earlier install copied' {
+  It 'copies nothing without a package, names what is missing, and keeps what an earlier install copied' {
     $sb = New-BatrixSandbox (Join-Path $TestDrive 'no-gentle')
     New-Item -ItemType Directory -Force -Path (Join-Path $sb.Home 'skills/judgment-day') | Out-Null
     Set-Content -LiteralPath (Join-Path $sb.Home 'skills/judgment-day/SKILL.md') -Value "---`nname: judgment-day`n---`nan earlier copy"
-    $run = Invoke-Batrix $sb @('install', '-SkipPlugins', '-Prune')
+    $none = @{ BATRIX_GENTLE_PACKAGE = $null }
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins', '-Prune') -Environment $none
     $run.ExitCode | Should -Be 0 -Because $run.Text
-    $run.Text | Should -Not -Match 'Gentle Shell'
+    $run.Text | Should -Match 'Gentle Shell was not found, so these were not installed: skills/chained-pr, '
+    $run.Text | Should -Match 'agents/jd-fix-agent\.md'
+    $run.Text | Should -Not -Match 'not installed: [^\n]*skills/judgment-day'
     $run.Text | Should -Not -Match 'only on this machine: skills/judgment-day'
     Get-Content -Raw (Join-Path $sb.Home 'skills/judgment-day/SKILL.md') | Should -Match 'an earlier copy'
     Join-Path $sb.Home 'agents/jd-judge-a.md' | Should -Not -Exist
+    (Invoke-Batrix $sb @('doctor', '-Offline') -Environment $none).Text | Should -Match 'Gentle Shell was not found, so these were not installed'
+  }
+
+  It "leaves a Gentle Shell mcp.json that is not valid JSON alone, with a warning, in install and doctor" {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'gentle-bad-mcp')
+    $gentle = Join-Path $TestDrive 'gentle-bad-mcp/gentle-home'
+    New-Item -ItemType Directory -Force -Path $gentle | Out-Null
+    Set-Content -LiteralPath (Join-Path $gentle 'mcp.json') -Value '{ bad' -NoNewline
+    $vars = @{ BATRIX_GENTLE_DIR = $gentle }
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $run.Text | Should -Match 'mcp\.json is not valid: its MCP servers were left as they are'
+    Get-Content -Raw (Join-Path $gentle 'mcp.json') | Should -Be '{ bad'
+    $doctor = Invoke-Batrix $sb @('doctor', '-Offline') -Environment $vars
+    $doctor.Text | Should -Match 'mcp\.json is not valid'
+  }
+
+  It 'converts an agent whatever the shape of its tools list, and leaves out one with no tool Claude Code knows' {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'gentle-agents')
+    $agents = Join-Path $sb.GentlePackage 'assets/agents'
+    # A list at column 0 with CRLF line endings, no tools key (every tool), and only unknown tools.
+    [IO.File]::WriteAllText((Join-Path $agents 'jd-judge-a.md'), "---`r`nname: jd-judge-a`r`ndescription: Judge.`r`ntools:`r`n- read`r`n- bash`r`n---`r`n`r`nBody.`r`n")
+    [IO.File]::WriteAllText((Join-Path $agents 'jd-judge-b.md'), "---`nname: jd-judge-b`ndescription: Judge.`n---`n`nBody.`n")
+    [IO.File]::WriteAllText((Join-Path $agents 'jd-fix-agent.md'), "---`nname: jd-fix-agent`ndescription: Fixer.`ntools: [codemode]`n---`n`nBody.`n")
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins')
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $a = [IO.File]::ReadAllText((Join-Path $sb.Home 'agents/jd-judge-a.md'))
+    $a | Should -Match '(?m)^tools: Read, Bash$'
+    $a | Should -Not -Match '(?m)^- '
+    $a.Contains("`r") | Should -BeFalse
+    $b = [IO.File]::ReadAllText((Join-Path $sb.Home 'agents/jd-judge-b.md'))
+    $b | Should -Not -Match '(?m)^tools:'
+    $b | Should -Match '(?m)^model: sonnet$'
+    Join-Path $sb.Home 'agents/jd-fix-agent.md' | Should -Not -Exist
+    $run.Text | Should -Match 'Gentle Shell has no agents/jd-fix-agent\.md that Claude Code can use'
   }
 
   It 'warns when the package it was given is not there' {

@@ -48,9 +48,9 @@ RDD es la revisión de gentle-ai para un cambio terminado. Congela el cambio exa
 batrix-ai usa Claude Code y Gentle Shell, y los dos deberían conocer las mismas skills y los mismos agentes. Cuando la app ejecuta `install`, le indica el paquete de Gentle Shell y su carpeta de agente (`BATRIX_GENTLE_PACKAGE`, `BATRIX_GENTLE_DIR`):
 
 - La versión propia de Gentle Shell de chained-pr, cognitive-doc-design, judgment-day, skill-creator, skill-improver y work-unit-commits, el documento que enlazan y sus agentes de Judgment Day van a Claude Code. Los agentes reciben los nombres de herramientas de Claude Code y el modelo y el esfuerzo que elegiste. La lista está en `manifest/gentle.json`.
-- Las skills del catálogo y los servidores MCP van también a Gentle Shell; un servidor que ya tenga queda como está.
+- Las skills del catálogo y los servidores MCP van también a Gentle Shell, salvo engram, que Gentle Shell ya trae; un servidor que ya tenga queda como está.
 
-Sin Gentle Shell no se copia nada, y lo que copió una instalación anterior se queda.
+Sin Gentle Shell no se copia nada: lo que copió una instalación anterior se queda, y `install` y `doctor` dicen qué falta.
 
 ## Primeros pasos
 

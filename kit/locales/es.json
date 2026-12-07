@@ -358,11 +358,12 @@
     "From Gentle Shell": "Desde Gentle Shell",
     "Gentle Shell": "Gentle Shell",
     "Gentle Shell was not found at {0}: its skills ({1}) and the Judgment Day agents were not installed": "No se encontró Gentle Shell en {0}: no se instalaron sus skills ({1}) ni los agentes de Judgment Day",
-    "Gentle Shell has no {0}": "Gentle Shell no tiene {0}",
     "copy {0} from Gentle Shell": "copiar {0} desde Gentle Shell",
     "MCP server {0}": "servidor MCP {0}",
     "add MCP server {0} to {1}": "agregar el servidor MCP {0} a {1}",
-    "{0} is not valid: its MCP servers were left as they are": "{0} no es válido: sus servidores MCP quedaron como estaban"
+    "{0} is not valid: its MCP servers were left as they are": "{0} no es válido: sus servidores MCP quedaron como estaban",
+    "Gentle Shell was not found, so these were not installed: {0}": "No se encontró Gentle Shell, así que no se instaló esto: {0}",
+    "Gentle Shell has no {0} that Claude Code can use": "Gentle Shell no tiene {0} que Claude Code pueda usar"
   },
   "skills": {
     "anatomy": "Figuras SVG isométricas e interactivas que explican ideas técnicas",

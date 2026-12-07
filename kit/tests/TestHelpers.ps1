@@ -89,6 +89,8 @@ function New-BatrixSandbox([string] $Path, [string] $Ref, $SkillFrom) {
     Bin = Join-Path $Path 'bin'
     Log = Join-Path $Path 'claude.log'
     SkillRepo = Join-Path $Path 'skill-demo'
+    # The gentle-pi package the app names in BATRIX_GENTLE_PACKAGE (Invoke-Batrix passes it).
+    GentlePackage = Join-Path $Path 'gentle-pi'
     Refs = $null
   }
   New-Item -ItemType Directory -Force -Path $sb.Repo, $sb.Home, $sb.Work, $sb.Shim, $sb.Bin | Out-Null
@@ -126,6 +128,7 @@ function New-BatrixSandbox([string] $Path, [string] $Ref, $SkillFrom) {
     [IO.File]::WriteAllText((Join-Path $skill 'SKILL.md'), "---`nname: $name`ndescription: Skill $name`n---`nSkill $name.`n")
     [IO.File]::WriteAllText((Join-Path $skill 'references/notes.md'), "Notes on $name.`n")
   }
+  New-GentlePackage $sb.GentlePackage
   if ($SkillFrom) { $sb.SkillRepo = $SkillFrom.SkillRepo; $sb.Refs = $SkillFrom.Refs } else { $sb.Refs = New-SkillRepo $sb.SkillRepo }
   Set-SkillPin $sb $sb.Refs[0]
   Set-Content -LiteralPath (Join-Path $sb.Shim 'claude.ps1') -Value $ClaudeShim
@@ -144,6 +147,8 @@ function New-GentlePackage([string] $Dir) {
     New-Item -ItemType Directory -Force -Path $skill | Out-Null
     [IO.File]::WriteAllText((Join-Path $skill 'SKILL.md'), "---`nname: gentle-ai-$name`ndescription: `"Trigger: $name. Gentle Shell's $name.`"`n---`n`nGentle Shell's $name.`n")
   }
+  # A skill that sends to another by Gentle Shell's name for it.
+  Add-Content -LiteralPath (Join-Path $Dir 'skills/skill-improver/SKILL.md') -Value 'New skills go through gentle-ai-skill-creator.' -NoNewline
   New-Item -ItemType Directory -Force -Path (Join-Path $Dir 'skills/judgment-day/references'), (Join-Path $Dir 'docs'), (Join-Path $Dir 'assets/agents') | Out-Null
   [IO.File]::WriteAllText((Join-Path $Dir 'skills/judgment-day/references/prompts-and-formats.md'), "Prompts.`n")
   [IO.File]::WriteAllText((Join-Path $Dir 'docs/skill-style-guide.md'), "Style guide.`n")
@@ -173,7 +178,8 @@ function Invoke-Batrix($Sandbox, [string[]] $Arguments = @(), [hashtable] $Envir
     BATRIX_STATE_DIR = $null
     BATRIX_BUNDLED = $null
     BATRIX_GENTLE_DIR = $null
-    BATRIX_GENTLE_PACKAGE = $null
+    # As the app does when Gentle Shell is installed; a test passes $null for a machine without it.
+    BATRIX_GENTLE_PACKAGE = $Sandbox.GentlePackage
     BATRIX_LINES = $null
     BATRIX_COLUMNS = $null
     BATRIX_COLOR = $null

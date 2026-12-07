@@ -72,7 +72,9 @@
   Code folder (an agent's tools take Claude Code's names, its model and effort are this
   machine's), with the docs they link. With BATRIX_GENTLE_DIR=<Gentle Shell's agent folder>,
   install also puts the catalog skills in its skills folder and adds the MCP servers to its
-  mcp.json, leaving a server it already lists as it is (whole machine only, not -Project).
+  mcp.json (not engram, which Gentle Shell brings), leaving a server it already lists as it
+  is (whole machine only, not -Project). Without the package, install and doctor name what
+  is missing.
 
   -Project <folder> works on one project instead of the whole machine: files go to
   <folder>/.claude, MCP servers to <folder>/.mcp.json, plugins are enabled for the
@@ -574,6 +576,7 @@ $GentleSkills = @(if ($GentleManifest.Contains('skills')) { $GentleManifest['ski
 $GentleAgents = @(if ($GentleManifest.Contains('agents')) { $GentleManifest['agents'] })
 $GentleDocs = @(if ($GentleManifest.Contains('docs')) { $GentleManifest['docs'] })
 $GentleTools = if ($GentleManifest.Contains('tools')) { $GentleManifest['tools'] } else { [ordered]@{} }
+$GentleMcpSkip = @(if ($GentleManifest.Contains('mcpSkip')) { $GentleManifest['mcpSkip'] })
 $GentlePackage = if ($env:BATRIX_GENTLE_PACKAGE) { $env:BATRIX_GENTLE_PACKAGE } else { $null }
 $GentleDir = if ($env:BATRIX_GENTLE_DIR) { $env:BATRIX_GENTLE_DIR } else { $null }
 
@@ -1819,8 +1822,16 @@ function Set-SkillName([string] $Text, [string] $Name) {
   return $Text.Substring(0, $front.Index) + $renamed + $Text.Substring($front.Index + $front.Length)
 }
 
+# $Text with Gentle Shell's names of the copied skills (gentle-ai-<name>) replaced by the
+# names they get in the Claude Code folder, so a skill that sends to another still finds it.
+function Set-GentleSkillNames([string] $Text) {
+  foreach ($name in $GentleSkills) { $Text = [regex]::Replace($Text, "\bgentle-ai-$([regex]::Escape($name))\b", $name) }
+  return $Text
+}
+
 # The files Gentle Shell's skill $Name should have in a skills folder (relative path ->
-# bytes), or $null when the package has no such skill.
+# bytes), or $null when the package has no such skill. Its Markdown files name the copied
+# skills as the Claude Code folder does.
 function Get-GentleSkillFiles([string] $Name) {
   $source = Join-Path $GentlePackage "skills/$Name"
   if (-not (Test-Path -LiteralPath (Join-Path $source 'SKILL.md') -PathType Leaf)) { return $null }
@@ -1828,7 +1839,8 @@ function Get-GentleSkillFiles([string] $Name) {
   foreach ($file in Get-ChildItem -LiteralPath $source -Recurse -File -Force | Sort-Object FullName) {
     $relative = [IO.Path]::GetRelativePath($source, $file.FullName).Replace('\', '/')
     if (@($relative.Split('/') | Where-Object { $Config.excludeSegments -contains $_ }).Count -gt 0) { continue }
-    $files[$relative] = if ($relative -eq 'SKILL.md') { [Text.UTF8Encoding]::new($false).GetBytes((Set-SkillName (Read-Text $file.FullName) $Name)) }
+    $files[$relative] = if ($relative -eq 'SKILL.md') { [Text.UTF8Encoding]::new($false).GetBytes((Set-GentleSkillNames (Set-SkillName (Read-Text $file.FullName) $Name))) }
+      elseif ($relative.EndsWith('.md')) { [Text.UTF8Encoding]::new($false).GetBytes((Set-GentleSkillNames (Read-Text $file.FullName))) }
       else { [IO.File]::ReadAllBytes($file.FullName) }
   }
   return $files
@@ -1861,23 +1873,27 @@ function Write-Folder([string] $Dir, $Files) {
   }
 }
 
-# Gentle Shell's agent $Name as a Claude Code agent, or $null when the package has none:
-# its tools by Claude Code's names (manifest/gentle.json; one with no such name is left
-# out), and the model and effort this machine chose for it (manifest/models.json, setup).
+# Gentle Shell's agent $Name as a Claude Code agent, or $null when the package has none
+# or none of its tools has a Claude Code name: its tools by Claude Code's names
+# (manifest/gentle.json; one with no such name is left out; an agent that lists no tools
+# keeps every tool, as in Gentle Shell), and the model and effort this machine chose for it
+# (manifest/models.json, setup). Line endings become LF, like batrix's own agents.
 function Get-GentleAgentText([string] $Name) {
   $path = Join-Path $GentlePackage "assets/agents/$Name.md"
   if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
-  $text = Read-Text $path
+  $text = (Read-Text $path) -replace "\r\n", "`n"
   $match = [regex]::Match($text, $FrontmatterPattern)
   if (-not $match.Success) { return $null }
   $lines = [System.Collections.Generic.List[string]]::new()
   $tools = [System.Collections.Generic.List[string]]::new()
   $add = { param([string] $Item) $Item = $Item.Trim().Trim('"', "'"); if ($GentleTools.Contains($Item) -and $tools -notcontains $GentleTools[$Item]) { $tools.Add($GentleTools[$Item]) } }
   $inTools = $false
-  foreach ($line in $match.Groups[1].Value -split '\r?\n') {
-    if ($inTools -and $line -match '^\s+-\s*(.*)$') { & $add $Matches[1]; continue }
+  $listed = $false
+  foreach ($line in $match.Groups[1].Value -split '\n') {
+    if ($inTools -and $line -match '^\s*-\s*(.*)$') { & $add $Matches[1]; continue }
     $inTools = $false
     if ($line -match '^tools:\s*(.*)$') {
+      $listed = $true
       $inline = $Matches[1].Trim()
       if ($inline) { foreach ($item in ($inline.Trim('[', ']') -split ',')) { & $add $item } } else { $inTools = $true }
       continue
@@ -1885,7 +1901,8 @@ function Get-GentleAgentText([string] $Name) {
     if ($line -match '^(model|effort):') { continue }
     $lines.Add($line)
   }
-  $lines.Add("tools: $($tools -join ', ')")
+  if ($listed -and $tools.Count -eq 0) { return $null }
+  if ($listed) { $lines.Add("tools: $($tools -join ', ')") }
   $converted = "---`n" + ($lines -join "`n") + "`n---" + $text.Substring($match.Length)
   $models = Get-WantedModels
   if (-not $models.Contains($Name) -or -not (Test-ModelChoice $Name $models[$Name])) { return $converted }
@@ -1926,15 +1943,37 @@ function Get-GentleItems([switch] $AgentsOnly) {
 # Whether $Item was found in the package.
 function Test-GentleFound($Item) { return $null -ne $Item.Files -or $null -ne $Item.Text -or $null -ne $Item.Source }
 
-# Without BATRIX_GENTLE_PACKAGE (no Gentle Shell here) there is nothing to copy; what an
-# earlier install copied stays.
+# What install takes from Gentle Shell and the Claude Code folder lacks: their labels.
+function Get-GentleMissing([switch] $AgentsOnly) {
+  $labels = [System.Collections.Generic.List[string]]::new()
+  if (-not $AgentsOnly) {
+    foreach ($name in $GentleSkills) {
+      if ((Test-Chosen 'skills' $name) -and -not (Test-Path -LiteralPath (Join-Path $ClaudeDir "skills/$name/SKILL.md"))) { $labels.Add("skills/$name") }
+    }
+  }
+  if (Test-Chosen 'components' 'workflow') {
+    foreach ($name in $GentleAgents) {
+      if (-not (Test-Path -LiteralPath (Join-Path $ClaudeDir "agents/$name.md"))) { $labels.Add("agents/$name.md") }
+    }
+  }
+  return , $labels.ToArray()
+}
+
+# Without BATRIX_GENTLE_PACKAGE (no Gentle Shell here) there is nothing to copy: what an
+# earlier install copied stays, and what is missing is pointed out.
 function Install-FromGentle([switch] $AgentsOnly) {
-  if (-not $GentlePackage) { return }
+  if (-not $GentlePackage) {
+    $missing = Get-GentleMissing -AgentsOnly:$AgentsOnly
+    if ($missing.Count -eq 0) { return }
+    Section 'From Gentle Shell'
+    Warn (T 'Gentle Shell was not found, so these were not installed: {0}' @($missing -join ', '))
+    return
+  }
   Section 'From Gentle Shell'
   $items = Get-GentleItems -AgentsOnly:$AgentsOnly
   if ($null -eq $items) { Warn (T 'Gentle Shell was not found at {0}: its skills ({1}) and the Judgment Day agents were not installed' @($GentlePackage, ($GentleSkills -join ', '))); return }
   foreach ($item in $items) {
-    if (-not (Test-GentleFound $item)) { Warn (T 'Gentle Shell has no {0}' @($item.Label)); continue }
+    if (-not (Test-GentleFound $item)) { Warn (T 'Gentle Shell has no {0} that Claude Code can use' @($item.Label)); continue }
     if ($item.Ok) { Ok $item.Label; continue }
     Step (T 'copy {0} from Gentle Shell' @($item.Label))
     if ($DryRun) { continue }
@@ -1953,6 +1992,15 @@ function ConvertTo-GentleMcp($Server) {
   return $out
 }
 
+# Gentle Shell's mcp.json as a dictionary (empty when there is none), or $null when it is
+# not a JSON object whose mcpServers, if any, is one: install and doctor leave it alone.
+function Read-GentleMcp([string] $File) {
+  try { $json = Read-Json $File } catch { return $null }
+  if ($json -isnot [System.Collections.IDictionary]) { return $null }
+  if ($json.Contains('mcpServers') -and $json['mcpServers'] -isnot [System.Collections.IDictionary]) { return $null }
+  return $json
+}
+
 # The catalog skills and the MCP servers, for Gentle Shell: into its agent folder. A server
 # Gentle Shell already lists is left as it is. Only for the whole machine, not a project.
 function Install-ForGentle {
@@ -1966,13 +2014,14 @@ function Install-ForGentle {
     Install-Skill $skill $base
   }
   $file = Join-Path $GentleDir 'mcp.json'
-  $json = Read-Json $file
-  if ($json.Contains('mcpServers') -and $json['mcpServers'] -isnot [System.Collections.IDictionary]) { Warn (T '{0} is not valid: its MCP servers were left as they are' @(Format-Home $file)); return }
+  $json = Read-GentleMcp $file
+  if ($null -eq $json) { Warn (T '{0} is not valid: its MCP servers were left as they are' @(Format-Home $file)); return }
   $servers = if ($json.Contains('mcpServers')) { Copy-Dict $json['mcpServers'] } else { [ordered]@{} }
   $wanted = Get-WantedMcp
   $machine = Get-MachineMcp
   $added = $false
   foreach ($name in @($wanted.Keys)) {
+    if ($GentleMcpSkip -contains $name) { continue }
     if ($servers.Contains($name)) { Ok (T 'MCP server {0}' @($name)); continue }
     # A secret Claude Code's copy holds fills Gentle Shell's too.
     $server = Resolve-Mcp $name $wanted[$name] $(if ($machine.Contains($name)) { $machine[$name] } else { $null })
@@ -1990,10 +2039,17 @@ function Install-ForGentle {
 # Doctor's part: what differs from what install would bring from and to Gentle Shell.
 function Test-Gentle {
   $items = Get-GentleItems
+  if (-not $GentlePackage) {
+    $missing = Get-GentleMissing
+    if ($missing.Count -gt 0) { Section 'From Gentle Shell'; Warn (T 'Gentle Shell was not found, so these were not installed: {0}' @($missing -join ', ')) }
+  } elseif ($null -eq $items) {
+    Section 'From Gentle Shell'
+    Warn (T 'Gentle Shell was not found at {0}: its skills ({1}) and the Judgment Day agents were not installed' @($GentlePackage, ($GentleSkills -join ', ')))
+  }
   if ($null -ne $items) {
     Section 'From Gentle Shell'
     foreach ($item in $items) {
-      if (-not (Test-GentleFound $item)) { Warn (T 'Gentle Shell has no {0}' @($item.Label)) }
+      if (-not (Test-GentleFound $item)) { Warn (T 'Gentle Shell has no {0} that Claude Code can use' @($item.Label)) }
       elseif (-not (Test-Path -LiteralPath $item.Target)) { Drift-Note (T 'missing on this machine: {0}' @($item.Label)) }
       elseif (-not $item.Ok) { Drift-Note (T 'differs: {0}' @($item.Label)) }
       else { Ok $item.Label }
@@ -2008,9 +2064,12 @@ function Test-Gentle {
     $state = Get-SkillState $skill $base
     if ($state -ne 'ok') { Drift-Note (T 'skill {0}: {1}' @($skill.name, (T $state))) } else { Ok "skills/$($skill.name)" }
   }
-  $json = Read-Json (Join-Path $GentleDir 'mcp.json')
-  $servers = if ($json.Contains('mcpServers') -and $json['mcpServers'] -is [System.Collections.IDictionary]) { $json['mcpServers'] } else { [ordered]@{} }
+  $file = Join-Path $GentleDir 'mcp.json'
+  $json = Read-GentleMcp $file
+  if ($null -eq $json) { Warn (T '{0} is not valid: its MCP servers were left as they are' @(Format-Home $file)); return }
+  $servers = if ($json.Contains('mcpServers')) { $json['mcpServers'] } else { [ordered]@{} }
   foreach ($name in @((Get-WantedMcp).Keys)) {
+    if ($GentleMcpSkip -contains $name) { continue }
     if ($servers.Contains($name)) { Ok (T 'MCP server {0}' @($name)) } else { Drift-Note (T 'missing MCP server: {0}' @($name)) }
   }
 }
