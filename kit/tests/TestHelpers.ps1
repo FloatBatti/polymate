@@ -151,6 +151,10 @@ function New-GentlePackage([string] $Dir) {
   Add-Content -LiteralPath (Join-Path $Dir 'skills/skill-improver/SKILL.md') -Value 'New skills go through gentle-ai-skill-creator.' -NoNewline
   New-Item -ItemType Directory -Force -Path (Join-Path $Dir 'skills/judgment-day/references'), (Join-Path $Dir 'docs'), (Join-Path $Dir 'assets/agents') | Out-Null
   [IO.File]::WriteAllText((Join-Path $Dir 'skills/judgment-day/references/prompts-and-formats.md'), "Prompts.`n")
+  # Empty files, as a skill may ship: one Markdown, one not.
+  New-Item -ItemType Directory -Force -Path (Join-Path $Dir 'skills/judgment-day/assets') | Out-Null
+  [IO.File]::WriteAllBytes((Join-Path $Dir 'skills/judgment-day/references/empty.md'), [byte[]] @())
+  [IO.File]::WriteAllBytes((Join-Path $Dir 'skills/judgment-day/assets/.keep'), [byte[]] @())
   [IO.File]::WriteAllText((Join-Path $Dir 'docs/skill-style-guide.md'), "Style guide.`n")
   foreach ($name in 'jd-judge-a', 'jd-judge-b') {
     [IO.File]::WriteAllText((Join-Path $Dir "assets/agents/$name.md"), "---`nname: $name`ndescription: Judge.`ntools:`n  - `"*`": false`n  - read`n  - grep`n  - find`n  - bash`n---`n`nYou are $name for Gentle AI.`n")

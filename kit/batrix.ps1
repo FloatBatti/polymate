@@ -70,11 +70,12 @@
   BATRIX_GENTLE_PACKAGE=<gentle-pi package folder>, install copies Gentle Shell's own
   version of the skills and Judgment Day agents in manifest/gentle.json into the Claude
   Code folder (an agent's tools take Claude Code's names, its model and effort are this
-  machine's), with the docs they link. With BATRIX_GENTLE_DIR=<Gentle Shell's agent folder>,
-  install also puts the catalog skills in its skills folder and adds the MCP servers to its
-  mcp.json (not engram, which Gentle Shell brings), leaving a server it already lists as it
-  is (whole machine only, not -Project). Without the package, install and doctor name what
-  is missing.
+  machine's), with the docs they link. A file of yours inside one of those skill folders
+  stays; -Prune deletes it, after a backup. With BATRIX_GENTLE_DIR=<Gentle Shell's agent
+  folder>, install also puts the catalog skills in its skills folder and adds the MCP
+  servers to its mcp.json (not engram, which Gentle Shell brings), leaving a server it
+  already lists as it is (whole machine only, not -Project); skills <name> updates that
+  copy too. Without the package, install and doctor name what is missing.
 
   -Project <folder> works on one project instead of the whole machine: files go to
   <folder>/.claude, MCP servers to <folder>/.mcp.json, plugins are enabled for the
@@ -479,6 +480,8 @@ function Write-Json([string] $Path, $Value) {
   $tmp = "$Path.tmp"
   # LF on every platform, so the files read the same in git wherever they were written.
   [IO.File]::WriteAllText($tmp, ((ConvertTo-JsonText $Value) -replace "`r`n", "`n") + "`n", [Text.UTF8Encoding]::new($false))
+  # A file it replaces keeps its permissions on Linux and macOS: one that holds a secret may be private.
+  if (-not $IsWindows -and (Test-Path -LiteralPath $Path -PathType Leaf)) { [IO.File]::SetUnixFileMode($tmp, [IO.File]::GetUnixFileMode($Path)) }
   Move-Item -LiteralPath $tmp -Destination $Path -Force
 }
 
@@ -1768,7 +1771,8 @@ function Install-Skill($Skill, [string] $Base = '') {
   $own = -not $Base
   if ($own) { $Base = Join-Path $ClaudeDir 'skills' }
   $target = Join-Path $Base $Skill.name
-  Step (T 'install skill {0} from {1} at {2}' @($Skill.name, $Skill.repo, $Skill.ref.Substring(0, 7)))
+  if ($own) { Step (T 'install skill {0} from {1} at {2}' @($Skill.name, $Skill.repo, $Skill.ref.Substring(0, 7))) }
+  else { Step (T 'install skill {0} from {1} at {2} into {3}' @($Skill.name, $Skill.repo, $Skill.ref.Substring(0, 7), (Format-Home $Base))) }
   if ($DryRun) { return }
   $checkout = Get-Checkout $Skill.repo $Skill.ref
   if ($null -eq $checkout) { return }
@@ -1836,40 +1840,65 @@ function Get-GentleSkillFiles([string] $Name) {
   $source = Join-Path $GentlePackage "skills/$Name"
   if (-not (Test-Path -LiteralPath (Join-Path $source 'SKILL.md') -PathType Leaf)) { return $null }
   $files = [ordered]@{}
+  $utf8 = [Text.UTF8Encoding]::new($false)
   foreach ($file in Get-ChildItem -LiteralPath $source -Recurse -File -Force | Sort-Object FullName) {
     $relative = [IO.Path]::GetRelativePath($source, $file.FullName).Replace('\', '/')
-    if (@($relative.Split('/') | Where-Object { $Config.excludeSegments -contains $_ }).Count -gt 0) { continue }
-    $files[$relative] = if ($relative -eq 'SKILL.md') { [Text.UTF8Encoding]::new($false).GetBytes((Set-GentleSkillNames (Set-SkillName (Read-Text $file.FullName) $Name))) }
-      elseif ($relative.EndsWith('.md')) { [Text.UTF8Encoding]::new($false).GetBytes((Set-GentleSkillNames (Read-Text $file.FullName))) }
-      else { [IO.File]::ReadAllBytes($file.FullName) }
+    if (Test-JunkPath $relative) { continue }
+    # Assigned inside each branch: an if used as a value would unroll the bytes, and an empty file would become $null.
+    if ($relative -eq 'SKILL.md') { $bytes = $utf8.GetBytes((Set-GentleSkillNames (Set-SkillName (Read-Text $file.FullName) $Name))) }
+    elseif ($relative.EndsWith('.md')) { $bytes = $utf8.GetBytes((Set-GentleSkillNames (Read-Text $file.FullName))) }
+    else { $bytes = [IO.File]::ReadAllBytes($file.FullName) }
+    $files[$relative] = $bytes
   }
   return $files
 }
 
-# Whether the folder $Dir holds exactly $Files.
-function Test-FolderMatches([string] $Dir, $Files) {
-  if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { return $false }
-  $have = @(Get-ChildItem -LiteralPath $Dir -Recurse -File -Force)
-  if ($have.Count -ne $Files.Count) { return $false }
-  foreach ($relative in @($Files.Keys)) {
-    $path = Join-Path $Dir $relative
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
-    if (-not [Linq.Enumerable]::SequenceEqual([byte[]] [IO.File]::ReadAllBytes($path), [byte[]] $Files[$relative])) { return $false }
-  }
-  return $true
+# Whether the relative path $Relative is one no skill ships (manifest excludeSegments,
+# such as .DS_Store or node_modules).
+function Test-JunkPath([string] $Relative) {
+  return @($Relative.Split('/') | Where-Object { $Config.excludeSegments -contains $_ }).Count -gt 0
 }
 
-# Replaces the folder $Dir with $Files; the folder it replaces goes to the backups.
-function Write-Folder([string] $Dir, $Files) {
-  if (Test-Path -LiteralPath $Dir) {
-    $backup = (Get-BackupCopies (Get-BackupPath $Dir) -Folder).Next
-    New-Item -ItemType Directory -Path (Split-Path -Parent $backup) -Force | Out-Null
-    Move-Item -LiteralPath $Dir -Destination $backup -Force
-  }
+# How the folder $Dir differs from $Files (relative path -> bytes): Changed, the files
+# missing there or different; Extra, the files only there. Junk (Test-JunkPath) counts in
+# neither.
+function Get-FolderDiff([string] $Dir, $Files) {
+  $changed = [System.Collections.Generic.List[string]]::new()
+  $extra = [System.Collections.Generic.List[string]]::new()
   foreach ($relative in @($Files.Keys)) {
     $path = Join-Path $Dir $relative
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or -not [Linq.Enumerable]::SequenceEqual([byte[]] [IO.File]::ReadAllBytes($path), [byte[]] $Files[$relative])) { $changed.Add($relative) }
+  }
+  if (Test-Path -LiteralPath $Dir -PathType Container) {
+    foreach ($file in Get-ChildItem -LiteralPath $Dir -Recurse -File -Force | Sort-Object FullName) {
+      $relative = [IO.Path]::GetRelativePath($Dir, $file.FullName).Replace('\', '/')
+      if (-not (Test-JunkPath $relative) -and -not $Files.Contains($relative)) { $extra.Add($relative) }
+    }
+  }
+  return [pscustomobject]@{ Changed = $changed.ToArray(); Extra = $extra.ToArray() }
+}
+
+# Writes the files of $Item (a Gentle Shell skill) that are missing or differ, each after a
+# backup. Files only on this machine stay; -Prune deletes them, after a backup.
+function Write-GentleSkill($Item) {
+  foreach ($relative in $Item.Diff.Changed) {
+    $path = Join-Path $Item.Target $relative
+    Backup $path
     New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
-    [IO.File]::WriteAllBytes($path, [byte[]] $Files[$relative])
+    [IO.File]::WriteAllBytes($path, [byte[]] $Item.Files[$relative])
+  }
+}
+
+# Install's part for the files of yours in a copied skill: named, or deleted with -Prune.
+function Resolve-GentleExtras($Item) {
+  foreach ($relative in $Item.Diff.Extra) {
+    $label = "$($Item.Label)/$relative"
+    if (-not $Prune) { Warn (T 'only on this machine: {0} (use -Prune to delete it)' @($label)); continue }
+    Step (T 'delete {0}' @($label))
+    if ($DryRun) { continue }
+    $path = Join-Path $Item.Target $relative
+    Backup $path
+    Remove-Item -LiteralPath $path -Force
   }
 }
 
@@ -1920,13 +1949,14 @@ function Get-GentleItems([switch] $AgentsOnly) {
       if (-not (Test-Chosen 'skills' $name)) { continue }
       $target = Join-Path $ClaudeDir "skills/$name"
       $files = Get-GentleSkillFiles $name
-      $items.Add([pscustomobject]@{ Kind = 'skill'; Name = $name; Label = "skills/$name"; Target = $target; Files = $files; Text = $null; Source = $null; Ok = $null -ne $files -and (Test-FolderMatches $target $files) })
+      $diff = if ($null -ne $files) { Get-FolderDiff $target $files } else { $null }
+      $items.Add([pscustomobject]@{ Kind = 'skill'; Name = $name; Label = "skills/$name"; Target = $target; Files = $files; Diff = $diff; Text = $null; Source = $null; Ok = $null -ne $diff -and $diff.Changed.Count -eq 0 })
     }
     foreach ($doc in $GentleDocs) {
       $source = Join-Path $GentlePackage $doc
       $target = Join-Path $ClaudeDir $doc
       $found = Test-Path -LiteralPath $source -PathType Leaf
-      $items.Add([pscustomobject]@{ Kind = 'doc'; Name = $doc; Label = $doc; Target = $target; Files = $null; Text = $null; Source = $(if ($found) { $source }); Ok = $found -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Get-Hash $source) -eq (Get-Hash $target) })
+      $items.Add([pscustomobject]@{ Kind = 'doc'; Name = $doc; Label = $doc; Target = $target; Files = $null; Diff = $null; Text = $null; Source = $(if ($found) { $source }); Ok = $found -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Get-Hash $source) -eq (Get-Hash $target) })
     }
   }
   # The agents belong to the workflow, as batrix's own do.
@@ -1934,7 +1964,7 @@ function Get-GentleItems([switch] $AgentsOnly) {
     foreach ($name in $GentleAgents) {
       $target = Join-Path $ClaudeDir "agents/$name.md"
       $text = Get-GentleAgentText $name
-      $items.Add([pscustomobject]@{ Kind = 'agent'; Name = $name; Label = "agents/$name.md"; Target = $target; Files = $null; Text = $text; Source = $null; Ok = $null -ne $text -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Read-Text $target) -ceq $text })
+      $items.Add([pscustomobject]@{ Kind = 'agent'; Name = $name; Label = "agents/$name.md"; Target = $target; Files = $null; Diff = $null; Text = $text; Source = $null; Ok = $null -ne $text -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Read-Text $target) -ceq $text })
     }
   }
   return , $items.ToArray()
@@ -1974,15 +2004,27 @@ function Install-FromGentle([switch] $AgentsOnly) {
   if ($null -eq $items) { Warn (T 'Gentle Shell was not found at {0}: its skills ({1}) and the Judgment Day agents were not installed' @($GentlePackage, ($GentleSkills -join ', '))); return }
   foreach ($item in $items) {
     if (-not (Test-GentleFound $item)) { Warn (T 'Gentle Shell has no {0} that Claude Code can use' @($item.Label)); continue }
-    if ($item.Ok) { Ok $item.Label; continue }
-    Step (T 'copy {0} from Gentle Shell' @($item.Label))
-    if ($DryRun) { continue }
-    switch ($item.Kind) {
-      'skill' { Write-Folder $item.Target $item.Files; Add-InstalledRecord 'skills' $item.Name }
-      'doc' { Backup $item.Target; New-Item -ItemType Directory -Path (Split-Path -Parent $item.Target) -Force | Out-Null; Copy-Item -LiteralPath $item.Source -Destination $item.Target -Force }
-      'agent' { Backup $item.Target; Write-Text $item.Target $item.Text }
+    if ($item.Ok) { Ok $item.Label }
+    else {
+      Step (T 'copy {0} from Gentle Shell' @($item.Label))
+      if (-not $DryRun) {
+        switch ($item.Kind) {
+          'skill' { Write-GentleSkill $item; Add-InstalledRecord 'skills' $item.Name }
+          'doc' { Backup $item.Target; New-Item -ItemType Directory -Path (Split-Path -Parent $item.Target) -Force | Out-Null; Copy-Item -LiteralPath $item.Source -Destination $item.Target -Force }
+          'agent' { Backup $item.Target; Write-Text $item.Target $item.Text }
+        }
+      }
     }
+    if ($item.Kind -eq 'skill') { Resolve-GentleExtras $item }
   }
+}
+
+# A catalog skill just put in the Claude Code folder, into Gentle Shell's too, so both
+# engines run the same commit. Only for the whole machine, not a project.
+function Install-SkillForGentle($Skill) {
+  if ($script:ProjectDir -or -not $GentleDir) { return }
+  $base = Join-Path $GentleDir 'skills'
+  if ((Get-SkillState $Skill $base) -ne 'ok') { Install-Skill $Skill $base }
 }
 
 # A server as Gentle Shell's mcp.json takes it: Claude Code's own keys left out.
@@ -2053,6 +2095,7 @@ function Test-Gentle {
       elseif (-not (Test-Path -LiteralPath $item.Target)) { Drift-Note (T 'missing on this machine: {0}' @($item.Label)) }
       elseif (-not $item.Ok) { Drift-Note (T 'differs: {0}' @($item.Label)) }
       else { Ok $item.Label }
+      if ($null -ne $item.Diff) { foreach ($relative in $item.Diff.Extra) { Drift-Note (T 'only on this machine: {0}' @("$($item.Label)/$relative")) } }
     }
   }
   if ($script:ProjectDir -or -not $GentleDir) { return }
@@ -2086,7 +2129,7 @@ function Update-Skills {
     Step (T 'update {0}: {1} {2} {3}' @($skill.name, $skill.ref.Substring(0, 7), [char] 0x2192, $head.Substring(0, 7)))
     $skill.ref = $head
     $changed = $true
-    if (Test-SkillWanted $skill) { Install-Skill $skill }
+    if (Test-SkillWanted $skill) { Install-Skill $skill; Install-SkillForGentle $skill }
   }
   if ($changed -and -not $DryRun) {
     Write-Json $path $manifest
@@ -2180,9 +2223,14 @@ function Update-LocalSkills([string[]] $Only) {
       if ($state.Installed -ne $state.Latest) {
         if (-not $DryRun -and -not $backups) { Say (T 'Backups go to {0}' @(Format-Home $BackupDir)); $backups = $true }
         Install-Skill $target
+        Install-SkillForGentle $target
         if ($DryRun) { continue }
         if ((Get-SkillState $target) -ne 'ok') { Warn (T 'skill {0}: not updated' @($name)); $failed++; continue }
-      } elseif ($DryRun) { Step (T 'keep skill {0} at {1}' @($name, $state.Latest.Substring(0, 7))); continue }
+      } else {
+        if ($DryRun) { Step (T 'keep skill {0} at {1}' @($name, $state.Latest.Substring(0, 7))) }
+        Install-SkillForGentle $target
+        if ($DryRun) { continue }
+      }
       $local = Copy-Dict $script:Local
       $saved = Get-Choice 'skillRefs' $null
       $pins = [ordered]@{}

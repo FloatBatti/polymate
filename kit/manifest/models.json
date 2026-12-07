@@ -109,17 +109,17 @@
     "jd-judge-a": {
       "label": "Review judge A",
       "summary": "first blind reviewer of risky changes",
-      "detail": "One of two blind reviewers that look for bugs, security and design problems in a risky change. A different model than judge B gives more varied findings."
+      "detail": "Gentle Shell's Judgment Day judge, the same on both engines: one of two blind reviewers that look for bugs, security and design problems in a risky change. A different model than judge B gives more varied findings."
     },
     "jd-judge-b": {
       "label": "Review judge B",
       "summary": "second blind reviewer",
-      "detail": "The second blind reviewer. Only problems both judges find get fixed, so a cheaper or different model here still adds a useful second opinion."
+      "detail": "The second blind reviewer. Only severe problems both judges find get fixed, and only after you approve, so a cheaper or different model here still adds a useful second opinion."
     },
     "jd-fix-agent": {
       "label": "Fixer",
-      "summary": "applies only the fixes both judges agreed on",
-      "detail": "Applies only the fixes both judges agreed on, and nothing else. Small, focused edits."
+      "summary": "applies only the severe fixes both judges confirmed",
+      "detail": "Applies only the severe fixes both judges confirmed, after you approve them, and nothing else. Small, focused edits."
     }
   }
 }

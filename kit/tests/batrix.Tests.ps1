@@ -1868,6 +1868,74 @@ Describe 'Gentle Shell: the same skills and agents for both engines' {
   }
 }
 
+Describe 'Gentle Shell: a copied skill keeps what is yours' {
+  BeforeAll {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'gentle-yours')
+    $gentle = Join-Path $TestDrive 'gentle-yours/gentle-home'
+    $vars = @{ BATRIX_GENTLE_DIR = $gentle }
+    $skill = Join-Path $sb.Home 'skills/judgment-day'
+    $install = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars
+  }
+
+  It 'copies empty files too' {
+    $install.ExitCode | Should -Be 0 -Because $install.Text
+    (Get-Item -LiteralPath (Join-Path $skill 'references/empty.md')).Length | Should -Be 0
+    (Get-Item -LiteralPath (Join-Path $skill 'assets/.keep') -Force).Length | Should -Be 0
+    (Invoke-Batrix $sb @('doctor', '-Offline') -Environment $vars).ExitCode | Should -Be 0
+  }
+
+  It 'names a file of yours inside a copied skill without touching it, and ignores .DS_Store' {
+    Set-Content -LiteralPath (Join-Path $skill 'mine.md') -Value 'my notes'
+    Set-Content -LiteralPath (Join-Path $skill '.DS_Store') -Value 'finder'
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $run.Text | Should -Match 'only on this machine: skills/judgment-day/mine\.md \(use -Prune to delete it\)'
+    $run.Text | Should -Not -Match '\.DS_Store'
+    $run.Text | Should -Not -Match ([regex]::Escape($Arrow))
+    Join-Path $skill 'mine.md' | Should -Exist
+    $doctor = Invoke-Batrix $sb @('doctor', '-Offline') -Environment $vars
+    $doctor.ExitCode | Should -Be 1
+    $doctor.Text | Should -Match 'only on this machine: skills/judgment-day/mine\.md'
+    $doctor.Text | Should -Not -Match 'differs: skills/judgment-day|\.DS_Store'
+  }
+
+  It 'puts back an edited file of the skill and keeps the files of yours beside it' {
+    Add-Content -LiteralPath (Join-Path $skill 'SKILL.md') -Value 'edited by hand'
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    Get-Content -Raw (Join-Path $skill 'SKILL.md') | Should -Not -Match 'edited by hand'
+    Get-Content -Raw (Join-Path $skill 'mine.md') | Should -Match 'my notes'
+    Join-Path $skill '.DS_Store' | Should -Exist
+  }
+
+  It 'deletes a file of yours only with -Prune, after a backup' {
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins', '-Prune') -Environment $vars
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $run.Text | Should -Match 'delete skills/judgment-day/mine\.md'
+    Join-Path $skill 'mine.md' | Should -Not -Exist
+    Join-Path $skill 'SKILL.md' | Should -Exist
+    @(Get-ChildItem -Recurse -Force -Filter 'mine.md' (Join-Path $sb.Home 'backups')) | Should -Not -BeNullOrEmpty
+    (Invoke-Batrix $sb @('doctor', '-Offline') -Environment $vars).ExitCode | Should -Be 0
+  }
+
+  It "updates a catalog skill in Gentle Shell's folder too" {
+    (Read-TestJson (Join-Path $gentle 'skills/demo/.float-source.json'))['ref'] | Should -Be $sb.Refs[0]
+    $run = Invoke-Batrix $sb @('skills', 'demo') -Environment $vars
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    (Read-TestJson (Join-Path $sb.Home 'skills/demo/.float-source.json'))['ref'] | Should -Be $sb.Refs[2]
+    (Read-TestJson (Join-Path $gentle 'skills/demo/.float-source.json'))['ref'] | Should -Be $sb.Refs[2]
+  }
+
+  It "keeps the permissions of Gentle Shell's mcp.json" -Skip:$IsWindows {
+    $file = Join-Path $gentle 'mcp.json'
+    Write-TestJson $file ([ordered]@{ mcpServers = [ordered]@{} })
+    [IO.File]::SetUnixFileMode($file, [IO.UnixFileMode] 'UserRead, UserWrite')
+    (Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars).ExitCode | Should -Be 0
+    (Read-TestJson $file)['mcpServers'].Contains('codegraph') | Should -BeTrue
+    [IO.File]::GetUnixFileMode($file) | Should -Be ([IO.UnixFileMode] 'UserRead, UserWrite')
+  }
+}
+
 Describe 'Gentle Shell missing or out of scope' {
   It 'copies nothing without a package, names what is missing, and keeps what an earlier install copied' {
     $sb = New-BatrixSandbox (Join-Path $TestDrive 'no-gentle')
