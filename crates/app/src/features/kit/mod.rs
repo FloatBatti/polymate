@@ -149,8 +149,24 @@ fn find_pwsh() -> Option<PathBuf> {
 }
 
 impl Kit {
-    /// batrix with `args`, in the app's language, printing JSON events.
+    /// batrix with `args`, in the app's language, printing JSON events,
+    /// for the app's Claude profile when Claude Code is the engine.
     fn command(&self, args: &[String], language: &str) -> Command {
+        self.command_in(
+            args,
+            language,
+            crate::features::claude_profile::current().as_ref(),
+        )
+    }
+
+    /// `command` for `profile`: the kit installs into its Claude Code folder
+    /// and keeps its choices there, whatever kit it is.
+    fn command_in(
+        &self,
+        args: &[String],
+        language: &str,
+        profile: Option<&crate::features::claude_profile::Profile>,
+    ) -> Command {
         let mut command = pi_rpc::command(&self.pwsh);
         command
             .args(["-NoProfile", "-NonInteractive", "-File"])
@@ -160,19 +176,29 @@ impl Kit {
             .env("BATRIX_LANG", language)
             .env("NO_COLOR", "1")
             .env("PATH", pi_rpc::child_path());
-        // The bundled kit keeps the machine's choices and update check in
-        // the app's data folder, never inside the app (a signed bundle,
-        // replaced on update). Any other kit is the user's own checkout,
-        // whose choices the terminal `batrix` shares, so it keeps them.
         if self.bundled {
             command.env("BATRIX_BUNDLED", "1");
-            match crate::shared::data_dir::app() {
-                Some(dir) => command.env("BATRIX_STATE_DIR", dir.join("kit")),
-                None => command.env_remove("BATRIX_STATE_DIR"),
-            };
         } else {
             command.env_remove("BATRIX_BUNDLED");
-            command.env_remove("BATRIX_STATE_DIR");
+        }
+        // A profile's choices go with its own Claude Code folder. Without
+        // one, the bundled kit keeps the machine's choices and update check
+        // in the app's data folder, never inside the app (a signed bundle,
+        // replaced on update), and any other kit is the user's own checkout,
+        // whose choices the terminal `batrix` shares, so it keeps them.
+        match profile {
+            Some(profile) => {
+                command.envs(profile.env());
+            }
+            None if self.bundled => {
+                match crate::shared::data_dir::app() {
+                    Some(dir) => command.env("BATRIX_STATE_DIR", dir.join("kit")),
+                    None => command.env_remove("BATRIX_STATE_DIR"),
+                };
+            }
+            None => {
+                command.env_remove("BATRIX_STATE_DIR");
+            }
         }
         if let Some(dir) = self.script.parent() {
             command.current_dir(dir);
@@ -354,7 +380,7 @@ mod tests {
             script: PathBuf::from("batrix.ps1"),
             bundled: false,
         };
-        let command = own.command(&[], "en");
+        let command = own.command_in(&[], "en", None);
         let env = |key: &str| {
             command
                 .get_envs()
@@ -364,6 +390,30 @@ mod tests {
         // Removed, so the user's checkout keeps its own float.local.json.
         assert_eq!(env("BATRIX_STATE_DIR"), Some(None));
         assert_eq!(env("BATRIX_BUNDLED"), Some(None));
+    }
+
+    #[test]
+    fn a_profile_gets_the_kit_s_choices_and_claude_code_folder() {
+        let profiles =
+            std::env::temp_dir().join(format!("batrix-kit-profile-{}", std::process::id()));
+        let profile = crate::features::claude_profile::Profile::at(&profiles, "unity").unwrap();
+        for bundled in [false, true] {
+            let kit = Kit {
+                pwsh: PathBuf::from("pwsh"),
+                script: PathBuf::from("batrix.ps1"),
+                bundled,
+            };
+            let command = kit.command_in(&[], "en", Some(&profile));
+            let env = |key: &str| {
+                command
+                    .get_envs()
+                    .find(|(name, _)| *name == key)
+                    .and_then(|(_, value)| value.map(PathBuf::from))
+            };
+            assert_eq!(env("CLAUDE_CONFIG_DIR"), Some(profile.claude_dir()));
+            assert_eq!(env("BATRIX_STATE_DIR"), Some(profile.kit_dir()));
+        }
+        let _ = std::fs::remove_dir_all(&profiles);
     }
 
     #[test]

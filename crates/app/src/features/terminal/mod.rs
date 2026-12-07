@@ -235,6 +235,10 @@ fn spawn_pty(
             env.insert("PATH".into(), path);
         }
     }
+    // `claude` typed here (a sign-in, say) uses the app's profile.
+    if local.is_some() {
+        env.extend(crate::features::claude_profile::current_env());
+    }
     // Windows has extra fields (`escape_args`): the update fills them.
     #[allow(clippy::needless_update)]
     #[cfg_attr(not(windows), allow(unused_mut))]

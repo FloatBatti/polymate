@@ -5,9 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::probe::{
-    Version, capture, go_version, output_of, parse_version, run_logged, show_version,
-};
+use super::probe::{Version, go_version, output_of, parse_version, run_logged, show_version};
 use super::{
     Fix, Log, MIN_GENTLE_SHELL, MIN_GO, MIN_PI, Status, Words, prefix_bin, refresh_paths,
     toolchain_dir, user_home,
@@ -479,7 +477,9 @@ pub fn bridge_version(agent: &Path) -> Option<Option<String>> {
 /// `claude auth status` → signed in?; `None` when Claude Code isn't installed
 /// or doesn't answer.
 pub fn claude_signed_in(claude: &Path) -> Option<bool> {
-    let (_, out) = capture(claude, &["auth", "status"])?;
+    // With Claude Code as the engine, the sign-in of the app's profile.
+    let env = crate::features::claude_profile::current_env();
+    let (_, out) = super::probe::capture_with(claude, &["auth", "status"], &env)?;
     let value: Value = serde_json::from_str(out.trim()).ok()?;
     Some(value["loggedIn"] == true)
 }

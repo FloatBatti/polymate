@@ -49,10 +49,16 @@ pub fn forget_claude_auth() {
     *CLAUDE_AUTH.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-/// The bridge rides on Claude Code's own login. Also re-run when Claude
-/// Code's `~/.claude.json` (it records the signed-in account) changes.
+/// The bridge rides on Claude Code's own login; with Claude Code as the
+/// engine, the profile's (`claude_profile`). Also re-run when the
+/// `.claude.json` that records the signed-in account changes.
 pub(super) fn claude_auth_status() -> Option<ClaudeAuth> {
-    let stamp = dirs::home_dir().and_then(|home| Stamp::of(&home.join(".claude.json")));
+    let profile = crate::features::claude_profile::current();
+    let record = match &profile {
+        Some(profile) => Some(profile.claude_json()),
+        None => dirs::home_dir().map(|home| home.join(".claude.json")),
+    };
+    let stamp = record.and_then(|path| Stamp::of(&path));
     reuse_or_run(&CLAUDE_AUTH, Instant::now(), CLAUDE_AUTH_TTL, stamp, || {
         let Some(program) = pi_rpc::find_program("claude") else {
             return Some(ClaudeAuth::NotInstalled);
@@ -63,6 +69,9 @@ pub(super) fn claude_auth_status() -> Option<ClaudeAuth> {
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         claude.env("PATH", pi_rpc::child_path());
+        if let Some(profile) = &profile {
+            claude.envs(profile.env());
+        }
         // It may refresh its token over the network: bounded, so a slow
         // answer can't hold the Configuration screen on its loading state.
         match pi_rpc::output_within(&mut claude, Duration::from_secs(15)) {

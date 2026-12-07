@@ -450,7 +450,13 @@ impl SessionView {
                     // Claude Code runs this tab: locally, a new conversation
                     // (resuming one is Claude Code's own session list, to come).
                     if pi_rpc::claude::selected() {
-                        let spec = pi_rpc::claude::launch_spec(&cwd, None)?;
+                        let mut spec = pi_rpc::claude::launch_spec(&cwd, None)?;
+                        // The profile's own Claude Code folder, never ~/.claude.
+                        spec.env.extend(
+                            crate::features::claude_profile::current_env()
+                                .into_iter()
+                                .map(|(key, value)| (key, value.into())),
+                        );
                         let resolved = std::time::Instant::now();
                         let (process, rx) = PiProcess::spawn_claude(&spec)?;
                         let steps = (resolved, std::time::Instant::now());
