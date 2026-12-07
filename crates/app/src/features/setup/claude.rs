@@ -1,5 +1,6 @@
 //! The checks when Claude Code is the agent engine: Claude Code itself, a
-//! signed-in account and batrix, which sets Claude Code up. None of them
+//! signed-in account and batrix, which sets Claude Code up (and Gentle
+//! Shell, whose checks show the Kit check too). None of them
 //! installs unattended: each hands the person its own installer or command.
 
 use std::path::Path;
@@ -61,7 +62,8 @@ pub(super) fn check_login(signed_in: Option<bool>, words: &Words) -> (Status, Fi
 }
 
 /// PowerShell 7 and the kit that ships with the app, found the way the
-/// kit's screen finds them.
+/// kit's screen finds them. Shared with Gentle Shell's checks
+/// (`check_order`): the kit sets up both engines.
 pub(super) fn check_kit(words: &Words) -> (Status, Fix) {
     use crate::features::kit::{Missing, locate};
     match locate() {
@@ -110,5 +112,19 @@ mod tests {
         ] {
             assert!(!ORDER.contains(&gone), "{gone:?}");
         }
+    }
+
+    #[test]
+    fn the_engine_checks_keep_the_kit_after_the_sign_in() {
+        assert_eq!(
+            ORDER,
+            [
+                CheckId::Claude,
+                CheckId::ClaudeLogin,
+                CheckId::Kit,
+                CheckId::Git,
+                CheckId::Engram,
+            ]
+        );
     }
 }

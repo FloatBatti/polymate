@@ -4,7 +4,7 @@
 //! run batrix with JSON events, shown as they arrive. The work itself is
 //! `features::kit`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::shared::button::ActionButton;
 use gentle_core::kit::{Action, CUSTOM_PRESET, Choices, Event, EventKind, State};
@@ -63,10 +63,11 @@ pub(super) struct KitUi {
     draft: Option<Choices>,
     /// Whether the choices are this workspace's folder's, not the machine's.
     project: bool,
-    /// The Claude profile the page sets up, by id; until chosen here, the
-    /// one of the workspace's folder (`claude_profile::for_folder`).
+    /// The Claude profile the page sets up, by id, whatever the engine;
+    /// until chosen here, the one of the workspace's folder
+    /// (`claude_profile::kit_folder_profile`).
     profile: Option<String>,
-    /// The profiles to choose from; none unless Claude Code is the engine.
+    /// The profiles to choose from, whatever the engine.
     profiles: Vec<Listed>,
     loading: bool,
     saving: bool,
@@ -112,7 +113,7 @@ impl SettingsView {
     fn kit_profile(&mut self) -> Option<String> {
         self.kit.profile = kept_profile(self.kit.profile.take(), profile_exists);
         if self.kit.profile.is_none() {
-            let folder = claude_profile::for_folder(&self.cwd);
+            let folder = claude_profile::kit_folder_profile(&self.cwd);
             self.kit.profile = initial_profile(None, folder.as_ref());
         }
         self.kit.profile.clone()
@@ -149,9 +150,8 @@ impl SettingsView {
                         _ => kit::locate(),
                     }
                     .map(|found| with_profile(found, profile.as_deref()));
-                    let claude = pi_rpc::claude::selected();
                     let state = found.as_ref().ok().map(|f| {
-                        if profile_ready(f, claude) {
+                        if profile_ready(f) {
                             f.state(project.as_deref(), &language)
                         } else {
                             Err(no_profile)
@@ -189,10 +189,10 @@ impl SettingsView {
         }
     }
 
-    /// Whether `found` may run: never without a profile while Claude Code
-    /// is the engine (it would set up `~/.claude`); else the page says so.
+    /// Whether `found` may run: never without a profile, whatever the
+    /// engine (it would set up `~/.claude`); else the page says so.
     fn kit_may_run(&mut self, found: &Kit, cx: &mut Context<Self>) -> bool {
-        if profile_ready(found, pi_rpc::claude::selected()) {
+        if profile_ready(found) {
             return true;
         }
         self.kit.note = Some((language::text(cx, "settings.kit.no_profile"), false));
@@ -888,7 +888,7 @@ fn set_model(choices: &mut Choices, agent: &str, model: Option<String>, effort: 
 }
 
 /// The profile the page opens on: the one chosen here, else the one of
-/// the workspace's folder (none with Pi as the engine).
+/// the workspace's folder (none only without a data folder).
 fn initial_profile(chosen: Option<String>, folder: Option<&Profile>) -> Option<String> {
     chosen.or_else(|| folder.map(|profile| profile.id().to_string()))
 }
@@ -904,26 +904,33 @@ fn profile_exists(id: &str) -> bool {
     claude_profile::profiles_dir().is_some_and(|dir| claude_profile::store::exists(&dir, id))
 }
 
-/// The profiles to choose from; none unless Claude Code is the engine.
+/// The profiles to choose from, whatever the engine; none without a data
+/// folder.
 fn kit_profiles() -> Vec<Listed> {
     claude_profile::profiles_dir()
-        .filter(|_| pi_rpc::claude::selected())
         .map(|dir| claude_profile::store::list(&dir))
         .unwrap_or_default()
 }
 
-/// `found` set to install into and keep the choices of profile `id`
-/// (nothing set with Pi as the engine or for a removed profile:
-/// `claude_profile::engine_profile`).
-fn with_profile(mut found: Kit, id: Option<&str>) -> Kit {
-    found.profile = id.and_then(claude_profile::engine_profile);
+/// `found` set to install into and keep the choices of profile `id`,
+/// whatever the engine (`claude_profile::kit_profile`).
+fn with_profile(found: Kit, id: Option<&str>) -> Kit {
+    with_profile_in(found, id, claude_profile::profiles_dir().as_deref())
+}
+
+/// `with_profile` with the profiles folder given: nothing set without one,
+/// without an id or for a removed profile.
+fn with_profile_in(mut found: Kit, id: Option<&str>, profiles: Option<&Path>) -> Kit {
+    found.profile = profiles
+        .zip(id)
+        .and_then(|(profiles, id)| claude_profile::existing(profiles, id));
     found
 }
 
-/// Whether `found` may run: with Claude Code as the engine (`claude`) only
-/// with a profile, so the kit never sets up `~/.claude` instead.
-fn profile_ready(found: &Kit, claude: bool) -> bool {
-    !claude || found.profile.is_some()
+/// Whether `found` may run: only with a profile, whatever the engine, so
+/// the kit never sets up `~/.claude` instead.
+fn profile_ready(found: &Kit) -> bool {
+    found.profile.is_some()
 }
 
 fn looking(cx: &App) -> Div {
@@ -989,7 +996,7 @@ fn log_view(log: &[Event]) -> impl IntoElement {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{initial_profile, kept_profile, profile_ready, with_profile};
+    use super::{initial_profile, kept_profile, profile_ready, with_profile_in};
     use crate::features::claude_profile::Profile;
     use crate::features::kit::Kit;
 
@@ -1004,20 +1011,36 @@ mod tests {
             initial_profile(Some("unreal".into()), Some(&unity)).as_deref(),
             Some("unreal")
         );
-        // Pi as the engine: no profile at all.
+        // No data folder: no profile at all.
         assert_eq!(initial_profile(None, None), None);
     }
 
     #[test]
-    fn with_pi_as_the_engine_the_kit_gets_no_profile() {
+    fn whatever_the_engine_the_kit_gets_the_chosen_profile() {
+        let profiles = std::env::temp_dir().join(format!("batrix-kit-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&profiles);
+        std::fs::create_dir_all(profiles.join("unity")).unwrap();
         let kit = Kit {
             script: PathBuf::from("batrix.ps1"),
             pwsh: PathBuf::from("pwsh"),
             bundled: true,
-            profile: Profile::at(Path::new("profiles"), "default"),
+            profile: Profile::at(&profiles, "default"),
         };
-        assert_eq!(with_profile(kit.clone(), Some("unity")).profile, None);
-        assert_eq!(with_profile(kit, None).profile, None);
+        let with = |id: Option<&str>, dir: Option<&Path>| with_profile_in(kit.clone(), id, dir);
+        assert_eq!(
+            with(Some("unity"), Some(&profiles)).profile,
+            Profile::at(&profiles, "unity")
+        );
+        assert_eq!(
+            with(Some("default"), Some(&profiles)).profile,
+            Profile::at(&profiles, "default")
+        );
+        // A removed profile, none chosen or no data folder: nothing is set,
+        // and the page refuses to run (`profile_ready`).
+        assert_eq!(with(Some("unreal"), Some(&profiles)).profile, None);
+        assert_eq!(with(None, Some(&profiles)).profile, None);
+        assert_eq!(with(Some("unity"), None).profile, None);
+        let _ = std::fs::remove_dir_all(&profiles);
     }
 
     #[test]
@@ -1032,7 +1055,7 @@ mod tests {
     }
 
     #[test]
-    fn with_claude_code_as_the_engine_the_kit_never_runs_without_a_profile() {
+    fn whatever_the_engine_the_kit_never_runs_without_a_profile() {
         let kit = |profile| Kit {
             script: PathBuf::from("batrix.ps1"),
             pwsh: PathBuf::from("pwsh"),
@@ -1040,10 +1063,9 @@ mod tests {
             profile,
         };
         let unity = Profile::at(Path::new("profiles"), "unity");
-        assert!(profile_ready(&kit(unity.clone()), true));
-        assert!(!profile_ready(&kit(None), true));
-        // Pi as the engine: no profile is needed.
-        assert!(profile_ready(&kit(None), false));
-        assert!(profile_ready(&kit(unity), false));
+        assert!(profile_ready(&kit(unity)));
+        // Claude Code or Gentle Shell: without a profile the kit would set
+        // up `~/.claude`, so it never runs.
+        assert!(!profile_ready(&kit(None)));
     }
 }
