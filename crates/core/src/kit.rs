@@ -88,6 +88,45 @@ pub struct SkillOption {
     pub kind: String,
     pub description: String,
     pub repo: Option<String>,
+    /// Where it is installed; `None` from a kit that does not say.
+    pub installed: Option<SkillInstalled>,
+}
+
+impl SkillOption {
+    /// One that comes with batrix (`repository`), not a catalog extra.
+    pub fn comes_with_batrix(&self) -> bool {
+        self.kind == "repository"
+    }
+}
+
+/// Where a skill is installed, each `None` where batrix does not put it
+/// (Gentle Shell not found, a project scope, a skill for Claude Code only).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SkillInstalled {
+    /// In the Claude Code folder of the profile the kit installs into.
+    pub claude: Option<Installed>,
+    /// In Gentle Shell's skills folder, or `Builtin` when it comes with it.
+    pub gentle: Option<Installed>,
+}
+
+/// A skill's state in one engine's skills folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Installed {
+    /// There, as install puts it.
+    Ok,
+    /// There, but not what install puts there now.
+    Outdated,
+    /// A folder of that name batrix did not install.
+    Untracked,
+    /// Not there.
+    Missing,
+    /// Comes with the engine itself.
+    Builtin,
+    /// A state this app does not know yet.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -394,6 +433,38 @@ mod tests {
         assert!(state.updates.kit_behind());
         assert_eq!(state.updates.tools(), ["codegraph"]);
         assert!(state.updates.skills().is_empty());
+    }
+
+    /// Each skill says where it is installed: the Claude Code folder, and
+    /// Gentle Shell's or with it; a kit from before says nothing.
+    #[test]
+    fn a_skill_says_where_it_is_installed() {
+        let state = parse_state(
+            r#"{"options": {"skills": [
+              {"name": "judgment-day", "kind": "repository", "description": "d",
+               "installed": {"claude": "outdated", "gentle": "builtin"}},
+              {"name": "anatomy", "kind": "catalog", "description": "d",
+               "installed": {"claude": "ok", "gentle": null}},
+              {"name": "brag", "kind": "catalog", "description": "d",
+               "installed": {"claude": "missing", "gentle": "untracked"}},
+              {"name": "old", "kind": "catalog", "description": "d"},
+              {"name": "new", "kind": "catalog", "description": "d",
+               "installed": {"claude": "someday"}}
+            ]}}"#,
+        )
+        .unwrap();
+        let skills = &state.options.skills;
+        assert!(skills[0].comes_with_batrix());
+        assert!(!skills[1].comes_with_batrix());
+        let installed = |i: usize| skills[i].installed.clone().unwrap();
+        assert_eq!(installed(0).claude, Some(Installed::Outdated));
+        assert_eq!(installed(0).gentle, Some(Installed::Builtin));
+        assert_eq!(installed(1).claude, Some(Installed::Ok));
+        assert_eq!(installed(1).gentle, None);
+        assert_eq!(installed(2).claude, Some(Installed::Missing));
+        assert_eq!(installed(2).gentle, Some(Installed::Untracked));
+        assert_eq!(skills[3].installed, None);
+        assert_eq!(installed(4).claude, Some(Installed::Unknown));
     }
 
     #[test]

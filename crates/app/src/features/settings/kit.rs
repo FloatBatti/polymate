@@ -7,7 +7,9 @@
 use std::path::{Path, PathBuf};
 
 use crate::shared::button::ActionButton;
-use gentle_core::kit::{Action, CUSTOM_PRESET, Choices, Event, EventKind, State};
+use gentle_core::kit::{
+    Action, CUSTOM_PRESET, Choices, Event, EventKind, Installed, SkillOption, State,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
@@ -716,26 +718,51 @@ impl SettingsView {
             ));
         }
 
-        section = section.child(group_title(language::text(cx, "settings.kit.skills")));
-        for (index, skill) in options.skills.iter().enumerate() {
-            let name = skill.name.clone();
-            section = section.child(setting(
-                skill.name.clone(),
-                Some(skill.description.clone().into()),
-                switch(
-                    ("batrix-skill", index),
-                    choices.skills.contains(&skill.name),
-                    cx.listener(move |this, _: &bool, _, cx| {
-                        let name = name.clone();
-                        this.edit_kit(
-                            move |c, s| {
-                                Choices::toggle(&mut c.skills, &name, &s.choices.all_skills)
-                            },
-                            cx,
-                        );
-                    }),
-                ),
-            ));
+        let (batrix, extras) = skill_groups(&options.skills);
+        for (title, group) in [
+            ("settings.kit.skills_batrix", batrix),
+            ("settings.kit.skills_extras", extras),
+        ] {
+            if group.is_empty() {
+                continue;
+            }
+            section = section.child(group_title(language::text(cx, title)));
+            for (index, skill) in group {
+                let name = skill.name.clone();
+                let mut control = h_flex().gap_2().flex_wrap().items_center();
+                for mark in skill_marks(skill) {
+                    let color = match mark.good {
+                        Some(true) => ui::success(),
+                        Some(false) => ui::warning(),
+                        None => ui::muted(),
+                    };
+                    control = control.child(ui::chip(
+                        format!(
+                            "{} · {}",
+                            language::text(cx, mark.engine),
+                            language::text(cx, mark.state)
+                        ),
+                        color,
+                    ));
+                }
+                section = section.child(setting(
+                    skill.name.clone(),
+                    Some(skill.description.clone().into()),
+                    control.child(switch(
+                        ("batrix-skill", index),
+                        choices.skills.contains(&skill.name),
+                        cx.listener(move |this, _: &bool, _, cx| {
+                            let name = name.clone();
+                            this.edit_kit(
+                                move |c, s| {
+                                    Choices::toggle(&mut c.skills, &name, &s.choices.all_skills)
+                                },
+                                cx,
+                            );
+                        }),
+                    )),
+                ));
+            }
         }
         section.child(self.kit_save_row(cx))
     }
@@ -942,6 +969,57 @@ fn looking(cx: &App) -> Div {
         .child(language::text(cx, "settings.kit.looking"))
 }
 
+/// The kit's skills split in two, each with its index in the kit's list:
+/// the ones that come with batrix, then the catalog extras.
+#[allow(clippy::type_complexity)]
+fn skill_groups(
+    skills: &[SkillOption],
+) -> (Vec<(usize, &SkillOption)>, Vec<(usize, &SkillOption)>) {
+    skills
+        .iter()
+        .enumerate()
+        .partition(|(_, skill)| skill.comes_with_batrix())
+}
+
+/// Where a skill is installed in one engine, as text keys: `good` is
+/// `Some(true)` for there as it should be, `Some(false)` for there but not
+/// as batrix puts it, `None` for not there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Mark {
+    engine: &'static str,
+    state: &'static str,
+    good: Option<bool>,
+}
+
+/// A skill's marks, Claude Code's first; none for an engine batrix does not
+/// put it in, nor from a kit that does not say.
+fn skill_marks(skill: &SkillOption) -> Vec<Mark> {
+    let Some(installed) = &skill.installed else {
+        return Vec::new();
+    };
+    [
+        ("settings.kit.engine.claude", installed.claude),
+        ("settings.kit.engine.gentle", installed.gentle),
+    ]
+    .into_iter()
+    .filter_map(|(engine, state)| {
+        let (state, good) = match state? {
+            Installed::Ok => ("settings.kit.installed.ok", Some(true)),
+            Installed::Builtin => ("settings.kit.installed.builtin", Some(true)),
+            Installed::Outdated => ("settings.kit.installed.outdated", Some(false)),
+            Installed::Untracked => ("settings.kit.installed.untracked", Some(false)),
+            Installed::Missing => ("settings.kit.installed.missing", None),
+            Installed::Unknown => ("settings.kit.installed.unknown", None),
+        };
+        Some(Mark {
+            engine,
+            state,
+            good,
+        })
+    })
+    .collect()
+}
+
 fn group_title(text: String) -> Div {
     div()
         .pt_4()
@@ -996,9 +1074,96 @@ fn log_view(log: &[Event]) -> impl IntoElement {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{initial_profile, kept_profile, profile_ready, with_profile_in};
+    use super::{
+        Mark, initial_profile, kept_profile, profile_ready, skill_groups, skill_marks,
+        with_profile_in,
+    };
     use crate::features::claude_profile::Profile;
     use crate::features::kit::Kit;
+    use gentle_core::kit::{Installed, SkillInstalled, SkillOption};
+
+    fn skill(name: &str, kind: &str, installed: Option<SkillInstalled>) -> SkillOption {
+        SkillOption {
+            name: name.into(),
+            kind: kind.into(),
+            installed,
+            ..Default::default()
+        }
+    }
+
+    /// The skills that come with batrix first, then the catalog extras,
+    /// each group in the kit's order.
+    #[test]
+    fn the_skills_that_come_with_batrix_are_listed_apart_from_the_extras() {
+        let skills = vec![
+            skill("judgment-day", "repository", None),
+            skill("anatomy", "catalog", None),
+            skill("chained-pr", "repository", None),
+            skill("brag", "catalog", None),
+        ];
+        let (batrix, extras) = skill_groups(&skills);
+        let names = |group: &[(usize, &SkillOption)]| {
+            group
+                .iter()
+                .map(|(_, s)| s.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&batrix), ["judgment-day", "chained-pr"]);
+        assert_eq!(names(&extras), ["anatomy", "brag"]);
+        assert_eq!(batrix[1].0, 2, "each keeps its index for its switch");
+    }
+
+    /// A skill shows where it is installed, engine by engine; an engine
+    /// batrix does not put it in shows nothing, and a kit that does not say
+    /// shows no mark at all.
+    #[test]
+    fn a_skill_shows_where_it_is_installed() {
+        let marks = |installed| skill_marks(&skill("x", "catalog", installed));
+        assert_eq!(
+            marks(Some(SkillInstalled {
+                claude: Some(Installed::Ok),
+                gentle: Some(Installed::Missing),
+            })),
+            [
+                Mark {
+                    engine: "settings.kit.engine.claude",
+                    state: "settings.kit.installed.ok",
+                    good: Some(true),
+                },
+                Mark {
+                    engine: "settings.kit.engine.gentle",
+                    state: "settings.kit.installed.missing",
+                    good: None,
+                },
+            ]
+        );
+        assert_eq!(
+            marks(Some(SkillInstalled {
+                claude: Some(Installed::Outdated),
+                gentle: Some(Installed::Builtin),
+            })),
+            [
+                Mark {
+                    engine: "settings.kit.engine.claude",
+                    state: "settings.kit.installed.outdated",
+                    good: Some(false),
+                },
+                Mark {
+                    engine: "settings.kit.engine.gentle",
+                    state: "settings.kit.installed.builtin",
+                    good: Some(true),
+                },
+            ]
+        );
+        let untracked = marks(Some(SkillInstalled {
+            claude: Some(Installed::Untracked),
+            gentle: None,
+        }));
+        assert_eq!(untracked.len(), 1);
+        assert_eq!(untracked[0].state, "settings.kit.installed.untracked");
+        assert_eq!(untracked[0].good, Some(false));
+        assert!(marks(None).is_empty());
+    }
 
     #[test]
     fn the_page_opens_on_the_workspace_folder_s_profile_until_one_is_chosen() {
