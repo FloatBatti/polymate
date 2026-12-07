@@ -1133,7 +1133,14 @@ impl SessionView {
                     .collect::<Vec<_>>()
                     .join("\n");
                 (
-                    language::text(cx, "session.view.stopped"),
+                    language::text(
+                        cx,
+                        if pi_rpc::claude::selected() {
+                            "session.view.stopped_claude"
+                        } else {
+                            "session.view.stopped"
+                        },
+                    ),
                     format!("{exit} {code}.\n{stderr}"),
                 )
             }

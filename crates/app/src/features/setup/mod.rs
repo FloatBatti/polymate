@@ -776,7 +776,8 @@ pub fn run_checks(words: &Words) -> Vec<Check> {
 
 /// Blocking: the checks with Claude Code as the engine (on this computer).
 fn claude_checks(words: &Words) -> Vec<Check> {
-    let claude = pi_rpc::find_program("claude");
+    // The native install first: the one the tabs run.
+    let claude = pi_rpc::claude::program();
     let signed_in = claude.as_deref().and_then(gentle::claude_signed_in);
     claude::ORDER
         .into_iter()

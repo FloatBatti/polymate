@@ -897,6 +897,7 @@
   "session.view.starting": "Starting gentle-shell…",
   "session.view.starting_setup": "Waiting for setup to finish…",
   "session.view.stopped": "gentle-shell stopped",
+  "session.view.stopped_claude": "Claude Code stopped",
   "session.view.thinking": "Thinking…",
   "session.view.thought": "Thought",
   "session.view.try_again": "Try again",

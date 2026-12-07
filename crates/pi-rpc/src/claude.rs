@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -54,9 +54,37 @@ pub fn args(resume: Option<&str>) -> Vec<String> {
     args
 }
 
+/// Where Claude Code's own installer puts `claude` under `home`, newest
+/// first: `~/.local/bin` (install.ps1 / install.sh), then the older
+/// `~/.claude/local`. Those folders are often missing from the login PATH
+/// the app reads, while an old npm install there is not.
+pub fn native_candidates(home: &Path) -> Vec<PathBuf> {
+    let names: &[&str] = if cfg!(windows) {
+        &["claude.exe", "claude.cmd"]
+    } else {
+        &["claude"]
+    };
+    [
+        home.join(".local").join("bin"),
+        home.join(".claude").join("local"),
+    ]
+    .iter()
+    .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+    .collect()
+}
+
+/// The `claude` the app runs: the native install when there is one, else
+/// the first on the PATH.
+pub fn program() -> Option<PathBuf> {
+    native_candidates(&crate::home::home_dir())
+        .into_iter()
+        .find(|path| path.is_file())
+        .or_else(|| crate::find_program("claude"))
+}
+
 /// The launch of `claude` for a tab working in `cwd`.
 pub fn launch_spec(cwd: &Path, resume: Option<&str>) -> Result<LaunchSpec> {
-    let program = crate::find_program("claude")
+    let program = program()
         .ok_or_else(|| anyhow!("Claude Code is not installed: `claude` is not on PATH"))?;
     Ok(LaunchSpec {
         launcher: program.clone(),
@@ -317,6 +345,31 @@ pub(crate) fn read(
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod program_tests {
+    use super::native_candidates;
+    use std::path::Path;
+
+    #[test]
+    fn the_native_install_comes_before_the_path() {
+        let home = Path::new("home");
+        let found = native_candidates(home);
+        let bin = home.join(".local").join("bin");
+        let first = if cfg!(windows) {
+            "claude.exe"
+        } else {
+            "claude"
+        };
+        assert_eq!(found.first(), Some(&bin.join(first)));
+        assert!(
+            found
+                .iter()
+                .any(|p| p.starts_with(home.join(".claude").join("local")))
+        );
+        assert!(found.iter().all(|p| p.starts_with(home)));
     }
 }
 

@@ -832,11 +832,15 @@ impl SessionView {
                     .collect();
                 // The window shows which skills an agent has (Architecture docs).
                 this.sync_chrome(cx);
-                let applied = this.desktop.ready(registered);
+                let mut applied = this.desktop.ready(registered);
                 if matches!(applied.report, Some(desktop::Report::MissingExtension)) {
                     // A Shell without Desktop RPC: the picker keeps the
                     // `permission-mode.json` default and the legacy switch.
                     this.permission.without_desktop();
+                    // Claude Code never has Gentle Desktop: nothing to update.
+                    if pi_rpc::claude::selected() {
+                        applied.report = None;
+                    }
                 }
                 this.apply_desktop(applied, cx);
             }

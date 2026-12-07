@@ -897,6 +897,7 @@
   "session.view.starting": "Iniciando gentle-shell…",
   "session.view.starting_setup": "Esperando a que termine la configuración…",
   "session.view.stopped": "gentle-shell se detuvo",
+  "session.view.stopped_claude": "Claude Code se detuvo",
   "session.view.thinking": "Pensando…",
   "session.view.thought": "Pensamiento",
   "session.view.try_again": "Reintentar",

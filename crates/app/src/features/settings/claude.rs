@@ -68,7 +68,7 @@ pub fn profile_auth_status(
 
 /// `claude auth status` with `env` on top of the app's own.
 fn probe_auth(env: &[(String, String)]) -> Option<ClaudeAuth> {
-    let Some(program) = pi_rpc::find_program("claude") else {
+    let Some(program) = pi_rpc::claude::program() else {
         return Some(ClaudeAuth::NotInstalled);
     };
     let mut claude = pi_rpc::command(program);
