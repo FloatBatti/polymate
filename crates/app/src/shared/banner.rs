@@ -246,7 +246,8 @@ impl Palette {
             Self::Pink => (c(255, 118, 195), c(255, 118, 195), c(120, 45, 80)),
             Self::Cyan => (c(95, 210, 255), c(105, 220, 255), c(25, 80, 100)),
             Self::Yellow => (c(255, 210, 95), c(255, 215, 105), c(105, 75, 25)),
-            Self::Green => (c(110, 220, 145), c(120, 230, 150), c(30, 95, 50)),
+            // Phosphor green, float-ai-ui's look (Matrix).
+            Self::Green => (c(0, 255, 65), c(0, 255, 65), c(10, 74, 30)),
         }
     }
 }
@@ -256,7 +257,7 @@ impl Default for BannerConfig {
         Self {
             show_rose: true,
             show_text_logo: true,
-            palette: Palette::Pink,
+            palette: Palette::Green,
         }
     }
 }
@@ -293,8 +294,8 @@ pub fn read_config(config_home: &Path) -> BannerConfig {
         palette: match value["color"].as_str() {
             Some("cyan") => Palette::Cyan,
             Some("yellow") => Palette::Yellow,
-            Some("green") => Palette::Green,
-            _ => Palette::Pink,
+            Some("pink") => Palette::Pink,
+            _ => Palette::Green,
         },
     }
 }

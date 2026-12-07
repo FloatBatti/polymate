@@ -18,7 +18,7 @@ use crate::shared::backdrop::{self, Backdrop};
 use crate::shared::ui;
 
 /// The theme used when nothing else is chosen (and the fallback for unknown names).
-pub const DEFAULT_THEME: &str = "Gentleman-Cute";
+pub const DEFAULT_THEME: &str = "Matrix";
 
 /// Gentle Shell's themes, embedded so the app looks right before (or
 /// without) finding the installed `gentle-pi`; the installed files win.
@@ -318,9 +318,15 @@ fn derived_ansi(
     ]
 }
 
-/// Hand-tuned terminal tables for Gentle Shell's own themes.
+/// Hand-tuned terminal tables for Gentle Shell's own themes and Matrix.
 fn gentle_ansi(name: &str) -> Option<[u32; 16]> {
     Some(match name {
+        // Phosphor greens, with red, yellow and aqua kept apart so the
+        // terminal's colors still mean something.
+        "Matrix" => [
+            0x031a0b, 0xff5c5c, 0x00ff41, 0xe6ff3a, 0x3fd6a0, 0xb6ff6a, 0x4fffb0, 0xc8ffd6,
+            0x3a9a56, 0xff8080, 0x7dff9b, 0xf2ff7a, 0x6fe8bd, 0xd0ff99, 0x8fffcf, 0xffffff,
+        ],
         "Gentleman-Cute" => [
             0x1b1219, 0xff718f, 0xb4e7c7, 0xf2b86d, 0xa9c7ee, 0xf095c8, 0xc4daf6, 0xf6eff3,
             0x76616b, 0xff94ab, 0xc9f0d7, 0xe0c27a, 0xc0d6f3, 0xffb1dd, 0xd8e7fa, 0xffffff,
@@ -535,6 +541,7 @@ fn embedded_gentle() -> Vec<Theme> {
 /// Themes with backdrops the app ships as examples (its `theme-examples`):
 /// the user's or the agent's own app themes of the same name replace them.
 const EXAMPLES: &[&str] = &[
+    include_str!("../../themes/examples/matrix.json"),
     include_str!("../../themes/examples/aurora.json"),
     include_str!("../../themes/examples/petals.json"),
     include_str!("../../themes/examples/moonlit.json"),
@@ -622,7 +629,7 @@ fn same_name(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
-/// Persisted choice, then Pi's `settings.json` `theme`, then Gentleman-Cute;
+/// Persisted choice, then Pi's `settings.json` `theme`, then Matrix;
 /// a name the catalog doesn't have falls through to the next.
 pub fn pick_default(catalog: &[Theme], persisted: Option<&str>, pi: Option<&str>) -> usize {
     [persisted, pi, Some(DEFAULT_THEME)]
@@ -958,13 +965,13 @@ impl Glass {
     };
 }
 
-/// The resolved active theme; Gentleman-Cute until [`init`] runs.
+/// The resolved active theme; Matrix until [`init`] runs.
 static ACTIVE: LazyLock<RwLock<Resolved>> = LazyLock::new(|| {
-    let cute = embedded_gentle()
+    let matrix = example_themes()
         .into_iter()
         .find(|t| t.name == DEFAULT_THEME)
-        .expect("Gentleman-Cute is embedded");
-    RwLock::new(Resolved::new(&cute, Glass::DEFAULT))
+        .expect("Matrix is a shipped example");
+    RwLock::new(Resolved::new(&matrix, Glass::DEFAULT))
 });
 
 /// Read the active UI palette.
@@ -1641,7 +1648,7 @@ mod tests {
             at("Nord")
         );
         assert_eq!(pick_default(&catalog, None, Some("dracula")), at("Dracula"));
-        assert_eq!(pick_default(&catalog, None, None), at("Gentleman-Cute"));
+        assert_eq!(pick_default(&catalog, None, None), at("Matrix"));
     }
 
     #[test]
@@ -1654,7 +1661,7 @@ mod tests {
         );
         assert_eq!(
             pick_default(&catalog, Some("Gone"), Some("dark")),
-            at("Gentleman-Cute")
+            at("Matrix")
         );
     }
 
