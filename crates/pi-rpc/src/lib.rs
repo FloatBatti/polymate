@@ -8,6 +8,7 @@
 pub mod claude;
 pub mod desktop_rpc;
 pub mod file_cache;
+pub mod genui;
 mod home;
 mod job;
 mod launch;
@@ -103,7 +104,28 @@ impl PiProcess {
         spec: &LaunchSpec,
     ) -> Result<(Arc<Self>, async_channel::Receiver<Incoming>)> {
         let engine = Arc::new(claude::Engine::default());
-        let (process, rx) = Self::start(spec, Some(engine.clone()))?;
+        // Agent UI: the tab's gentle_ui server and its channel back, when
+        // Node is there to run it. The token stays out of the caller's spec.
+        let genui = genui::server().and_then(|server| Some((server, genui::Channel::open().ok()?)));
+        let mut launch = spec.clone();
+        if let Some((server, channel)) = &genui {
+            let mode = spec
+                .env
+                .iter()
+                .find(|(key, _)| key == gentle_core::genui::mode::ENV)
+                .and_then(|(_, value)| value.to_str())
+                .unwrap_or("proactive");
+            launch
+                .args
+                .extend(genui::args(server, channel, mode, &spec.cwd));
+        }
+        let (process, rx) = Self::start(&launch, Some(engine.clone()))?;
+        if let Some((_, channel)) = genui {
+            let (engine, process) = (engine.clone(), Arc::downgrade(&process));
+            std::thread::Builder::new()
+                .name("gentle-ui".into())
+                .spawn(move || genui::serve(channel, engine, process))?;
+        }
         // Every startup request waits before any is written: an early
         // answer must not let the held reads through while another is due.
         let records: Vec<Value> = claude::STARTUP
@@ -156,6 +178,9 @@ impl PiProcess {
         let traffic = Arc::new(Traffic::default());
 
         let (tx, rx) = async_channel::unbounded();
+        if let Some(engine) = &claude {
+            engine.set_incoming(tx.clone());
+        }
         let pending: Pending = Arc::default();
         let child = Arc::new(Mutex::new(child));
 
@@ -286,6 +311,15 @@ impl PiProcess {
                 self.write(&line)?;
                 let _ = tx.try_send(reply(true, Value::Null, None));
             }
+            claude::Plan::GenUi(args) => match engine.genui_event(&args) {
+                // As Pi reports an extension command it ran.
+                Ok(()) => {
+                    let _ = tx.try_send(reply(true, json!({"disposition": "handled"}), None));
+                }
+                Err(error) => {
+                    let _ = tx.try_send(reply(false, Value::Null, Some(error.to_string())));
+                }
+            },
             claude::Plan::Control(request) => {
                 let record = engine.control(&kind, request, Some(tx));
                 if let Err(error) = self.write(&record) {

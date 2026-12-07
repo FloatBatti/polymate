@@ -40,7 +40,14 @@ impl SettingsView {
         section_described(
             IconName::Shapes,
             language::text(cx, "settings.agents.agent_ui.section"),
-            language::text(cx, "settings.agents.agent_ui.saved"),
+            language::text(
+                cx,
+                if pi_rpc::claude::selected() {
+                    "settings.agents.agent_ui.saved_claude"
+                } else {
+                    "settings.agents.agent_ui.saved"
+                },
+            ),
         )
         .child(setting(
             language::text(cx, "settings.agents.agent_ui.shows"),

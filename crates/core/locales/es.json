@@ -612,6 +612,7 @@
   "settings.agents.agent_ui.hint_when_asked": "Solo cuando se lo pides (\"dibújalo\", \"como tabla\", \"déjame revisar los cambios primero\"), o para actualizar una que ya se muestra.",
   "settings.agents.agent_ui.hint_off": "El agente no tiene la herramienta gentle_ui. Las UI que ya están en una conversación quedan y tus ediciones le siguen llegando, pero no puede cambiarlas; Insert UI template sigue funcionando.",
   "settings.agents.agent_ui.saved": "Cada pestaña de agente lo sigue desde su próximo turno. Se guarda en el settings.json de la app (genuiMode).",
+  "settings.agents.agent_ui.saved_claude": "Las pestañas de Claude Code activan o desactivan la herramienta desde su próximo turno; lo que se le indica al agente sobre cuándo usarla cambia cuando la pestaña se reinicia. Requiere Node.js 22.6 o posterior. Se guarda en el settings.json de la app (genuiMode).",
   "settings.appearance.reading_desk.section": "Mesa de lectura",
   "settings.appearance.reading_desk.previewing": "Vista previa · clic o Enter para aplicar",
   "settings.appearance.reading_desk.live": "Vista previa en vivo",

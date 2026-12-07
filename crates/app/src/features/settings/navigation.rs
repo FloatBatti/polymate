@@ -458,10 +458,9 @@ impl SettingsPage {
     /// helpers, its generative UI tool, its models and sign-ins, its MCP
     /// servers, Gentle Tower and its updates. Claude Code runs on this
     /// computer and signs in per Claude profile, so they are hidden with it.
-    const GENTLE_SHELL_ONLY: [Self; 8] = [
+    const GENTLE_SHELL_ONLY: [Self; 7] = [
         Self::GeneralBackend,
         Self::AgentsGentleAi,
-        Self::AgentsAgentUi,
         Self::ModelsDefaults,
         Self::ModelsProviders,
         Self::IntegrationsMcp,
@@ -1042,7 +1041,6 @@ mod tests {
             [
                 SettingsPage::GeneralBackend,
                 SettingsPage::AgentsGentleAi,
-                SettingsPage::AgentsAgentUi,
                 SettingsPage::ModelsDefaults,
                 SettingsPage::ModelsProviders,
                 SettingsPage::IntegrationsMcp,
@@ -1050,8 +1048,10 @@ mod tests {
                 SettingsPage::UpdatesTools,
             ]
         );
-        // General's first page, Setup & requirements included, stays.
+        // General's first page, Setup & requirements included, stays, and
+        // so does Agent UI: Claude Code tabs get gentle_ui by MCP.
         assert!(SettingsPage::GeneralShell.available_for(true));
+        assert!(SettingsPage::AgentsAgentUi.available_for(true));
         assert!(SettingsPage::default().available_for(true));
         assert_eq!(first_for("wsl", true), None);
         assert_eq!(first_for("gentle tower", true), None);

@@ -107,6 +107,9 @@ pub(crate) enum Plan {
     Write(Value),
     /// Sent as a control request; answered by its control response.
     Control(Value),
+    /// A panel event (`/gentle-ui:event <args>`) for the tab's gentle_ui
+    /// server ([`crate::genui`]); answered once it is sent.
+    GenUi(String),
 }
 
 /// A control request still waiting: the app command it answers, the
@@ -143,9 +146,181 @@ pub(crate) struct Engine {
     /// While a `STARTUP` request is unanswered (`Some`), the
     /// `STARTUP_READS` asked meanwhile; answered once none is (`release`).
     held: Mutex<Option<Vec<Held>>>,
+    /// The tab's gentle_ui server, once it connected ([`crate::genui`]).
+    genui: Mutex<Option<std::net::TcpStream>>,
+    genui_seq: AtomicU64,
+    /// Where events the engine makes itself go (set as the process starts).
+    incoming: std::sync::OnceLock<async_channel::Sender<Incoming>>,
+    /// Panel messages the engine wrote to Claude Code: their echo
+    /// (`--replay-user-messages`) is not a prompt the user typed.
+    quiet: Mutex<Vec<String>>,
+    /// Panel messages for the agent that wait for the next prompt (a saved
+    /// UI the user inserted between turns, as Pi's `triggerTurn: false`).
+    deferred: Mutex<Vec<String>>,
 }
 
 impl Engine {
+    /// Where the engine's own events go.
+    pub(crate) fn set_incoming(&self, tx: async_channel::Sender<Incoming>) {
+        let _ = self.incoming.set(tx);
+    }
+
+    /// Hand `incoming` to the app; `false` once the app stopped listening.
+    pub(crate) fn emit(&self, incoming: Incoming) -> bool {
+        self.incoming
+            .get()
+            .is_some_and(|tx| tx.send_blocking(incoming).is_ok())
+    }
+
+    /// The tab's gentle_ui server connected; `writer` reaches it.
+    pub(crate) fn connect_genui(&self, writer: std::net::TcpStream) {
+        *self.genui.lock().unwrap() = Some(writer);
+    }
+
+    /// The tab's gentle_ui server went away.
+    pub(crate) fn disconnect_genui(&self) {
+        *self.genui.lock().unwrap() = None;
+    }
+
+    /// Send a panel event (`/gentle-ui:event <args>`) to the tab's server.
+    pub(crate) fn genui_event(&self, args: &str) -> Result<()> {
+        let idle = !self.translator.lock().unwrap().running();
+        let mut server = self.genui.lock().unwrap();
+        let writer = server.as_mut().ok_or_else(|| {
+            anyhow!(
+                "Agent UI is not available in this tab: Node.js was not found when it started, or its gentle_ui server stopped"
+            )
+        })?;
+        let seq = self.genui_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        crate::genui::send(writer, &crate::genui::event_line(seq, args, idle))
+            .map_err(|error| anyhow!("Agent UI could not reach its gentle_ui server: {error}"))
+    }
+
+    /// What one line from the tab's gentle_ui server means: events and
+    /// notices for the app, and the messages for the agent, written to
+    /// Claude Code with `write` (or kept for the next prompt).
+    pub(crate) fn genui_answer(
+        &self,
+        answer: &Value,
+        write: impl Fn(&Value) -> bool,
+    ) -> Vec<Incoming> {
+        let mut out = Vec::new();
+        match answer["type"].as_str() {
+            // A review waiting for the user's decisions shows meanwhile.
+            Some("update") => {
+                if let Some(call) = self.translator.lock().unwrap().open_genui_call() {
+                    out.push(Incoming::Event(json!({
+                        "type": "tool_execution_update",
+                        "toolCallId": call,
+                        "toolName": gentle_core::genui::TOOL,
+                        "partialResult": {"content": [], "details": answer["details"]},
+                    })));
+                }
+            }
+            Some("event") => {
+                let seq = answer["seq"].as_u64().unwrap_or_default();
+                for (n, widget) in answer["widgets"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    let lines = widget["lines"].as_array().map(|lines| {
+                        lines
+                            .iter()
+                            .filter_map(|line| line.as_str().map(str::to_string))
+                            .collect()
+                    });
+                    out.push(crate::genui::widget(
+                        format!("genui-{seq}-w{n}"),
+                        widget["key"].as_str().unwrap_or_default(),
+                        lines,
+                    ));
+                }
+                let notes = answer["notes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|note| {
+                        (
+                            note["message"].as_str().unwrap_or_default().to_string(),
+                            note["level"].as_str().map(str::to_string),
+                        )
+                    });
+                let failed = answer["error"]
+                    .as_str()
+                    .map(|error| (format!("gentle_ui: {error}"), Some("error".to_string())));
+                for (n, (message, level)) in notes.chain(failed).enumerate() {
+                    out.push(crate::genui::notice(
+                        format!("genui-{seq}-n{n}"),
+                        message,
+                        level,
+                    ));
+                }
+                for message in answer["messages"].as_array().into_iter().flatten() {
+                    let content = message["content"].as_str().unwrap_or_default().to_string();
+                    out.push(Incoming::Event(json!({
+                        "type": "message_end",
+                        "message": {
+                            "role": "custom",
+                            "customType": gentle_core::genui::EVENT_MESSAGE,
+                            "content": content,
+                            "display": true,
+                            "details": message["details"],
+                        },
+                    })));
+                    if message["trigger"] == true || message["steer"] == true {
+                        self.quiet.lock().unwrap().push(content.clone());
+                        let line = json!({
+                            "type": "user",
+                            "message": {"role": "user", "content": content},
+                            "parent_tool_use_id": null,
+                        });
+                        if !write(&line) {
+                            self.quiet.lock().unwrap().retain(|quiet| *quiet != content);
+                        }
+                    } else {
+                        self.deferred.lock().unwrap().push(content);
+                    }
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// Whether `record` echoes a panel message the engine wrote; the echo
+    /// is dropped (once) instead of showing as the user's prompt.
+    fn quiet_echo(&self, record: &Value) -> bool {
+        let Some(text) = record["message"]["content"].as_str() else {
+            return false;
+        };
+        if !record["parent_tool_use_id"].is_null() {
+            return false;
+        }
+        let mut quiet = self.quiet.lock().unwrap();
+        match quiet.iter().position(|written| written == text) {
+            Some(index) => {
+                quiet.remove(index);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `command` with the panel messages waiting for the next prompt put
+    /// before what the user typed.
+    fn with_deferred(&self, command: &Value) -> Value {
+        let deferred = std::mem::take(&mut *self.deferred.lock().unwrap());
+        if deferred.is_empty() {
+            return command.clone();
+        }
+        let mut command = command.clone();
+        let typed = command["message"].as_str().unwrap_or_default();
+        command["message"] = json!(format!("{}\n\n{typed}", deferred.join("\n\n")));
+        command
+    }
+
     /// `reply` to answer `command` now, or `None` when `command` reads what
     /// the `STARTUP` requests tell and one has not answered yet: then it is
     /// answered once they have, so a tab that asks for its models right
@@ -177,7 +352,7 @@ impl Engine {
             let (success, data, error) = match self.plan(&command) {
                 Plan::Reply(data) => (true, data, None),
                 Plan::Fail(error) => (false, Value::Null, Some(error)),
-                Plan::Write(_) | Plan::Control(_) => continue,
+                Plan::Write(_) | Plan::Control(_) | Plan::GenUi(_) => continue,
             };
             let _ = reply.send_blocking(Response {
                 id: None,
@@ -196,13 +371,20 @@ impl Engine {
         match kind {
             "prompt" => {
                 let message = command["message"].as_str().unwrap_or_default();
+                let event = format!("/{}", gentle_core::genui::EVENT_COMMAND);
+                if let Some(args) = message.strip_prefix(&event)
+                    && (args.is_empty() || args.starts_with(char::is_whitespace))
+                {
+                    return Plan::GenUi(args.trim().to_string());
+                }
                 if message.starts_with("/gentle:") {
                     return Plan::Fail(format!(
                         "{} is a Gentle Shell command; this tab runs on Claude Code",
                         message.split_whitespace().next().unwrap_or(message)
                     ));
                 }
-                user_input(command).map_or_else(|| Plan::Fail("empty prompt".into()), Plan::Write)
+                user_input(&self.with_deferred(command))
+                    .map_or_else(|| Plan::Fail("empty prompt".into()), Plan::Write)
             }
             "abort" => Plan::Control(json!({"subtype": "interrupt"})),
             "set_model" => Plan::Control(json!({
@@ -310,6 +492,7 @@ impl Engine {
                 Vec::new()
             }
             Some("control_request") => self.asked(record).into_iter().collect(),
+            Some("user") if self.quiet_echo(record) => Vec::new(),
             _ => self
                 .translator
                 .lock()
@@ -715,6 +898,153 @@ mod tests {
             panic!();
         };
         assert_eq!(levels["levels"], json!(["off"]));
+    }
+
+    /// A panel event the app sends as `/gentle-ui:event <json>` goes to the
+    /// tab's gentle_ui server, not to the model; a look-alike does not.
+    #[test]
+    fn panel_events_go_to_the_gentle_ui_server() {
+        let engine = Engine::default();
+        assert_eq!(
+            engine.plan(&json!({"type": "prompt", "message": "/gentle-ui:event {\"id\":\"a\"}"})),
+            Plan::GenUi("{\"id\":\"a\"}".into())
+        );
+        assert!(matches!(
+            engine.plan(&json!({"type": "prompt", "message": "/gentle-ui:eventful"})),
+            Plan::Write(_)
+        ));
+        // Without a server connected the app hears why.
+        let error = engine.genui_event("{}").unwrap_err().to_string();
+        assert!(error.contains("Agent UI is not available"), "{error}");
+
+        // Connected: one line per event, with the turn's state.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        engine.connect_genui(std::net::TcpStream::connect(("127.0.0.1", port)).unwrap());
+        let (server, _) = listener.accept().unwrap();
+        engine.genui_event("{\"id\":\"a\"}").unwrap();
+        let mut line = String::new();
+        BufReader::new(server).read_line(&mut line).unwrap();
+        let sent: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            sent,
+            json!({"seq": 1, "args": "{\"id\":\"a\"}", "idle": true})
+        );
+        engine.disconnect_genui();
+        assert!(engine.genui_event("{}").is_err());
+    }
+
+    /// The server's answer to an edit: the outcome line and a notice for
+    /// the app, the event card in the conversation, and the message written
+    /// to Claude Code, whose echo is not shown as the user's prompt.
+    #[test]
+    fn a_panel_answer_reaches_the_app_and_the_agent() {
+        let engine = Engine::default();
+        let written = std::sync::Mutex::new(Vec::new());
+        let incoming = engine.genui_answer(
+            &json!({"type": "event", "seq": 3,
+                "widgets": [{"key": "gentle-ui.outcome", "lines": ["{\"ok\":true}"]}, {"key": "gentle-ui.outcome", "lines": null}],
+                "notes": [{"message": "careful", "level": "warning"}],
+                "messages": [{"content": "The user moved Login to Done", "details": {"id": "sprint", "version": 2}, "trigger": true, "steer": false}]}),
+            |line| {
+                written.lock().unwrap().push(line.clone());
+                true
+            },
+        );
+        let widgets: Vec<_> = incoming
+            .iter()
+            .filter_map(|incoming| match incoming {
+                Incoming::Ui(UiRequest {
+                    method: UiMethod::SetWidget { key, lines, .. },
+                    ..
+                }) => Some((key.clone(), lines.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            widgets,
+            [
+                (
+                    "gentle-ui.outcome".to_string(),
+                    Some(vec!["{\"ok\":true}".to_string()])
+                ),
+                ("gentle-ui.outcome".to_string(), None),
+            ]
+        );
+        assert!(incoming.iter().any(|incoming| matches!(incoming,
+            Incoming::Ui(UiRequest { method: UiMethod::Notify { message, .. }, .. }) if message == "careful")));
+        let card = incoming
+            .iter()
+            .find_map(|incoming| match incoming {
+                Incoming::Event(event) if event["type"] == "message_end" => Some(event),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            card["message"]["customType"],
+            gentle_core::genui::EVENT_MESSAGE
+        );
+        assert_eq!(card["message"]["details"]["version"], 2);
+        let written = written.lock().unwrap().clone();
+        assert_eq!(written.len(), 1);
+        assert_eq!(
+            written[0]["message"]["content"],
+            "The user moved Login to Done"
+        );
+
+        // Claude Code echoes it back: dropped once, a later echo shows.
+        let echo = json!({"type": "user", "parent_tool_use_id": null,
+            "message": {"role": "user", "content": "The user moved Login to Done"}});
+        assert!(engine.line(&echo).is_empty());
+        assert!(!engine.line(&echo).is_empty());
+    }
+
+    /// A message that must not start a turn (a template inserted between
+    /// turns) waits and goes before the user's next prompt.
+    #[test]
+    fn a_panel_message_can_wait_for_the_next_prompt() {
+        let engine = Engine::default();
+        engine.genui_answer(
+            &json!({"type": "event", "seq": 1, "widgets": [], "notes": [],
+                "messages": [{"content": "The user inserted a board", "details": null, "trigger": false, "steer": false}]}),
+            |_| panic!("nothing is written now"),
+        );
+        let Plan::Write(line) = engine.plan(&json!({"type": "prompt", "message": "go on"})) else {
+            panic!();
+        };
+        assert_eq!(
+            line["message"]["content"],
+            "The user inserted a board
+
+go on"
+        );
+        let Plan::Write(line) = engine.plan(&json!({"type": "prompt", "message": "again"})) else {
+            panic!();
+        };
+        assert_eq!(line["message"]["content"], "again");
+    }
+
+    /// A review waiting for the user's decisions shows from its partial
+    /// result while the call is open.
+    #[test]
+    fn a_waiting_review_shows_while_its_call_is_open() {
+        let engine = Engine::default();
+        let update =
+            json!({"type": "update", "details": {"id": "r", "version": 1, "kind": "review"}});
+        assert!(
+            engine.genui_answer(&update, |_| true).is_empty(),
+            "no call open"
+        );
+        engine.line(&json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m",
+            "content": [{"type": "tool_use", "id": "call-9", "name": gentle_core::claude_code::GENUI_TOOL, "input": {"action": "show", "wait": true}}]}}));
+        let incoming = engine.genui_answer(&update, |_| true);
+        let [Incoming::Event(event)] = incoming.as_slice() else {
+            panic!("one update");
+        };
+        assert_eq!(event["type"], "tool_execution_update");
+        assert_eq!(event["toolCallId"], "call-9");
+        assert_eq!(event["toolName"], gentle_core::genui::TOOL);
+        assert_eq!(event["partialResult"]["details"]["kind"], "review");
     }
 
     #[test]

@@ -15,6 +15,10 @@ use serde_json::{Value, json};
 /// The provider name the app shows for Claude Code's models.
 pub const PROVIDER: &str = "anthropic";
 
+/// The app's `gentle_ui` tool as Claude Code names it: served to each tab by
+/// the app's MCP server `batrix`. It shows as `gentle_ui`, Pi's name.
+pub const GENUI_TOOL: &str = "mcp__batrix__gentle_ui";
+
 /// Claude Code's stdin line for the app's `prompt` command
 /// (`{"type":"prompt","message":…,"images":[{"type":"image","data":…,"mimeType":…}]}`).
 /// `None` for any other command.
@@ -59,6 +63,7 @@ pub fn user_input(command: &Value) -> Option<Value> {
 pub fn tool_call(name: &str, input: &Value) -> (String, Value) {
     let path = || input["file_path"].clone();
     match name {
+        GENUI_TOOL => (crate::genui::TOOL.into(), input.clone()),
         "Bash" => (
             "bash".into(),
             json!({"command": input["command"], "description": input["description"]}),
@@ -276,9 +281,22 @@ pub struct Translator {
     streamed: Vec<String>,
     /// Each tool call's Claude Code name and input, for its result.
     calls: HashMap<String, (String, Value)>,
+    /// The gentle_ui call still waiting for its result (a review waiting
+    /// for the user's decisions shows meanwhile).
+    open_genui: Option<String>,
 }
 
 impl Translator {
+    /// Whether a turn is running.
+    pub fn running(&self) -> bool {
+        self.running
+    }
+
+    /// The gentle_ui call still waiting for its result, if any.
+    pub fn open_genui_call(&self) -> Option<String> {
+        self.open_genui.clone()
+    }
+
     /// The Pi events for one Claude Code record. Control records are the
     /// transport's business and give none.
     pub fn record(&mut self, record: &Value) -> Vec<Value> {
@@ -291,9 +309,7 @@ impl Translator {
             Some("assistant") if record["parent_tool_use_id"].is_null() => {
                 self.assistant(&record["message"], &mut out)
             }
-            Some("user") if record["parent_tool_use_id"].is_null() => {
-                self.user(&record["message"], &mut out)
-            }
+            Some("user") if record["parent_tool_use_id"].is_null() => self.user(record, &mut out),
             Some("result") => {
                 if let Some(cost) = record["total_cost_usd"].as_f64() {
                     self.session.cost = cost;
@@ -479,6 +495,9 @@ impl Translator {
                 continue;
             }
             let name = block["name"].as_str().unwrap_or_default();
+            if name == GENUI_TOOL {
+                self.open_genui = Some(call_id.to_string());
+            }
             let (pi_name, args) = tool_call(name, &block["input"]);
             self.calls.insert(
                 call_id.to_string(),
@@ -493,8 +512,8 @@ impl Translator {
         }
     }
 
-    fn user(&mut self, message: &Value, out: &mut Vec<Value>) {
-        let content = &message["content"];
+    fn user(&mut self, record: &Value, out: &mut Vec<Value>) {
+        let content = &record["message"]["content"];
         let results: Vec<&Value> = content
             .as_array()
             .into_iter()
@@ -518,6 +537,14 @@ impl Translator {
             let details = match self.calls.get(call_id) {
                 Some((name, input)) if name == "Edit" => {
                     edit_diff(input).map_or(Value::Null, |diff| json!({"diff": diff}))
+                }
+                // The surface, from the server's `_meta` (the model never
+                // sees it); the panel is drawn from it.
+                Some((name, _)) if name == GENUI_TOOL => {
+                    if self.open_genui.as_deref() == Some(call_id) {
+                        self.open_genui = None;
+                    }
+                    record["tool_use_result"]["_meta"]["batrix"]["details"].clone()
                 }
                 _ => Value::Null,
             };
@@ -728,6 +755,49 @@ mod tests {
             .collect();
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0]["message"]["content"][0]["text"], "hello");
+    }
+
+    /// A gentle_ui call through the app's MCP server shows as Pi's
+    /// `gentle_ui` call, and its result's `_meta` (which the model never
+    /// sees) carries the surface the panel is drawn from.
+    #[test]
+    fn a_gentle_ui_call_by_mcp_becomes_a_panel() {
+        let mut t = Translator::default();
+        let mut transcript = Transcript::default();
+        let input = json!({"action": "show", "id": "sprint", "kind": "kanban", "spec": {"columns": [], "cards": []}});
+        let surface = json!({"id": "sprint", "version": 1, "kind": "kanban", "title": "Sprint",
+            "spec": {"columns": [{"id": "todo", "label": "To do"}], "cards": []}});
+        let start = t.record(&json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m",
+            "content": [{"type": "tool_use", "id": "call-1", "name": GENUI_TOOL, "input": input}]}}));
+        let started = start
+            .iter()
+            .find(|e| e["type"] == "tool_execution_start")
+            .unwrap();
+        assert_eq!(started["toolName"], crate::genui::TOOL);
+        assert_eq!(started["args"], input);
+        assert_eq!(t.open_genui_call().as_deref(), Some("call-1"));
+
+        let end = t.record(&json!({"type": "user", "parent_tool_use_id": null,
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call-1",
+                "content": [{"type": "text", "text": "Board \"Sprint\" (sprint, v1) is shown"}]}]},
+            "tool_use_result": {"content": "Board", "_meta": {"batrix": {"details": surface}}}}));
+        assert_eq!(end[0]["result"]["details"], surface);
+        assert_eq!(t.open_genui_call(), None);
+
+        for event in start.iter().chain(&end) {
+            transcript.apply(event);
+        }
+        let panel = transcript.items.iter().find_map(|item| match item {
+            crate::transcript::Item::Tool { name, details, .. } if name == crate::genui::TOOL => {
+                crate::genui::snapshot(details)
+            }
+            _ => None,
+        });
+        let panel = panel.expect("the transcript holds the panel");
+        assert_eq!(
+            (panel.id.as_str(), panel.kind.as_str(), panel.version),
+            ("sprint", "kanban", 1)
+        );
     }
 
     /// A real turn recorded from Claude Code 2.1.337 (Haiku, one Bash call),

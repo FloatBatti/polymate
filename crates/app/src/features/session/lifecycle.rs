@@ -468,6 +468,12 @@ impl SessionView {
                     // (resuming one is Claude Code's own session list, to come).
                     if claude {
                         let mut spec = pi_rpc::claude::launch_spec(&cwd, None)?;
+                        // Agent UI's mode, for the tab's gentle_ui server.
+                        spec.env.extend(
+                            env.iter()
+                                .filter(|(key, _)| key == gentle_core::genui::mode::ENV)
+                                .map(|(key, value)| (key.clone(), value.into())),
+                        );
                         // The profile's own Claude Code folder, never ~/.claude.
                         spec.env.extend(
                             crate::features::claude_profile::for_folder_env(&cwd)
