@@ -38,6 +38,10 @@ pub struct SavedPane {
     /// shown on its tab until the pane is built again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// What ran an agent pane, Gentle Shell or Claude Code; one saved
+    /// before tabs kept their own starts as new tabs do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<pi_rpc::Engine>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

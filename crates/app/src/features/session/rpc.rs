@@ -838,7 +838,7 @@ impl SessionView {
                     // `permission-mode.json` default and the legacy switch.
                     this.permission.without_desktop();
                     // Claude Code never has Gentle Desktop: nothing to update.
-                    if pi_rpc::claude::selected() {
+                    if this.claude() {
                         applied.report = None;
                     }
                 }

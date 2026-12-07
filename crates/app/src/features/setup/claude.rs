@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use super::{CheckId, Fix, Status, Words, probe};
+use super::{Fix, Status, Words, probe};
 
 /// Claude Code's own installer for this OS (code.claude.com/docs/en/setup).
 pub(super) fn installer() -> &'static str {
@@ -35,15 +35,6 @@ fn pwsh_installer_for(os: &str) -> &'static str {
         }
     }
 }
-
-/// The checks shown with Claude Code as the engine, in display order.
-pub(super) const ORDER: [CheckId; 5] = [
-    CheckId::Claude,
-    CheckId::ClaudeLogin,
-    CheckId::Kit,
-    CheckId::Git,
-    CheckId::Engram,
-];
 
 /// What `claude --version` printed: its first line.
 pub(super) fn check_claude(claude: Option<&Path>, words: &Words) -> (Status, Fix) {
@@ -123,31 +114,5 @@ mod tests {
             Fix::Terminal("claude auth login".into())
         );
         assert_eq!(check_login(None, &words).1, Fix::None);
-    }
-
-    #[test]
-    fn the_engine_checks_leave_gentle_shell_out() {
-        for gone in [
-            CheckId::Node,
-            CheckId::Go,
-            CheckId::GentleShell,
-            CheckId::Setup,
-        ] {
-            assert!(!ORDER.contains(&gone), "{gone:?}");
-        }
-    }
-
-    #[test]
-    fn the_engine_checks_keep_the_kit_after_the_sign_in() {
-        assert_eq!(
-            ORDER,
-            [
-                CheckId::Claude,
-                CheckId::ClaudeLogin,
-                CheckId::Kit,
-                CheckId::Git,
-                CheckId::Engram,
-            ]
-        );
     }
 }

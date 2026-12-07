@@ -63,6 +63,7 @@ impl Workspace {
             .active_session()
             .map(|t| t.read(cx).commands())
             .unwrap_or_default();
+        let claude = self.active_engine(cx).is_claude();
         let workspaces = self.workspace_rows();
         let input = PaletteInput {
             tabs: self.palette_tabs(cx),
@@ -73,6 +74,7 @@ impl Workspace {
             category,
             tab_layout: self.tab_layout,
             browser_card,
+            claude,
         };
         let view = cx.new(|cx| PaletteView::new(input, window, cx));
         let subscription = cx.subscribe_in(
@@ -473,7 +475,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if pi_only_screen(screen, pi_rpc::claude::selected()) {
+        if pi_only_screen(screen, self.active_engine(cx).is_claude()) {
             window.push_notification(
                 Notification::info(language::text(cx, "workspace.overlay.pi_only_screen")),
                 cx,
@@ -555,7 +557,7 @@ impl Workspace {
                     }
                     Screen::Resume => self.open_sessions(window, cx),
                     // Claude Code signs in per profile, never in Providers.
-                    Screen::Login | Screen::Logout if pi_rpc::claude::selected() => {
+                    Screen::Login | Screen::Logout if self.active_engine(cx).is_claude() => {
                         self.open_providers(window, cx)
                     }
                     Screen::Login | Screen::Logout => {
@@ -1100,11 +1102,11 @@ impl Workspace {
         self.show_overlay(Overlay::Usage(view), subscription, window, cx);
     }
 
-    /// Providers, where agents sign in. With Claude Code as the engine each
-    /// Claude profile signs in on its own: Configuration's Claude profiles
-    /// page instead (a welcome screen that asked does not come back).
+    /// Providers, where Gentle Shell's agents sign in. A Claude Code tab signs
+    /// in through its Claude profile: Configuration's Claude profiles page
+    /// instead (a welcome screen that asked does not come back).
     pub(super) fn open_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if pi_rpc::claude::selected() {
+        if self.active_engine(cx).is_claude() {
             self.resume_welcome = None;
             self.open_claude_profiles(window, cx);
             return;
@@ -1377,6 +1379,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         // A folder that's gone, so neither agent starts a backend.
         let saved = SavedPane {
+            engine: None,
             kind: PaneKind::Agent,
             cwd: root.join("gone"),
             path: None,

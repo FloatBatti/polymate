@@ -7,6 +7,7 @@
 
 pub mod claude;
 pub mod desktop_rpc;
+mod engine;
 pub mod file_cache;
 pub mod genui;
 mod home;
@@ -23,6 +24,7 @@ pub use login::{
     AuthEvent, AuthPrompt, LoginHelper, LoginMessage, PromptOption, ProviderInfo, sign_in_withheld,
 };
 
+pub use engine::Engine;
 pub use job::contain;
 #[cfg(windows)]
 pub use launch::neutral_dir;

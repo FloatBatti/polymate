@@ -74,10 +74,7 @@ impl OnboardingView {
                     .text_sm()
                     .text_center()
                     .text_color(ui::muted())
-                    .child(language::text(
-                        cx,
-                        engine_key(line, pi_rpc::claude::selected()),
-                    )),
+                    .child(language::text(cx, engine_key(line, false))),
             )
             .child(
                 h_flex()
@@ -465,10 +462,7 @@ impl Render for OnboardingView {
                 .text_sm()
                 .text_color(ui::muted())
                 .child(Spinner::new().small().color(ui::petal()))
-                .child(language::text(
-                    cx,
-                    engine_key("onboarding.looking", pi_rpc::claude::selected()),
-                ))
+                .child(language::text(cx, engine_key("onboarding.looking", false)))
                 .into_any_element(),
             Some(checks) => self.render_checks(checks, cx).into_any_element(),
         };

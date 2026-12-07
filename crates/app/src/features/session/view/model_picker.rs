@@ -211,8 +211,9 @@ impl SessionView {
                     language::text(cx, "session.picker.sign_in_there.suffix"),
                 )
             }
-            _ => language::text(cx, super::engine_key(empty_key, pi_rpc::claude::selected())),
+            _ => language::text(cx, super::engine_key(empty_key, self.claude())),
         };
+        let claude = self.claude();
         let content_weak = weak.clone();
         let scroll = self.live.model_scroll.clone();
 
@@ -237,7 +238,7 @@ impl SessionView {
                         } else {
                             "session.picker.sign_in_provider"
                         },
-                        pi_rpc::claude::selected(),
+                        claude,
                     ),
                 );
                 let mut list = v_flex()

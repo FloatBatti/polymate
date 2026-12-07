@@ -358,9 +358,7 @@ impl SettingsView {
         this.refresh_devices(cx);
         this.refresh_browsers(cx);
         this.refresh_runs_on(cx);
-        if pi_rpc::claude::selected() {
-            this.watch_claude_code(cx);
-        }
+        this.watch_claude_code(cx);
         this
     }
 
@@ -479,9 +477,7 @@ impl SettingsView {
     }
 
     /// Reuse a single navigation path for the sidebar, compact picker and search.
-    /// A page hidden with Claude Code as the engine opens the default page.
     fn navigate_to(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
-        let page = page.reachable_for(pi_rpc::claude::selected());
         self.compact_categories_open = false;
         self.keymap.cancel_capture();
         if self.page != page {
@@ -570,8 +566,6 @@ impl SettingsView {
         self.start_load(!shell_updates, refresh_updates, cx);
         // The Claude Code card's program, looked for again (the header's
         // refresh included).
-        if pi_rpc::claude::selected() {
-            self.refresh_claude_code(cx);
-        }
+        self.refresh_claude_code(cx);
     }
 }

@@ -144,16 +144,26 @@ impl Workspace {
 
     /// An agent pane; its backend starts now with `start_now` (the pane is in
     /// the tab being shown), else the first time its tab is shown.
+    /// It runs on `engine` (see `pi_rpc::Engine`).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new_agent_pane(
         &mut self,
         cwd: PathBuf,
         prompt: Option<String>,
         resume: Option<PathBuf>,
+        engine: pi_rpc::Engine,
         start_now: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> PaneId {
-        let session = cx.new(|cx| SessionView::new(cwd.clone(), prompt, window, cx, start_now));
+        let session = cx.new(|cx| {
+            let mut session = SessionView::new(cwd.clone(), prompt, window, cx, false);
+            session.set_engine(engine);
+            if start_now {
+                session.ensure_started(window, cx);
+            }
+            session
+        });
         if let Some(path) = resume.clone() {
             session.update(cx, |s, cx| s.resume_when_ready(path, cx));
         }
@@ -212,11 +222,15 @@ impl Workspace {
             return;
         }
         self.reveal_pane(id, window, cx);
-        let (cwd, backend) = {
+        let (cwd, backend, engine) = {
             let agent = session.read(cx);
-            (agent.cwd().clone(), agent.credential_backend())
+            (
+                agent.cwd().clone(),
+                agent.credential_backend(),
+                agent.engine(),
+            )
         };
-        let restored = self.new_agent_pane(cwd, None, Some(original), false, window, cx);
+        let restored = self.new_agent_pane(cwd, None, Some(original), engine, false, window, cx);
         if let Some(agent) = self
             .panes
             .get(&restored)
@@ -544,7 +558,13 @@ impl Workspace {
         match kind {
             // Register the pane before starting its backend. Activation
             // starts shown agents after the new tab has been inserted.
-            PaneKind::Agent => Some(self.new_agent_pane(target, prompt, resume, false, window, cx)),
+            PaneKind::Agent => {
+                let engine = self
+                    .next_engine
+                    .take()
+                    .unwrap_or_else(|| self.active_engine(cx));
+                Some(self.new_agent_pane(target, prompt, resume, engine, false, window, cx))
+            }
             PaneKind::Browser => None, // Only an existing stage can become a browser pane.
             PaneKind::Terminal
             | PaneKind::File
@@ -609,7 +629,9 @@ impl Workspace {
                     ) || path.exists()
                 });
                 // Started once its tab is shown (see `start_shown`).
-                let id = self.new_agent_pane(saved.cwd.clone(), None, resume, false, window, cx);
+                let engine = saved.engine.unwrap_or_else(pi_rpc::Engine::for_new_tabs);
+                let id =
+                    self.new_agent_pane(saved.cwd.clone(), None, resume, engine, false, window, cx);
                 if let Some(session) = self.panes.get(&id).and_then(|p| p.session.clone()) {
                     let title = saved.title.clone();
                     session.update(cx, |s, _| s.set_restored_title(title));
@@ -1718,6 +1740,7 @@ mod tests {
             state: TabState::Unbuilt(SavedTab {
                 stamps: Default::default(),
                 layout: PaneTree::Leaf(SavedPane {
+                    engine: None,
                     kind: PaneKind::Terminal,
                     cwd: root.clone(),
                     path: None,
@@ -1972,6 +1995,66 @@ mod tests {
         });
     }
 
+    /// Each agent tab keeps the engine it runs on: saved with it and back
+    /// when the workspace opens again, a Claude Code tab next to a Gentle
+    /// Shell one. One saved before tabs kept their own starts as new tabs do.
+    #[gpui::test]
+    fn an_agent_tab_keeps_its_engine_when_saved_and_restored(cx: &mut TestAppContext) {
+        let root = std::env::temp_dir();
+        let pane = |engine| SavedPane {
+            engine,
+            kind: PaneKind::Agent,
+            cwd: root.clone(),
+            path: None,
+            session: None,
+            title: None,
+        };
+        let claude = pane(Some(pi_rpc::Engine::Claude));
+        let gentle = pane(Some(pi_rpc::Engine::Gentle));
+        let older = pane(None);
+        let space = Space::new("shop".into(), root.clone());
+        with_workspace(cx, vec![space], 0, move |workspace, window, cx| {
+            for saved in [&claude, &gentle] {
+                let id = workspace
+                    .restore_pane_in_space(0, saved, window, cx)
+                    .unwrap();
+                assert_eq!(workspace.saved_pane(id, cx).as_ref(), Some(saved));
+            }
+            let id = workspace
+                .restore_pane_in_space(0, &older, window, cx)
+                .unwrap();
+            assert_eq!(
+                workspace.saved_pane(id, cx).unwrap().engine,
+                Some(pi_rpc::Engine::for_new_tabs())
+            );
+        });
+    }
+
+    /// The new-tab menu names the engine; a new tab from the keyboard takes
+    /// the active tab's, so work on Claude Code goes on in Claude Code.
+    #[gpui::test]
+    fn a_new_agent_tab_takes_the_engine_named_or_the_active_tabs(cx: &mut TestAppContext) {
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            let engine = |ws: &Workspace, cx: &mut Context<Workspace>| {
+                ws.active_session().map(|session| session.read(cx).engine())
+            };
+            ws.new_agent_tab_on(pi_rpc::Engine::Claude, window, cx);
+            assert_eq!(engine(ws, cx), Some(pi_rpc::Engine::Claude));
+            ws.on_new_tab(&super::super::NewTab, window, cx);
+            assert_eq!(engine(ws, cx), Some(pi_rpc::Engine::Claude));
+            assert_eq!(ws.space().unwrap().tabs.len(), 2);
+            ws.new_agent_tab_on(pi_rpc::Engine::Gentle, window, cx);
+            assert_eq!(engine(ws, cx), Some(pi_rpc::Engine::Gentle));
+            ws.on_new_tab(&super::super::NewTab, window, cx);
+            assert_eq!(engine(ws, cx), Some(pi_rpc::Engine::Gentle));
+            assert_eq!(ws.next_engine, None);
+        });
+    }
+
     #[gpui::test]
     fn a_restored_wsl_agent_keeps_a_session_path_missing_on_the_host(cx: &mut TestAppContext) {
         let conversation = PathBuf::from(format!(
@@ -1980,6 +2063,7 @@ mod tests {
         ));
         assert!(!conversation.exists());
         let saved = SavedPane {
+            engine: Some(pi_rpc::Engine::Gentle),
             kind: PaneKind::Agent,
             cwd: PathBuf::from(r"\\wsl.localhost\Ubuntu\home\shop"),
             path: None,
@@ -2006,6 +2090,7 @@ mod tests {
         let conversation = root.join("conversation.jsonl");
         std::fs::write(&conversation, "").unwrap();
         let saved = SavedPane {
+            engine: Some(pi_rpc::Engine::Gentle),
             kind: PaneKind::Agent,
             cwd: root.join("shop.worktrees").join("restore-me"),
             path: None,

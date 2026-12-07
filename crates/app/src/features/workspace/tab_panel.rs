@@ -954,6 +954,7 @@ pub(super) mod tests {
             state: TabState::Unbuilt(SavedTab {
                 stamps: Default::default(),
                 layout: PaneTree::Leaf(SavedPane {
+                    engine: None,
                     kind: PaneKind::Terminal,
                     cwd: PathBuf::from("/x"),
                     path: None,
@@ -1439,6 +1440,7 @@ pub(super) mod tests {
                         browser_dock_drag: None,
                         browser_dock_room: Default::default(),
                         resume_welcome: None,
+                        next_engine: None,
                         drop_hint: None,
                         pane_mode: false,
                         pane_mode_focus: cx.focus_handle(),
@@ -1613,6 +1615,7 @@ pub(super) mod tests {
             state: TabState::Unbuilt(SavedTab {
                 stamps: Default::default(),
                 layout: PaneTree::Leaf(SavedPane {
+                    engine: None,
                     kind: PaneKind::Terminal,
                     cwd: folder,
                     path: None,

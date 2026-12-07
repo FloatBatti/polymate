@@ -60,6 +60,14 @@ impl Workspace {
         }
     }
 
+    /// The engine of [`Self::active_session`]; with no agent, the one tabs
+    /// start on when nothing else says (see `Engine::for_new_tabs`).
+    pub(super) fn active_engine(&self, cx: &App) -> pi_rpc::Engine {
+        self.active_session()
+            .map(|session| session.read(cx).engine())
+            .unwrap_or_else(pi_rpc::Engine::for_new_tabs)
+    }
+
     pub(super) fn sessions(&self) -> Vec<Entity<SessionView>> {
         self.panes
             .values()
@@ -76,6 +84,10 @@ impl Workspace {
             return None;
         }
         Some(SavedPane {
+            engine: pane
+                .session
+                .as_ref()
+                .map(|session| session.read(cx).engine()),
             kind: pane.item.kind,
             cwd: self.pane_cwd(pane, cx),
             path: pane.path.clone(),
@@ -240,6 +252,7 @@ mod tests {
 
     fn pane(kind: PaneKind, folder: &str) -> SavedPane {
         SavedPane {
+            engine: None,
             kind,
             cwd: PathBuf::from(folder),
             path: None,

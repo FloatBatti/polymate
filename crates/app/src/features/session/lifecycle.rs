@@ -235,7 +235,7 @@ impl SessionView {
             self.backend.restart_pending = true;
             let note = language::text(
                 cx,
-                if pi_rpc::claude::selected() {
+                if self.claude() {
                     "session.lifecycle.reload_claude"
                 } else {
                     "session.lifecycle.reload"
@@ -261,7 +261,7 @@ impl SessionView {
     ) {
         // Claude Code switches its live mode itself; the picker follows the
         // mode it then reports.
-        if pi_rpc::claude::selected() {
+        if self.claude() {
             let command = serde_json::json!({"type": "set_permission_mode", "mode": mode.id()});
             self.request(command, cx, |this, result, cx| {
                 if this.report(result).is_none() {
@@ -493,11 +493,11 @@ impl SessionView {
         // The backend chosen when the tab first started: a restart resumes
         // its conversation there, wherever new tabs go now.
         let runs_on = self.runs_on.clone();
+        let claude = self.claude();
         self._io = cx.spawn_in(window, async move |this, cx| {
             let spawned = cx
                 .background_executor()
                 .spawn(async move {
-                    let claude = pi_rpc::claude::selected();
                     let runs_on = tab_runs_on(claude, runs_on, &cwd);
                     // The canvas this agent works on: its extension's tools.
                     let files: Vec<(String, &std::path::Path)> = canvas
@@ -750,7 +750,7 @@ impl SessionView {
     /// other tab stops asking too.
     pub(super) fn watch_sign_in(&mut self, cx: &mut Context<Self>) {
         let waiting = waits_for_sign_in(
-            pi_rpc::claude::selected(),
+            self.claude(),
             self.models.loaded,
             self.models.available.len(),
         );
@@ -984,6 +984,29 @@ mod tests {
         });
         cx.run_until_parked();
         (watched, cx)
+    }
+
+    /// A tab takes its engine before it first starts; once started it keeps
+    /// it, a restart included.
+    #[gpui::test]
+    fn a_tab_keeps_the_engine_it_started_on(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        cx.update(|cx| cx.set_global(super::super::InertTestBackend(Default::default())));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = super::SessionView::new(std::env::temp_dir(), None, window, cx, false);
+            assert_eq!(view.engine(), pi_rpc::Engine::for_new_tabs());
+            view.set_engine(pi_rpc::Engine::Claude);
+            view
+        });
+        view.update(cx, |view, _| {
+            assert!(view.claude());
+            view.backend.started = true;
+            view.set_engine(pi_rpc::Engine::Gentle);
+            assert_eq!(view.engine(), pi_rpc::Engine::Claude);
+        });
     }
 
     /// A Claude Code tab that started signed out restarts once, by itself,

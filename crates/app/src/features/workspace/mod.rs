@@ -631,6 +631,9 @@ pub struct Workspace {
     /// The welcome screen, kept while its "Sign in" shows Providers so closing
     /// Providers returns to it.
     resume_welcome: Option<Entity<WelcomeView>>,
+    /// The engine the next agent pane opened starts on, when the new-tab
+    /// menu named one; otherwise it takes the active tab's.
+    next_engine: Option<pi_rpc::Engine>,
     /// While a pane is dragged: the pane under the pointer and where it would
     /// land there.
     drop_hint: Option<(PaneId, DropZone)>,
@@ -851,6 +854,7 @@ impl Workspace {
             browser_dock_drag: None,
             browser_dock_room: Default::default(),
             resume_welcome: None,
+            next_engine: None,
             drop_hint: None,
             pane_mode: false,
             pane_mode_focus: cx.focus_handle(),

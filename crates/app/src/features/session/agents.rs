@@ -1066,7 +1066,7 @@ impl SessionView {
     /// a peer that genuinely does not offer the method.
     pub(super) fn stop_agent(&mut self, id: &str, cx: &mut Context<Self>) {
         // Claude Code stops its own subagents by task id (`stop_task`).
-        if pi_rpc::claude::selected() {
+        if self.claude() {
             let command = serde_json::json!({"type": "stop_subagent", "id": id});
             self.request(command, cx, |this, result, _| {
                 this.report(result);
@@ -1376,7 +1376,7 @@ impl SessionView {
                     let rpc = selected.is_some_and(|h| {
                         matches!(h, Helper::Structured(..))
                             && self.desktop.cancel_subagent_supported()
-                    }) || pi_rpc::claude::selected();
+                    }) || self.claude();
                     if rpc {
                         d.child(
                             ActionButton::new("agents-stop")

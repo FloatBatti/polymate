@@ -24,12 +24,14 @@ use serde_json::{Value, json};
 
 use crate::{Incoming, LaunchSpec, Response, UiMethod, UiRequest};
 
-/// Set to `claude` to run new tabs on Claude Code instead of Gentle Shell.
+/// Set to `claude` to start new tabs on Claude Code when nothing else says
+/// which engine they take (a tab opened from no other one, a canvas agent).
 pub const ENGINE_ENV: &str = "BATRIX_AI_ENGINE";
 
-/// Whether new tabs run on Claude Code.
+/// Whether tabs with nothing else to go by start on Claude Code (see
+/// [`crate::Engine::for_new_tabs`]).
 pub fn selected() -> bool {
-    std::env::var(ENGINE_ENV).is_ok_and(|engine| engine.eq_ignore_ascii_case("claude"))
+    crate::Engine::for_new_tabs().is_claude()
 }
 
 /// The arguments of a headless Claude Code session the app drives.

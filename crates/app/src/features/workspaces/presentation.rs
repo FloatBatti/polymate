@@ -87,9 +87,10 @@ impl LayoutTool {
         matches!(self, Self::Profiles | Self::Providers | Self::Configuration)
     }
 
-    /// Whether the tool is shown with the engine new tabs run on.
+    /// Whether the tool is shown: every one is, as tabs run on Gentle Shell
+    /// or Claude Code side by side.
     pub fn available(self) -> bool {
-        self.available_for(pi_rpc::claude::selected())
+        self.available_for(false)
     }
 
     /// Whether the tool is shown with Claude Code as the engine (`claude`)
@@ -216,7 +217,7 @@ impl LayoutProfile {
     }
 
     pub fn has(&self, placement: ToolPlacement) -> bool {
-        self.has_for(placement, pi_rpc::claude::selected())
+        self.has_for(placement, false)
     }
 
     /// [`Self::has`] with Claude Code as the engine (`claude`) or not: only
@@ -233,7 +234,7 @@ impl LayoutProfile {
         placement: ToolPlacement,
         footer: bool,
     ) -> impl Iterator<Item = LayoutTool> + '_ {
-        self.rail_tools_for(placement, footer, pi_rpc::claude::selected())
+        self.rail_tools_for(placement, footer, false)
     }
 
     /// [`Self::rail_tools`] with Claude Code as the engine (`claude`) or

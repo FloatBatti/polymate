@@ -576,6 +576,7 @@ mod tests {
             state: TabState::Unbuilt(SavedTab {
                 stamps: Default::default(),
                 layout: crate::shared::pane::PaneTree::Leaf(SavedPane {
+                    engine: None,
                     kind: PaneKind::Terminal,
                     cwd: std::env::temp_dir(),
                     path: None,

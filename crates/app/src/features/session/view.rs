@@ -1065,10 +1065,7 @@ impl SessionView {
                                 .text_color(ui::muted())
                                 .child(language::text(
                                     cx,
-                                    engine_key(
-                                        "session.view.hero_sign_in_body",
-                                        pi_rpc::claude::selected(),
-                                    ),
+                                    engine_key("session.view.hero_sign_in_body", self.claude()),
                                 )),
                         )
                         .child(
@@ -1078,10 +1075,7 @@ impl SessionView {
                                 .icon(Icon::new(IconName::LogIn))
                                 .label(language::text(
                                     cx,
-                                    engine_key(
-                                        "session.view.hero_sign_in_action",
-                                        pi_rpc::claude::selected(),
-                                    ),
+                                    engine_key("session.view.hero_sign_in_action", self.claude()),
                                 ))
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     cx.emit(super::SessionEvent::OpenProviders)
@@ -1104,10 +1098,7 @@ impl SessionView {
                 let label = if self.backend.after_setup {
                     language::text(cx, "session.view.starting_setup")
                 } else {
-                    language::text(
-                        cx,
-                        engine_key("session.view.starting", pi_rpc::claude::selected()),
-                    )
+                    language::text(cx, engine_key("session.view.starting", self.claude()))
                 };
                 return Some(
                     h_flex()
@@ -1130,7 +1121,7 @@ impl SessionView {
             BackendStatus::Failed(error) => (
                 language::text(
                     cx,
-                    engine_key("session.view.could_not_start", pi_rpc::claude::selected()),
+                    engine_key("session.view.could_not_start", self.claude()),
                 ),
                 error.clone(),
             ),
@@ -1151,10 +1142,7 @@ impl SessionView {
                     .collect::<Vec<_>>()
                     .join("\n");
                 (
-                    language::text(
-                        cx,
-                        engine_key("session.view.stopped", pi_rpc::claude::selected()),
-                    ),
+                    language::text(cx, engine_key("session.view.stopped", self.claude())),
                     format!("{exit} {code}.\n{stderr}"),
                 )
             }

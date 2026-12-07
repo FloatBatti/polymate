@@ -184,12 +184,9 @@ impl Workspace {
         );
     }
 
-    /// The Claude profiles workspace `index` can use and the one it uses;
-    /// none unless Claude Code is the engine.
+    /// The Claude profiles workspace `index` can use and the one it uses
+    /// (its Claude Code tabs and the kit run in it).
     fn profile_choices(&self, index: usize) -> Option<(Vec<Listed>, String)> {
-        if !pi_rpc::claude::selected() {
-            return None;
-        }
         let profiles = claude_profile::profiles_dir()?;
         let saved = self.spaces.get(index)?.claude_profile.as_deref();
         let current = claude_profile::chosen_id(saved, &profiles);
@@ -309,10 +306,8 @@ impl Workspace {
                         });
                     }),
             );
-        // Gentle Tower shows Gentle Shell's sessions: none with Claude Code.
-        let menu = if pi_rpc::claude::selected() {
-            menu
-        } else {
+        // Gentle Tower shows Gentle Shell's sessions.
+        let menu = {
             menu.item(
                 PopupMenuItem::new(language::text(cx, "workspace.menu.new_tower_tab"))
                     .icon(Icon::new(IconName::Building2))

@@ -11,10 +11,10 @@ use crate::shared::{language, ui};
 
 use super::{BrowserCard, CardCommand, PaletteAction, Row, TabLayout};
 
-/// The app's own rows; a row whose command has a shortcut names the keys
-/// bound to it right now (see `ui::action_keys`).
-pub(super) fn screen_rows(tab_layout: TabLayout, cx: &App) -> Vec<Row> {
-    let claude = pi_rpc::claude::selected();
+/// The app's own rows, for the active tab's engine (`claude`: Claude Code);
+/// a row whose command has a shortcut names the keys bound to it right now
+/// (see `ui::action_keys`).
+pub(super) fn screen_rows(tab_layout: TabLayout, claude: bool, cx: &App) -> Vec<Row> {
     let t = |key: &'static str| language::text(cx, engine_key(key, claude));
     let keyed = |detail: String, action: &dyn Action, context: Option<&str>| -> String {
         ui::with_action_keys(&detail, action, context, cx).into()
@@ -531,7 +531,7 @@ pub(super) fn screen_rows(tab_layout: TabLayout, cx: &App) -> Vec<Row> {
 }
 
 /// The rows only Gentle Shell serves: its model profiles and Gentle Tower.
-/// They are left out while Claude Code is the engine.
+/// They are left out while the active tab runs on Claude Code.
 pub(super) fn gentle_shell_only(action: &PaletteAction) -> bool {
     matches!(
         action,
@@ -613,7 +613,7 @@ pub(super) fn card_rows(card: BrowserCard, cx: &App) -> Vec<Row> {
 /// The row of a slash command: `None` for commands that do nothing over RPC;
 /// terminal-only Gentle Shell ones open their native screen if available;
 /// unsupported commands stay visible as disabled SOON rows.
-pub(super) fn command_row(command: SlashCommand, cx: &App) -> Option<Row> {
+pub(super) fn command_row(command: SlashCommand, claude: bool, cx: &App) -> Option<Row> {
     let pending = command.is_soon();
     let SlashCommand {
         name,
@@ -626,7 +626,7 @@ pub(super) fn command_row(command: SlashCommand, cx: &App) -> Option<Row> {
     }
     // The app's own built-ins carry a text key here; a backend command brings
     // its own sentence.
-    let detail = match session::builtins::description_key(&name) {
+    let detail = match session::builtins::description_key(&name, claude) {
         Some(key) => language::text(cx, key),
         None => detail,
     };
@@ -687,7 +687,7 @@ mod tests {
         title: &str,
     ) -> Option<(String, PaletteAction)> {
         cx.update(|cx| {
-            screen_rows(layout, cx)
+            screen_rows(layout, false, cx)
                 .into_iter()
                 .find(|row| row.title == title)
                 .map(|row| (row.detail, row.action))
@@ -705,7 +705,7 @@ mod tests {
     }
 
     fn action(name: &str, cx: &App) -> Option<PaletteAction> {
-        command_row(command(name, "detail", false), cx).map(|row| row.action)
+        command_row(command(name, "detail", false), false, cx).map(|row| row.action)
     }
 
     #[test]
@@ -766,7 +766,7 @@ mod tests {
                 "View: Show tabs vertically",
             ),
         ] {
-            let rows = cx.update(|cx| screen_rows(current, cx));
+            let rows = cx.update(|cx| screen_rows(current, false, cx));
             assert!(rows.iter().any(|row| {
                 row.title == expected_title && row.action == PaletteAction::SetTabLayout(target)
             }));
@@ -828,18 +828,18 @@ mod tests {
             assert_eq!(action("gentle:guide", cx), None);
             assert_eq!(action("gentle:panel", cx), None);
             assert_eq!(
-                command_row(command("tree", "Pending", false), cx)
+                command_row(command("tree", "Pending", false), false, cx)
                     .unwrap()
                     .meta,
                 "SOON"
             );
             let mut future = command("gentle:future-terminal", "Future", false);
             future.pending = gentle_core::commands::extension_pending(&future.name, Some(false));
-            assert_eq!(command_row(future, cx).unwrap().meta, "SOON");
+            assert_eq!(command_row(future, false, cx).unwrap().meta, "SOON");
             let mut external = command("custom:command", "Third-party command", false);
             external.pending =
                 gentle_core::commands::extension_pending(&external.name, Some(false));
-            let row = command_row(external, cx).unwrap();
+            let row = command_row(external, false, cx).unwrap();
             assert!(row.meta.is_empty());
             assert_eq!(row.action, PaletteAction::Command("custom:command".into()));
             assert_eq!(
@@ -854,7 +854,8 @@ mod tests {
                 action("gentle:doctor", cx),
                 Some(PaletteAction::Command("gentle:doctor".into()))
             );
-            let row = command_row(command("gentle:stats", "Local stats", false), cx).unwrap();
+            let row =
+                command_row(command("gentle:stats", "Local stats", false), false, cx).unwrap();
             assert_eq!(
                 (row.title.as_str(), row.detail.as_str(), row.meta.as_str()),
                 ("/gentle:stats", "Local stats", "")
@@ -869,7 +870,7 @@ mod tests {
             let meta = |source| {
                 let mut skill = command("skill:docs", "Writes docs", false);
                 skill.source = Some(source);
-                command_row(skill, cx).unwrap().meta
+                command_row(skill, false, cx).unwrap().meta
             };
             assert_eq!(
                 meta(SkillSource::Package {
@@ -995,15 +996,23 @@ mod tests {
         cx.update(|cx| {
             // Whatever sentence the row was built with, a built-in draws the
             // catalog's text for its key.
-            let row =
-                command_row(command("compact", "session.builtins.compact", false), cx).unwrap();
+            let row = command_row(
+                command("compact", "session.builtins.compact", false),
+                false,
+                cx,
+            )
+            .unwrap();
             assert_eq!(
                 row.detail,
                 "Compact the conversation context (optional: what to keep)"
             );
             // A backend command keeps the sentence it came with.
-            let row =
-                command_row(command("custom:command", "Third-party command", false), cx).unwrap();
+            let row = command_row(
+                command("custom:command", "Third-party command", false),
+                false,
+                cx,
+            )
+            .unwrap();
             assert_eq!(row.detail, "Third-party command");
         });
     }
@@ -1011,11 +1020,12 @@ mod tests {
     #[gpui::test]
     fn terminal_only_pi_built_ins_are_marked(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            let row = command_row(command("tree", "Navigate session tree", true), cx).unwrap();
+            let row =
+                command_row(command("tree", "Navigate session tree", true), false, cx).unwrap();
             assert_eq!(row.meta, "SOON");
             assert_eq!(row.action, PaletteAction::Command("tree".into()));
             assert_eq!(
-                command_row(command("tree", "Tree", false), cx)
+                command_row(command("tree", "Tree", false), false, cx)
                     .unwrap()
                     .meta,
                 "SOON"
@@ -1047,7 +1057,7 @@ mod tests {
                 ("gentle:yolo", Screen::Permission),
                 ("gentle:review-mode", Screen::ReviewMode),
             ] {
-                let row = command_row(command(name, "Picker", true), cx).unwrap();
+                let row = command_row(command(name, "Picker", true), false, cx).unwrap();
                 assert!(row.meta.is_empty());
                 assert_eq!(row.action, PaletteAction::Screen(screen));
             }

@@ -224,18 +224,13 @@ pub fn existing(profiles: &Path, id: &str) -> Option<Profile> {
     Profile::at(profiles, id).filter(|_| store::exists(profiles, id))
 }
 
-/// Profile `id` when Claude Code is the engine and the profile exists;
-/// `None` with Pi as the engine, without a data folder or for a removed
-/// profile, and then nothing is set.
+/// Profile `id` while it exists; `None` without a data folder or for a
+/// removed profile, and then nothing is set.
 pub fn engine_profile(id: &str) -> Option<Profile> {
-    if !pi_rpc::claude::selected() {
-        return None;
-    }
     existing(&profiles_dir()?, id)
 }
 
-/// The profile for work in `cwd` (see `id_for`), when Claude Code is the
-/// engine.
+/// The profile a Claude Code tab in `cwd` runs on (see `id_for`).
 pub fn for_folder(cwd: &Path) -> Option<Profile> {
     let profiles = profiles_dir()?;
     let bindings = BINDINGS.read().unwrap_or_else(|e| e.into_inner());
@@ -463,12 +458,6 @@ mod tests {
             kit(&PathBuf::from("gone").join("x")),
             Profile::at(&profiles, DEFAULT)
         );
-        // Tests run with Pi as the engine unless BATRIX_AI_ENGINE says
-        // otherwise: the engine's lookup then gives no profile, the kit's
-        // still does.
-        if !pi_rpc::claude::selected() {
-            assert_eq!(engine_profile(DEFAULT), None);
-        }
         let _ = std::fs::remove_dir_all(&profiles);
     }
 
