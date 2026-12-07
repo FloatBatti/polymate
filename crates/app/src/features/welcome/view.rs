@@ -85,7 +85,11 @@ impl WelcomeView {
                         cx,
                         crate::features::onboarding::engine_key(line, false),
                     )),
-            );
+            )
+            .child(crate::features::onboarding::powered_by_gentle(
+                "welcome-powered-by",
+                cx,
+            ));
         let delay = if self.intro_done {
             std::time::Duration::ZERO
         } else {

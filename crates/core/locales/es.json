@@ -2778,6 +2778,8 @@
   "onboarding.hero.setup_line.claude": "Faltan algunas cosas que Claude Code necesita. Instálalas aquí; lo que pida tu contraseña se abre en una terminal para que lo ejecutes.",
   "onboarding.hero.set_title": "Está todo listo",
   "onboarding.hero.set_line": "Todo lo que Gentle Shell necesita está aquí.",
+  "onboarding.powered_by": "Funciona con Gentle Shell",
+  "onboarding.powered_by_tip": "batrix-ai usa Gentle Shell para soportar más de un modelo de IA.",
   "onboarding.hero.set_line.claude": "Todo lo que Claude Code necesita está aquí.",
   "onboarding.hero.ready_line": "Todo lo necesario está listo. Los extras recomendados de abajo lo mejoran.",
   "onboarding.hero.embedded_title": "Instalación y requisitos",

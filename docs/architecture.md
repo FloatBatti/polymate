@@ -258,7 +258,7 @@ app_update/
 └── relaunch.rs     # process that reopens the app on exit
 
 providers/          # mod.rs: types and constructor; login.rs (login helper and flow), list.rs, flow_view.rs, render.rs
-onboarding/         # mod.rs: state and API; checks.rs (install plan, tones), install.rs, view.rs
+onboarding/         # mod.rs: state and API; checks.rs (install plan, tones), install.rs, view.rs, powered.rs ("Powered by Gentle Shell" line)
 notices/            # mod.rs: Notice, Notices, Origin (pane + its conversation) and Reach; store.rs (push folding per origin, read, read per session, limit), bell.rs, panel.rs
 memory/             # mod.rs: MemoryView (opens on a MemoryTarget); client.rs (HTTP to Engram), view.rs
 alerts/             # mod.rs: fire, context_threshold; policy.rs, sound.rs, tones.rs
