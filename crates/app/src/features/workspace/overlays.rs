@@ -1204,7 +1204,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(pane) = self.new_pane(PaneKind::Terminal, cwd, None, None, window, cx) else {
+        // Setup commands (a sign-in, an installer) act on the app's Claude
+        // profile; the user's other terminals keep their own environment.
+        let env = crate::features::claude_profile::current_env();
+        let Some(pane) = crate::features::terminal::with_env(env, || {
+            self.new_pane(PaneKind::Terminal, cwd, None, None, window, cx)
+        }) else {
             cx.write_to_clipboard(ClipboardItem::new_string(command));
             window.push_notification(
                 Notification::info(language::text(cx, "workspace.setup.clipboard_run")),

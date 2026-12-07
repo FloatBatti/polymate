@@ -161,6 +161,31 @@ impl Drop for TerminalView {
     }
 }
 
+thread_local! {
+    /// Variables for the local shell of the terminal `with_env` opens.
+    static NEXT_ENV: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Run `open` with `env` added to the local shell of a terminal it starts,
+/// and to no other: a terminal is built on this thread, inside `open`, by
+/// whatever opens the pane. Whatever `open` did not use is dropped after.
+pub fn with_env<T>(env: Vec<(String, String)>, open: impl FnOnce() -> T) -> T {
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            NEXT_ENV.with_borrow_mut(Vec::clear);
+        }
+    }
+    NEXT_ENV.with_borrow_mut(|next| *next = env);
+    let _clear = Clear;
+    open()
+}
+
+/// The variables `with_env` set for the terminal starting now, once.
+fn take_next_env() -> Vec<(String, String)> {
+    NEXT_ENV.with_borrow_mut(std::mem::take)
+}
+
 /// The local login shell: its program and arguments.
 #[cfg(unix)]
 fn login_shell() -> (String, Vec<String>) {
@@ -235,9 +260,11 @@ fn spawn_pty(
             env.insert("PATH".into(), path);
         }
     }
-    // `claude` typed here (a sign-in, say) uses the app's profile.
+    // Only a terminal opened through `with_env` (the setup's, where a
+    // sign-in must reach the app's Claude profile) gets more variables.
+    let next = take_next_env();
     if local.is_some() {
-        env.extend(crate::features::claude_profile::current_env());
+        env.extend(next);
     }
     // Windows has extra fields (`escape_args`): the update fills them.
     #[allow(clippy::needless_update)]
@@ -1291,6 +1318,29 @@ impl Render for TerminalView {
                         )),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod next_env_tests {
+    // Not `super::*`: it brings gpui's `test` attribute in.
+    use super::{take_next_env, with_env};
+
+    #[test]
+    fn only_the_terminal_opened_with_env_gets_it_once() {
+        let pair = || vec![("CLAUDE_CONFIG_DIR".to_string(), "p".to_string())];
+        assert_eq!(with_env(pair(), take_next_env), pair());
+        // Used once: a second terminal in the same `open` gets nothing.
+        assert_eq!(
+            with_env(pair(), || {
+                take_next_env();
+                take_next_env()
+            }),
+            Vec::new()
+        );
+        // Not taken inside `open`: dropped, so a later terminal gets nothing.
+        with_env(pair(), || ());
+        assert_eq!(take_next_env(), Vec::new());
     }
 }
 

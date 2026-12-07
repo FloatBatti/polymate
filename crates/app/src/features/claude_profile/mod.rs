@@ -71,8 +71,9 @@ impl Profile {
 }
 
 /// A profile id is a folder name of lowercase letters, digits and `-`, at
-/// most 64 long, not starting with `-`: never a path, so it cannot reach
-/// outside the profiles folder.
+/// most 64 long, not starting with `-`, and not a name Windows keeps for a
+/// device (`con`, `nul`, `com1`...): never a path, so it cannot reach
+/// outside the profiles folder, and a folder every system can create.
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -80,6 +81,29 @@ pub fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !reserved_on_windows(id)
+}
+
+fn reserved_on_windows(id: &str) -> bool {
+    matches!(id, "con" | "prn" | "aux" | "nul")
+        || ["com", "lpt"].iter().any(|device| {
+            id.strip_prefix(device)
+                .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+        })
+}
+
+/// Before profiles, the bundled kit kept the machine's choices in
+/// `<former>/float.local.json` (`<data dir>/batrix-ai/kit`): copy them into
+/// `profile` once, when it has none yet, so the Kit screen keeps them.
+pub fn adopt_kit_choices(profile: &Profile, former: &Path) {
+    let (from, to) = (
+        former.join("float.local.json"),
+        profile.kit_dir().join("float.local.json"),
+    );
+    if from.is_file() && !to.exists() {
+        let _ = std::fs::create_dir_all(profile.kit_dir());
+        let _ = std::fs::copy(&from, &to);
+    }
 }
 
 /// The profile the app's Claude Code processes use now; `None` when Pi is
@@ -106,9 +130,11 @@ mod tests {
         for id in ["default", "unity", "unreal-5", "a"] {
             assert!(valid_id(id), "{id}");
         }
+        assert!(valid_id("console") && valid_id("com10") && valid_id("lpt"));
         let long = "a".repeat(65);
         for id in [
-            "", "..", "../x", "a/b", "a\\b", "Unity", "-x", "a b", "ü", &long,
+            "", "..", "../x", "a/b", "a\\b", "Unity", "-x", "a b", "ü", &long, "con", "nul", "aux",
+            "prn", "com1", "lpt9",
         ] {
             assert!(!valid_id(id), "{id:?}");
             assert_eq!(Profile::at(Path::new("profiles"), id), None);
@@ -141,5 +167,29 @@ mod tests {
         );
         assert!(root.join("claude").is_dir() && root.join("kit").is_dir());
         let _ = std::fs::remove_dir_all(&profiles);
+    }
+
+    #[test]
+    fn the_machine_s_kit_choices_are_copied_into_a_profile_once() {
+        let data = std::env::temp_dir().join(format!("batrix-adopt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let former = data.join("kit");
+        let profile = Profile::at(&data.join("profiles"), DEFAULT).unwrap();
+        let chosen = profile.kit_dir().join("float.local.json");
+        // Nothing to copy: nothing is made.
+        adopt_kit_choices(&profile, &former);
+        assert!(!chosen.exists());
+        std::fs::create_dir_all(&former).unwrap();
+        std::fs::write(former.join("float.local.json"), "{\"persona\":\"x\"}").unwrap();
+        adopt_kit_choices(&profile, &former);
+        assert_eq!(
+            std::fs::read_to_string(&chosen).unwrap(),
+            "{\"persona\":\"x\"}"
+        );
+        // The profile's own choices are never replaced.
+        std::fs::write(&chosen, "{}").unwrap();
+        adopt_kit_choices(&profile, &former);
+        assert_eq!(std::fs::read_to_string(&chosen).unwrap(), "{}");
+        let _ = std::fs::remove_dir_all(&data);
     }
 }

@@ -152,11 +152,11 @@ impl Kit {
     /// batrix with `args`, in the app's language, printing JSON events,
     /// for the app's Claude profile when Claude Code is the engine.
     fn command(&self, args: &[String], language: &str) -> Command {
-        self.command_in(
-            args,
-            language,
-            crate::features::claude_profile::current().as_ref(),
-        )
+        let profile = crate::features::claude_profile::current();
+        if let (Some(profile), Some(data)) = (&profile, crate::shared::data_dir::app()) {
+            crate::features::claude_profile::adopt_kit_choices(profile, &data.join("kit"));
+        }
+        self.command_in(args, language, profile.as_ref())
     }
 
     /// `command` for `profile`: the kit installs into its Claude Code folder
