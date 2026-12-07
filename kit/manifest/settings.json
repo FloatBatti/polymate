@@ -58,18 +58,7 @@
     "frontend-design@anthropic-plugin-directory": true,
     "unreal-engine-skills-for-claude-code@claude-plugins-official": false,
     "logo-design@logo-design-skill": true,
-    "playwright@claude-plugins-official": true,
-    "filetree@claude-code-filetree": true,
-    "skins@hellosverre-mods": true,
-    "reflect-mod@claude-reflect-marketplace": true,
-    "next-steps@claude-community": true,
-    "recording-mode@nateherk-mods": true,
-    "flightdeck@claude-flightdeck": true,
-    "blast-radius@claude-code-playground-mods": true,
-    "replay-theater@claude-code-playground-mods": true,
-    "secret-box@ray-amjad-mods": true,
-    "inventory@batrix": true,
-    "prompt-polish@batrix": true
+    "playwright@claude-plugins-official": true
   },
   "extraKnownMarketplaces": {
     "claude-plugins-official": {
@@ -83,73 +72,7 @@
         "source": "github",
         "repo": "kaankiziltug/logo-design-skill"
       }
-    },
-    "claude-code-filetree": {
-      "source": {
-        "source": "github",
-        "repo": "data-goblin/claude-code-filetree"
-      }
-    },
-    "hellosverre-mods": {
-      "source": {
-        "source": "github",
-        "repo": "hellosverre/claude-skins"
-      }
-    },
-    "claude-reflect-marketplace": {
-      "source": {
-        "source": "github",
-        "repo": "bayramannakov/claude-reflect"
-      }
-    },
-    "claude-community": {
-      "source": {
-        "source": "github",
-        "repo": "anthropics/claude-plugins-community"
-      }
-    },
-    "nateherk-mods": {
-      "source": {
-        "source": "github",
-        "repo": "nateherkai/claude-code-mods"
-      }
-    },
-    "claude-flightdeck": {
-      "source": {
-        "source": "github",
-        "repo": "scasella/claude-flightdeck"
-      }
-    },
-    "claude-code-playground-mods": {
-      "source": {
-        "source": "directory",
-        "path": "{{HOME}}/.claude/local-marketplaces/claude-code-playground/claude-code/mods"
-      }
-    },
-    "ray-amjad-mods": {
-      "source": {
-        "source": "directory",
-        "path": "{{HOME}}/.claude/local-marketplaces/ray-amjad-claude-code-mods"
-      }
-    },
-    "batrix": {
-      "source": {
-        "source": "directory",
-        "path": "{{WORKSPACE}}/mods"
-      }
     }
   },
-  "pluginConfigs": {
-    "filetree@claude-code-filetree": {
-      "options": {
-        "hidden": "show"
-      }
-    },
-    "next-steps@claude-community": {
-      "options": {
-        "minAnswerChars": 600,
-        "suggestSkills": false
-      }
-    }
-  }
+  "pluginConfigs": {}
 }

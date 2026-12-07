@@ -6,7 +6,7 @@
 
 [Leer en castellano](README.es.md)
 
-**A Claude Code setup you can carry around.** batrix keeps everything that makes Claude Code work the way you like (instructions, workflow, subagents, skills, plugins, mods, MCP servers, settings) in one git repository, and puts it on any machine with one command.
+**A Claude Code setup you can carry around.** batrix keeps everything that makes Claude Code work the way you like (instructions, workflow, subagents, skills, plugins, MCP servers, settings) in one git repository, and puts it on any machine with one command.
 
 It is plain files and one PowerShell script, for Claude Code only: no binary to install and no background hooks. Inspired by [gentle-ai](https://github.com/Gentleman-Programming/gentle-ai), with which it is not affiliated; see [NOTICE](NOTICE) for the material it reuses.
 
@@ -14,9 +14,7 @@ It is plain files and one PowerShell script, for Claude Code only: no binary to 
 
 - **A workflow in `CLAUDE.md`.** ODD sizes each task, tracks large ones in a feature document, works test first and ends every change with a Risk line. When a change touches something risky (data, security, contracts others use, concurrency, delivery), a blind two-judge review checks it before you ship.
 - **Subagents with the model you choose.** An explorer, a worker and a verifier for ODD, and two judges and a fixer for the review. Pick a preset (balanced, performance, economy) or a model and effort per agent from the menu.
-- **Your skills, plugins and mods, reproducible.** Skills written here are kept in the repository. Third-party skills install from their own repositories at a pinned commit, so they only change when you update them. Plugins and marketplaces are listed in a manifest.
-- **`/inventory`**, a mod that lists every mod, plugin and skill you have, explains any of them with Haiku, shows versions, and checks for and applies skill updates.
-- **prompt-polish**, a mod with a **✦ Refine prompt** button above the prompt box (and `/refine`) that rewrites a rough draft into a clear, structured prompt before you send it, with Undo.
+- **Your skills and plugins, reproducible.** Skills written here are kept in the repository. Third-party skills install from their own repositories at a pinned commit, so they only change when you update them. Plugins and marketplaces are listed in a manifest.
 - **Backups and a dry run.** Nothing is overwritten without a copy first, and every change can be previewed. batrix keeps its 10 newest backups and the first one, from its first run: the files that run changed, as they were before.
 
 ## How the workflow works: ODD and RDD
@@ -87,7 +85,7 @@ Every install adds the `batrix` command to your PATH when it is missing, however
 3. **Responses:** concise (no preamble, no recaps), normal or detailed.
 4. **Components:** the workflow, the themes, and each MCP server (Engram memory, CodeGraph, Context7...).
 5. **Permissions:** ask before running tools, or run them without asking.
-6. **Plugins and mods** to install.
+6. **Plugins** to install.
 7. **Skills** to install.
 8. **Subagent models:** a preset (balanced, performance, economy) or a model and effort per agent. Each screen explains what the agent does, so you know where a strong model pays off.
 9. **Summary:** install now, preview what would change, or save the choices only.
@@ -122,7 +120,6 @@ This repository is also my own setup: fork it to change the defaults, the catalo
 | `batrix api state` / `batrix api save` | For programs that drive batrix, such as a desktop app. `api state` prints the current choices, every option (personas, verbosity, permissions, components, plugins, skills, model presets, models, efforts) and the saved update check as JSON. `api save <file>`, or JSON on stdin, validates the choices, merges them over the current ones and saves them to `float.local.json`; it prints `{"saved":true,"path":…}`, or `{"error":…}` with exit 1 when a value is unknown. With `BATRIX_EVENTS=json`, `install`, `doctor` and the other actions print one JSON event per line, `{"type":…,"text":…}`, with types `section`, `step`, `ok`, `warn`, `drift`, `note`, `say`, `output`, `update`, `done` and `error`, instead of colored text. |
 | `./batrix.ps1 link` | Adds the `batrix` command to your PATH. Every install already does it when the command is missing. Exits with 3 when the command was written but its folder is not on your PATH, and prints the line to add. |
 | `-Project <folder>` | Makes `setup`, `models`, `install`, `doctor`, `list`, `skills` and `extras` work on one project instead of the whole machine, for example `batrix install -Project .` |
-| `/inventory` | Inside Claude Code: browse your mods, plugins and skills, see their versions, ask Haiku what one does, and check for and apply skill updates. Keys: `m` `p` `s` switch tabs, `c` checks for updates, `u` updates, `e` explains, `b` goes back. |
 | `/refine <draft>` | Inside Claude Code: rewrites a rough draft into a clear, structured prompt and puts it in the prompt box for you to review. The **✦ Refine prompt** button above the box does the same with what you typed; **Undo** puts your draft back. |
 
 ## How it is laid out
@@ -137,7 +134,6 @@ This repository is also my own setup: fork it to change the defaults, the catalo
 | `manifest/clones.json` | Marketplaces kept as local git clones |
 | `manifest/tools.json` | Programs the setup expects: how to read their version, where the newest one is published and how to update them |
 | `install.ps1`, `install.sh`, `install.cmd` | The one-step installers |
-| `mods/` | A plugin marketplace with the mods made here: `inventory` and `prompt-polish` |
 | `locales/` | Menu translations: `es.json` maps each English text to Spanish |
 | `tests/` | The Pester tests for `batrix.ps1`, and `Compare-Output.ps1` |
 | `batrix.json` | Which files and settings batrix manages, and the descriptions the menu shows |

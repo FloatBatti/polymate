@@ -1,7 +1,0 @@
-{
-  "name": "prompt-polish",
-  "version": "0.1.0",
-  "description": "A Refine button above the prompt box that rewrites your draft into a clearer, structured prompt, with Undo.",
-  "types": "./types/index.d.ts",
-  "license": "MIT"
-}
