@@ -1777,6 +1777,7 @@
   "workspace.menu.badge": "Insignia…",
   "workspace.menu.delete": "Eliminar",
   "workspace.menu.new_agent": "Agente nuevo",
+  "workspace.menu.new_claude_agent": "Nuevo agente de Claude",
   "workspace.menu.new_agent_tab": "Pestaña de agente nueva",
   "workspace.menu.new_canvas_tab": "Pestaña de canvas nueva",
   "workspace.menu.new_terminal": "Terminal nueva",

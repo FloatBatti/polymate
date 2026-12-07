@@ -121,9 +121,20 @@ impl Workspace {
             position,
             move |menu, window, cx| {
                 let mut menu = menu.min_w(rems(160. / 16.).to_pixels(window.rem_size()));
-                for (kind, key) in [
-                    (PaneKind::Agent, "workspace.menu.new_agent"),
-                    (PaneKind::Terminal, "workspace.menu.new_terminal"),
+                // An agent on Gentle Shell, one on Claude Code (the user's own
+                // Claude subscription), a terminal.
+                for (kind, key, engine) in [
+                    (
+                        PaneKind::Agent,
+                        "workspace.menu.new_agent",
+                        Some(pi_rpc::Engine::Gentle),
+                    ),
+                    (
+                        PaneKind::Agent,
+                        "workspace.menu.new_claude_agent",
+                        Some(pi_rpc::Engine::Claude),
+                    ),
+                    (PaneKind::Terminal, "workspace.menu.new_terminal", None),
                 ] {
                     let weak = weak.clone();
                     let name = name.clone();
@@ -143,7 +154,9 @@ impl Workspace {
                                                 .iter()
                                                 .position(|space| space.name == name)
                                             {
+                                                this.next_engine = engine;
                                                 this.open_workspace_tab(index, kind, window, cx);
+                                                this.next_engine = None;
                                             }
                                         });
                                     })

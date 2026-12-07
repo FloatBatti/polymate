@@ -38,17 +38,18 @@ pub(super) fn needs_sign_in(checks: &[Check], claude: bool) -> bool {
         .any(|c| (c.fix == Fix::SignIn || (claude && c.id == CheckId::ClaudeLogin)) && !is_ok(c))
 }
 
-/// The agent can start: Claude Code, or gentle-shell's launcher and what it
-/// runs on, are in place
-/// (setup and sign-in can still be pending; the launcher handles those).
+/// The agent can start: gentle-shell's launcher and what it runs on are in
+/// place (setup and sign-in can still be pending; the launcher handles
+/// those). Claude Code only runs Claude agent tabs: it counts only in a list
+/// without Gentle Shell.
 pub(super) fn usable(checks: &[Check]) -> bool {
+    let gentle = checks.iter().any(|c| c.id == CheckId::GentleShell);
     checks
         .iter()
-        .filter(|c| {
-            matches!(
-                c.id,
-                CheckId::Node | CheckId::Go | CheckId::GentleShell | CheckId::Claude
-            )
+        .filter(|c| match c.id {
+            CheckId::Node | CheckId::Go | CheckId::GentleShell => true,
+            CheckId::Claude => !gentle,
+            _ => false,
         })
         .all(is_ok)
 }
@@ -200,6 +201,25 @@ mod tests {
             &[ok(CheckId::Provider, Need::Required)],
             false
         ));
+    }
+
+    #[test]
+    fn a_missing_claude_code_never_keeps_gentle_shell_from_starting() {
+        let missing_claude = check(
+            CheckId::Claude,
+            Need::Recommended,
+            Status::Missing("not installed".into()),
+            Fix::Terminal("installer".into()),
+        );
+        let checks = vec![
+            ok(CheckId::Node, Need::Required),
+            ok(CheckId::GentleShell, Need::Required),
+            missing_claude.clone(),
+        ];
+        assert!(usable(&checks));
+        // Never installed unasked: its fix is a terminal you open yourself.
+        assert!(install_plan(&checks).is_empty());
+        assert!(!usable(&[missing_claude]));
     }
 
     #[test]

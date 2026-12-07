@@ -1777,6 +1777,7 @@
   "workspace.menu.badge": "Badge…",
   "workspace.menu.delete": "Delete",
   "workspace.menu.new_agent": "New agent",
+  "workspace.menu.new_claude_agent": "New Claude agent",
   "workspace.menu.new_agent_tab": "New agent tab",
   "workspace.menu.new_canvas_tab": "New canvas tab",
   "workspace.menu.new_terminal": "New terminal",
