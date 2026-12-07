@@ -5,6 +5,7 @@
 //! `extension_ui_request` records come out. Records are split on LF only, never
 //! on Unicode line separators, which are valid inside JSON strings.
 
+pub mod claude;
 pub mod desktop_rpc;
 pub mod file_cache;
 mod home;
@@ -65,6 +66,8 @@ pub struct PiProcess {
     stopping: AtomicBool,
     pid: u32,
     traffic: Arc<Traffic>,
+    /// Set when the backend is Claude Code ([`Self::spawn_claude`]).
+    claude: Option<Arc<claude::Engine>>,
 }
 
 /// What a backend has sent so far, for the app's diagnostics: two relaxed
@@ -76,10 +79,43 @@ struct Traffic {
     first: std::sync::OnceLock<Instant>,
 }
 
+impl Traffic {
+    /// Count one stdout line of `bytes`.
+    fn count(&self, bytes: usize) {
+        if self.records.fetch_add(1, Ordering::Relaxed) == 0 {
+            let _ = self.first.set(Instant::now());
+        }
+        self.bytes.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+}
+
 impl PiProcess {
     /// Spawn the backend and start the reader threads. `incoming` receives
     /// every event, UI request, stderr line and finally `Exited`.
     pub fn spawn(spec: &LaunchSpec) -> Result<(Arc<Self>, async_channel::Receiver<Incoming>)> {
+        Self::start(spec, None)
+    }
+
+    /// Spawn Claude Code (`spec` from [`claude::launch_spec`]) behind the
+    /// same interface: its records arrive as Pi-shaped events and the app's
+    /// Pi commands are answered or translated ([`claude`]).
+    pub fn spawn_claude(
+        spec: &LaunchSpec,
+    ) -> Result<(Arc<Self>, async_channel::Receiver<Incoming>)> {
+        let engine = Arc::new(claude::Engine::default());
+        let (process, rx) = Self::start(spec, Some(engine.clone()))?;
+        let init = engine.control("initialize", json!({"subtype": "initialize"}), None);
+        if let Err(error) = process.write(&init) {
+            engine.forget(&init);
+            return Err(error);
+        }
+        Ok((process, rx))
+    }
+
+    fn start(
+        spec: &LaunchSpec,
+        claude: Option<Arc<claude::Engine>>,
+    ) -> Result<(Arc<Self>, async_channel::Receiver<Incoming>)> {
         let mut command = crate::command(&spec.program);
         command
             .args(&spec.args)
@@ -124,10 +160,14 @@ impl PiProcess {
             let pending = pending.clone();
             let traffic = traffic.clone();
             let child = child.clone();
+            let claude = claude.clone();
             std::thread::Builder::new()
                 .name("pi-rpc-stdout".into())
                 .spawn(move || {
-                    read_records(stdout, &pending, &traffic, &tx);
+                    match &claude {
+                        Some(engine) => claude::read(stdout, engine, |n| traffic.count(n), &tx),
+                        None => read_records(stdout, &pending, &traffic, &tx),
+                    }
                     // Unblock every caller still waiting for a response.
                     pending.lock().unwrap().clear();
                     let code = wait_child(&child);
@@ -143,6 +183,7 @@ impl PiProcess {
             stopping: AtomicBool::new(false),
             pid,
             traffic,
+            claude,
         });
         Ok((process, rx))
     }
@@ -190,6 +231,9 @@ impl PiProcess {
 
     /// Write `command` with a fresh `id`; the receiver gets its response.
     fn send(&self, mut command: Value) -> Result<async_channel::Receiver<Response>> {
+        if let Some(engine) = &self.claude {
+            return self.send_claude(engine, &command);
+        }
         let id = format!("gs-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
         let object = command
             .as_object_mut()
@@ -204,8 +248,56 @@ impl PiProcess {
         Ok(rx)
     }
 
+    /// Claude Code's answer to the app's `command`, as a response channel.
+    fn send_claude(
+        &self,
+        engine: &claude::Engine,
+        command: &Value,
+    ) -> Result<async_channel::Receiver<Response>> {
+        let kind = command["type"].as_str().unwrap_or_default().to_string();
+        let (tx, rx) = async_channel::bounded(1);
+        let reply = |success: bool, data: Value, error: Option<String>| Response {
+            id: None,
+            command: kind.clone(),
+            success,
+            data,
+            error,
+        };
+        match engine.plan(command) {
+            claude::Plan::Reply(data) => {
+                let _ = tx.try_send(reply(true, data, None));
+            }
+            claude::Plan::Fail(error) => {
+                let _ = tx.try_send(reply(false, Value::Null, Some(error)));
+            }
+            claude::Plan::Write(line) => {
+                self.write(&line)?;
+                let _ = tx.try_send(reply(true, Value::Null, None));
+            }
+            claude::Plan::Control(request) => {
+                let record = engine.control(&kind, request, Some(tx));
+                if let Err(error) = self.write(&record) {
+                    engine.forget(&record);
+                    return Err(error);
+                }
+            }
+        }
+        Ok(rx)
+    }
+
     /// Answer an `extension_ui_request` dialog.
     pub fn respond_ui(&self, id: &str, answer: UiAnswer) -> Result<()> {
+        if let Some(engine) = &self.claude {
+            let allow = match &answer {
+                UiAnswer::Confirmed(allow) => *allow,
+                UiAnswer::Value(_) => true,
+                UiAnswer::Cancelled => false,
+            };
+            return match engine.decided(id, allow) {
+                Some(record) => self.write(&record),
+                None => Ok(()),
+            };
+        }
         let record = match answer {
             UiAnswer::Value(value) => {
                 json!({"type": "extension_ui_response", "id": id, "value": value})
@@ -332,12 +424,7 @@ fn read_records(
         line.clear();
         match reader.read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => return,
-            Ok(n) => {
-                if traffic.records.fetch_add(1, Ordering::Relaxed) == 0 {
-                    let _ = traffic.first.set(Instant::now());
-                }
-                traffic.bytes.fetch_add(n as u64, Ordering::Relaxed);
-            }
+            Ok(n) => traffic.count(n),
         }
         let incoming = match parse_record(&line) {
             Ok(Record::Response(response)) => {

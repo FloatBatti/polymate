@@ -5703,6 +5703,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "dunce",
+ "gentle-core",
  "pollster 1.0.1",
  "serde",
  "serde_json",
