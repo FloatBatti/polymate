@@ -640,6 +640,7 @@
   "settings.updates.app.skipping_suffix": "Busca actualizaciones para verla de nuevo.",
   "settings.updates.app.downloading": "Descargando",
   "settings.updates.app.verified": "Verificado. Instalando",
+  "settings.updates.app.checks_off": "La búsqueda de actualizaciones está apagada hasta que float-ai-ui publique sus versiones.",
   "settings.updates.app.installed": "está instalado",
   "settings.updates.app.restart_note": "Reinicia para usarla. Los espacios se guardan primero y se reabren como los dejaste.",
   "settings.updates.app.restart_now": "Reiniciar ahora",

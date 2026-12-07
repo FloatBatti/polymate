@@ -640,6 +640,7 @@
   "settings.updates.app.skipping_suffix": "Check for updates to see it again.",
   "settings.updates.app.downloading": "Downloading",
   "settings.updates.app.verified": "Verified. Installing",
+  "settings.updates.app.checks_off": "Update checks are off until float-ai-ui publishes its releases.",
   "settings.updates.app.installed": "is installed",
   "settings.updates.app.restart_note": "Restart to use it. Workspaces are saved first and reopen as you left them.",
   "settings.updates.app.restart_now": "Restart now",

@@ -29,6 +29,8 @@ These spots differ from upstream on purpose, so a merge may conflict there:
 | Icons, colors from float-ai's palette; `render.py` rasterizes them without macOS | `packaging/icons/` |
 | Installers and packages | `packaging/`, `.github/workflows/release.yml` |
 | float-ai screen: Configuration › Agents › float-ai, running `float-ai api` and its JSON events | `crates/core/src/float_ai.rs`, `crates/app/src/features/float_ai/`, `crates/app/src/features/settings/float_ai.rs`, the `settings.float_ai.*` texts |
+| Workflows: no community automation (`solvers.yml`, `issue-claims.yml`); CI and cache-warm on Windows only, to spend fewer Actions minutes in a private repository | `.github/workflows/`, `.github/zizmor.yml` |
+| The app's own update check is off (`CHECKS_ON`) until the fork publishes public releases | `crates/app/src/features/app_update/mod.rs`, `crates/app/src/features/settings/app.rs` |
 | README, LICENSE and this file | repository root |
 
 ## Upstream log
