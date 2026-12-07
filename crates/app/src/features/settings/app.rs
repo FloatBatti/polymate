@@ -288,17 +288,25 @@ pub(super) fn app_section(cx: &App) -> Div {
         language::text(cx, "settings.updates.app.version"),
         version(cx),
     ))
-    .child(state)
-    .child(
-        actions().mt_2().child(
-            ActionButton::new("app-update-check")
-                .secondary()
-                .small()
-                .icon(Icon::new(IconName::RefreshCw))
-                .label(language::text(cx, "settings.updates.check"))
-                .loading(matches!(status, app_update::Status::Checking))
-                .disabled(status.busy())
-                .on_click(|_, _, cx| app_update::check(true, cx)),
-        ),
-    )
+    .when(!app_update::CHECKS_ON, |d| {
+        d.child(line(
+            Tone::Info,
+            language::text(cx, "settings.updates.app.checks_off"),
+        ))
+    })
+    .when(app_update::CHECKS_ON, |d| d.child(state))
+    .when(app_update::CHECKS_ON, |d| {
+        d.child(
+            actions().mt_2().child(
+                ActionButton::new("app-update-check")
+                    .secondary()
+                    .small()
+                    .icon(Icon::new(IconName::RefreshCw))
+                    .label(language::text(cx, "settings.updates.check"))
+                    .loading(matches!(status, app_update::Status::Checking))
+                    .disabled(status.busy())
+                    .on_click(|_, _, cx| app_update::check(true, cx)),
+            ),
+        )
+    })
 }

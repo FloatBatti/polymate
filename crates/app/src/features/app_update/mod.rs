@@ -34,6 +34,11 @@ use relaunch::{remove_leftovers, spawn_relaunch};
 use release::{Outcome, platform_asset};
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
+/// Whether the app looks for its own updates. Off while float-ai-ui's
+/// repository is private and has no releases: GitHub answers an anonymous
+/// check only for public releases, so the check could never find one.
+/// Turn it on with the first public release.
+pub const CHECKS_ON: bool = false;
 pub const RELEASES_URL: &str = "https://github.com/FloatBatti/float-ai-ui/releases";
 const SUMS: &str = "SHA256SUMS";
 /// The executable inside every archive (`.exe` on Windows).
@@ -359,9 +364,15 @@ pub fn init(cx: &mut App) {
     cx.background_executor()
         .spawn(async { remove_leftovers() })
         .detach();
-    if !is_dev(CURRENT) {
+    if checks_on_startup(CURRENT) {
         check(false, cx);
     }
+}
+
+/// Whether startup asks for an update: never for a development build, and
+/// only while [`CHECKS_ON`].
+fn checks_on_startup(version: &str) -> bool {
+    CHECKS_ON && !is_dev(version)
 }
 
 /// Ask GitHub (or, on startup, the six-hour cache). Startup failures stay
@@ -518,5 +529,18 @@ mod test_support {
         fs::create_dir_all(&macos).unwrap();
         fs::write(macos.join(BINARY), body).unwrap();
         bundle
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    /// A private repository has no release an anonymous check can find, so
+    /// startup asks nothing until checks are turned back on.
+    #[test]
+    fn startup_asks_for_updates_only_while_checks_are_on() {
+        assert!(!checks_on_startup("0.0.0"));
+        assert_eq!(checks_on_startup("1.2.3"), CHECKS_ON);
     }
 }
