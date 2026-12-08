@@ -29,13 +29,13 @@
 //! orchestrator, and `clear_profile_binding` clears the session binding,
 //! each only where advertised.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
 use gentle_core::profiles::{
     ClaudeAccounts, ORCHESTRATOR, OrchestratorMode, PinStatus, ProfilesFile, RouteEntry, Routing,
-    assignment_names, evaluate_pin,
+    assignment_names, evaluate_pin, parse_listed_models,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
@@ -251,6 +251,27 @@ pub struct ProfilesView {
 }
 
 impl EventEmitter<ProfilesEvent> for ProfilesView {}
+
+/// How long Gentle Shell may take to list its models.
+const LIST_MODELS_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Gentle Shell's models with usable credentials where `cwd`'s agents run,
+/// from `--list-models`: the routes' models, whatever engine the tab that
+/// opened the screen runs (a Claude Code tab's models are Claude Code's).
+/// Empty when Gentle Shell can't be run or has no provider signed in.
+/// Blocking; call off the UI thread.
+pub fn pi_models(cwd: &Path) -> Vec<ModelChoice> {
+    let Ok(spec) = crate::features::backend::shell_spec(cwd) else {
+        return Vec::new();
+    };
+    let mut command = spec.print_command(["--list-models"]);
+    command
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    pi_rpc::output_within(&mut command, LIST_MODELS_TIMEOUT)
+        .map(|(_, out)| parse_listed_models(&out))
+        .unwrap_or_default()
+}
 
 impl ProfilesView {
     pub fn new(
@@ -956,6 +977,12 @@ impl ProfilesView {
         evaluate_pin(self.pin.as_ref(), &self.file)
             .winner
             .map(|w| w.1)
+    }
+
+    /// The models to pick from, once they are known (see [`pi_models`]).
+    pub fn set_models(&mut self, models: Vec<ModelChoice>, cx: &mut Context<Self>) {
+        self.models = Rc::new(models);
+        cx.notify();
     }
 
     fn catalog_model(&self, model: &str) -> Option<&ModelChoice> {

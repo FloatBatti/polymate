@@ -950,8 +950,12 @@ impl Workspace {
     pub(super) fn open_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.start_active_session(window, cx);
         let cwd = self.active_cwd(cx);
+        // The routes are Gentle Shell's: a Claude Code tab's models are
+        // Claude Code's, so Gentle Shell lists its own instead.
+        let claude = self.active_session().is_some_and(|t| t.read(cx).claude());
         let models = self
             .active_session()
+            .filter(|_| !claude)
             .map(|t| t.read(cx).model_choices())
             .unwrap_or_default()
             .into_iter()
@@ -963,7 +967,19 @@ impl Workspace {
             })
             .collect();
         let session = self.active_session();
+        let folder = cwd.clone();
         let view = cx.new(|cx| ProfilesView::new(cwd, models, session, window, cx));
+        if claude {
+            let screen = view.downgrade();
+            cx.spawn(async move |_, cx| {
+                let models = cx
+                    .background_executor()
+                    .spawn(async move { crate::features::profiles::pi_models(&folder) })
+                    .await;
+                let _ = screen.update(cx, |view, cx| view.set_models(models, cx));
+            })
+            .detach();
+        }
         let subscription = cx.subscribe_in(&view, window, |this, _, event: &ProfilesEvent, window, cx| {
             let tab = this.active_session();
             match event {

@@ -54,6 +54,38 @@ impl ModelChoice {
     }
 }
 
+/// The models in Pi's `--list-models` table: the same ones
+/// `get_available_models` answers (those with usable credentials), named by
+/// their id, since the table has no display name. Only rows after the
+/// table's header count, so a warning printed before it (no provider signed
+/// in) lists nothing.
+pub fn parse_listed_models(stdout: &str) -> Vec<ModelChoice> {
+    const HEADER: [&str; 6] = [
+        "provider", "model", "context", "max-out", "thinking", "images",
+    ];
+    let mut lines = stdout.lines();
+    if !lines
+        .by_ref()
+        .any(|line| line.split_whitespace().eq(HEADER.iter().copied()))
+    {
+        return Vec::new();
+    }
+    lines
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let [provider, id, _, _, thinking, _] = fields.as_slice() else {
+                return None;
+            };
+            matches!(*thinking, "yes" | "no").then(|| ModelChoice {
+                provider: (*provider).to_string(),
+                id: (*id).to_string(),
+                name: (*id).to_string(),
+                reasoning: *thinking == "yes",
+            })
+        })
+        .collect()
+}
+
 /// The current model, then the default, then the rest by provider name.
 /// Provider ordering approximates Gentle Shell's locale-aware sort for IDs;
 /// models within a provider stay in catalog order. `route` gives a model's
@@ -304,7 +336,42 @@ pub fn clamp_level(level: &str, supported: &[&str]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ModelChoice, sort_like_shell};
+    use super::{ModelChoice, parse_listed_models, sort_like_shell};
+
+    fn listed(provider: &str, id: &str, reasoning: bool) -> ModelChoice {
+        ModelChoice {
+            provider: provider.into(),
+            id: id.into(),
+            name: id.into(),
+            reasoning,
+        }
+    }
+
+    #[test]
+    fn the_listed_models_are_read_from_pi_s_table() {
+        let out = "\
+provider   model            context  max-out  thinking  images
+anthropic  claude-opus-4-5  200K     64K      yes       yes
+openai     gpt-4o-mini      128K     16.4K    no        yes
+";
+        assert_eq!(
+            parse_listed_models(out),
+            vec![
+                listed("anthropic", "claude-opus-4-5", true),
+                listed("openai", "gpt-4o-mini", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn no_signed_in_provider_lists_no_model() {
+        let warning = "Warning: No models available. Use /login to log into a provider via OAuth or API key. See:\n  C:\\pi\\docs\\providers.md\n";
+        assert!(parse_listed_models(warning).is_empty());
+        assert!(parse_listed_models("").is_empty());
+        // Lines before the table's header are not models, whatever they look like.
+        let noise = "a b c d yes no\nprovider  model  context  max-out  thinking  images\n";
+        assert!(parse_listed_models(noise).is_empty());
+    }
 
     #[test]
     fn models_sort_current_then_default_then_provider() {
