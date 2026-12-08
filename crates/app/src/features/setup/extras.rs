@@ -1,4 +1,4 @@
-//! Node, Go, Git, Engram, the provider and the Claude Code sign-in.
+//! Node, Go, Git, Engram and the provider.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,6 @@ use gentle_core::backend::Backend;
 
 use serde_json::Value;
 
-use super::gentle::bridge_version;
 use super::probe::{
     Answer, FIRST_RUN, ask, go_version, os_release_value, output_of, parse_version, run_logged,
     show_version,
@@ -567,8 +566,9 @@ const ENV_KEYS: &[&str] = &[
     "MISTRAL_API_KEY",
 ];
 
-/// `claude_login`: Claude Code's sign-in, when the bridge can use it.
-pub fn check_provider(agent: &Path, claude_login: Option<bool>, words: &Words) -> (Status, Fix) {
+/// A provider Gentle Shell can use: a sign-in or key in its home, or a key
+/// in the environment.
+pub fn check_provider(agent: &Path, words: &Words) -> (Status, Fix) {
     let mut found = json_keys(&agent.join("auth.json"), None);
     found.extend(json_keys(&agent.join("models.json"), Some("providers")));
     if !found.is_empty() {
@@ -585,9 +585,6 @@ pub fn check_provider(agent: &Path, claude_login: Option<bool>, words: &Words) -
             Status::Ok(format!("{key} {}", words.provider_key_set)),
             Fix::None,
         );
-    }
-    if bridge_version(agent).is_some_and(|v| v.is_some()) && claude_login == Some(true) {
-        return (Status::Ok(words.provider_claude_sign_in.clone()), Fix::None);
     }
     (Status::Missing(words.provider_none.clone()), Fix::SignIn)
 }
@@ -831,6 +828,33 @@ mod tests {
                 "{} didn't answer within 1s",
                 slow.node().display()
             )))
+        );
+    }
+
+    #[test]
+    fn an_installed_claude_bridge_with_a_claude_code_login_is_no_provider() {
+        if ENV_KEYS
+            .iter()
+            .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
+        {
+            eprintln!("skipped: a provider API key is set in this environment");
+            return;
+        }
+        let agent = std::env::temp_dir().join(format!("gs-bridge-provider-{}", std::process::id()));
+        let package = agent.join("npm/node_modules/pi-claude-bridge");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            agent.join("settings.json"),
+            r#"{"packages":["npm:pi-claude-bridge"]}"#,
+        )
+        .unwrap();
+        std::fs::write(package.join("package.json"), r#"{"version":"1.2.3"}"#).unwrap();
+        let words = Words::english();
+        let checked = check_provider(&agent, &words);
+        std::fs::remove_dir_all(&agent).unwrap();
+        assert_eq!(
+            checked,
+            (Status::Missing(words.provider_none.clone()), Fix::SignIn)
         );
     }
 }

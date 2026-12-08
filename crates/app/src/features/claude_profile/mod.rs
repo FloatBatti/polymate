@@ -10,7 +10,7 @@
 //! kit run installs into a profile too. The user's other terminals get
 //! none. So nothing the app installs or signs in to touches `~/.claude`,
 //! which the terminal and Claude Code Desktop keep using. With Pi as the
-//! engine its tabs get no profile: Pi's Claude bridge rides on `~/.claude`.
+//! engine its tabs get no profile.
 //!
 //! `CLAUDE_CONFIG_DIR` is Claude Code's own setting for its folder (and its
 //! `.claude.json`); `BATRIX_STATE_DIR` is where the kit keeps the profile's

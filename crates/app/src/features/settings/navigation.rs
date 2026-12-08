@@ -340,7 +340,7 @@ impl SettingsPage {
                 "settings-nav-models-providers",
                 "settings.nav.models.providers",
                 "settings.nav.models.providers.description",
-                "provider providers profile profiles routing sign-ins authentication claude bridge pro max code manage",
+                "provider providers profile profiles routing sign-ins authentication manage",
             ),
             Self::DevicesDevices => (
                 C::Devices,
@@ -932,7 +932,6 @@ mod tests {
             ("water reminder", SettingsPage::NotificationsWater),
             ("hydration", SettingsPage::NotificationsWater),
             ("sounds", SettingsPage::NotificationsAlerts),
-            ("claude bridge", SettingsPage::ModelsProviders),
             ("sign-ins", SettingsPage::ModelsProviders),
             ("mcp servers", SettingsPage::IntegrationsMcp),
             ("maestro", SettingsPage::IntegrationsMaestro),

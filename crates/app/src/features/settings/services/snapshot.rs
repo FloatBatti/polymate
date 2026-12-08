@@ -51,15 +51,6 @@ pub(in crate::features::settings) fn probe_launcher(cwd: &Path) -> Probed {
     probed
 }
 
-/// Claude Code's sign-in, only for an installed Claude bridge.
-pub(in crate::features::settings) fn claude_code(
-    has_bridge: bool,
-) -> Option<super::super::claude::ClaudeAuth> {
-    has_bridge
-        .then(super::super::claude::claude_auth_status)
-        .flatten()
-}
-
 /// A newer Gentle Shell (the npm path, only when gentle-ai doesn't manage
 /// it and the active tab's Shell doesn't report its update status) and a
 /// newer Engram.
