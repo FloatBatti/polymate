@@ -322,7 +322,7 @@ impl Engine {
         let mut server = self.genui.lock().unwrap();
         if server.dropped {
             return Err(anyhow!(
-                "Agent UI panels are off in this tab: a write to its gentle_ui server failed, so the app stopped writing to it; its canvas comments still arrive"
+                "Agent UI panels stopped in this tab: a write to its gentle_ui server failed, so the app stopped writing to it (its canvas comments still arrive). Run /reload to restart Claude Code in this tab and get them back"
             ));
         }
         if server.writer.is_none() {
@@ -1515,6 +1515,14 @@ mod tests {
             "{after}"
         );
         assert!(!after.contains("Node.js"), "{after}");
+        assert!(
+            !after.contains("are off"),
+            "not the user's off mode: {after}"
+        );
+        assert!(
+            after.contains("/reload"),
+            "says how to get them back: {after}"
+        );
         drop(stalled);
     }
 
