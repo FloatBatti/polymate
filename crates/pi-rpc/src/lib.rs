@@ -192,7 +192,8 @@ impl PiProcess {
                 .unwrap_or_else(|| home::home_dir().join(".claude")),
         );
         // Agent UI: the tab's gentle_ui server and its channel back, when
-        // Node is there to run it and its files can be written. The token
+        // Node is there to run it and its files can be written; with
+        // Gentle Shell installed, it serves its design tools too. The token
         // stays out of the caller's spec and off the command line: only
         // `launch`'s environment carries it.
         let mode = spec
@@ -203,10 +204,32 @@ impl PiProcess {
             .unwrap_or("proactive");
         let genui = genui::server().and_then(|server| {
             let channel = genui::Channel::open().ok()?;
-            let extra = genui::launch(&server, &channel, mode, &spec.cwd).ok()?;
+            let design = genui::design_extension(&spec.cwd);
+            let extra =
+                genui::launch(&server, &channel, mode, &spec.cwd, design.as_deref()).ok()?;
             Some((channel, extra))
         });
         let mut launch = spec.clone();
+        // Gentle AI's hooks and review rules in the profile call `gentle-ai`
+        // by name: the one Gentle Shell's package carries goes first on the
+        // tab's PATH.
+        if let Some(dir) = crate::resolve_backend(&spec.cwd)
+            .ok()
+            .as_ref()
+            .and_then(gentle_pi_root)
+            .and_then(|root| claude::gentle_ai_dir(&root))
+        {
+            let path = launch
+                .env
+                .iter()
+                .rev()
+                .find(|(key, _)| key == "PATH")
+                .map(|(_, value)| value.clone())
+                .unwrap_or_else(child_path);
+            launch
+                .env
+                .push(("PATH".into(), claude::path_with(&dir, &path)));
+        }
         let genui = genui.map(|(channel, extra)| {
             launch.args.extend(extra.args);
             launch.env.extend(extra.env);

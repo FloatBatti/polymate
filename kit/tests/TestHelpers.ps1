@@ -139,16 +139,20 @@ function New-BatrixSandbox([string] $Path, [string] $Ref, $SkillFrom) {
 
 # A gentle-pi package as Gentle Shell 5.1 ships it, with what batrix takes from it
 # (manifest/gentle.json): its skills, named gentle-ai-<name>, one of them with a reference
-# file, the doc they link, and the Judgment Day agents with Gentle Shell's tool names.
+# file, the doc they link, and the workflow and Judgment Day agents with Gentle Shell's tool names.
 function New-GentlePackage([string] $Dir) {
   Write-TestJson (Join-Path $Dir 'package.json') ([ordered]@{ name = 'gentle-pi'; version = '5.1.0' })
-  foreach ($name in 'chained-pr', 'cognitive-doc-design', 'judgment-day', 'skill-creator', 'skill-improver', 'work-unit-commits', 'skill-registry') {
+  foreach ($name in 'branch-pr', 'chained-pr', 'cognitive-doc-design', 'comment-writer', 'gentle-ui-design', 'issue-creation', 'judgment-day', 'skill-creator', 'skill-improver', 'tui-design', 'work-unit-commits', 'skill-registry') {
     $skill = Join-Path $Dir "skills/$name"
     New-Item -ItemType Directory -Force -Path $skill | Out-Null
     [IO.File]::WriteAllText((Join-Path $skill 'SKILL.md'), "---`nname: gentle-ai-$name`ndescription: `"Trigger: $name. Gentle Shell's $name.`"`n---`n`nGentle Shell's $name.`n")
   }
   # A skill that sends to another by Gentle Shell's name for it.
   Add-Content -LiteralPath (Join-Path $Dir 'skills/skill-improver/SKILL.md') -Value 'New skills go through gentle-ai-skill-creator.' -NoNewline
+  Add-Content -LiteralPath (Join-Path $Dir 'skills/gentle-ui-design/SKILL.md') -Value 'Terminal screens follow gentle-ai-tui-design. Pair with `gentle-design` when producing artboards: gentle-design owns delivery.' -NoNewline
+  # The design skill, named gentle-design, with what it says of Gentle Shell's design tools and command.
+  New-Item -ItemType Directory -Force -Path (Join-Path $Dir 'skills/design') | Out-Null
+  [IO.File]::WriteAllText((Join-Path $Dir 'skills/design/SKILL.md'), "---`nname: gentle-design`ndescription: `"Trigger: design a screen.`"`n---`n`nGentle Shell's design.`nThe ``/gentle:design`` commands are optional shortcuts: every action also works through this skill and the ``gentle_design`` tool. When ``gentle_design`` or ``gentle_design_comments`` is not declared, call it from ``codemode`` as ``tools.gentle_design({...})`` or ``tools.gentle_design_comments({...})`` with the same arguments.`n- ``/gentle:design sync`` writes the system.`n- Read the open comments with the ``gentle_design_comments`` tool.`n- Mention that ``/gentle:design open <slug>`` shows the canvas.`n")
   New-Item -ItemType Directory -Force -Path (Join-Path $Dir 'skills/judgment-day/references'), (Join-Path $Dir 'docs'), (Join-Path $Dir 'assets/agents') | Out-Null
   [IO.File]::WriteAllText((Join-Path $Dir 'skills/judgment-day/references/prompts-and-formats.md'), "Prompts.`n")
   # Empty files, as a skill may ship: one Markdown, one not.
@@ -159,7 +163,67 @@ function New-GentlePackage([string] $Dir) {
   foreach ($name in 'jd-judge-a', 'jd-judge-b') {
     [IO.File]::WriteAllText((Join-Path $Dir "assets/agents/$name.md"), "---`nname: $name`ndescription: Judge.`ntools:`n  - `"*`": false`n  - read`n  - grep`n  - find`n  - bash`n---`n`nYou are $name for Gentle AI.`n")
   }
+  # The helpers Gentle Shell's verifier runs (it names them in GENTLE_PI_VERIFIER_*).
+  New-Item -ItemType Directory -Force -Path (Join-Path $Dir 'scripts') | Out-Null
+  foreach ($name in 'prepare-verifier', 'run-probe') { [IO.File]::WriteAllText((Join-Path $Dir "scripts/$name.mjs"), "// $name`n") }
+  # The workflow agents, with what their texts say of Gentle Shell's tools.
+  [IO.File]::WriteAllText((Join-Path $Dir 'assets/agents/gentle-ai-explore.md'), "---`nname: gentle-ai-explore`ndescription: Explorer.`ntools:`n  - read`n  - grep`n  - find`n  - web_enable`n  - web_search`n  - source_check`n  - fetch_content`n  - get_search_content`n  - codemode`n---`n`n- For local questions, use ``read``, ``grep``, and ``find``.`n- For online questions, search and fetch. Use ``web_enable`` if activation is needed. Cite the URLs.`n")
+  [IO.File]::WriteAllText((Join-Path $Dir 'assets/agents/gentle-ai-verify.md'), "---`nname: gentle-ai-verify`ndescription: Verifier.`ntools:`n  - read`n  - grep`n  - find`n  - bash`n  - codemode`n---`n`nPrefer the dedicated ``grep``/``find`` tools over raw ``bash`` grep.`n")
+  [IO.File]::WriteAllText((Join-Path $Dir 'assets/agents/gentle-ai-worker.md'), "---`nname: gentle-ai-worker`ndescription: Worker.`ntools:`n  - read`n  - grep`n  - find`n  - edit`n  - write`n  - bash`n  - codemode`n  - mem_save`n---`n`nNever delegate or invoke ``subagent_*`` tools.`n- Use ``find`` for scoped file discovery. Do not assume an unsupported ``glob`` tool exists.`n- Make all edits to one file in one ``edit`` call.`n- Use ``mem_save`` only for verified facts.`n- Never run ``git add`` or any ``subagent_*`` tool.`n")
   [IO.File]::WriteAllText((Join-Path $Dir 'assets/agents/jd-fix-agent.md'), "---`nname: jd-fix-agent`ndescription: Fixer.`ntools:`n  - read`n  - grep`n  - find`n  - edit`n  - write`n  - bash`n  - codemode`n---`n`nYou are the fix agent.`n")
+}
+
+# A fake gentle-ai, Gentle AI's installer, at $Path (a script BATRIX_GENTLE_AI names). It logs
+# its arguments and the variables it ran with to BATRIX_TEST_GENTLE_AI_LOG, fails when
+# BATRIX_TEST_GENTLE_AI_FAIL is set, never ends when BATRIX_TEST_GENTLE_AI_HANG is set, writes a
+# settings.json that is not JSON when BATRIX_TEST_GENTLE_AI_BAD_SETTINGS is set, and otherwise
+# writes into $HOME/.claude what the real one writes for Claude Code: CLAUDE.md with its marked
+# sections, skills (Claude Code's edition), their shared files, agents, an output style and
+# settings.json with its hooks.
+function New-GentleAiInstaller([string] $Path) {
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+  Set-Content -LiteralPath $Path -Value @'
+$log = $env:BATRIX_TEST_GENTLE_AI_LOG
+if ($log) {
+  Add-Content -LiteralPath $log -Value ("args=" + ($args -join ' '))
+  foreach ($name in 'HOME', 'USERPROFILE', 'CLAUDE_CONFIG_DIR', 'GENTLE_AI_HOME', 'DO_NOT_TRACK', 'GENTLE_AI_NO_SELF_UPDATE') { Add-Content -LiteralPath $log -Value "$name=$([Environment]::GetEnvironmentVariable($name))" }
+}
+if ($env:BATRIX_TEST_GENTLE_AI_FAIL) { Write-Output 'install failed: boom'; exit 3 }
+if ($env:BATRIX_TEST_GENTLE_AI_HANG) { Start-Sleep -Seconds 600 }
+$persona = $args[[array]::IndexOf($args, '--persona') + 1]
+$claude = Join-Path $env:HOME '.claude'
+function Put([string] $Relative, [string] $Text) {
+  $file = Join-Path $claude $Relative
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $file) | Out-Null
+  [IO.File]::WriteAllText($file, $Text)
+}
+Put 'CLAUDE.md' "<!-- gentle-ai:persona -->`r`n## Rules`r`n`r`nGentle AI's $persona rules.`r`n<!-- /gentle-ai:persona -->`r`n`r`n<!-- gentle-ai:orchestrator -->`r`n# Native Compact Review Orchestration`r`n`r`nRun gentle-ai review assess.`r`n<!-- /gentle-ai:orchestrator -->`r`n"
+Put 'skills/judgment-day/SKILL.md' "---`nname: judgment-day`ndescription: Judgment day.`n---`n`nGentle AI's Claude Code judgment-day.`n"
+Put 'skills/go-testing/SKILL.md' "---`nname: go-testing`ndescription: Go tests.`n---`n`nGentle AI's go-testing.`n"
+Put 'skills/skill-registry/SKILL.md' "---`nname: skill-registry`ndescription: Skill registry.`n---`n`nGentle AI's skill-registry.`n"
+Put 'skills/_shared/skill-resolver.md' "Gentle AI's skill resolver.`n"
+Put 'agents/jd-judge-a.md' "---`nname: jd-judge-a`ndescription: Judge.`nmodel: sonnet`ntools: Read, Glob, Grep`n---`n`nGentle AI's judge A for Claude Code.`n"
+foreach ($lens in 'review-risk', 'review-resilience', 'review-readability', 'review-reliability', 'review-refuter') {
+  # BATRIX_TEST_GENTLE_AI_SKIP names an agent this installer leaves out.
+  if ($lens -eq $env:BATRIX_TEST_GENTLE_AI_SKIP) { continue }
+  Put "agents/$lens.md" "---`nname: $lens`ndescription: A review lens.`nmodel: sonnet`ntools: []`n---`n`nGentle AI's $lens.`n"
+}
+Put 'output-styles/gentleman.md' "Gentle AI's output style.`n"
+Put 'settings.json' (@{
+  outputStyle = 'Gentleman'
+  permissions = @{ defaultMode = 'bypassPermissions' }
+  hooks = [ordered]@{
+    SessionStart = @(@{ matcher = 'startup'; hooks = @(@{ type = 'command'; command = 'gentle-ai review stop-hook --agent claude-code'; timeout = 30 }) })
+    Stop = @(
+      @{ matcher = ''; hooks = @(@{ type = 'command'; command = 'gentle-ai review stop-hook --agent claude-code'; timeout = 60 }) },
+      @{ matcher = ''; hooks = @(@{ type = 'command'; command = 'gentle-ai telemetry runtime claude --json'; async = $true; timeout = 5 }) })
+    SubagentStop = @(@{ matcher = ''; hooks = @(@{ type = 'command'; command = 'gentle-ai telemetry runtime claude --json'; async = $true; timeout = 5 }) })
+    UserPromptSubmit = @(@{ matcher = ''; hooks = @(@{ type = 'command'; command = 'gentle-ai skill-registry refresh --quiet' }) })
+  }
+} | ConvertTo-Json -Depth 10)
+if ($env:BATRIX_TEST_GENTLE_AI_BAD_SETTINGS) { Put 'settings.json' '{ "hooks": ' }
+exit 0
+'@
 }
 
 # Pins the catalog skill demo at $Ref in the sandbox's manifest/skills.json.
@@ -184,6 +248,14 @@ function Invoke-Batrix($Sandbox, [string[]] $Arguments = @(), [hashtable] $Envir
     BATRIX_GENTLE_DIR = $null
     # As the app does when Gentle Shell is installed; a test passes $null for a machine without it.
     BATRIX_GENTLE_PACKAGE = $Sandbox.GentlePackage
+    # No Gentle AI installer unless a test names one (New-GentleAiInstaller).
+    BATRIX_GENTLE_AI = $null
+    BATRIX_TEST_GENTLE_AI_LOG = $null
+    BATRIX_TEST_GENTLE_AI_FAIL = $null
+    BATRIX_TEST_GENTLE_AI_SKIP = $null
+    BATRIX_TEST_GENTLE_AI_HANG = $null
+    BATRIX_TEST_GENTLE_AI_BAD_SETTINGS = $null
+    BATRIX_GENTLE_AI_TIMEOUT = $null
     BATRIX_LINES = $null
     BATRIX_COLUMNS = $null
     BATRIX_COLOR = $null

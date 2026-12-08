@@ -250,8 +250,10 @@ pub(crate) struct Engine {
     /// `STARTUP_READS` asked meanwhile; answered once none is (`release`).
     held: Mutex<Option<Vec<Held>>>,
     /// The tab's gentle_ui server, once it connected ([`crate::genui`]).
-    genui: Mutex<Option<std::net::TcpStream>>,
+    genui: Mutex<Genui>,
     genui_seq: AtomicU64,
+    /// Canvas messages Claude Code did not take, for their notices' ids.
+    genui_lost: AtomicU64,
     /// Where events the engine makes itself go (set as the process starts).
     incoming: std::sync::OnceLock<async_channel::Sender<Incoming>>,
     /// Panel messages the engine wrote to Claude Code: their echo
@@ -288,33 +290,58 @@ impl Engine {
             .is_some_and(|tx| tx.send_blocking(incoming).is_ok())
     }
 
-    /// The tab's gentle_ui server connected; `writer` reaches it.
+    /// The tab's gentle_ui server connected; `writer` reaches it. It takes
+    /// the tab for idle until told otherwise, so a running turn is said.
     pub(crate) fn connect_genui(&self, writer: std::net::TcpStream) {
-        *self.genui.lock().unwrap() = Some(writer);
+        let mut server = self.genui.lock().unwrap();
+        *server = Genui {
+            writer: Some(writer),
+            dropped: false,
+        };
+        if self.translator.lock().unwrap().running() {
+            let _ = send_or_drop(&mut server, &crate::genui::state_line(false));
+        }
+    }
+
+    /// Tell the tab's server, when connected, that a turn started or ended.
+    fn genui_state(&self, idle: bool) {
+        let mut server = self.genui.lock().unwrap();
+        if server.writer.is_some() {
+            let _ = send_or_drop(&mut server, &crate::genui::state_line(idle));
+        }
     }
 
     /// The tab's gentle_ui server went away.
     pub(crate) fn disconnect_genui(&self) {
-        *self.genui.lock().unwrap() = None;
+        *self.genui.lock().unwrap() = Genui::default();
     }
 
     /// Send a panel event (`/gentle-ui:event <args>`) to the tab's server.
     pub(crate) fn genui_event(&self, args: &str) -> Result<()> {
         let idle = !self.translator.lock().unwrap().running();
         let mut server = self.genui.lock().unwrap();
-        let writer = server.as_mut().ok_or_else(|| {
-            anyhow!(
+        if server.dropped {
+            return Err(anyhow!(
+                "Agent UI panels stopped in this tab: a write to its gentle_ui server failed, so the app stopped writing to it (its canvas comments still arrive). Run /reload to restart Claude Code in this tab and get them back"
+            ));
+        }
+        if server.writer.is_none() {
+            return Err(anyhow!(
                 "Agent UI is not available in this tab: Node.js was not found when it started, or its gentle_ui server stopped"
-            )
-        })?;
+            ));
+        }
         let seq = self.genui_seq.fetch_add(1, Ordering::Relaxed) + 1;
-        crate::genui::send(writer, &crate::genui::event_line(seq, args, idle))
+        send_or_drop(&mut server, &crate::genui::event_line(seq, args, idle))
             .map_err(|error| anyhow!("Agent UI could not reach its gentle_ui server: {error}"))
     }
 
     /// What one line from the tab's gentle_ui server means: events and
     /// notices for the app, and the messages for the agent, written to
-    /// Claude Code with `write` (or kept for the next prompt).
+    /// Claude Code with `write` (or kept for the next prompt). A `message`
+    /// line (a comment left on Gentle Shell's design canvas) is the user's:
+    /// written as their message, images included, and shown when echoed;
+    /// an empty or blank one is dropped, and one Claude Code did not take is
+    /// a notice.
     pub(crate) fn genui_answer(
         &self,
         answer: &Value,
@@ -322,6 +349,32 @@ impl Engine {
     ) -> Vec<Incoming> {
         let mut out = Vec::new();
         match answer["type"].as_str() {
+            Some("message") => {
+                let content = user_content(&answer["content"]);
+                // Blank text says nothing: only images or words are sent.
+                let blank = |text: &str| text.trim().is_empty();
+                let empty = match &content {
+                    Value::Array(blocks) => blocks
+                        .iter()
+                        .all(|block| block["text"].as_str().is_some_and(blank)),
+                    Value::String(text) => blank(text),
+                    _ => true,
+                };
+                if !empty
+                    && !write(&json!({
+                        "type": "user",
+                        "message": {"role": "user", "content": content},
+                        "parent_tool_use_id": null,
+                    }))
+                {
+                    let n = self.genui_lost.fetch_add(1, Ordering::Relaxed) + 1;
+                    out.push(crate::genui::notice(
+                        format!("genui-message-{n}"),
+                        "A message from the design canvas could not reach Claude Code".into(),
+                        Some("error".into()),
+                    ));
+                }
+            }
             // A review waiting for the user's decisions shows meanwhile.
             Some("update") => {
                 if let Some(call) = self.translator.lock().unwrap().open_genui_call() {
@@ -740,12 +793,18 @@ impl Engine {
             _ => {
                 let shown = self.as_typed(record);
                 let mut translator = self.translator.lock().unwrap();
+                let was_running = translator.running();
                 let mut out: Vec<Incoming> = translator
                     .record(shown.as_ref().unwrap_or(record))
                     .into_iter()
                     .map(Incoming::Event)
                     .collect();
+                let running = translator.running();
                 drop(translator);
+                // The tab's server hears a turn start or end, once.
+                if running != was_running {
+                    self.genui_state(!running);
+                }
                 out.extend(self.mode_status());
                 let mut translator = self.translator.lock().unwrap();
                 // Subagents reach the Helpers chip and the Agents panel as
@@ -968,6 +1027,90 @@ pub(crate) fn read(
             }
         }
     }
+}
+
+/// The folder of the newest `gentle-ai` (Gentle AI's installer and review
+/// authority) the Gentle Shell package at `root` carries, under
+/// `.gentle-ai/v<version>/`: Gentle AI's hooks and review rules in the
+/// Claude Code profile call it by name, so a tab puts it on its PATH.
+pub(crate) fn gentle_ai_dir(root: &Path) -> Option<PathBuf> {
+    let name = if cfg!(windows) {
+        "gentle-ai.exe"
+    } else {
+        "gentle-ai"
+    };
+    let version = |dir: &str| -> Option<Vec<u64>> {
+        dir.strip_prefix('v')?
+            .split('.')
+            .map(|part| part.parse().ok())
+            .collect()
+    };
+    std::fs::read_dir(root.join(".gentle-ai"))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let number = version(entry.file_name().to_str()?)?;
+            let dir = entry.path();
+            dir.join(name).is_file().then_some((number, dir))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, dir)| dir)
+}
+
+/// `path` with `dir` first.
+pub(crate) fn path_with(dir: &Path, path: &std::ffi::OsStr) -> std::ffi::OsString {
+    let rest = std::env::split_paths(path).filter(|part| !part.as_os_str().is_empty());
+    std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(rest))
+        .unwrap_or_else(|_| path.to_os_string())
+}
+
+/// The app's side of the channel to the tab's gentle_ui server.
+#[derive(Default)]
+struct Genui {
+    /// Writes to the server; `None` before it connects, after it goes away,
+    /// or after a failed write.
+    writer: Option<std::net::TcpStream>,
+    /// A write failed and the app stopped writing, while the server stays
+    /// connected.
+    dropped: bool,
+}
+
+/// Write `line` to the tab's server; a failed write (it may have stopped
+/// partway, on the write timeout) drops the app's writer, so no later line is
+/// glued to the half written one. The socket is not shut down: the app's
+/// serve-loop reader keeps it open, so canvas comments still come up.
+fn send_or_drop(server: &mut Genui, line: &[u8]) -> std::io::Result<()> {
+    let Some(writer) = server.writer.as_mut() else {
+        return Err(std::io::Error::from(std::io::ErrorKind::NotConnected));
+    };
+    let sent = crate::genui::send(writer, line);
+    if sent.is_err() {
+        server.writer = None;
+        server.dropped = true;
+    }
+    sent
+}
+
+/// A Pi message's content as Claude Code's: text as it is, and Pi's image
+/// blocks (`{type, data, mimeType}`) as Claude Code's base64 ones.
+fn user_content(content: &Value) -> Value {
+    let Some(blocks) = content.as_array() else {
+        return Value::String(content.as_str().unwrap_or_default().to_string());
+    };
+    Value::Array(
+        blocks
+            .iter()
+            .filter_map(|block| match block["type"].as_str()? {
+                "text" => Some(json!({"type": "text", "text": block["text"].as_str()?})),
+                "image" => Some(json!({"type": "image", "source": {
+                    "type": "base64",
+                    "media_type": block["mimeType"].as_str()?,
+                    "data": block["data"].as_str()?,
+                }})),
+                _ => None,
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -1380,6 +1523,238 @@ mod tests {
             "message": {"role": "user", "content": "The user moved Login to Done"}});
         assert!(engine.line(&echo).is_empty());
         assert!(!engine.line(&echo).is_empty());
+    }
+
+    /// The tab's PATH starts with the folder of the newest `gentle-ai` the
+    /// Gentle Shell package carries, so Gentle AI's hooks and review
+    /// commands, which call it by name, find it; folders without one, or
+    /// not named for a version, are passed over.
+    #[test]
+    fn a_tab_finds_the_newest_gentle_ai_of_the_package() {
+        let root = std::env::temp_dir().join(format!("gentle-ai-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let name = if cfg!(windows) {
+            "gentle-ai.exe"
+        } else {
+            "gentle-ai"
+        };
+        for version in ["v5.1.0", "v5.10.0", "v5.9.2", "latest"] {
+            let dir = root.join(".gentle-ai").join(version);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        std::fs::create_dir_all(root.join(".gentle-ai").join("v6.0.0")).unwrap();
+        let dir = gentle_ai_dir(&root).expect("a gentle-ai");
+        assert_eq!(dir, root.join(".gentle-ai").join("v5.10.0"));
+        let path = path_with(&dir, std::ffi::OsStr::new(""));
+        assert_eq!(std::env::split_paths(&path).next(), Some(dir.clone()));
+        let before = std::env::join_paths([Path::new("a"), Path::new("b")]).unwrap();
+        let after: Vec<PathBuf> = std::env::split_paths(&path_with(&dir, &before)).collect();
+        assert_eq!(after, vec![dir, PathBuf::from("a"), PathBuf::from("b")]);
+        assert_eq!(gentle_ai_dir(&root.join("missing")), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A send that fails (a server that stopped reading, whose write timed
+    /// out partway) drops the channel: no later line is glued to the half
+    /// written one, and panel events say a write failed, not that Node.js
+    /// is missing.
+    #[test]
+    fn a_failed_send_drops_the_channel() {
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stalled = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_write_timeout(Some(std::time::Duration::from_millis(200)))
+            .unwrap();
+        let engine = Engine::default();
+        engine.connect_genui(stream);
+        let args = "x".repeat(1 << 20);
+        let failed = (0..1024).find_map(|_| engine.genui_event(&args).err());
+        assert!(failed.is_some(), "the write gives up");
+        let after = engine.genui_event("{}").unwrap_err().to_string();
+        assert!(
+            after.contains("a write to its gentle_ui server failed"),
+            "{after}"
+        );
+        assert!(!after.contains("Node.js"), "{after}");
+        assert!(
+            !after.contains("are off"),
+            "not the user's off mode: {after}"
+        );
+        assert!(
+            after.contains("/reload"),
+            "says how to get them back: {after}"
+        );
+        drop(stalled);
+    }
+
+    /// Dropping the channel after a failed send leaves the server's way up
+    /// open: the server is not told the connection ended, so its canvas
+    /// comments still reach the tab's reader.
+    #[test]
+    fn a_dropped_channel_still_hears_the_server() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut server = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = stream.try_clone().unwrap();
+        reader
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(std::time::Duration::from_millis(200)))
+            .unwrap();
+        let engine = Engine::default();
+        engine.connect_genui(stream);
+        let args = "x".repeat(1 << 20);
+        let failed = (0..1024).find_map(|_| engine.genui_event(&args).err());
+        assert!(failed.is_some(), "the write gives up");
+        server
+            .set_read_timeout(Some(std::time::Duration::from_millis(500)))
+            .unwrap();
+        let mut buf = vec![0; 1 << 16];
+        let quiet = loop {
+            match server.read(&mut buf) {
+                Ok(0) => panic!("the server must not see the connection end"),
+                Ok(_) => continue,
+                Err(error) => break error,
+            }
+        };
+        assert!(
+            matches!(
+                quiet.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ),
+            "the connection must stay open, not reset: {quiet}"
+        );
+        server.write_all(b"{\"type\":\"message\"}\n").unwrap();
+        let mut line = [0; 19];
+        reader.read_exact(&mut line).unwrap();
+        assert_eq!(&line, b"{\"type\":\"message\"}\n");
+    }
+
+    /// A comment left on Gentle Shell's design canvas reaches Claude Code as
+    /// the user's message, screenshot included, and shows as one when Claude
+    /// Code echoes it.
+    #[test]
+    fn a_canvas_comment_reaches_claude_code_as_the_users_message() {
+        let engine = Engine::default();
+        let written = std::sync::Mutex::new(Vec::new());
+        let write = |line: &Value| {
+            written.lock().unwrap().push(line.clone());
+            true
+        };
+        let incoming = engine.genui_answer(
+            &json!({"type": "message", "content": [
+                {"type": "text", "text": "Canvas comment on login/01-calm.html: bigger button"},
+                {"type": "image", "data": "AAAA", "mimeType": "image/png"}]}),
+            write,
+        );
+        assert!(incoming.is_empty(), "{incoming:?}");
+        engine.genui_answer(
+            &json!({"type": "message", "content": "Two comments on login"}),
+            write,
+        );
+        let written = written.lock().unwrap().clone();
+        assert_eq!(
+            written[0],
+            json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user", "content": [
+                {"type": "text", "text": "Canvas comment on login/01-calm.html: bigger button"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}]}})
+        );
+        assert_eq!(written[1]["message"]["content"], "Two comments on login");
+        // The echo shows: it is the user's message, not a panel's.
+        let echo = json!({"type": "user", "parent_tool_use_id": null,
+            "message": {"role": "user", "content": "Two comments on login"}});
+        assert!(!engine.line(&echo).is_empty());
+    }
+
+    /// A canvas message Claude Code did not take is not lost silently: the
+    /// app hears it, once per message.
+    #[test]
+    fn a_canvas_message_that_does_not_reach_claude_code_is_reported() {
+        let engine = Engine::default();
+        let comment = json!({"type": "message", "content": "bigger button"});
+        let notices: Vec<_> = (0..2)
+            .flat_map(|_| engine.genui_answer(&comment, |_| false))
+            .map(|incoming| match incoming {
+                Incoming::Ui(UiRequest {
+                    id,
+                    method:
+                        UiMethod::Notify {
+                            message,
+                            notify_type,
+                        },
+                    ..
+                }) => (id, message, notify_type),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(notices.len(), 2);
+        assert_ne!(notices[0].0, notices[1].0, "each notice has its own id");
+        assert!(notices[0].1.contains("Claude Code"), "{:?}", notices[0]);
+        assert_eq!(notices[0].2.as_deref(), Some("error"));
+    }
+
+    /// A canvas message with nothing Claude Code can read (no text, no
+    /// image; blank text counts as none) is not written, and says nothing.
+    #[test]
+    fn an_empty_canvas_message_is_not_written() {
+        let engine = Engine::default();
+        for content in [
+            json!(""),
+            json!(" \n\t"),
+            json!([]),
+            json!([{"type": "thinking", "thinking": "x"}]),
+            json!([{"type": "text", "text": ""}, {"type": "text", "text": "  \n"}]),
+            Value::Null,
+        ] {
+            let incoming = engine
+                .genui_answer(&json!({"type": "message", "content": content}), |line| {
+                    panic!("nothing is written: {line}")
+                });
+            assert!(incoming.is_empty(), "{content}: {incoming:?}");
+        }
+    }
+
+    /// The tab's server hears when a turn starts and ends (what its design
+    /// tools take for Pi's `isIdle`), once per change, and the state at
+    /// connecting when a turn is already running.
+    #[test]
+    fn the_server_hears_when_a_turn_starts_and_ends() {
+        let engine = Engine::default();
+        let prompt = json!({"type": "user", "parent_tool_use_id": null,
+            "message": {"role": "user", "content": "hi"}});
+        let result = json!({"type": "result", "subtype": "success", "is_error": false});
+        // No server yet: nothing to tell, and nothing fails.
+        engine.line(&prompt);
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        engine.connect_genui(std::net::TcpStream::connect(("127.0.0.1", port)).unwrap());
+        let (server, _) = listener.accept().unwrap();
+        server
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut server = BufReader::new(server);
+        let mut next = || {
+            let mut line = String::new();
+            server.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        assert_eq!(next(), json!({"type": "state", "idle": false}));
+        engine.line(&result);
+        assert_eq!(next(), json!({"type": "state", "idle": true}));
+        engine.line(&result);
+        engine.line(&prompt);
+        engine.line(&prompt);
+        assert_eq!(next(), json!({"type": "state", "idle": false}));
+        engine.line(&result);
+        assert_eq!(next(), json!({"type": "state", "idle": true}));
     }
 
     /// A message that must not start a turn (a template inserted between

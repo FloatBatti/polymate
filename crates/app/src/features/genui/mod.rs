@@ -28,7 +28,7 @@ mod checklist;
 mod details;
 mod diagram;
 mod erd;
-mod extension;
+pub(crate) mod extension;
 mod form;
 mod html;
 mod kanban;

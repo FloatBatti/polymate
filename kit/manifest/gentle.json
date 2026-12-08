@@ -1,17 +1,34 @@
 {
-  "comment": "What install takes from Gentle Shell, the app's other engine, so both engines run the same: its version of these skills (with the docs they link) and its Judgment Day agents, copied from the gentle-pi package in BATRIX_GENTLE_PACKAGE into the Claude Code folder. An agent's tools take Claude Code's names (tools: Gentle Shell's name -> Claude Code's); one with no Claude Code name is left out. mcpSkip: MCP servers install leaves out of Gentle Shell's mcp.json because Gentle Shell brings its own (engram comes with its companion setup, gentle-engram).",
+  "comment": "What install takes from Gentle Shell, the app's other engine, so both engines run the same: its version of these skills (with the docs they link) and its workflow and Judgment Day agents, copied from the gentle-pi package in BATRIX_GENTLE_PACKAGE into the Claude Code folder. An agent's tools take Claude Code's names (tools: Gentle Shell's name -> Claude Code's), in its frontmatter and where its text names one in backticks; a tool with no Claude Code name is left out, and an agent whose text still names one gets a warning. claudeTools: tools added to an agent on Claude Code, for the MCP servers batrix installs (CodeGraph, Engram). skillText: text in a copied skill's Markdown replaced the same way (Gentle Shell's text -> Claude Code's), for its design tools and command, which the app's Claude Code tabs serve as mcp__batrix__design and mcp__batrix__design_comments, and the design skill runs as /design. agentText: text in an agent replaced before that (Gentle Shell's text -> Claude Code's), for sentences about tools Claude Code lacks. env: variables an agent needs, set in Claude Code's settings (env) to a file of the package, as Gentle Shell sets them for its agents. replaces: batrix's own agents that Gentle Shell's replace (old -> new): install deletes the old one after a backup, and a model chosen for it becomes the new one's. mcpSkip: MCP servers install leaves out of Gentle Shell's mcp.json because Gentle Shell brings its own (engram comes with its companion setup, gentle-engram). installer: Gentle AI's installer (gentle-ai, in the package's .gentle-ai/v<version>/), which install runs into a staging folder for its Claude Code edition: components is what it asks for; its part of CLAUDE.md and its hooks (but the telemetry ones) are taken, and these skills and agents come from it, as it wrote them, instead of from the package (those listed only here come only from it).",
   "skills": [
+    "branch-pr",
     "chained-pr",
     "cognitive-doc-design",
+    "comment-writer",
+    "design",
+    "gentle-ui-design",
+    "issue-creation",
     "judgment-day",
     "skill-creator",
     "skill-improver",
+    "tui-design",
     "work-unit-commits"
   ],
   "docs": [
     "docs/skill-style-guide.md"
   ],
+  "skillText": {
+    " When `gentle_design` or `gentle_design_comments` is not declared, call it from `codemode` as `tools.gentle_design({...})` or `tools.gentle_design_comments({...})` with the same arguments.": "",
+    "`gentle_design_comments`": "`mcp__batrix__design_comments`",
+    "`gentle_design`": "`mcp__batrix__design`",
+    "`/gentle:design": "`/design",
+    "`gentle-design`": "`design`",
+    "gentle-design owns delivery": "design owns delivery"
+  },
   "agents": [
+    "gentle-ai-explore",
+    "gentle-ai-verify",
+    "gentle-ai-worker",
     "jd-judge-a",
     "jd-judge-b",
     "jd-fix-agent"
@@ -23,9 +40,65 @@
     "ls": "Glob",
     "edit": "Edit",
     "write": "Write",
-    "bash": "Bash"
+    "bash": "Bash",
+    "web_search": "WebSearch",
+    "fetch_content": "WebFetch",
+    "get_search_content": "WebFetch",
+    "mem_save": "mcp__engram__mem_save"
+  },
+  "claudeTools": {
+    "gentle-ai-explore": [
+      "mcp__codegraph__codegraph_explore",
+      "mcp__engram__mem_search",
+      "mcp__engram__mem_get_observation"
+    ],
+    "gentle-ai-verify": [
+      "mcp__codegraph__codegraph_explore"
+    ],
+    "gentle-ai-worker": [
+      "mcp__codegraph__codegraph_explore",
+      "mcp__engram__mem_search",
+      "mcp__engram__mem_get_observation"
+    ]
+  },
+  "agentText": {
+    " Use `web_enable` if activation is needed.": "",
+    " Do not assume an unsupported `glob` tool exists.": "",
+    "`subagent_*`": "`Agent`"
+  },
+  "env": {
+    "GENTLE_PI_VERIFIER_PREPARER": "scripts/prepare-verifier.mjs",
+    "GENTLE_PI_VERIFIER_PROBE_RUNNER": "scripts/run-probe.mjs"
+  },
+  "replaces": {
+    "odd-explorer": "gentle-ai-explore",
+    "odd-verify": "gentle-ai-verify",
+    "odd-worker": "gentle-ai-worker"
   },
   "mcpSkip": [
     "engram"
-  ]
+  ],
+  "installer": {
+    "components": "persona,skills",
+    "skills": [
+      "chained-pr",
+      "cognitive-doc-design",
+      "go-testing",
+      "judgment-day",
+      "skill-creator",
+      "skill-improver",
+      "skill-registry",
+      "work-unit-commits"
+    ],
+    "agents": [
+      "jd-judge-a",
+      "jd-judge-b",
+      "jd-fix-agent",
+      "review-risk",
+      "review-resilience",
+      "review-readability",
+      "review-reliability",
+      "review-refuter"
+    ]
+  }
 }
