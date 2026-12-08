@@ -717,7 +717,9 @@ impl SessionView {
     /// tab follows it again as it was. Unless it was left running.
     ///
     /// [`UNDO_CLOSE_SECS`]: pi_rpc::remote::relay::UNDO_CLOSE_SECS
-    pub fn close_agent(&self, cx: &mut App) {
+    pub fn close_agent(&mut self, cx: &mut App) {
+        // The tab leaves Gentle Tower with its close, whatever runs on.
+        self.tower.close();
         if self.keep_running {
             return;
         }

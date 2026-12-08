@@ -35,6 +35,13 @@ impl TowerFloor {
         }
         self.last = None;
     }
+
+    /// The person closed the tab: the floor goes now and nothing publishes
+    /// it again, though the view may outlive the close for a while.
+    pub(super) fn close(&mut self) {
+        self._ticker = None;
+        self.withdraw();
+    }
 }
 
 fn now_ms() -> u64 {
@@ -170,5 +177,28 @@ impl SessionView {
             ok,
             at: now_ms(),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_the_tab_removes_its_floor_and_stops_publishing() {
+        let dir = std::env::temp_dir()
+            .join(format!("batrix-tower-close-{}", std::process::id()))
+            .join("sessions");
+        hub::write(&dir, "batrix-1-2", r#"{"version":1}"#).unwrap();
+        let mut floor = TowerFloor {
+            published: Some((dir.clone(), "batrix-1-2".into())),
+            _ticker: Some(Task::ready(())),
+            ..TowerFloor::default()
+        };
+        floor.close();
+        assert!(!dir.join("batrix-1-2.json").exists());
+        assert!(floor._ticker.is_none());
+        assert!(floor.published.is_none());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }
