@@ -1980,6 +1980,42 @@ go on"
         assert!(shown.try_recv().is_err(), "nothing more to show");
     }
 
+    /// The next question is sent while the prompts are still locked, so
+    /// Claude Code's withdrawal (on the reader thread) can't run between
+    /// the two. A full channel holds the send to look at the lock then.
+    #[test]
+    fn the_next_question_is_sent_before_the_prompts_unlock() {
+        let engine = Engine::default();
+        let (tx, shown) = async_channel::bounded(1);
+        tx.send_blocking(Incoming::UiWithdrawn("filler".into()))
+            .unwrap();
+        engine.set_incoming(tx);
+        let input = json!({"questions": [
+            {"question": "First?", "multiSelect": false, "options": [{"label": "a"}]},
+            {"question": "Second?", "multiSelect": false, "options": [{"label": "b"}]},
+        ]});
+        let first = can_use_tool(&engine, "q1", "AskUserQuestion", input);
+        std::thread::scope(|scope| {
+            let answering = scope.spawn(|| engine.decided(&first.id, &UiAnswer::Value("a".into())));
+            // By now the answer waits on the full channel.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let locked = engine.prompts.try_lock().is_err();
+            // Free the channel before asserting, so a failure can't hang.
+            assert!(matches!(
+                shown.recv_blocking(),
+                Ok(Incoming::UiWithdrawn(filler)) if filler == "filler"
+            ));
+            assert!(answering.join().unwrap().is_none());
+            assert!(
+                locked,
+                "the prompts stay locked until the next question is sent"
+            );
+        });
+        assert!(
+            matches!(shown.try_recv(), Ok(Incoming::Ui(UiRequest { id, .. })) if id == "cc-q1-1")
+        );
+    }
+
     /// AskUserQuestion asks each question in turn, with its options (and
     /// Other… to type one's own); the answers go back as Claude Code
     /// reads them, question text to answer.

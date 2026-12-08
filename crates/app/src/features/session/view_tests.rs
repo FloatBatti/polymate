@@ -5863,6 +5863,85 @@ fn extension_select_short_fits_without_scrolling(cx: &mut TestAppContext) {
     assert!(last.bottom() < cancel.top() && cancel.bottom() < card.bottom());
 }
 
+/// A confirmation with a long message (a plan to start on) in a lower
+/// split: the card stays above the composer, the message keeps room and
+/// scrolls, and Yes, No and the footer's Cancel stay in the card.
+#[gpui::test]
+fn a_long_confirmation_scrolls_its_message_above_the_composer(cx: &mut TestAppContext) {
+    struct LowerPane(Entity<SessionView>);
+    impl Render for LowerPane {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            v_flex()
+                .size_full()
+                .justify_end()
+                .child(div().h(px(360.)).child(self.0.clone()))
+        }
+    }
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        LowerPane(cx.new(|cx| {
+            let mut view = SessionView::new(std::env::temp_dir(), None, window, cx, false);
+            view.backend.started = true;
+            view
+        }))
+    });
+    let view = host.read_with(cx, |host, _| host.0.clone());
+    cx.simulate_resize(gpui_kit::size(px(900.), px(560.)));
+    cx.run_until_parked();
+    let composer = bounds(cx, "composer-box");
+    let plan: Vec<String> = (1..=300).map(|n| format!("{n}. Do step {n}.")).collect();
+    view.update_in(cx, |view, window, cx| {
+        view.handle_batch(
+            vec![pi_rpc::Incoming::Ui(UiRequest {
+                id: "cc-p1".into(),
+                timeout: None,
+                method: UiMethod::Confirm {
+                    title: "Leave plan mode and start on this plan?".into(),
+                    message: plan.join(
+                        "
+",
+                    ),
+                },
+            })],
+            window,
+            cx,
+        );
+    });
+    let pane = bounds(cx, super::view::DROP_TARGET);
+    let card = bounds(cx, "extension-dialog");
+    let message = bounds(cx, "dialog-message");
+    let buttons = bounds(cx, "dialog-confirm-buttons");
+    let cancel = bounds(cx, "dialog-cancel");
+    assert_eq!(bounds(cx, "composer-box"), composer);
+    assert!(
+        card.top() >= pane.top() && card.bottom() <= composer.top(),
+        "card {card:?}, pane {pane:?}, composer {composer:?}"
+    );
+    // `dialog-message` is the scrolled text: taller than the room it shows
+    // in, which ends where the buttons start.
+    assert!(
+        buttons.top() - message.top() >= px(32.) && message.bottom() > buttons.top(),
+        "message {message:?}, buttons {buttons:?}"
+    );
+    assert!(
+        buttons.bottom() <= cancel.top() && cancel.bottom() <= card.bottom(),
+        "buttons {buttons:?}, Cancel {cancel:?}, card {card:?}"
+    );
+    // Scrolling the message moves its text, not the buttons.
+    cx.simulate_event(gpui_kit::ScrollEvent {
+        position: point(message.center().x, message.top() + px(16.)),
+        delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert!(bounds(cx, "dialog-message").top() < message.top());
+    assert_eq!(bounds(cx, "dialog-confirm-buttons"), buttons);
+    assert_eq!(bounds(cx, "dialog-cancel"), cancel);
+}
+
 #[cfg(unix)]
 #[gpui::test]
 fn extension_select_long_consent_scrolls_and_returns_original_option(cx: &mut TestAppContext) {
