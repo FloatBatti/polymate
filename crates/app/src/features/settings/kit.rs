@@ -24,6 +24,27 @@ use crate::shared::{language, ui};
 /// Output lines kept on screen.
 const LOG_KEEP: usize = 400;
 
+/// The element ids of one Discard and Save row. Each section's row needs
+/// its own: two buttons with one id share their click state, and the second
+/// one's clicks are lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SaveRow {
+    discard: &'static str,
+    save: &'static str,
+}
+
+/// The row under "Your choices".
+const CHOICES_ROW: SaveRow = SaveRow {
+    discard: "batrix-discard-choices",
+    save: "batrix-save-choices",
+};
+
+/// The row under the subagents' models.
+const MODELS_ROW: SaveRow = SaveRow {
+    discard: "batrix-discard-models",
+    save: "batrix-save-models",
+};
+
 /// Each subagent's model and effort pickers (ids must be static).
 const MODEL_IDS: [&str; 12] = [
     "batrix-model-0",
@@ -761,7 +782,7 @@ impl SettingsView {
                 ),
             ));
         }
-        section.child(self.kit_save_row(cx))
+        section.child(self.kit_save_row(CHOICES_ROW, cx))
     }
 
     /// The subagents' model preset and, for the custom one, each agent's
@@ -866,15 +887,17 @@ impl SettingsView {
                     }),
             ));
         }
-        section.child(self.kit_save_row(cx))
+        section.child(self.kit_save_row(MODELS_ROW, cx))
     }
 
-    fn kit_save_row(&self, cx: &mut Context<Self>) -> Div {
+    /// Discard and Save under a section; `ids` are the row's own (see
+    /// [`SaveRow`]).
+    fn kit_save_row(&self, ids: SaveRow, cx: &mut Context<Self>) -> Div {
         let ui = &self.kit;
         let buttons = actions()
             .when(ui.edited(), |d| {
                 d.child(self.kit_button(
-                    "batrix-discard",
+                    ids.discard,
                     IconName::Undo2,
                     language::text(cx, "settings.kit.discard"),
                     cx,
@@ -886,7 +909,7 @@ impl SettingsView {
                 ))
             })
             .child(
-                ActionButton::new("batrix-save")
+                ActionButton::new(ids.save)
                     .small()
                     .primary()
                     .icon(Icon::new(IconName::Save))
@@ -1032,7 +1055,23 @@ fn log_view(log: &[Event]) -> impl IntoElement {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{KitUi, initial_profile, kept_profile, profile_ready, with_profile_in};
+    use super::{
+        CHOICES_ROW, KitUi, MODELS_ROW, initial_profile, kept_profile, profile_ready,
+        with_profile_in,
+    };
+
+    #[test]
+    fn each_save_row_has_ids_of_its_own() {
+        let ids = [
+            CHOICES_ROW.discard,
+            CHOICES_ROW.save,
+            MODELS_ROW.discard,
+            MODELS_ROW.save,
+        ];
+        for (i, id) in ids.iter().enumerate() {
+            assert!(!ids[i + 1..].contains(id), "{id} is used twice");
+        }
+    }
     use crate::features::claude_profile::Profile;
     use crate::features::kit::Kit;
 
