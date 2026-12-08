@@ -582,6 +582,8 @@ $GentleAgents = @(if ($GentleManifest.Contains('agents')) { $GentleManifest['age
 $GentleDocs = @(if ($GentleManifest.Contains('docs')) { $GentleManifest['docs'] })
 $GentleTools = if ($GentleManifest.Contains('tools')) { $GentleManifest['tools'] } else { [ordered]@{} }
 $GentleAgentText = if ($GentleManifest.Contains('agentText')) { $GentleManifest['agentText'] } else { [ordered]@{} }
+$GentleClaudeTools = if ($GentleManifest.Contains('claudeTools')) { $GentleManifest['claudeTools'] } else { [ordered]@{} }
+$GentleEnv = if ($GentleManifest.Contains('env')) { $GentleManifest['env'] } else { [ordered]@{} }
 $GentleReplaces = if ($GentleManifest.Contains('replaces')) { $GentleManifest['replaces'] } else { [ordered]@{} }
 $GentleMcpSkip = @(if ($GentleManifest.Contains('mcpSkip')) { $GentleManifest['mcpSkip'] })
 $GentlePackage = if ($env:BATRIX_GENTLE_PACKAGE) { $env:BATRIX_GENTLE_PACKAGE } else { $null }
@@ -1036,7 +1038,9 @@ function Test-DirectoryMarket($Market) {
 
 function Get-SettingsTargets {
   $wanted = Get-WantedSettings
-  if (-not $script:ProjectDir) { return , @([ordered]@{ File = 'settings.json'; Wanted = $wanted }) }
+  # Paths on this machine: in a project, they go to settings.local.json.
+  $gentleEnv = Get-GentleEnv
+  if (-not $script:ProjectDir) { return , @([ordered]@{ File = 'settings.json'; Wanted = $wanted; Env = $gentleEnv }) }
   $shared = [ordered]@{}
   $local = [ordered]@{}
   if ($wanted.Contains('outputStyle')) { $local['outputStyle'] = $wanted['outputStyle'] }
@@ -1068,7 +1072,31 @@ function Get-SettingsTargets {
   $shared['extraKnownMarketplaces'] = $sharedMarkets
   if ($localPlugins.Count -gt 0) { $local['enabledPlugins'] = $localPlugins }
   if ($localMarkets.Count -gt 0) { $local['extraKnownMarketplaces'] = $localMarkets }
-  return , @([ordered]@{ File = 'settings.json'; Wanted = $shared }, [ordered]@{ File = 'settings.local.json'; Wanted = $local; OwnsMode = $true })
+  return , @([ordered]@{ File = 'settings.json'; Wanted = $shared }, [ordered]@{ File = 'settings.local.json'; Wanted = $local; OwnsMode = $true; Env = $gentleEnv })
+}
+
+# The variables Gentle Shell's agents need (manifest/gentle.json env), each set to its file
+# in the package, or $null to take it out (the workflow not chosen, or the package without
+# that file). $null when no package is given: what an install from the app set stays.
+function Get-GentleEnv {
+  if (-not (Test-GentlePackage)) { return $null }
+  $out = [ordered]@{}
+  $wanted = Test-Chosen 'components' 'workflow'
+  foreach ($name in @($GentleEnv.Keys)) {
+    $path = Join-Path $GentlePackage $GentleEnv[$name]
+    $out[$name] = if ($wanted -and (Test-Path -LiteralPath $path -PathType Leaf)) { [IO.Path]::GetFullPath($path) } else { $null }
+  }
+  return $out
+}
+
+# $Settings with the variables of $Env set or taken out of its env; the rest of env is yours.
+function Set-GentleEnv($Settings, $Env) {
+  if ($null -eq $Env) { return $Settings }
+  $out = Copy-Dict $Settings
+  $vars = if ($out.Contains('env') -and $out['env'] -is [System.Collections.IDictionary]) { Copy-Dict $out['env'] } else { [ordered]@{} }
+  foreach ($name in @($Env.Keys)) { if ($null -eq $Env[$name]) { $vars.Remove($name) } else { $vars[$name] = $Env[$name] } }
+  if ($vars.Count -gt 0) { $out['env'] = $vars } else { $out.Remove('env') }
+  return $out
 }
 
 # For the local target, permissions belong to Claude Code too (allow/deny entries): batrix
@@ -1540,6 +1568,10 @@ function Install-Settings {
     $path = Join-Path $ClaudeDir $target.File
     $machine = Read-Json $path
     $merged = if ($target.Contains('OwnsMode')) { Merge-LocalSettings $machine $target.Wanted } else { Merge-Settings $machine $target.Wanted }
+    if ($target.Contains('Env')) {
+      $merged = Set-GentleEnv $merged $target.Env
+      if ($null -ne $target.Env -and (Test-Chosen 'components' 'workflow')) { foreach ($name in @($target.Env.Keys)) { if ($null -eq $target.Env[$name]) { Warn (T 'Gentle Shell has no {0} that Claude Code can use' @($GentleEnv[$name])) } } }
+    }
     if (Same $machine $merged) { Ok $target.File; continue }
     Step (T 'update {0}' @($target.File))
     if ($DryRun) { continue }
@@ -1923,7 +1955,8 @@ function Resolve-GentleExtras($Item) {
 # Claude Code lacks but its text still names. Its tools take Claude Code's names
 # (manifest/gentle.json), in its frontmatter and where its text names one in backticks
 # (`read` -> `Read`), after the agentText replacements; a tool with no such name is left
-# out, and an agent that lists no tools keeps every tool, as in Gentle Shell. It gets the
+# out, and an agent that lists no tools keeps every tool, as in Gentle Shell; claudeTools
+# adds the tools of the MCP servers batrix installs. It gets the
 # model and effort this machine chose for it (manifest/models.json, setup). Line endings
 # become LF.
 function Get-GentleAgent([string] $Name) {
@@ -1957,6 +1990,7 @@ function Get-GentleAgent([string] $Name) {
     $lines.Add($line)
   }
   if ($listed -and $tools.Count -eq 0) { return $none }
+  if ($listed -and $GentleClaudeTools.Contains($Name)) { foreach ($tool in $GentleClaudeTools[$Name]) { if ($tools -notcontains $tool) { $tools.Add($tool) } } }
   if ($listed) { $lines.Add("tools: $($tools -join ', ')") }
   $body = $text.Substring($match.Length)
   foreach ($from in @($GentleAgentText.Keys)) { $body = $body.Replace($from, [string] $GentleAgentText[$from]) }
@@ -2051,7 +2085,7 @@ function Install-FromGentle([switch] $AgentsOnly) {
   }
   Section 'From Gentle Shell'
   $items = Get-GentleItems -AgentsOnly:$AgentsOnly
-  if ($null -eq $items) { Warn (T 'Gentle Shell was not found at {0}: its skills ({1}) and the Judgment Day agents were not installed' @($GentlePackage, ($GentleSkills -join ', '))); return }
+  if ($null -eq $items) { Warn (T 'Gentle Shell was not found at {0}: its skills ({1}) and agents were not installed' @($GentlePackage, ($GentleSkills -join ', '))); return }
   foreach ($item in $items) {
     if (-not (Test-GentleFound $item)) { Warn (T 'Gentle Shell has no {0} that Claude Code can use' @($item.Label)); continue }
     if ($item.Ok) { Ok $item.Label }
@@ -2227,7 +2261,7 @@ function Test-Gentle {
     if ($missing.Count -gt 0) { Section 'From Gentle Shell'; Warn (T 'Gentle Shell was not found, so these were not installed: {0}' @($missing -join ', ')) }
   } elseif ($null -eq $items) {
     Section 'From Gentle Shell'
-    Warn (T 'Gentle Shell was not found at {0}: its skills ({1}) and the Judgment Day agents were not installed' @($GentlePackage, ($GentleSkills -join ', ')))
+    Warn (T 'Gentle Shell was not found at {0}: its skills ({1}) and agents were not installed' @($GentlePackage, ($GentleSkills -join ', ')))
   }
   if ($null -ne $items) {
     Section 'From Gentle Shell'
@@ -2239,7 +2273,7 @@ function Test-Gentle {
       if ($null -ne $item.Diff) { foreach ($relative in $item.Diff.Extra) { Drift-Note (T 'only on this machine: {0}' @("$($item.Label)/$relative")) } }
       foreach ($tool in $item.Lacks) { Warn (Get-LacksWarning $item.Label $tool) }
     }
-    foreach ($old in (Get-ReplacedAgents $items)) { Drift-Note (T '{0} is still here, replaced by {1} ({2} removes it)' @($old.Label, $old.New, "batrix install$(Get-ProjectArgument)")) }
+    foreach ($old in (Get-ReplacedAgents $items)) { Drift-Note (T '{0} is still here, replaced by {1} (the next install from batrix-ai removes it)' @($old.Label, $old.New)) }
   }
   if ($script:ProjectDir -or -not $GentleDir) { return }
   Section 'Gentle Shell'
@@ -2877,6 +2911,13 @@ function Test-All {
       $have = if ($machine.Contains('permissions') -and $machine['permissions'] -is [System.Collections.IDictionary] -and $machine['permissions'].Contains('defaultMode')) { $machine['permissions']['defaultMode'] } else { $null }
       $want = if ($wanted.Contains('permissions')) { $wanted['permissions']['defaultMode'] } else { $null }
       if ($have -ne $want) { Drift-Note "$label.permissions.defaultMode differs" } elseif ($null -ne $want) { Ok "$label.permissions.defaultMode" }
+    }
+    if ($target.Contains('Env') -and $null -ne $target.Env) {
+      $have = if ($machine.Contains('env') -and $machine['env'] -is [System.Collections.IDictionary]) { $machine['env'] } else { [ordered]@{} }
+      foreach ($name in @($target.Env.Keys)) {
+        $value = if ($have.Contains($name)) { [string] $have[$name] } else { $null }
+        if ($value -ne $target.Env[$name]) { Drift-Note "$label.env.$name differs" } elseif ($null -ne $value) { Ok "$label.env.$name" }
+      }
     }
     foreach ($key in $Config.settings.replace) {
       if (-not $wanted.Contains($key)) { continue }

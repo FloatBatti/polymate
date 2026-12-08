@@ -160,6 +160,9 @@ function New-GentlePackage([string] $Dir) {
   foreach ($name in 'jd-judge-a', 'jd-judge-b') {
     [IO.File]::WriteAllText((Join-Path $Dir "assets/agents/$name.md"), "---`nname: $name`ndescription: Judge.`ntools:`n  - `"*`": false`n  - read`n  - grep`n  - find`n  - bash`n---`n`nYou are $name for Gentle AI.`n")
   }
+  # The helpers Gentle Shell's verifier runs (it names them in GENTLE_PI_VERIFIER_*).
+  New-Item -ItemType Directory -Force -Path (Join-Path $Dir 'scripts') | Out-Null
+  foreach ($name in 'prepare-verifier', 'run-probe') { [IO.File]::WriteAllText((Join-Path $Dir "scripts/$name.mjs"), "// $name`n") }
   # The workflow agents, with what their texts say of Gentle Shell's tools.
   [IO.File]::WriteAllText((Join-Path $Dir 'assets/agents/gentle-ai-explore.md'), "---`nname: gentle-ai-explore`ndescription: Explorer.`ntools:`n  - read`n  - grep`n  - find`n  - web_enable`n  - web_search`n  - source_check`n  - fetch_content`n  - get_search_content`n  - codemode`n---`n`n- For local questions, use ``read``, ``grep``, and ``find``.`n- For online questions, search and fetch. Use ``web_enable`` if activation is needed. Cite the URLs.`n")
   [IO.File]::WriteAllText((Join-Path $Dir 'assets/agents/gentle-ai-verify.md'), "---`nname: gentle-ai-verify`ndescription: Verifier.`ntools:`n  - read`n  - grep`n  - find`n  - bash`n  - codemode`n---`n`nPrefer the dedicated ``grep``/``find`` tools over raw ``bash`` grep.`n")

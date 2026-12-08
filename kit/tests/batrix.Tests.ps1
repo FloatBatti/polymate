@@ -1893,7 +1893,12 @@ Describe "Gentle Shell: its workflow agents in place of batrix's own" {
     New-Item -ItemType Directory -Force -Path $agents | Out-Null
     # What an older batrix installed: its own explorer, worker and verifier.
     foreach ($name in 'odd-explorer', 'odd-worker', 'odd-verify') { Set-Content -LiteralPath (Join-Path $agents "$name.md") -Value "---`nname: $name`n---`nOld $name." }
+    # A variable of the user's own in Claude Code's settings.
+    Write-TestJson (Join-Path $sb.Home 'settings.json') ([ordered]@{ env = [ordered]@{ MINE = 'kept' } })
     $install = Invoke-Batrix $sb @('install', '-SkipPlugins')
+    function Get-Env { return (Read-TestJson (Join-Path $sb.Home 'settings.json'))['env'] }
+    $preparer = [IO.Path]::GetFullPath((Join-Path $sb.GentlePackage 'scripts/prepare-verifier.mjs'))
+    $runner = [IO.Path]::GetFullPath((Join-Path $sb.GentlePackage 'scripts/run-probe.mjs'))
     function Get-Agent([string] $Name) { return [IO.File]::ReadAllText((Join-Path $agents "$Name.md")) }
   }
 
@@ -1903,9 +1908,56 @@ Describe "Gentle Shell: its workflow agents in place of batrix's own" {
   }
 
   It "copies Gentle Shell's explorer, verifier and worker with Claude Code's tool names" {
-    Get-Agent 'gentle-ai-explore' | Should -Match '(?m)^tools: Read, Grep, Glob, WebSearch, WebFetch$'
-    Get-Agent 'gentle-ai-verify' | Should -Match '(?m)^tools: Read, Grep, Glob, Bash$'
-    Get-Agent 'gentle-ai-worker' | Should -Match '(?m)^tools: Read, Grep, Glob, Edit, Write, Bash, mcp__engram__mem_save$'
+    Get-Agent 'gentle-ai-explore' | Should -Match '(?m)^tools: Read, Grep, Glob, WebSearch, WebFetch, '
+    Get-Agent 'gentle-ai-verify' | Should -Match '(?m)^tools: Read, Grep, Glob, Bash, '
+    Get-Agent 'gentle-ai-worker' | Should -Match '(?m)^tools: Read, Grep, Glob, Edit, Write, Bash, mcp__engram__mem_save, '
+  }
+
+  It "adds the tools of the MCP servers batrix installs that batrix's own agents had" {
+    Get-Agent 'gentle-ai-explore' | Should -Match '(?m)^tools: [^\n]*, mcp__codegraph__codegraph_explore, mcp__engram__mem_search, mcp__engram__mem_get_observation$'
+    Get-Agent 'gentle-ai-worker' | Should -Match '(?m)^tools: [^\n]*, mcp__codegraph__codegraph_explore, mcp__engram__mem_search, mcp__engram__mem_get_observation$'
+    Get-Agent 'gentle-ai-verify' | Should -Match '(?m)^tools: Read, Grep, Glob, Bash, mcp__codegraph__codegraph_explore$'
+  }
+
+  It "points Claude Code at the helpers Gentle Shell's verifier runs, and keeps your own variables" {
+    $env = Get-Env
+    $env['GENTLE_PI_VERIFIER_PREPARER'] | Should -Be $preparer
+    $env['GENTLE_PI_VERIFIER_PROBE_RUNNER'] | Should -Be $runner
+    $env['MINE'] | Should -Be 'kept'
+  }
+
+  It 'checks those variables in doctor' {
+    $settings = Read-TestJson (Join-Path $sb.Home 'settings.json')
+    $settings['env']['GENTLE_PI_VERIFIER_PREPARER'] = 'elsewhere.mjs'
+    Write-TestJson (Join-Path $sb.Home 'settings.json') $settings
+    $doctor = Invoke-Batrix $sb @('doctor', '-Offline')
+    $doctor.Text | Should -Match 'settings\.env\.GENTLE_PI_VERIFIER_PREPARER differs'
+    $doctor.Text | Should -Not -Match 'GENTLE_PI_VERIFIER_PROBE_RUNNER differs'
+    (Invoke-Batrix $sb @('install', '-SkipPlugins')).ExitCode | Should -Be 0
+    (Get-Env)['GENTLE_PI_VERIFIER_PREPARER'] | Should -Be $preparer
+  }
+
+  It 'leaves those variables as they are where Gentle Shell is not given' {
+    (Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_PACKAGE = $null }).ExitCode | Should -Be 0
+    (Get-Env)['GENTLE_PI_VERIFIER_PREPARER'] | Should -Be $preparer
+  }
+
+  It 'takes those variables out when the workflow is not chosen' {
+    $off = New-BatrixSandbox (Join-Path $TestDrive 'gentle-flow-off')
+    (Invoke-Batrix $off @('install', '-SkipPlugins')).ExitCode | Should -Be 0
+    Write-TestJson (Join-Path $off.Repo 'float.local.json') ([ordered]@{ components = [ordered]@{ workflow = $false } })
+    (Invoke-Batrix $off @('install', '-SkipPlugins')).ExitCode | Should -Be 0
+    (Read-TestJson (Join-Path $off.Home 'settings.json')).Contains('env') | Should -BeFalse
+  }
+
+  It "puts them in a project's settings.local.json, not in its shared settings.json" {
+    $proj = New-BatrixSandbox (Join-Path $TestDrive 'gentle-flow-project')
+    $project = Join-Path $TestDrive 'gentle-flow-project/app'
+    New-Item -ItemType Directory -Force -Path $project | Out-Null
+    $run = Invoke-Batrix $proj @('install', '-SkipPlugins', '-Project', $project)
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    (Read-TestJson (Join-Path $project '.claude/settings.local.json'))['env']['GENTLE_PI_VERIFIER_PROBE_RUNNER'] | Should -Be ([IO.Path]::GetFullPath((Join-Path $proj.GentlePackage 'scripts/run-probe.mjs')))
+    (Read-TestJson (Join-Path $project '.claude/settings.json')).Contains('env') | Should -BeFalse
   }
 
   It 'names those tools the same way in what each agent says' {
@@ -1937,6 +1989,14 @@ Describe "Gentle Shell: its workflow agents in place of batrix's own" {
     $backup = Get-ChildItem -LiteralPath (Join-Path $sb.Home '..') -Recurse -Filter 'odd-worker.md' -File -Force | Where-Object { $_.FullName -match 'float-\d{8}-\d{6}' }
     $backup | Should -Not -BeNullOrEmpty
     Get-Content -Raw $backup[0].FullName | Should -Match 'Old odd-worker\.'
+  }
+
+  It 'says in doctor that an install from the app removes an old agent left behind' {
+    $left = New-BatrixSandbox (Join-Path $TestDrive 'gentle-flow-left')
+    (Invoke-Batrix $left @('install', '-SkipPlugins')).ExitCode | Should -Be 0
+    Set-Content -LiteralPath (Join-Path $left.Home 'agents/odd-worker.md') -Value 'Old odd-worker.'
+    $doctor = Invoke-Batrix $left @('doctor', '-Offline')
+    $doctor.Text | Should -Match ([regex]::Escape('agents/odd-worker.md is still here, replaced by gentle-ai-worker (the next install from batrix-ai removes it)'))
   }
 
   It 'finds nothing to report in doctor' {
