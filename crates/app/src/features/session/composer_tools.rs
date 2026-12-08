@@ -165,9 +165,24 @@ impl SessionView {
         self.pasted.clear();
     }
 
-    /// Whether Handoff can be asked now: the agent is up and idle.
+    /// Whether Handoff can be asked now: the agent is up and idle, and no
+    /// handoff is waiting for its answer.
     pub(super) fn handoff_ready(&self) -> bool {
-        self.backend.is_ready() && !self.busy()
+        self.backend.is_ready() && !self.busy() && !self.handoff_waiting()
+    }
+
+    /// A handoff was asked and the agent has not answered it yet.
+    pub(super) fn handoff_waiting(&self) -> bool {
+        matches!(self.handoff, Handoff::Asked { .. }) && !self.handoff_written()
+    }
+
+    /// The agent answered the handoff and is idle again: Start fresh can
+    /// open the next conversation.
+    pub(super) fn handoff_written(&self) -> bool {
+        match self.handoff {
+            Handoff::Asked { items } => !self.busy() && self.transcript.items.len() > items,
+            Handoff::None => false,
+        }
     }
 
     /// Ask the agent, out of the chat, to write `handoff.md`.
@@ -175,17 +190,55 @@ impl SessionView {
         if !self.handoff_ready() {
             return;
         }
+        // Until the agent answers, the button waits: no second handoff.
+        self.handoff = Handoff::Asked {
+            items: self.transcript.items.len(),
+        };
         self.request(handoff_command(), cx, |this, result, cx| {
             let note = match result {
                 Ok(_) => Notification::success(language::text(cx, "session.composer.handoff_sent")),
-                Err(error) => Notification::warning(format!(
-                    "{} {error:#}",
-                    language::text(cx, "session.composer.handoff_failed")
-                )),
+                Err(error) => {
+                    this.handoff = Handoff::None;
+                    Notification::warning(format!(
+                        "{} {error:#}",
+                        language::text(cx, "session.composer.handoff_failed")
+                    ))
+                }
             };
             this.toast(note, cx);
         });
+        cx.notify();
     }
+
+    /// Start fresh after a handoff: a new conversation (Claude Code starts
+    /// again without resuming; Gentle Shell opens a new session), with the
+    /// composer asking it to continue from `handoff.md`.
+    pub(super) fn start_fresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.handoff = Handoff::None;
+        if self.claude() {
+            self.backend.claude_session = None;
+            self.backend.pending_session = None;
+            self.session_file = None;
+            self.conversation += 1;
+            self.reset_conversation();
+            self.start(window, cx);
+        } else {
+            self.replace_session(json!({"type": "new_session"}), cx);
+        }
+        let next = language::text(cx, "session.composer.handoff_continue");
+        self.put_draft(&next, window, cx);
+        cx.notify();
+    }
+}
+
+/// Where a Handoff stands.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Handoff {
+    #[default]
+    None,
+    /// Asked when the conversation had `items` items: the agent's answer
+    /// adds to them.
+    Asked { items: usize },
 }
 
 /// The command the Handoff button sends: a prompt out of the chat.
@@ -229,14 +282,19 @@ fn claude_command(cwd: &Path, asked: &str) -> Option<std::process::Command> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos())
     ));
-    std::fs::write(&request, asked).ok()?;
-    let stdin = std::fs::File::open(&request).ok();
+    let written = std::fs::write(&request, asked);
+    let stdin = written
+        .ok()
+        .and_then(|()| std::fs::File::open(&request).ok());
     // Open on Windows too: the file is read through the handle.
     let _ = std::fs::remove_file(&request);
-    let mut command = std::process::Command::new(program);
+    // No console window of its own (the app is a GUI program on Windows),
+    // and the PATH the app's children get.
+    let mut command = pi_rpc::command(program);
     command
         .args(claude_args())
         .current_dir(cwd)
+        .env("PATH", pi_rpc::child_path())
         .envs(crate::features::claude_profile::for_folder_env(cwd))
         .stdin(stdin?);
     Some(command)

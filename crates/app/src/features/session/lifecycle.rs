@@ -435,7 +435,7 @@ impl SessionView {
         true
     }
 
-    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.remote.is_none() && crate::features::onboarding::setup_running(cx) {
             self.start_after_setup(window, cx);
             return;
@@ -973,6 +973,7 @@ impl SessionView {
     /// Forget the conversation shown, for another one on the same backend.
     pub(super) fn reset_conversation(&mut self) {
         self.transcript = Transcript::default();
+        self.handoff = super::composer_tools::Handoff::None;
         self.backend.preload = Preload::Off;
         self.markdown.clear();
         self.expanded.clear();

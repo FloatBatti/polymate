@@ -15,11 +15,22 @@ pub const SECTIONS: [&str; 6] = [
     "Next steps",
 ];
 
+/// How the prompt opens, the same in every version: a restored
+/// conversation recognizes the prompt by it ([`is_prompt`]), whatever the
+/// rest of its wording was when it was sent.
+pub const OPENING: &str =
+    "The user is about to clear this conversation and continue in a fresh one.";
+
+/// Whether `text` is the handoff prompt, from this version or an earlier one.
+pub fn is_prompt(text: &str) -> bool {
+    text.starts_with(OPENING)
+}
+
 /// The prompt the button sends (unseen in the chat).
 pub fn prompt() -> String {
     let guide = [
         "what this work is meant to achieve, and why",
-        "where the work stands: what is done, what is in progress, what was verified and how",
+        "where the work stands: what is done, what is in progress, what was verified and how, and the task or plan file the work follows, if any (such as `odd/tasks/<feature>.md`)",
         "every file that matters, by path, and its role",
         "the changes made so far and the decisions behind them",
         "each approach, command or fix that did not work, and its cause, so it is not retried blindly",
@@ -32,8 +43,7 @@ pub fn prompt() -> String {
         .map(|(n, (title, what))| format!("{}. {title}: {what}.", n + 1))
         .collect();
     format!(
-        "The user is about to clear this conversation and continue in a fresh one. Write a \
-         handoff so that session can pick the work up: create or overwrite `{FILE}` in the \
+        "{OPENING} Write a handoff so that session can pick the work up: create or overwrite `{FILE}` in the \
          current working directory with these six sections, each a `##` heading with this \
          name, in this order:\n\n{}\n\nBe specific and factual: paths, commands, error \
          messages, versions. Write it in the language of this conversation. Change no other \
@@ -59,5 +69,9 @@ mod tests {
             from += at + line.len();
         }
         assert!(asked.contains("Change no other file"));
+        assert!(
+            asked.contains("odd/tasks/<feature>.md"),
+            "names the task file to resume"
+        );
     }
 }

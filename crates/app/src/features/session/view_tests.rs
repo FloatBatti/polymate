@@ -7208,3 +7208,78 @@ fn refine_and_handoff_wait_for_the_agent(cx: &mut TestAppContext) {
     assert_eq!(refine, RefineButton::Refine { enabled: false });
     assert!(!handoff);
 }
+
+/// After Handoff, the button waits for the agent; once the agent answered,
+/// Start fresh opens a new conversation with the composer asking it to
+/// continue from handoff.md.
+#[gpui::test]
+fn a_written_handoff_offers_a_fresh_start(cx: &mut TestAppContext) {
+    use super::composer_tools::Handoff;
+    let (view, cx) = tab(cx);
+    view.update(cx, |view, cx| {
+        view.handoff = Handoff::Asked {
+            items: view.transcript.items.len(),
+        };
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| view.handoff_waiting()));
+    assert!(
+        cx.debug_bounds("composer-start-fresh").is_none(),
+        "not before the answer"
+    );
+    view.update(cx, |view, cx| {
+        view.transcript.notice(
+            gentle_core::transcript::NoticeLevel::Info,
+            "handoff.md is written.".into(),
+        );
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |view, _| view.handoff_waiting()));
+    click(cx, "composer-start-fresh");
+    assert_eq!(
+        composer_text(&view, cx),
+        "Read handoff.md and continue the work from where it left off."
+    );
+    assert!(view.read_with(cx, |view, _| view.handoff == Handoff::None));
+    assert!(cx.debug_bounds("composer-start-fresh").is_none());
+}
+
+/// On a Claude Code tab, Start fresh restarts Claude Code without resuming
+/// the conversation, and the old one leaves the screen.
+#[gpui::test]
+fn a_fresh_start_on_claude_code_resumes_nothing(cx: &mut TestAppContext) {
+    use super::composer_tools::Handoff;
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let starts = Rc::new(std::cell::Cell::new(0));
+    cx.update(|cx| cx.set_global(super::InertTestBackend(starts.clone())));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = SessionView::new(std::env::temp_dir(), None, window, cx, false);
+        view.set_engine(pi_rpc::Engine::Claude);
+        view.backend.started = true;
+        view
+    });
+    view.update_in(cx, |view, window, cx| {
+        view.backend.claude_session = Some("s1".into());
+        view.transcript.notice(
+            gentle_core::transcript::NoticeLevel::Info,
+            "handoff.md is written.".into(),
+        );
+        view.handoff = Handoff::Asked { items: 0 };
+        view.start_fresh(window, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.backend.claude_session, None);
+        assert!(view.transcript.items.is_empty());
+    });
+    assert_eq!(starts.get(), 1, "Claude Code started again");
+    assert_eq!(
+        composer_text(&view, cx),
+        "Read handoff.md and continue the work from where it left off."
+    );
+}

@@ -655,7 +655,6 @@ pub fn transcript_messages(text: &str) -> Vec<Value> {
     let mut calls: HashMap<String, (String, Value)> = HashMap::new();
     // The assistant message the last records added to, by its id.
     let mut open: Option<String> = None;
-    let handoff = crate::handoff::prompt();
     for line in text.lines() {
         let Ok(record) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -702,7 +701,9 @@ pub fn transcript_messages(text: &str) -> Vec<Value> {
                     .collect();
                 if results.is_empty() {
                     // The Handoff button's prompt was sent out of the chat.
-                    if record["isMeta"] == true || content.as_str() == Some(handoff.as_str()) {
+                    if record["isMeta"] == true
+                        || content.as_str().is_some_and(crate::handoff::is_prompt)
+                    {
                         continue;
                     }
                     let content = match (content, typed_command(content)) {
@@ -1345,6 +1346,9 @@ mod tests {
         let records = [
             json!({"type": "user", "message": {"role": "user", "content": "Fix the login."}}),
             json!({"type": "user", "message": {"role": "user", "content": crate::handoff::prompt()}}),
+            // One sent by an earlier version, worded differently after its opening.
+            json!({"type": "user", "message": {"role": "user",
+                "content": format!("{} Write handoff.md.", crate::handoff::OPENING)}}),
             json!({"type": "assistant", "message": {"id": "m1", "role": "assistant",
                 "content": [{"type": "text", "text": "handoff.md is written."}]}}),
         ];

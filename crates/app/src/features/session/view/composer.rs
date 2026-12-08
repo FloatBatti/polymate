@@ -1202,17 +1202,37 @@ impl SessionView {
     }
 
     /// Handoff: the agent writes `handoff.md` for a fresh conversation,
-    /// asked out of the chat.
+    /// asked out of the chat; it spins until the agent answers, then Start
+    /// fresh (in the accent) opens the next conversation.
     fn render_handoff(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        Button::new("composer-handoff")
+        let waiting = self.handoff_waiting();
+        let handoff = Button::new("composer-handoff")
             .debug_selector(|| "composer-handoff".into())
             .ghost()
             .xsmall()
-            .text_color(ui::muted())
+            .text_color(if waiting { ui::accent() } else { ui::muted() })
             .icon(Icon::new(IconName::NotebookPen))
+            .loading(waiting)
             .tooltip(language::text(cx, "session.composer.handoff"))
             .disabled(!self.handoff_ready())
-            .on_click(cx.listener(|this, _, _, cx| this.send_handoff(cx)))
+            .on_click(cx.listener(|this, _, _, cx| this.send_handoff(cx)));
+        let fresh = self.handoff_written().then(|| {
+            Button::new("composer-start-fresh")
+                .debug_selector(|| "composer-start-fresh".into())
+                .ghost()
+                .xsmall()
+                .text_color(ui::accent())
+                .icon(Icon::new(IconName::Eraser))
+                .label(language::text(cx, "session.composer.start_fresh"))
+                .tooltip(language::text(cx, "session.composer.start_fresh_tooltip"))
+                .on_click(cx.listener(|this, _, window, cx| this.start_fresh(window, cx)))
+        });
+        h_flex()
+            .flex_none()
+            .gap_0p5()
+            .items_center()
+            .child(handoff)
+            .children(fresh)
     }
 }
 
