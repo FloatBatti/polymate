@@ -14,7 +14,7 @@ batrix-ai is a fork of [gentle-shell-gpui](https://github.com/Gentleman-Programm
 - **Agents that outlive the window** (from upstream): this computer's Gentle Shell agents run in `batrix-ai-server`, so they keep working with the app closed, and other machines and your phone reach them (Configuration › Remote access, [docs/remote.md](docs/remote.md)). Claude Code tabs run from the app on this computer.
 - **The batrix kit in the app** (Configuration › Agents › Kit): choose your persona, verbosity, permissions, plugins, skills and subagent models, then install, check and update, with the output shown as it runs. The kit sets up both engines: Gentle Shell's own version of its skills and Judgment Day agents go to the Claude profile, and the catalog skills (C4 diagrams through `architecture-docs` among them) and MCP servers go to Gentle Shell too. The screen runs `kit/batrix.ps1 api` and reads its JSON events, so the app and the kit's terminal menu (`batrix`) always agree. The kit's own guide is [kit/README.md](kit/README.md).
 
-Everything else, from agent tabs and workspaces to generative UI, music and the in-app browser, comes from upstream: the [features guide](docs/features.md) describes it, and [docs/upstream-README.md](docs/upstream-README.md) is the original README.
+Everything else, from agent tabs and workspaces to generative UI, music and the in-app browser, comes from upstream: the [features guide](docs/features.md) describes it, and [docs/upstream-README.md](docs/upstream-README.md) is the original README. [docs/gentle-parity.md](docs/gentle-parity.md) lists what Gentle Shell does and which of it Claude Code tabs get.
 
 ## Panels and UI templates
 

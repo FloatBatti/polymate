@@ -1,19 +1,19 @@
 {
-  "comment": "Model and effort for each subagent. Models: fable, opus, sonnet, haiku. Effort: low, medium, high, xhigh, max, or empty for the model's default (haiku takes none). The repository's agent files use the default preset; each machine can pick another one or its own per agent with ./batrix.ps1 setup.",
+  "comment": "Model and effort for each subagent. Models: fable, opus, sonnet, haiku. Effort: low, medium, high, xhigh, max, or empty for the model's default (haiku takes none). Install gives each agent the chosen preset's model as it copies it from Gentle Shell; each machine can pick another preset or its own per agent with ./batrix.ps1 setup.",
   "default": "balanced",
   "presets": {
     "balanced": {
       "description": "Opus where judgment matters most, Sonnet for the rest",
       "agents": {
-        "odd-explorer": {
+        "gentle-ai-explore": {
           "model": "sonnet",
           "effort": "medium"
         },
-        "odd-worker": {
+        "gentle-ai-worker": {
           "model": "opus",
           "effort": "high"
         },
-        "odd-verify": {
+        "gentle-ai-verify": {
           "model": "sonnet",
           "effort": "low"
         },
@@ -34,15 +34,15 @@
     "performance": {
       "description": "Opus everywhere it helps, higher effort",
       "agents": {
-        "odd-explorer": {
+        "gentle-ai-explore": {
           "model": "sonnet",
           "effort": "high"
         },
-        "odd-worker": {
+        "gentle-ai-worker": {
           "model": "opus",
           "effort": "high"
         },
-        "odd-verify": {
+        "gentle-ai-verify": {
           "model": "opus",
           "effort": "medium"
         },
@@ -63,15 +63,15 @@
     "economy": {
       "description": "Sonnet and Haiku, lowest cost",
       "agents": {
-        "odd-explorer": {
+        "gentle-ai-explore": {
           "model": "haiku",
           "effort": ""
         },
-        "odd-worker": {
+        "gentle-ai-worker": {
           "model": "sonnet",
           "effort": "medium"
         },
-        "odd-verify": {
+        "gentle-ai-verify": {
           "model": "haiku",
           "effort": ""
         },
@@ -91,17 +91,17 @@
     }
   },
   "roles": {
-    "odd-explorer": {
+    "gentle-ai-explore": {
       "label": "Explorer",
       "summary": "reads the code before a change and maps it",
       "detail": "Reads code and docs before a change and hands back a short map with file:line evidence. Runs when understanding a task needs more than a few lookups. Read-only, so a fast model is usually enough."
     },
-    "odd-worker": {
+    "gentle-ai-worker": {
       "label": "Worker",
       "summary": "writes one part of a split change",
       "detail": "Writes one piece of a change (code, tests and docs) when the work is split into parallel parts. It does the heavy lifting, so it gains the most from a strong model."
     },
-    "odd-verify": {
+    "gentle-ai-verify": {
       "label": "Verifier",
       "summary": "checks finished risky work against your request",
       "detail": "Checks a finished feature against what you asked for, with fresh eyes, and reports pass or fail per requirement. Runs only for risky changes."

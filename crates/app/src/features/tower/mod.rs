@@ -12,6 +12,8 @@
 //! as before. The refusal is remembered until the app quits, so an older
 //! Shell costs that one extra start once.
 
+pub mod hub;
+
 use crate::shared::button::ActionButton;
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::{Path, PathBuf};

@@ -198,7 +198,8 @@ jobs:
           packaging/server/package.sh "${{ matrix.target }}" "$VERSION"
           binary="target/${{ matrix.target }}/dist/batrix-ai-server"
           file "$binary"
-          file "$binary" | grep -q 'statically linked' || { echo "::error::$binary is not static"; exit 1; }
+          # `file` says "static-pie linked" for a static PIE (x86_64 musl).
+          file "$binary" | grep -Eq 'statically linked|static-pie linked' || { echo "::error::$binary is not static"; exit 1; }
           "$binary" version
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

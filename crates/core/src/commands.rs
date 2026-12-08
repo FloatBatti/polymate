@@ -88,7 +88,7 @@ pub fn route(text: &str) -> Option<Screen> {
         "gentle:profiles" if args.is_empty() => Screen::Profiles,
         "gentle:commands" => Screen::Palette,
         "gentle:changes" => Screen::Changes,
-        "gentle:tower" => Screen::Tower,
+        "gentle:tower" | "tower" => Screen::Tower,
         "gentle:music" | "music" => Screen::Music,
         "gentle:customize" if args.is_empty() => Screen::Settings,
         "history" if args.is_empty() => Screen::PromptHistory,
@@ -120,7 +120,6 @@ const SOON: &[(&str, &str)] = &[
     ("import", "session.soon.import"),
     ("share", "session.soon.share"),
     ("trust", "session.soon.trust"),
-    ("gentle:voice", "session.soon.voice"),
     ("gentle:images", "session.soon.images"),
     (
         "gentle:review-session-permission",
@@ -503,10 +502,13 @@ mod tests {
         assert_eq!(route("gentle:music"), Some(Screen::Music));
         // Claude Code tabs name the app's player `/music`.
         assert_eq!(route("music"), Some(Screen::Music));
+        assert_eq!(route("tower"), Some(Screen::Tower));
         assert_eq!(route("/music pause"), Some(Screen::Music));
         assert_eq!(route("/gentle:music pause"), Some(Screen::Music));
         assert!(!extension_pending("gentle:music", Some(false)));
         assert!(!soon("gentle:music"));
+        // The app dictates itself, in the composer (`/gentle:voice`).
+        assert!(!soon("gentle:voice"));
         for (name, screen) in [
             ("gentle:customize", Screen::Settings),
             ("history", Screen::PromptHistory),

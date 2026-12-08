@@ -66,6 +66,7 @@ pub mod theme_decorations;
 pub mod todo_view;
 pub mod tools;
 pub mod tower;
+pub mod tower_floor;
 pub mod transcript;
 pub mod typing_kisses;
 pub mod usage;

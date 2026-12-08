@@ -39,6 +39,7 @@ mod state;
 mod submit;
 pub mod thinking_view;
 pub mod todo_style;
+mod tower;
 mod view;
 pub use view::todo_styles::{TodoBrief, tab_ring};
 #[cfg(test)]
@@ -272,6 +273,8 @@ pub struct SessionView {
     /// The background job output on screen and its poll.
     job_output: agents::JobOutputView,
     todo: state::TodoIsland,
+    /// This tab's floor in Gentle Tower (Claude Code tabs on this computer).
+    tower: tower::TowerFloor,
     git: state::GitStatus,
     models: state::Models,
     usage: state::Usage,
@@ -404,6 +407,7 @@ impl SessionView {
         });
         // GPUI keeps decoded images until told to drop them.
         cx.on_release(|this, cx| {
+            this.tower.withdraw();
             this.image_cache.release_all(cx);
             for attachment in this.attachments.drain(..) {
                 attachment.image.remove_asset(cx);
@@ -510,6 +514,10 @@ impl SessionView {
             cx.observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
                 this.refresh_placeholders(window, cx)
             }),
+            // Dictation this tab started finished: its text goes in.
+            cx.observe_global_in::<crate::features::voice::Voice>(window, |this, window, cx| {
+                this.take_voice_transcript(window, cx)
+            }),
         ];
         let live_slots = crate::shared::overlay::LiveSlots::default();
         let live_layer = cx.new(|_| crate::shared::overlay::LiveLayer::new(live_slots.clone()));
@@ -564,6 +572,7 @@ impl SessionView {
             _agents_ticker: Task::ready(()),
             job_output: agents::JobOutputView::default(),
             todo: state::TodoIsland::default(),
+            tower: tower::TowerFloor::default(),
             git: state::GitStatus::default(),
             models: state::Models::default(),
             usage: state::Usage::default(),
@@ -606,6 +615,11 @@ impl SessionView {
             local_offset: std::cell::OnceCell::new(),
             plan_seed_asked: std::cell::Cell::new(None),
         };
+        // Gentle Tower's floor for a Claude Code tab; headless tests have no
+        // hub to write to.
+        if !cfg!(test) {
+            this.run_tower_ticker(cx);
+        }
         if start_now {
             this.ensure_started(window, cx);
         }
@@ -703,7 +717,9 @@ impl SessionView {
     /// tab follows it again as it was. Unless it was left running.
     ///
     /// [`UNDO_CLOSE_SECS`]: pi_rpc::remote::relay::UNDO_CLOSE_SECS
-    pub fn close_agent(&self, cx: &mut App) {
+    pub fn close_agent(&mut self, cx: &mut App) {
+        // The tab leaves Gentle Tower with its close, whatever runs on.
+        self.tower.close();
         if self.keep_running {
             return;
         }
