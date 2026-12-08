@@ -229,9 +229,9 @@ const PROACTIVE: [&str; 2] = [
 ];
 const ASKED: &str = "The user wants gentle_ui surfaces only on request: use gentle_ui only when they ask for one (a diagram, table, form, chart, review… or to see, map, draw or plan something visually), or to update a surface already open; otherwise answer in text.";
 const OFF_RULE: &str = "The user turned Agent UI off: gentle_ui is unavailable. Answer in text; gentle_ui surfaces earlier in the conversation are read-only for you.";
-/// A headless Claude Code session has no ExitPlanMode tool: in plan mode
-/// the model is told the app leaves it.
-const PLAN_RULE: &str = "The user picks the permission mode in the app. In plan mode there is no ExitPlanMode tool here: explore without editing, present the plan in your reply and stop; the user carries it out by picking another mode in the app.";
+/// How plan mode ends in the app: ExitPlanMode reaches the user as a
+/// dialog with the plan (`claude::Engine::asked`).
+const PLAN_RULE: &str = "The user picks the permission mode in the app. In plan mode, explore without editing; when the plan is ready, call ExitPlanMode with it: the app shows it to the user, who starts you on it or keeps you planning.";
 
 /// The system prompt's addition for Agent UI in `mode`.
 pub fn prompt(mode: &str) -> String {

@@ -311,6 +311,8 @@ impl Probe {
                 PumpItem::Message(Incoming::Exited(code)) => {
                     anyhow::bail!("backend exited ({code:?})")
                 }
+                // Only Claude Code withdraws dialogs; Pi never does.
+                PumpItem::Message(Incoming::UiWithdrawn(_)) => {}
                 PumpItem::Message(Incoming::Ui(ui)) => return Ok(LiveRecord::Ui(ui)),
                 PumpItem::Message(Incoming::Event(_)) => return Ok(LiveRecord::Event),
                 PumpItem::Closed => anyhow::bail!("backend closed"),
@@ -477,6 +479,8 @@ impl Probe {
                 PumpItem::Message(Incoming::Exited(code)) => {
                     anyhow::bail!("backend exited ({code:?})")
                 }
+                // Only Claude Code withdraws dialogs; Pi never does.
+                PumpItem::Message(Incoming::UiWithdrawn(_)) => {}
                 PumpItem::Message(Incoming::Ui(ui)) => match self.session.accept(&ui)? {
                     Some(DesktopRecord::Event(event)) => {
                         ensure!(

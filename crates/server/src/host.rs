@@ -1742,6 +1742,14 @@ impl Server {
                         state.touched(id);
                     }
                 }
+                // A question the agent withdrew before it was answered.
+                Incoming::UiWithdrawn(question) => {
+                    let mut state = self.state.lock().unwrap();
+                    if let Some(session) = state.live(id, generation) {
+                        session.questions.retain(|asked| asked.id != question);
+                        state.touched(id);
+                    }
+                }
                 Incoming::Event(event) => {
                     let mut state = self.state.lock().unwrap();
                     if let Some(session) = state.live(id, generation) {

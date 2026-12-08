@@ -54,6 +54,9 @@ pub enum Incoming {
     Event(Value),
     /// An extension UI request (dialogs and fire-and-forget updates).
     Ui(UiRequest),
+    /// The backend withdrew the dialog with this id before it was answered
+    /// (Claude Code, when a turn stops while it waits): close it.
+    UiWithdrawn(String),
     /// One diagnostic line from stderr. Never protocol data.
     Stderr(String),
     /// The child exited; `None` when it was killed by a signal.
@@ -579,13 +582,12 @@ impl PiProcess {
     /// unless the dialog already ended (see [`Self::tap`]).
     pub fn respond_ui(&self, id: &str, answer: UiAnswer) -> Result<()> {
         if let Some(engine) = &self.claude {
-            let allow = match &answer {
-                UiAnswer::Confirmed(allow) => *allow,
-                UiAnswer::Value(_) => true,
-                UiAnswer::Cancelled => false,
-            };
-            return match engine.decided(id, allow) {
-                Some(record) => self.write(&record),
+            return match engine.decided(id, &answer) {
+                Some(claude::Answered::Write(record)) => self.write(&record),
+                Some(claude::Answered::Ask(next)) => {
+                    engine.emit(next);
+                    Ok(())
+                }
                 None => Ok(()),
             };
         }
