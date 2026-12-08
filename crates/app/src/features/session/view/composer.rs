@@ -58,7 +58,7 @@ impl SessionView {
     }
 
     /// Prefer the session feed's window, falling back to the current model.
-    pub(super) fn context_window(&self) -> Option<u64> {
+    pub(in crate::features::session) fn context_window(&self) -> Option<u64> {
         self.usage.context_window.or_else(|| {
             self.models
                 .current

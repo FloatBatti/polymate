@@ -34,7 +34,7 @@ Status: **done** (a Claude Code tab has it), **copy** (a file the kit can copy a
 | gentle-music | Player | done | App's `/music` |
 | gentle-stats, gentle-tps, runtime-metrics, gentle-notifications | Usage, speed, notifications | done | App's Usage & stats and notifications |
 | gentle-shell | TUI panels and commands | n/a | The app's own views |
-| gentle-tower | Sessions hub | port (M) | App-side view over the app's sessions |
+| gentle-tower | Sessions hub | done | Gentle Shell's web tower, in the app's Tower tab, for every engine: Claude Code tabs on this computer publish a floor in its hub and format (`gentle_core::tower_floor`, `features/session/tower.rs`), take its messages and helper cancels from their inbox, and refuse commands, shell lines and the permission and review switches. `/tower` opens it from a Claude Code tab |
 | gentle-voice | Dictation, push-to-talk | done | The composer's microphone, every engine: `features/voice/voice-bridge.mjs` runs the installed package's own voice modules (`lib/voice-*.ts`) under Node, so the model, runtime, voice folder and worker are Gentle Shell's. The first click asks before downloading (sizes, folder, licenses); click again to stop; the text goes in at the cursor and is never sent. `/gentle:voice` (`/voice` on Claude Code) is the same button. No push-to-talk key: the button only |
 | session-scratch | Scratch files per session | port (M) | A Claude Code hook, if wanted |
 | gentle-fast | Fast mode | n/a | Claude Code's `/fast` |
@@ -44,4 +44,4 @@ Status: **done** (a Claude Code tab has it), **copy** (a file the kit can copy a
 
 ## Order
 
-1. Tower in the app, for every engine.
+1. session-scratch, if wanted: a Claude Code hook.

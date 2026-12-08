@@ -35,6 +35,7 @@ pub(super) const BUILTINS: &[(&str, &str)] = &[
     ("music", "session.builtins.gentle_music"),
     ("gentle:voice", "session.builtins.gentle_voice"),
     ("voice", "session.builtins.gentle_voice"),
+    ("tower", "session.builtins.tower"),
     ("compact", "session.builtins.compact"),
     ("name", "session.builtins.name"),
     ("copy", "session.builtins.copy"),
@@ -68,14 +69,15 @@ pub(crate) fn description_key_for(name: &str, claude: bool) -> Option<&'static s
 
 /// The built-ins the `/` menu and the palette leave out for the engine:
 /// with Claude Code (`claude`) every Gentle Shell command (`/gentle:…`), the
-/// app's player going by `/music`, its permission picker by `/mode` and its
-/// dictation by `/voice`; with Gentle Shell, those three, which it names
-/// `/gentle:music`, `/gentle:mode` and `/gentle:voice`.
+/// app's player going by `/music`, its permission picker by `/mode`, its
+/// dictation by `/voice` and Gentle Tower by `/tower`; with Gentle Shell,
+/// those four, which it names `/gentle:music`, `/gentle:mode`,
+/// `/gentle:voice` and `/gentle:tower`.
 pub(crate) fn left_out(name: &str, claude: bool) -> bool {
     if claude {
         name.starts_with("gentle:")
     } else {
-        matches!(name, "music" | "mode" | "voice")
+        matches!(name, "music" | "mode" | "voice" | "tower")
     }
 }
 
@@ -222,6 +224,11 @@ mod tests {
             "Claude Code tabs dictate by /voice"
         );
         assert!(left_out("voice", false));
+        assert!(
+            !left_out("tower", true),
+            "Claude Code tabs open Tower by /tower"
+        );
+        assert!(left_out("tower", false));
         assert!(!left_out("gentle:voice", false));
         assert!(
             !left_out("mode", true),
