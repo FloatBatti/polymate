@@ -547,8 +547,7 @@ impl Workspace {
                                 });
                             })
                         };
-                        let menu = menu
-                            .min_w(rems(280. / 16.).to_pixels(window.rem_size()))
+                        let menu = row_menu(menu, 280., window)
                             .item(entry(
                                 IconName::LayoutDashboard,
                                 language::text(cx, "workspace.layout.tile"),
@@ -686,7 +685,7 @@ impl Workspace {
                                 let _ = weak.update(cx, |this, cx| open(this, window, cx));
                             })
                         };
-                        menu.min_w(rems(280. / 16.).to_pixels(window.rem_size()))
+                        row_menu(menu, 280., window)
                             .item(entry(
                                 IconName::Settings,
                                 language::text(cx, "workspace.screens.configuration"),
@@ -1116,7 +1115,7 @@ pub(super) fn new_tab_menu(
     };
     let (agent, claude, terminal, canvas, tower) =
         (weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak);
-    menu.min_w(rems(260. / 16.).to_pixels(window.rem_size()))
+    row_menu(menu, 260., window)
         .item(
             item(
                 IconName::Bot,
@@ -1183,6 +1182,15 @@ pub(super) fn new_tab_menu(
         )
 }
 
+/// The width of a menu of [`menu_row`]s: at least `min` px at 100 %, and at
+/// most 640, both growing with the interface size (the menu's own cap is a
+/// fixed 500 px, which a larger interface or a longer translation outgrows).
+pub(super) fn row_menu(menu: PopupMenu, min: f32, window: &Window) -> PopupMenu {
+    let rem = window.rem_size();
+    menu.min_w(rems(min / 16.).to_pixels(rem))
+        .max_w(rems(640. / 16.).to_pixels(rem))
+}
+
 /// A two-line menu entry: icon, label, muted description, the keys bound to
 /// it (none when `keys` is `None`; see `ui::action_keys`).
 pub(super) fn menu_row(
@@ -1191,6 +1199,7 @@ pub(super) fn menu_row(
     detail: String,
     keys: Option<SharedString>,
 ) -> impl IntoElement {
+    let detail_selector = format!("{label} detail");
     h_flex()
         .debug_selector({
             let selector = label.clone();
@@ -1218,7 +1227,15 @@ pub(super) fn menu_row(
                 .flex_1()
                 .min_w_0()
                 .child(div().text_sm().text_color(ui::fg()).child(label))
-                .child(div().text_xs().text_color(ui::muted()).child(detail)),
+                .child(
+                    div()
+                        .debug_selector(move || detail_selector)
+                        // Wraps instead of running past the menu's edge.
+                        .max_w(rems(416. / 16.))
+                        .text_xs()
+                        .text_color(ui::muted())
+                        .child(detail),
+                ),
         )
         .when_some(keys, |d, keys| d.child(ui::kbd(keys)))
 }
@@ -2662,5 +2679,69 @@ pub(super) mod tests {
             assert_eq!(ws.panes.len(), panes, "nothing opened");
             assert!(ws.stages.is_empty(), "no browser card");
         });
+    }
+
+    /// The rows of the title bar's menus keep their descriptions inside the
+    /// menu at 100 % and at 150 %, in English and in the longer Spanish.
+    #[gpui_kit::test]
+    fn menu_row_descriptions_stay_inside_the_menu(cx: &mut TestAppContext) {
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        use gpui_kit::{
+            InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, div, px,
+        };
+
+        struct Probe(gpui_kit::Entity<PopupMenu>);
+        impl Render for Probe {
+            fn render(
+                &mut self,
+                _: &mut gpui_kit::Window,
+                _: &mut gpui_kit::Context<Self>,
+            ) -> impl IntoElement {
+                // Shrinks to the menu, so its right edge is the menu's.
+                div().flex().items_start().child(
+                    div()
+                        .debug_selector(|| "probe-menu".into())
+                        .child(self.0.clone()),
+                )
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        cx.update(crate::shared::themes::init);
+        let details = [
+            "Gentle Shell in this folder: Copilot, ChatGPT and every provider you sign in to",
+            "Gentle Shell en esta carpeta: Copilot, ChatGPT y cada proveedor con el que inicies sesión",
+        ];
+        for detail in details {
+            for rem in [16., 24.] {
+                let (_, cx) = cx.add_window_view(|window, cx| {
+                    window.set_rem_size(px(rem));
+                    let menu = PopupMenu::build(window, cx, move |menu, window, _| {
+                        super::row_menu(menu, 260., window).item(PopupMenuItem::element(
+                            move |_, _| {
+                                super::menu_row(
+                                    gpui_kit::assets::IconName::Bot,
+                                    "Agent tab".into(),
+                                    detail.into(),
+                                    None,
+                                )
+                            },
+                        ))
+                    });
+                    Probe(menu)
+                });
+                cx.run_until_parked();
+                let menu = cx.debug_bounds("probe-menu").expect("the menu is drawn");
+                let text = cx
+                    .debug_bounds("Agent tab detail")
+                    .expect("the detail is drawn");
+                assert!(
+                    text.right() <= menu.right(),
+                    "at {rem} px a rem the description ends at {:?}, past the menu's {:?}: {detail}",
+                    text.right(),
+                    menu.right(),
+                );
+            }
+        }
     }
 }
