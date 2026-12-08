@@ -676,7 +676,7 @@ Three sliders, 0–100% each, set the glass. **Transparency** (default 60%; 15% 
 
 **Gentle Shell updated outside the app** (`gentle-shell upgrade` in a terminal, gentle-ai's installer): new agent tabs start on it, and when the window comes to the front, and every minute while it is there, a notice names the version now installed and offers **Restart tabs** for the open tabs still on the previous one; they resume their conversations, and a tab mid-turn switches when the turn ends. Each installed version is offered once. Agents running in WSL, a VM or a container are asked again at most every 10 minutes.
 
-**Typing kisses** (Configuration › Appearance): Auto, the default, lets the composer blow small pixel kisses and hearts from the caret as you type, none while the system asks to reduce motion; Off stops them for this app only (`composerParticles` in `settings.json`).
+**Typing particles** (Configuration › Appearance): Auto, the default, lets small pixel `0` and `1` bits rise from the composer's caret in the theme's accent color as you type, none while the system asks to reduce motion; Off stops them for this app only (`composerParticles` in `settings.json`).
 
 **Panel borders** (Configuration › Appearance): Neutral, the default, outlines panes, sidebars and docks with a thin light line over dark themes (dark over light ones), as in Tern. Theme uses the theme's border color instead, Custom a color you pick beside it, and Off separates them with space only (`panelBorders` and `panelBorderColor` in `settings.json`). A split's focused pane keeps its petal edge either way.
 

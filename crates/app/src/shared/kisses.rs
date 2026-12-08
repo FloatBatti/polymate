@@ -1,7 +1,6 @@
-//! Pixel kisses: Gentle Shell's lips and heart sprites, painted dot by dot.
-//! The welcome finale blows a handful from the rose; the composer blows
-//! small ones from the caret while you type, unless Configuration turned
-//! them off (`gentle_core::typing_kisses`).
+//! The composer's typing particles: pixel `0` and `1` bits, painted dot by
+//! dot, that rise from the caret while you type, unless Configuration
+//! turned them off (`gentle_core::typing_kisses`; the name is upstream's).
 
 use gentle_core::typing_kisses::{self, TypingKisses};
 use gpui_kit::*;
@@ -34,21 +33,12 @@ pub fn set_typing(choice: TypingKisses, cx: &mut App) {
     }
 }
 
-/// Pixel lips: `#` the lips, `o` the line between them.
-pub const LIPS: [&str; 6] = [
-    "..###.###..",
-    ".#########.",
-    "###########",
-    "#ooooooooo#",
-    ".#########.",
-    "..#######..",
-];
-/// A pixel heart.
-pub const HEART: [&str; 6] = [
-    ".##.##.", "#######", "#######", ".#####.", "..###..", "...#...",
-];
+/// A pixel zero.
+pub const ZERO: [&str; 5] = [".#.", "#.#", "#.#", "#.#", ".#."];
+/// A pixel one.
+pub const ONE: [&str; 5] = [".#.", "##.", ".#.", ".#.", "###"];
 
-/// A stable pseudo-random value in 0..1 for kiss `i`'s `salt`.
+/// A stable pseudo-random value in 0..1 for particle `i`'s `salt`.
 pub fn noise(i: usize, salt: u32) -> f32 {
     let mut x = (i as u32).wrapping_mul(0x9E37_79B9) ^ salt.wrapping_mul(0x85EB_CA6B);
     x ^= x >> 15;
