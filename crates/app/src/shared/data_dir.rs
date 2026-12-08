@@ -116,16 +116,40 @@ fn finish_repoint(new: &std::path::Path, moved_from: Option<&std::path::Path>) {
     let Some(former) = recorded.as_deref().or(moved_from) else {
         return;
     };
+    let tries = new.join(REPOINT_TRIES);
     if !repoint_saved_paths(former, new) {
-        return;
-    }
-    match std::fs::remove_file(&marker) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            eprintln!("Could not remove {}: {error}", marker.display());
+        // A file that can never be rewritten (read-only, unreadable) would
+        // make every start walk the whole folder again: after a few walks
+        // that each failed, the paths left are said and the walks stop.
+        let failed = std::fs::read_to_string(&tries)
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+            .unwrap_or(0)
+            + 1;
+        if failed < REPOINT_ATTEMPTS {
+            let _ = std::fs::write(&tries, failed.to_string());
+            return;
         }
-        _ => {}
+        eprintln!(
+            "Stopped pointing saved paths at {} after {failed} attempts: the files named above still name {}.",
+            new.display(),
+            former.display()
+        );
+    }
+    for file in [&marker, &tries] {
+        match std::fs::remove_file(file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                eprintln!("Could not remove {}: {error}", file.display());
+            }
+            _ => {}
+        }
     }
 }
+
+/// How many failed walks `finish_repoint` counts so far, next to the marker.
+const REPOINT_TRIES: &str = ".polymate-repoint-tries";
+/// The walks that may fail before `finish_repoint` stops trying.
+const REPOINT_ATTEMPTS: u32 = 3;
 
 /// Folders inside the app's folder that hold no file of the app's own
 /// (installed tools, packages, repositories), so the walk skips them.
@@ -267,10 +291,11 @@ fn repoint(text: &str, from: &str, to: &str) -> String {
     out
 }
 
-/// Whether `byte` may be part of a path, so a match right after it is the
-/// tail of a longer path rather than the folder itself.
+/// Whether `byte` may be part of a folder name, so a match right after it is
+/// the tail of a longer path rather than the folder itself. A separator, a colon or a quote before a match starts the folder's own
+/// path (`file:///`, a `:` list, a `\\?\` path), so those do not count.
 fn is_path_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'\\' | b'.' | b'-' | b'_' | b':')
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')
 }
 
 #[cfg(test)]
@@ -455,6 +480,7 @@ mod tests {
         assert_eq!(read(new.join("a.json")), rewritten);
         assert_eq!(read(new.join("b.json")), saved);
         assert_eq!(read(new.join(REPOINT_MARKER)), former.to_string_lossy());
+        assert_eq!(read(new.join(REPOINT_TRIES)), "1");
 
         std::fs::remove_dir(new.join(blocked.file_name().unwrap())).unwrap();
         let later = adopt_former(&data, |_, _| panic!("nothing moves twice"));
@@ -462,7 +488,58 @@ mod tests {
         assert_eq!(read(new.join("a.json")), rewritten);
         assert_eq!(read(new.join("b.json")), rewritten);
         assert!(!new.join(REPOINT_MARKER).exists());
+        assert!(!new.join(REPOINT_TRIES).exists());
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_file_that_never_rewrites_stops_the_walks_after_a_few_starts() {
+        let data = std::env::temp_dir().join(format!("poly-giveup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let (former, new) = (data.join(FORMER), data.join("polymate"));
+        std::fs::create_dir_all(&former).unwrap();
+        let escaped = former.to_string_lossy().replace('\\', "\\\\");
+        std::fs::write(former.join("b.json"), format!("{{\"dir\":\"{escaped}\"}}")).unwrap();
+        // A folder where b.json's temporary file goes makes every rewrite fail.
+        let blocked = format!("b.json.{}.polymate-move.tmp", std::process::id());
+        std::fs::create_dir_all(former.join(&blocked)).unwrap();
+        let rename = |from: &std::path::Path, to: &std::path::Path| std::fs::rename(from, to);
+        assert_eq!(adopt_former(&data, rename), new);
+        for _ in 1..REPOINT_ATTEMPTS {
+            assert!(new.join(REPOINT_MARKER).exists());
+            adopt_former(&data, |_, _| panic!("nothing moves twice"));
+        }
+        assert!(!new.join(REPOINT_MARKER).exists());
+        assert!(!new.join(REPOINT_TRIES).exists());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_path_right_after_a_separator_or_a_colon_is_rewritten() {
+        let (from, to) = (
+            "/home/me/.local/share/batrix-ai",
+            "/home/me/.local/share/polymate",
+        );
+        assert_eq!(
+            repoint(
+                r#""/usr/bin:/home/me/.local/share/batrix-ai/bin""#,
+                from,
+                to
+            ),
+            r#""/usr/bin:/home/me/.local/share/polymate/bin""#
+        );
+        assert_eq!(
+            repoint(r#""file:///home/me/.local/share/batrix-ai/a""#, from, to),
+            r#""file:///home/me/.local/share/polymate/a""#
+        );
+        assert_eq!(
+            repoint(
+                r#""\\?\C:\Users\me\AppData\Roaming\batrix-ai\a""#,
+                r"C:\Users\me\AppData\Roaming\batrix-ai",
+                r"C:\Users\me\AppData\Roaming\polymate",
+            ),
+            r#""\\?\C:\Users\me\AppData\Roaming\polymate\a""#
+        );
     }
 
     #[test]

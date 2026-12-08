@@ -171,8 +171,12 @@ const FORMER_DATA_FOLDERS: [&str; 2] = ["batrix-ai", "float-ai-ui"];
 /// `value`, the instance record a launch saved under [`FORMER_INSTANCE_ENV`],
 /// in the folder the app moved it to: `<data dir>/batrix-ai/instance.json`
 /// (or `float-ai-ui`) as `<data dir>/polymate/instance.json`, in the same
-/// separator style. A record anywhere else is kept as it is.
+/// separator style. A record anywhere else, or one still where it was (the
+/// app could not move its folder), is kept as it is.
 fn moved_instance_record(value: &str) -> String {
+    if std::path::Path::new(value).exists() {
+        return value.to_string();
+    }
     let separator = |c: char| c == '/' || c == '\\';
     let Some(file_at) = value.rfind(separator) else {
         return value.to_string();
@@ -2122,6 +2126,17 @@ mod tests {
             parsed("BATRIX_AI_INSTANCE", "batrix-ai/instance.json"),
             instance("polymate/instance.json")
         );
+        // A record still in the former folder (the app could not move it)
+        // is the one the app writes this run: kept.
+        let dir = std::env::temp_dir()
+            .join(format!("poly-record-{}", std::process::id()))
+            .join("batrix-ai");
+        std::fs::create_dir_all(&dir).unwrap();
+        let record = dir.join("instance.json");
+        std::fs::write(&record, "{}").unwrap();
+        let record = record.to_string_lossy().into_owned();
+        assert_eq!(parsed("BATRIX_AI_INSTANCE", &record), instance(&record));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
         // Under any other folder, or another file, the value is kept.
         for kept in [
             "/data/instance.json",

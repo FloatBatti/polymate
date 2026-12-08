@@ -374,7 +374,19 @@ fn adoption(registered: bool, former: bool) -> Adoption {
 /// session: what `install` writes, where `uninstall` looks for it.
 fn registered() -> Result<bool> {
     if cfg!(target_os = "linux") {
-        Ok(config_dir()?.join("systemd/user").join(UNIT).exists())
+        // A unit file `install` wrote but could not enable does not start
+        // anything: it is no registration to keep.
+        if !config_dir()?.join("systemd/user").join(UNIT).exists() {
+            return Ok(false);
+        }
+        let enabled = Command::new("systemctl")
+            .args(["--user", "is-enabled", "--quiet", UNIT])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .context("could not run systemctl")?;
+        Ok(enabled.success())
     } else if cfg!(target_os = "macos") {
         Ok(launch_agent()?.exists())
     } else if cfg!(windows) {
