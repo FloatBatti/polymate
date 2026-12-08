@@ -2362,6 +2362,32 @@ Describe "Gentle AI's installer: its Claude Code edition, with batrix's own on t
     $doctor.Text | Should -Not -Match 'Gentle-AI-dev\.ps1, which is not there'
   }
 
+  It "keeps a renamed installer the hooks call out of export and names it on doctor once it is gone, without BATRIX_GENTLE_AI" {
+    $gaiBox = New-BatrixSandbox (Join-Path $TestDrive 'gentle-ai-gai')
+    $gai = Join-Path $TestDrive 'gentle-ai-gai/installer/gai.ps1'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $gai) | Out-Null
+    Copy-Item -LiteralPath $installer -Destination $gai
+    # A file where the copy's folder goes: the hooks call the installer itself.
+    New-Item -ItemType Directory -Path (Join-Path $gaiBox.Home 'batrix') -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $gaiBox.Home 'batrix/bin') -Value 'not a folder'
+    $run = Invoke-Batrix $gaiBox @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_AI = $gai }
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $hooks = (Read-TestJson (Join-Path $gaiBox.Home 'settings.json'))['hooks']
+    $commands = @($hooks.Values | ForEach-Object { $_ } | ForEach-Object { $_['hooks'] } | ForEach-Object { [string] $_['command'] })
+    @($commands | Where-Object { $_.StartsWith('"' + [IO.Path]::GetFullPath($gai) + '" ') }).Count | Should -BeGreaterThan 0
+    # The app never sets BATRIX_GENTLE_AI: export and doctor run without it.
+    $export = Invoke-Batrix $gaiBox @('export')
+    $export.ExitCode | Should -Be 0 -Because $export.Text
+    $text = Get-Content -Raw (Join-Path $gaiBox.Repo 'manifest/settings.json')
+    $text | Should -Not -Match 'gai\.ps1'
+    $text | Should -Not -Match 'gentleAiPrograms'
+    $text.Contains((Split-Path -Parent $gaiBox.Home).Replace('\', '\\')) | Should -BeFalse
+    $text.Contains($TestDrive.Replace('\', '\\')) | Should -BeFalse
+    Remove-Item -LiteralPath $gai -Force
+    $doctor = Invoke-Batrix $gaiBox @('doctor', '-Offline')
+    $doctor.Text | Should -Match "Gentle AI's hooks run \S*gai\.ps1, which is not there"
+  }
+
   It "calls the copy in the hooks once a later install in the same run writes it" {
     $later = New-BatrixSandbox (Join-Path $TestDrive 'gentle-ai-later-copy')
     $blocker = Join-Path $later.Home 'batrix/bin'

@@ -1638,6 +1638,7 @@ function Install-Settings {
     Backup $path
     Write-Json $path $merged
   }
+  Save-GentleAiHookPrograms
 }
 
 # The project's local files hold personal choices: make sure git ignores them, through the
@@ -2182,24 +2183,46 @@ function Read-GentleAiHooks([string] $Dir, [string] $Bin) {
 $GentleAiCommand = '^\s*(?:"(?<path>(?:[^"]*[\\/])?(?i:gentle-ai)(?:\.[A-Za-z0-9]+)?)"|gentle-ai(?:\.exe)?)(?=\s|$)'
 
 # The full path of the program a hook command runs when it is one of Gentle AI's that name this
-# machine's path to it: a quoted full path ending in gentle-ai ($GentleAiCommand), or the quoted
-# installer Find-GentleAi names now, whatever its name (the hooks call it while install's copy
-# cannot be written). $null for any other command, a bare gentle-ai among them (the user's own).
+# machine's path to it: a quoted full path ending in gentle-ai ($GentleAiCommand), or, whatever
+# its name (the hooks call the installer while install's copy cannot be written), the quoted
+# path of a program the last install recorded (Get-GentleAiRecordedPrograms) or of the installer
+# Find-GentleAi names now. $null for any other command, a bare gentle-ai among them (the user's own).
 function Get-GentleAiHookProgram([string] $Command) {
   $match = [regex]::Match($Command, $GentleAiCommand)
   if ($match.Success -and $match.Groups['path'].Success -and [IO.Path]::IsPathRooted($match.Groups['path'].Value)) { return $match.Groups['path'].Value }
   $quoted = [regex]::Match($Command, '^\s*"(?<path>[^"]+)"(?=\s|$)')
   if (-not $quoted.Success -or -not [IO.Path]::IsPathRooted($quoted.Groups['path'].Value)) { return $null }
+  try { $path = [IO.Path]::GetFullPath($quoted.Groups['path'].Value) } catch { return $null }
+  $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+  foreach ($program in @(Get-GentleAiRecordedPrograms)) {
+    try { $recorded = [IO.Path]::GetFullPath($program) } catch { continue }
+    if ([IO.Path]::IsPathRooted($program) -and [string]::Equals($path, $recorded, $comparison)) { return $quoted.Groups['path'].Value }
+  }
   $bin = Find-GentleAi
   if (-not $bin) { return $null }
-  try {
-    $bin = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($bin))
-    $path = [IO.Path]::GetFullPath($quoted.Groups['path'].Value)
-  }
+  try { $bin = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($bin)) }
   catch { return $null }
-  $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
   if ([string]::Equals($path, $bin, $comparison)) { return $quoted.Groups['path'].Value }
   return $null
+}
+
+# The full paths of the programs Gentle AI's hooks call, as the last whole-machine install
+# recorded them in this machine's float.local.json (installed.gentleAiPrograms; Save-GentleAiHookPrograms):
+# export and doctor know those hooks by them, also when Find-GentleAi names another installer or none.
+function Get-GentleAiRecordedPrograms {
+  $local = if ($LocalPath -eq $GlobalLocalPath) { $script:Local } else { Read-Local $GlobalLocalPath }
+  if (-not $local.Contains('installed') -or $local['installed'] -isnot [System.Collections.IDictionary] -or -not $local['installed'].Contains('gentleAiPrograms')) { return @() }
+  return @($local['installed']['gentleAiPrograms'] | Where-Object { $_ -is [string] })
+}
+
+# Install's record of the programs Gentle AI's hooks it wrote call (install's copy, or the
+# installer itself while no copy can be written), replaced each whole-machine install: one whose
+# Gentle AI run gave no hooks clears it.
+function Save-GentleAiHookPrograms {
+  if ($DryRun -or $script:ProjectDir) { return }
+  $programs = @(Get-GentleAiHookPrograms (Get-GentleAiHooks))
+  if ($programs.Count -eq 0 -and -not (Test-InstalledRecord 'gentleAiPrograms')) { return }
+  Write-InstalledRecord 'gentleAiPrograms' $programs
 }
 
 # The hook commands of a settings value's hooks (event -> groups -> hooks), whatever their shape.
