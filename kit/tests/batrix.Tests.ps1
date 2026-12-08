@@ -2304,6 +2304,71 @@ Describe "Gentle AI's installer: its Claude Code edition, with batrix's own on t
     foreach ($command in $gentle) { $command.StartsWith($quoted) | Should -BeTrue -Because $command }
   }
 
+  It "keeps a .cmd installer's extension in its copy" -Skip:(-not $IsWindows) {
+    $cmdbox = New-BatrixSandbox (Join-Path $TestDrive 'gentle-ai-cmd')
+    $wrapper = Join-Path $TestDrive 'gentle-ai-cmd/installer/gentle-ai.cmd'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $wrapper) | Out-Null
+    # pwsh by name: a Store install's own path cannot be run from cmd.
+    Set-Content -LiteralPath $wrapper -Value "@pwsh -NoProfile -NonInteractive -File `"$installer`" %*"
+    $run = Invoke-Batrix $cmdbox @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_AI = $wrapper }
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $cmdCopy = [IO.Path]::GetFullPath((Join-Path $cmdbox.Home 'batrix/bin/gentle-ai.cmd'))
+    $cmdCopy | Should -Exist
+    Join-Path $cmdbox.Home 'batrix/bin/gentle-ai' | Should -Not -Exist
+    $hooks = (Read-TestJson (Join-Path $cmdbox.Home 'settings.json'))['hooks']
+    $gentle = @($hooks.Values | ForEach-Object { $_ } | ForEach-Object { $_['hooks'] } | ForEach-Object { [string] $_['command'] } | Where-Object { $_ -match 'gentle-ai' })
+    $gentle.Count | Should -BeGreaterThan 0
+    foreach ($command in $gentle) { $command.StartsWith("`"$cmdCopy`" ") | Should -BeTrue -Because $command }
+    $doctor = Invoke-Batrix $cmdbox @('doctor') -Environment @{ BATRIX_GENTLE_AI = $wrapper }
+    $doctor.Text | Should -Not -Match 'gentle-ai\.cmd.*(missing|not there|not found)'
+  }
+
+  It 'replaces the copy whole when the installer changes, and leaves no temporary file' {
+    $swap = New-BatrixSandbox (Join-Path $TestDrive 'gentle-ai-swap')
+    (Invoke-Batrix $swap @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_AI = $installer }).ExitCode | Should -Be 0
+    $newer = Join-Path $TestDrive 'gentle-ai-swap/newer/gentle-ai.ps1'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $newer) | Out-Null
+    Set-Content -LiteralPath $newer -Value ((Get-Content -Raw -LiteralPath $installer) + "`n# a newer build`n")
+    $run = Invoke-Batrix $swap @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_AI = $newer }
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $swapCopy = Join-Path $swap.Home 'batrix/bin/gentle-ai.ps1'
+    (Get-FileHash -LiteralPath $swapCopy -Algorithm SHA256).Hash | Should -Be (Get-FileHash -LiteralPath $newer -Algorithm SHA256).Hash
+    @(Get-ChildItem -LiteralPath (Join-Path $swap.Home 'batrix/bin') -Force | ForEach-Object Name) | Should -Be @('gentle-ai.ps1')
+  }
+
+  It 'keeps the old copy whole and leaves no temporary file when the copy is in use' -Skip:(-not $IsWindows) {
+    $busy = New-BatrixSandbox (Join-Path $TestDrive 'gentle-ai-busy')
+    (Invoke-Batrix $busy @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_AI = $installer }).ExitCode | Should -Be 0
+    $busyCopy = Join-Path $busy.Home 'batrix/bin/gentle-ai.ps1'
+    $before = (Get-FileHash -LiteralPath $busyCopy -Algorithm SHA256).Hash
+    $newer = Join-Path $TestDrive 'gentle-ai-busy/newer/gentle-ai.ps1'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $newer) | Out-Null
+    Set-Content -LiteralPath $newer -Value ((Get-Content -Raw -LiteralPath $installer) + "`n# a newer build`n")
+    # Held open as Windows holds a running program: readable, not replaceable.
+    $held = [IO.File]::Open($busyCopy, 'Open', 'Read', 'Read')
+    try { $run = Invoke-Batrix $busy @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_AI = $newer } }
+    finally { $held.Dispose() }
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $run.Text | Should -Match "keep the copy that is there"
+    (Get-FileHash -LiteralPath $busyCopy -Algorithm SHA256).Hash | Should -Be $before
+    @(Get-ChildItem -LiteralPath (Join-Path $busy.Home 'batrix/bin') -Force | ForEach-Object Name) | Should -Be @('gentle-ai.ps1')
+  }
+
+  It "keeps the user's own hooks that call gentle-ai by name on export" {
+    $own = New-BatrixSandbox (Join-Path $TestDrive 'gentle-ai-export-own')
+    (Invoke-Batrix $own @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_AI = $installer }).ExitCode | Should -Be 0
+    $path = Join-Path $own.Home 'settings.json'
+    $settings = Read-TestJson $path
+    $settings['hooks']['SessionEnd'] = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = 'gentle-ai sdd-status --quiet' }) })
+    Write-TestJson $path $settings
+    $export = Invoke-Batrix $own @('export')
+    $export.ExitCode | Should -Be 0 -Because $export.Text
+    $text = Get-Content -Raw (Join-Path $own.Repo 'manifest/settings.json')
+    $text | Should -Match 'gentle-ai sdd-status --quiet'
+    $text | Should -Not -Match 'batrix[\\/]+bin'
+    $text.Contains((Split-Path -Parent $own.Home).Replace('\', '\\')) | Should -BeFalse
+  }
+
   It "keeps Gentle AI's hooks and this machine's paths out of the repository's settings on export" {
     $ex = New-BatrixSandbox (Join-Path $TestDrive 'gentle-ai-export-hooks')
     (Invoke-Batrix $ex @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_AI = $installer }).ExitCode | Should -Be 0

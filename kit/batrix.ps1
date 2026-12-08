@@ -2086,19 +2086,20 @@ function Get-GentleAiHooks {
 }
 
 # Where install keeps a copy of the gentle-ai that ran $Bin, for Gentle AI's hooks to call:
-# <Claude Code folder>/batrix/bin/gentle-ai, with $Bin's .exe or .ps1. Gentle Shell replaces its
+# <Claude Code folder>/batrix/bin/gentle-ai, with $Bin's extension (.exe, .cmd, .ps1 and so on;
+# Windows runs a program by it). Gentle Shell replaces its
 # package's .gentle-ai/v<version>/ folder when it updates, and hooks that named the program
 # there would fail until the next install.
 function Get-GentleAiCopyPath([string] $Bin) {
-  $extension = [IO.Path]::GetExtension($Bin)
-  $name = 'gentle-ai' + $(if ($extension -in @('.exe', '.ps1')) { $extension.ToLowerInvariant() } else { '' })
+  $name = 'gentle-ai' + [IO.Path]::GetExtension($Bin).ToLowerInvariant()
   return [IO.Path]::GetFullPath((Join-Path $ClaudeDir 'batrix' 'bin' $name))
 }
 
 # Install's copy of the gentle-ai that ran (Get-GentleAiCopyPath), written only when its size
-# or SHA-256 differ from the installer's, executable on Linux and macOS. A copy that cannot be
-# written (Windows keeps a running program locked) is named: the hooks keep an older copy, or,
-# with none there, call the installer itself until a later install writes one.
+# or SHA-256 differ from the installer's, executable on Linux and macOS, and written whole: to a
+# temporary file beside it, then renamed over it, so a hook never runs half a copy. A copy that
+# cannot be written (Windows keeps a running program locked) is named: the hooks keep an older
+# copy, or, with none there, call the installer itself until a later install writes one.
 function Install-GentleAiCopy {
   if (-not (Get-GentleAiOutput)) { return }
   $bin = $script:GentleAiRun.Bin
@@ -2106,10 +2107,13 @@ function Install-GentleAiCopy {
   if ((Test-Path -LiteralPath $copy -PathType Leaf) -and (Get-Item -LiteralPath $copy).Length -eq (Get-Item -LiteralPath $bin).Length -and (Get-Hash $copy) -eq (Get-Hash $bin)) { return }
   Step (T 'copy {0} to {1}' @((Format-Home $bin), (Format-Home $copy)))
   if ($DryRun) { return }
+  $temp = $null
   try {
     New-Item -ItemType Directory -Path (Split-Path -Parent $copy) -Force | Out-Null
-    Copy-Item -LiteralPath $bin -Destination $copy -Force
-    if (-not $IsWindows) { [IO.File]::SetUnixFileMode($copy, [IO.File]::GetUnixFileMode($bin) -bor [IO.UnixFileMode] 'UserRead, UserWrite, UserExecute') }
+    $temp = Join-Path (Split-Path -Parent $copy) ('.gentle-ai-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    Copy-Item -LiteralPath $bin -Destination $temp
+    if (-not $IsWindows) { [IO.File]::SetUnixFileMode($temp, [IO.File]::GetUnixFileMode($bin) -bor [IO.UnixFileMode] 'UserRead, UserWrite, UserExecute') }
+    [IO.File]::Move($temp, $copy, $true)
   }
   catch {
     if (Test-Path -LiteralPath $copy -PathType Leaf) {
@@ -2119,6 +2123,9 @@ function Install-GentleAiCopy {
     # No copy to call: the hooks name the installer that ran.
     $script:GentleAiRun.Hooks = Read-GentleAiHooks $script:GentleAiRun.Dir $bin
     Warn (T 'could not copy {0} to {1} ({2}): Gentle AI''s hooks run {0} until a copy can be written' @((Format-Home $bin), (Format-Home $copy), $_.Exception.Message))
+  }
+  finally {
+    if ($temp -and (Test-Path -LiteralPath $temp)) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
   }
 }
 
@@ -2159,9 +2166,9 @@ function Read-GentleAiHooks([string] $Dir, [string] $Bin) {
   return $out
 }
 
-# A hook command that runs Gentle AI's program: by a quoted path ending in gentle-ai, .exe or
-# .ps1 (install's copy, Get-GentleAiCopyPath, among them), or as a bare gentle-ai.
-$GentleAiCommand = '^\s*(?:"(?<path>(?:[^"]*[\\/])?gentle-ai(?:\.exe|\.ps1)?)"|gentle-ai(?:\.exe)?)(?=\s|$)'
+# A hook command that runs Gentle AI's program: by a quoted path ending in gentle-ai, with or
+# without an extension (install's copy, Get-GentleAiCopyPath, among them), or as a bare gentle-ai.
+$GentleAiCommand = '^\s*(?:"(?<path>(?:[^"]*[\\/])?gentle-ai(?:\.[A-Za-z0-9]+)?)"|gentle-ai(?:\.exe)?)(?=\s|$)'
 
 # The hook commands of a settings value's hooks (event -> groups -> hooks), whatever their shape.
 function Get-HookCommands($Hooks) {
@@ -2186,8 +2193,17 @@ function Get-GentleAiHookPrograms($Hooks) {
   return , $out.ToArray()
 }
 
-# $Hooks without the hooks that run Gentle AI's program ($GentleAiCommand), and without the
-# groups and events left with none: what the repository may keep of this machine's hooks.
+# Whether a hook command runs Gentle AI's program by a full path on this machine
+# ($GentleAiCommand), as install writes Gentle AI's hooks.
+function Test-GentleAiPathCommand([string] $Command) {
+  $match = [regex]::Match($Command, $GentleAiCommand)
+  return $match.Success -and $match.Groups['path'].Success -and [IO.Path]::IsPathRooted($match.Groups['path'].Value)
+}
+
+# $Hooks without the hooks that run Gentle AI's program by this machine's full path to it
+# (Test-GentleAiPathCommand), and without the groups and events left with none: what the
+# repository may keep of this machine's hooks. A hook that calls gentle-ai by name is the
+# user's own, and stays.
 function Remove-GentleAiHooks($Hooks) {
   if ($Hooks -isnot [System.Collections.IDictionary]) { return $Hooks }
   $out = [ordered]@{}
@@ -2196,7 +2212,7 @@ function Remove-GentleAiHooks($Hooks) {
     foreach ($group in @($Hooks[$event])) {
       if ($group -isnot [System.Collections.IDictionary] -or -not $group.Contains('hooks')) { $groups.Add($group); continue }
       $all = @(@($group['hooks']) | Where-Object { $null -ne $_ })
-      $kept = @($all | Where-Object { -not ($_ -is [System.Collections.IDictionary] -and [string] $_['command'] -match $GentleAiCommand) })
+      $kept = @($all | Where-Object { -not ($_ -is [System.Collections.IDictionary] -and (Test-GentleAiPathCommand ([string] $_['command']))) })
       if ($kept.Count -eq $all.Count) { $groups.Add($group); continue }
       if ($kept.Count -eq 0) { continue }
       $copy = Copy-Dict $group
