@@ -73,34 +73,36 @@ pub fn user_input(command: &Value) -> Option<Value> {
     }))
 }
 
+/// Pi's name for a Claude Code tool where Pi has the same tool, else Claude
+/// Code's own.
+pub fn tool_name(name: &str) -> &str {
+    match name {
+        GENUI_TOOL => crate::genui::TOOL,
+        DESIGN_TOOL => "gentle_design",
+        DESIGN_COMMENTS_TOOL => "gentle_design_comments",
+        "Bash" => "bash",
+        "Read" => "read",
+        "Write" => "write",
+        "Edit" => "edit",
+        "Grep" => "grep",
+        "Glob" => "find",
+        _ => name,
+    }
+}
+
 /// A Claude Code tool call as the app's tool cards know it: Pi's tool name
-/// and argument keys where Pi has the same tool, else Claude Code's own.
+/// ([`tool_name`]) and argument keys where Pi has the same tool, else Claude
+/// Code's own.
 pub fn tool_call(name: &str, input: &Value) -> (String, Value) {
     let path = || input["file_path"].clone();
-    match name {
-        GENUI_TOOL => (crate::genui::TOOL.into(), input.clone()),
-        DESIGN_TOOL => ("gentle_design".into(), input.clone()),
-        DESIGN_COMMENTS_TOOL => ("gentle_design_comments".into(), input.clone()),
-        "Bash" => (
-            "bash".into(),
-            json!({"command": input["command"], "description": input["description"]}),
-        ),
-        "Read" => ("read".into(), json!({"path": path()})),
-        "Write" => (
-            "write".into(),
-            json!({"path": path(), "content": input["content"]}),
-        ),
-        "Edit" => ("edit".into(), json!({"path": path()})),
-        "Grep" => (
-            "grep".into(),
-            json!({"pattern": input["pattern"], "path": input["path"]}),
-        ),
-        "Glob" => (
-            "find".into(),
-            json!({"pattern": input["pattern"], "path": input["path"]}),
-        ),
-        _ => (name.to_string(), input.clone()),
-    }
+    let args = match name {
+        "Bash" => json!({"command": input["command"], "description": input["description"]}),
+        "Read" | "Edit" => json!({"path": path()}),
+        "Write" => json!({"path": path(), "content": input["content"]}),
+        "Grep" | "Glob" => json!({"pattern": input["pattern"], "path": input["path"]}),
+        _ => input.clone(),
+    };
+    (tool_name(name).to_string(), args)
 }
 
 /// The diff an `Edit` card shows: the old lines removed, the new ones added.
@@ -642,14 +644,11 @@ impl Translator {
                 }
                 _ => Value::Null,
             };
-            let tool_name = self
-                .calls
-                .get(call_id)
-                .map(|(name, input)| tool_call(name, input).0);
+            let name = self.calls.get(call_id).map(|(name, _)| tool_name(name));
             out.push(json!({
                 "type": "tool_execution_end",
                 "toolCallId": call_id,
-                "toolName": tool_name,
+                "toolName": name,
                 "isError": result["is_error"].as_bool().unwrap_or(false),
                 "result": {"content": pi_content(&result["content"]), "details": details},
             }));

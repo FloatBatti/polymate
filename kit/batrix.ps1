@@ -1882,9 +1882,6 @@ function Set-GentleSkillNames([string] $Text) {
   return $Text
 }
 
-# The files Gentle Shell's skill $Name should have in a skills folder (relative path ->
-# bytes), or $null when the package has no such skill. Its Markdown files name the copied
-# skills as the Claude Code folder does.
 # $Text with the replacements of $Map (Gentle Shell's text -> Claude Code's, from
 # manifest/gentle.json), the longest first so a sentence goes before the names in it.
 function Set-GentleText([string] $Text, $Map) {
@@ -1892,6 +1889,9 @@ function Set-GentleText([string] $Text, $Map) {
   return $Text
 }
 
+# The files Gentle Shell's skill $Name should have in a skills folder (relative path ->
+# bytes), or $null when the package has no such skill. Its Markdown files name the copied
+# skills as the Claude Code folder does.
 function Get-GentleSkillFiles([string] $Name) {
   $source = Join-Path $GentlePackage "skills/$Name"
   if (-not (Test-Path -LiteralPath (Join-Path $source 'SKILL.md') -PathType Leaf)) { return $null }

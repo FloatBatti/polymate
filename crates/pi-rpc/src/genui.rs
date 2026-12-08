@@ -360,6 +360,16 @@ pub(crate) fn event_line(seq: u64, args: &str, idle: bool) -> Vec<u8> {
     line
 }
 
+/// The tab's turn started (`idle` false) or ended, for the server: what
+/// Gentle Shell's design tools take for Pi's `isIdle`.
+pub(crate) fn state_line(idle: bool) -> Vec<u8> {
+    let mut line = json!({"type": "state", "idle": idle})
+        .to_string()
+        .into_bytes();
+    line.push(b'\n');
+    line
+}
+
 /// Write `line` to the server.
 pub(crate) fn send(writer: &mut TcpStream, line: &[u8]) -> std::io::Result<()> {
     writer.write_all(line)?;
@@ -558,6 +568,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The server starts on every Node the app accepts (22.6 and later):
+    /// `stripTypeScriptTypes` (Node 22.13 and 23.2) is looked up, never
+    /// imported by name, which would fail the whole module on an older one.
+    #[test]
+    fn the_server_imports_no_newer_node_api_by_name() {
+        let source = include_str!("../../app/src/features/genui/gentle-ui-mcp.mjs");
+        for line in source.lines() {
+            assert!(
+                !(line.trim_start().starts_with("import") && line.contains("stripTypeScriptTypes")),
+                "{line}"
+            );
+        }
+        assert!(source.contains("typeof nodeModule.stripTypeScriptTypes === \"function\""));
+    }
+
     /// Node 22.6 or later on this machine's PATH, else `None` (the test
     /// that needs it says so and passes).
     fn node() -> Option<PathBuf> {
@@ -600,8 +625,9 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
 	pi.registerTool({
 		name: "gentle_design",
 		description: "Drive the canvas; then call gentle_design_comments.",
-		parameters: Type.Object({ action: Type.Union([Type.Literal("open"), Type.Literal("stop")]), ids: Type.Optional(Type.Array(Type.String())) }),
-		async execute(_id: string, params: { action: string }, _signal: unknown, _update: unknown, ctx: { cwd: string }) {
+		parameters: Type.Object({ action: Type.Union([Type.Literal("open"), Type.Literal("stop"), Type.Literal("idle")]), ids: Type.Optional(Type.Array(Type.String())) }),
+		async execute(_id: string, params: { action: string }, _signal: unknown, _update: unknown, ctx: { cwd: string; isIdle(): boolean }) {
+			if (params.action === "idle") return { content: [{ type: "text", text: "idle" }], details: { idle: ctx.isIdle() } };
 			cwd = ctx.cwd;
 			const url = "http://127.0.0.1:5000/t/d/login/";
 			pi.sendUserMessage([{ type: "text", text: "Canvas comment: bigger button. Resolve it with gentle_design_comments." }, { type: "image", data: "AAAA", mimeType: "image/png" }]);
@@ -619,11 +645,13 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
 
     /// The server with Gentle Shell's design extension: its tools served as
     /// `design` and `design_comments` beside `ui`, every text naming them as
-    /// Claude Code does, the canvas in `_meta`, a canvas comment sent to the
-    /// app as the user's message, and the canvas stopped when the tab ends.
+    /// Claude Code does, the design skill's hint as instructions only while
+    /// the skill is installed, the canvas in `_meta`, a canvas comment sent
+    /// to the app as the user's message, the turn's state as the app reports
+    /// it, and the canvas stopped when the tab ends.
     #[test]
     fn the_server_runs_gentle_shells_design_and_relays_its_comments() {
-        use std::process::{Command, Stdio};
+        use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
         let Some(node) = node() else {
             eprintln!("skipped: Node.js 22.6+ is not on PATH");
@@ -637,44 +665,69 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
         let design = fake_design(&dir);
         let project = dir.join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let channel = Channel::open().unwrap();
-        let tab = launch(
-            &Server {
-                node,
-                adapter: dir.join("gentle-ui-mcp.mjs"),
-                extension: dir.join("gentle-ui.ts"),
-            },
-            &channel,
-            "proactive",
-            &project,
-            Some(&design),
+        // Claude Code's folder, with the design skill and without it.
+        let with_skill = dir.join("claude");
+        std::fs::create_dir_all(with_skill.join("skills/design")).unwrap();
+        std::fs::write(
+            with_skill.join("skills/design/SKILL.md"),
+            "---\nname: design\n---\n",
         )
         .unwrap();
-        let config: Value =
-            serde_json::from_str(&std::fs::read_to_string(&tab.args[1]).unwrap()).unwrap();
-        let entry = &config["mcpServers"][SERVER];
-        let mut server = Command::new(entry["command"].as_str().unwrap())
-            .args(
-                entry["args"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|arg| arg.as_str().unwrap()),
-            )
-            .envs(tab.env.iter().map(|(key, value)| (key, value)))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut stdin = server.stdin.take().unwrap();
-        let mut stdout = BufReader::new(server.stdout.take().unwrap());
-        let mut call = |request: Value| {
+        let without_skill = dir.join("claude-bare");
+        std::fs::create_dir_all(&without_skill).unwrap();
+        let mcp = Server {
+            node,
+            adapter: dir.join("gentle-ui-mcp.mjs"),
+            extension: dir.join("gentle-ui.ts"),
+        };
+        // Run it as Claude Code does, with Claude Code's folder `claude`.
+        let start =
+            |channel: &Channel, claude: &Path| -> (Child, ChildStdin, BufReader<ChildStdout>) {
+                let tab = launch(&mcp, channel, "proactive", &project, Some(&design)).unwrap();
+                let config: Value =
+                    serde_json::from_str(&std::fs::read_to_string(&tab.args[1]).unwrap()).unwrap();
+                let entry = &config["mcpServers"][SERVER];
+                let mut child = Command::new(entry["command"].as_str().unwrap())
+                    .args(
+                        entry["args"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|arg| arg.as_str().unwrap()),
+                    )
+                    .envs(tab.env.iter().map(|(key, value)| (key, value)))
+                    .env("CLAUDE_CONFIG_DIR", claude)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                let stdin = child.stdin.take().unwrap();
+                let stdout = BufReader::new(child.stdout.take().unwrap());
+                (child, stdin, stdout)
+            };
+        let ask = |stdin: &mut ChildStdin, stdout: &mut BufReader<ChildStdout>, request: Value| {
             writeln!(stdin, "{request}").unwrap();
             let mut line = String::new();
             stdout.read_line(&mut line).unwrap();
             serde_json::from_str::<Value>(&line).unwrap()
         };
+
+        // Without the design skill the model gets no hint about it.
+        let bare = Channel::open().unwrap();
+        let (mut other, mut other_in, mut other_out) = start(&bare, &without_skill);
+        let started = ask(
+            &mut other_in,
+            &mut other_out,
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        );
+        assert_eq!(started["result"].get("instructions"), None, "{started}");
+        drop(other_in);
+        let _ = other.wait();
+
+        let channel = Channel::open().unwrap();
+        let (mut server, mut stdin, mut stdout) = start(&channel, &with_skill);
+        let mut call = |request: Value| ask(&mut stdin, &mut stdout, request);
 
         let started =
             call(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}));
@@ -734,6 +787,28 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
             json!({"type": "image", "data": "AAAA", "mimeType": "image/png"})
         );
 
+        // Idle until the app says a turn runs, and again once it ends.
+        let mut id = 10;
+        let mut idle = || {
+            id += 1;
+            let answer = call(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {"name": "design", "arguments": {"action": "idle"}}}));
+            answer["result"]["_meta"]["batrix"]["details"]["idle"].clone()
+        };
+        assert_eq!(idle(), true);
+        let mut writer = link.try_clone().unwrap();
+        for state in [false, true] {
+            writeln!(writer, "{}", json!({"type": "state", "idle": state})).unwrap();
+            let heard = (0..100).any(|_| {
+                if idle() == state {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+                false
+            });
+            assert!(heard, "the server takes the app's state: idle {state}");
+        }
+
         // The tab ends: the canvas stops before the server exits.
         drop(stdin);
         let _ = server.wait();
@@ -743,6 +818,10 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
                 .as_deref(),
             Some("yes")
         );
+        // A state line is no panel event: nothing answered it.
+        let mut rest = String::new();
+        let _ = BufReader::new(link).read_to_string(&mut rest);
+        assert_eq!(rest, "");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

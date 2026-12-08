@@ -252,6 +252,8 @@ pub(crate) struct Engine {
     /// The tab's gentle_ui server, once it connected ([`crate::genui`]).
     genui: Mutex<Option<std::net::TcpStream>>,
     genui_seq: AtomicU64,
+    /// Canvas messages Claude Code did not take, for their notices' ids.
+    genui_lost: AtomicU64,
     /// Where events the engine makes itself go (set as the process starts).
     incoming: std::sync::OnceLock<async_channel::Sender<Incoming>>,
     /// Panel messages the engine wrote to Claude Code: their echo
@@ -288,9 +290,21 @@ impl Engine {
             .is_some_and(|tx| tx.send_blocking(incoming).is_ok())
     }
 
-    /// The tab's gentle_ui server connected; `writer` reaches it.
+    /// The tab's gentle_ui server connected; `writer` reaches it. It takes
+    /// the tab for idle until told otherwise, so a running turn is said.
     pub(crate) fn connect_genui(&self, writer: std::net::TcpStream) {
-        *self.genui.lock().unwrap() = Some(writer);
+        let mut server = self.genui.lock().unwrap();
+        let writer = server.insert(writer);
+        if self.translator.lock().unwrap().running() {
+            let _ = crate::genui::send(writer, &crate::genui::state_line(false));
+        }
+    }
+
+    /// Tell the tab's server, when connected, that a turn started or ended.
+    fn genui_state(&self, idle: bool) {
+        if let Some(writer) = self.genui.lock().unwrap().as_mut() {
+            let _ = crate::genui::send(writer, &crate::genui::state_line(idle));
+        }
     }
 
     /// The tab's gentle_ui server went away.
@@ -316,7 +330,8 @@ impl Engine {
     /// notices for the app, and the messages for the agent, written to
     /// Claude Code with `write` (or kept for the next prompt). A `message`
     /// line (a comment left on Gentle Shell's design canvas) is the user's:
-    /// written as their message, images included, and shown when echoed.
+    /// written as their message, images included, and shown when echoed;
+    /// an empty one is dropped, and one Claude Code did not take is a notice.
     pub(crate) fn genui_answer(
         &self,
         answer: &Value,
@@ -326,11 +341,25 @@ impl Engine {
         match answer["type"].as_str() {
             Some("message") => {
                 let content = user_content(&answer["content"]);
-                write(&json!({
-                    "type": "user",
-                    "message": {"role": "user", "content": content},
-                    "parent_tool_use_id": null,
-                }));
+                let empty = match &content {
+                    Value::Array(blocks) => blocks.is_empty(),
+                    Value::String(text) => text.is_empty(),
+                    _ => true,
+                };
+                if !empty
+                    && !write(&json!({
+                        "type": "user",
+                        "message": {"role": "user", "content": content},
+                        "parent_tool_use_id": null,
+                    }))
+                {
+                    let n = self.genui_lost.fetch_add(1, Ordering::Relaxed) + 1;
+                    out.push(crate::genui::notice(
+                        format!("genui-message-{n}"),
+                        "A message from the design canvas could not reach Claude Code".into(),
+                        Some("error".into()),
+                    ));
+                }
             }
             // A review waiting for the user's decisions shows meanwhile.
             Some("update") => {
@@ -750,12 +779,18 @@ impl Engine {
             _ => {
                 let shown = self.as_typed(record);
                 let mut translator = self.translator.lock().unwrap();
+                let was_running = translator.running();
                 let mut out: Vec<Incoming> = translator
                     .record(shown.as_ref().unwrap_or(record))
                     .into_iter()
                     .map(Incoming::Event)
                     .collect();
+                let running = translator.running();
                 drop(translator);
+                // The tab's server hears a turn start or end, once.
+                if running != was_running {
+                    self.genui_state(!running);
+                }
                 out.extend(self.mode_status());
                 let mut translator = self.translator.lock().unwrap();
                 // Subagents reach the Helpers chip and the Agents panel as
@@ -1448,6 +1483,87 @@ mod tests {
         let echo = json!({"type": "user", "parent_tool_use_id": null,
             "message": {"role": "user", "content": "Two comments on login"}});
         assert!(!engine.line(&echo).is_empty());
+    }
+
+    /// A canvas message Claude Code did not take is not lost silently: the
+    /// app hears it, once per message.
+    #[test]
+    fn a_canvas_message_that_does_not_reach_claude_code_is_reported() {
+        let engine = Engine::default();
+        let comment = json!({"type": "message", "content": "bigger button"});
+        let notices: Vec<_> = (0..2)
+            .flat_map(|_| engine.genui_answer(&comment, |_| false))
+            .map(|incoming| match incoming {
+                Incoming::Ui(UiRequest {
+                    id,
+                    method:
+                        UiMethod::Notify {
+                            message,
+                            notify_type,
+                        },
+                    ..
+                }) => (id, message, notify_type),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(notices.len(), 2);
+        assert_ne!(notices[0].0, notices[1].0, "each notice has its own id");
+        assert!(notices[0].1.contains("Claude Code"), "{:?}", notices[0]);
+        assert_eq!(notices[0].2.as_deref(), Some("error"));
+    }
+
+    /// A canvas message with nothing Claude Code can read (no text, no
+    /// image) is not written, and says nothing.
+    #[test]
+    fn an_empty_canvas_message_is_not_written() {
+        let engine = Engine::default();
+        for content in [
+            json!(""),
+            json!([]),
+            json!([{"type": "thinking", "thinking": "x"}]),
+            Value::Null,
+        ] {
+            let incoming = engine
+                .genui_answer(&json!({"type": "message", "content": content}), |line| {
+                    panic!("nothing is written: {line}")
+                });
+            assert!(incoming.is_empty(), "{content}: {incoming:?}");
+        }
+    }
+
+    /// The tab's server hears when a turn starts and ends (what its design
+    /// tools take for Pi's `isIdle`), once per change, and the state at
+    /// connecting when a turn is already running.
+    #[test]
+    fn the_server_hears_when_a_turn_starts_and_ends() {
+        let engine = Engine::default();
+        let prompt = json!({"type": "user", "parent_tool_use_id": null,
+            "message": {"role": "user", "content": "hi"}});
+        let result = json!({"type": "result", "subtype": "success", "is_error": false});
+        // No server yet: nothing to tell, and nothing fails.
+        engine.line(&prompt);
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        engine.connect_genui(std::net::TcpStream::connect(("127.0.0.1", port)).unwrap());
+        let (server, _) = listener.accept().unwrap();
+        server
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut server = BufReader::new(server);
+        let mut next = || {
+            let mut line = String::new();
+            server.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        assert_eq!(next(), json!({"type": "state", "idle": false}));
+        engine.line(&result);
+        assert_eq!(next(), json!({"type": "state", "idle": true}));
+        engine.line(&result);
+        engine.line(&prompt);
+        engine.line(&prompt);
+        assert_eq!(next(), json!({"type": "state", "idle": false}));
+        engine.line(&result);
+        assert_eq!(next(), json!({"type": "state", "idle": true}));
     }
 
     /// A message that must not start a turn (a template inserted between

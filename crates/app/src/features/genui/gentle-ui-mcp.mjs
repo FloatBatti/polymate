@@ -21,9 +21,14 @@
 // `_meta` to the app (stream-json `tool_use_result`) without showing it to
 // the model, so a panel's spec never costs tokens twice.
 
-import { register } from "node:module";
+import { existsSync } from "node:fs";
+// Looked up, not imported by name: `stripTypeScriptTypes` exists from Node
+// 22.13 and 23.2 only, and a missing named import would stop the server.
+import * as nodeModule from "node:module";
 import { createInterface } from "node:readline";
 import { connect } from "node:net";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // The extension's runtime imports, answered here: Pi's packages are not
@@ -61,9 +66,11 @@ const SHIMS = {
 const shimUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
 // Gentle Shell's TypeScript sits under node_modules, where Node refuses to
 // strip types itself: this hook strips them there, from the files as they are.
+// A Node without stripTypeScriptTypes leaves them to Node, which refuses them:
+// the design extension then does not load and gentle_ui still does.
 const hooks = `
 	import { readFile } from "node:fs/promises";
-	import { stripTypeScriptTypes } from "node:module";
+	import * as nodeModule from "node:module";
 	import { fileURLToPath } from "node:url";
 	const shims = ${JSON.stringify(Object.fromEntries(Object.entries(SHIMS).map(([name, source]) => [name, shimUrl(source)])))};
 	export async function resolve(specifier, context, next) {
@@ -71,14 +78,14 @@ const hooks = `
 		return next(specifier, context);
 	}
 	export async function load(url, context, next) {
-		if (url.startsWith("file:") && url.endsWith(".ts") && url.includes("/node_modules/")) {
+		if (typeof nodeModule.stripTypeScriptTypes === "function" && url.startsWith("file:") && url.endsWith(".ts") && url.includes("/node_modules/")) {
 			const source = await readFile(fileURLToPath(url), "utf8");
-			return { format: "module", source: stripTypeScriptTypes(source), shortCircuit: true };
+			return { format: "module", source: nodeModule.stripTypeScriptTypes(source), shortCircuit: true };
 		}
 		return next(url, context);
 	}
 `;
-register(shimUrl(hooks));
+nodeModule.register(shimUrl(hooks));
 
 // The extensions' tools, served under the app's own names: Claude Code calls
 // them `mcp__batrix__<served>`. Every text the model reads (descriptions,
@@ -150,7 +157,11 @@ const pi = {
 		});
 	},
 };
-const context = (idle = true) => ({
+// Whether the tab is between turns, as the app reports it
+// (`{type: "state", idle}` down the channel): what the design extension's
+// tools and canvas messages take for Pi's isIdle. Panel events carry their own.
+let appIdle = true;
+const context = (idle = appIdle) => ({
 	cwd: process.env.BATRIX_GENUI_CWD || process.cwd(),
 	isIdle: () => idle,
 	sessionManager: { getBranch: () => [] },
@@ -169,15 +180,24 @@ gentleUi(pi);
 // Gentle Shell's design extension, straight from its package; without it
 // (or when it fails to load) the server serves gentle_ui alone. What the
 // extension appends to Pi's system prompt goes in this server's
-// instructions, which Claude Code gives the model.
+// instructions, which Claude Code gives the model; Pi appends it only while
+// the skill is there, so here only while Claude Code has the `design` skill
+// (its own folder's or the project's).
+const designSkill = () => {
+	const config = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+	const project = join(process.env.BATRIX_GENUI_CWD || process.cwd(), ".claude");
+	return [config, project].some((dir) => existsSync(join(dir, "skills", "design", "SKILL.md")));
+};
 let instructions;
-if (designPath) {
+if (designPath && typeof nodeModule.stripTypeScriptTypes !== "function") {
+	process.stderr.write(`gentle-ui-mcp: Gentle Shell's design extension needs Node.js 22.13 or later (this is ${process.version}); serving gentle_ui alone\n`);
+} else if (designPath) {
 	try {
 		const { default: gentleDesign } = await import(pathToFileURL(designPath).href);
 		gentleDesign(pi, { env: { ...process.env, GENTLE_DESIGN_OPEN_BROWSER: "0" } });
 		const lib = await import(new URL("../lib/gentle-design.ts", pathToFileURL(designPath)).href).catch(() => ({}));
 		const hint = Array.isArray(lib.DESIGN_PROMPT_HINT) ? lib.DESIGN_PROMPT_HINT.join("\n") : lib.DESIGN_PROMPT_HINT;
-		if (typeof hint === "string" && hint) instructions = forModel(hint);
+		if (typeof hint === "string" && hint && designSkill()) instructions = forModel(hint);
 	} catch (error) {
 		process.stderr.write(`gentle-ui-mcp: Gentle Shell's design extension did not load: ${error?.message ?? error}\n`);
 	}
@@ -291,7 +311,9 @@ input.on("close", async () => {
 // One line each way. The app sends `{seq, args, idle}` with the command's
 // arguments (what Pi's `/gentle-ui:event <args>` gets); this server answers
 // `{type: "event", seq, messages, widgets, notes}` or `{..., error}`. Partial
-// results of a waiting review go up as `{type: "update", details}`.
+// results of a waiting review go up as `{type: "update", details}`. The app
+// also sends `{type: "state", idle}` when the tab's turn starts or ends,
+// which needs no answer.
 
 const channel = (() => {
 	const port = Number(process.env.BATRIX_GENUI_PORT);
@@ -310,20 +332,24 @@ const channel = (() => {
 			const line = buffer.slice(0, newline);
 			buffer = buffer.slice(newline + 1);
 			if (line.trim() === "") continue;
+			let request;
+			try {
+				request = JSON.parse(line);
+			} catch {
+				continue;
+			}
+			if (request?.type === "state") {
+				appIdle = request.idle !== false;
+				continue;
+			}
 			// One event at a time, in order, as Pi runs commands.
-			queue = queue.then(() => runEvent(line));
+			queue = queue.then(() => runEvent(request));
 		}
 	});
 	const write = (message) => {
 		if (!socket.destroyed) socket.write(`${JSON.stringify(message)}\n`);
 	};
-	async function runEvent(line) {
-		let request;
-		try {
-			request = JSON.parse(line);
-		} catch {
-			return;
-		}
+	async function runEvent(request) {
 		const command = commands.get(EVENT_COMMAND);
 		collected = { messages: [], widgets: [], notes: [] };
 		try {
