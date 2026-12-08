@@ -305,7 +305,7 @@ impl SettingsPage {
                 "settings-nav-agents-kit",
                 "settings.nav.agents.kit",
                 "settings.nav.agents.kit.description",
-                "kit batrix claude code setup install doctor check plugins mods skills subagent models preset verbosity permissions output style",
+                "kit poly claude code setup install doctor check plugins mods skills subagent models preset verbosity permissions output style",
             ),
             Self::AgentsProfiles => (
                 C::Agents,

@@ -14,10 +14,10 @@ use std::path::{Path, PathBuf};
 
 /// The line that marks a `gsd` file as ours, so it is never overwritten or
 /// refreshed when it belongs to something else.
-const MARKER: &str = "batrix-ai gsd shim";
-/// The marker of shims written before the app was renamed batrix-ai: still
+const MARKER: &str = "polymate gsd shim";
+/// The markers of shims written before the app was renamed polymate: still
 /// ours, so they are refreshed (and get the new marker) instead of orphaned.
-const FORMER_MARKER: &str = "float-ai-ui gsd shim";
+const FORMER_MARKERS: [&str; 2] = ["batrix-ai gsd shim", "float-ai-ui gsd shim"];
 
 /// Where the app keeps the shim: `~/.local/bin` on macOS and Linux (usually on
 /// PATH already), its own data folder on Windows.
@@ -52,13 +52,15 @@ fn shim_body(exe: &Path) -> String {
 
 fn is_ours(path: &Path) -> bool {
     std::fs::read_to_string(path)
-        .is_ok_and(|body| body.contains(MARKER) || body.contains(FORMER_MARKER))
+        .is_ok_and(|body| body.contains(MARKER) || FORMER_MARKERS.iter().any(|m| body.contains(m)))
 }
 
 /// The local shell may append to PATH in its profile, after our fallback.
 /// Only that fallback yields to a foreign gsd; never change the user's shim.
 pub(super) fn write_terminal_shim(path: &Path, exe: &Path) -> std::io::Result<()> {
     let body = shim_body(exe);
+    #[cfg(unix)]
+    let [newer, older] = FORMER_MARKERS;
     #[cfg(unix)]
     let body = body.replacen(
         "#!/bin/sh\n",
@@ -72,7 +74,7 @@ while [ -n "$remaining" ]; do
     candidate=$dir/gsd
     [ -f "$candidate" ] && [ -x "$candidate" ] || continue
     [ "$candidate" -ef "$0" ] && continue
-    command -p grep -Fqx -e '# {MARKER}' -e '# {FORMER_MARKER}' 2>/dev/null < "$candidate" && break
+    command -p grep -Fqx -e '# {MARKER}' -e '# {newer}' -e '# {older}' 2>/dev/null < "$candidate" && break
     exec "$candidate" "$@"
 done
 "#
@@ -104,7 +106,7 @@ fn write_shim_body(path: &Path, body: String) -> std::io::Result<()> {
 
 /// At startup: point an installed shim at this executable again (an update
 /// or a moved app changes its path). Never creates one, and an isolated copy
-/// (`BATRIX_AI_DATA_DIR`) leaves the user's `gsd` alone.
+/// (`POLYMATE_DATA_DIR`) leaves the user's `gsd` alone.
 pub fn refresh() {
     if crate::shared::data_dir::overridden() {
         return;
@@ -125,16 +127,17 @@ pub fn refresh() {
 /// PATH still has that entry, and off the startup path (it runs PowerShell).
 #[cfg(windows)]
 fn repoint_former_path(shim: &Path) {
-    let (Some(dir), Some(former)) = (
-        shim.parent(),
-        crate::shared::data_dir::former().map(|dir| dir.join("bin")),
-    ) else {
+    let Some(dir) = shim.parent() else {
         return;
     };
     let path = std::env::var_os("PATH").unwrap_or_default();
-    if !names_former(&path, &former, dir) {
+    let Some(former) = crate::shared::data_dir::formers()
+        .into_iter()
+        .map(|former| former.join("bin"))
+        .find(|former| names_former(&path, former, dir))
+    else {
         return;
-    }
+    };
     let dir = dir.to_path_buf();
     std::thread::spawn(move || {
         if let Err(error) = replace_on_path(&former, &dir) {
@@ -284,7 +287,7 @@ mod tests {
     fn shim_passes_cwd_and_is_recognized_as_ours() {
         let dir = std::env::temp_dir().join(format!("gsd-shim-test-{}", std::process::id()));
         let path = dir.join("gsd");
-        let exe = std::path::Path::new("/Apps/Gentle Shell/batrix-ai");
+        let exe = std::path::Path::new("/Apps/Gentle Shell/polymate");
         write_shim(&path, exe).unwrap();
         let body = std::fs::read_to_string(&path).unwrap();
         assert_eq!(body, shim_body(exe));
@@ -300,19 +303,20 @@ mod tests {
 
     #[test]
     fn a_shim_from_before_the_rename_is_ours_and_gets_the_new_marker() {
-        use super::{FORMER_MARKER, MARKER};
+        use super::{FORMER_MARKERS, MARKER};
         let scratch = crate::TestDir::new();
         let path = scratch.0.join("gsd");
-        let old =
-            shim_body(std::path::Path::new("/Apps/float-ai-ui")).replace(MARKER, FORMER_MARKER);
-        std::fs::write(&path, &old).unwrap();
-        assert!(is_ours(&path));
-        // What `refresh` does with a shim that is ours.
-        let exe = std::path::Path::new("/Apps/batrix-ai");
-        write_shim(&path, exe).unwrap();
-        let body = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(body, shim_body(exe));
-        assert!(body.contains(MARKER) && !body.contains(FORMER_MARKER));
+        for former in FORMER_MARKERS {
+            let old = shim_body(std::path::Path::new("/Apps/old")).replace(MARKER, former);
+            std::fs::write(&path, &old).unwrap();
+            assert!(is_ours(&path), "{former}");
+            // What `refresh` does with a shim that is ours.
+            let exe = std::path::Path::new("/Apps/polymate");
+            write_shim(&path, exe).unwrap();
+            let body = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(body, shim_body(exe));
+            assert!(body.contains(MARKER) && !body.contains(former));
+        }
     }
 
     #[cfg(windows)]
@@ -321,7 +325,7 @@ mod tests {
         use super::names_former;
         use std::{ffi::OsStr, path::Path};
         let former = Path::new(r"C:\Users\a\AppData\Roaming\float-ai-ui\bin");
-        let dir = Path::new(r"C:\Users\a\AppData\Roaming\batrix-ai\bin");
+        let dir = Path::new(r"C:\Users\a\AppData\Roaming\polymate\bin");
         let path = OsStr::new(r"C:\Windows;c:\users\a\appdata\roaming\FLOAT-AI-UI\bin\;C:\x");
         assert!(names_former(path, former, dir));
         assert!(!names_former(OsStr::new(r"C:\Windows;C:\x"), former, dir));
@@ -433,14 +437,16 @@ mod tests {
         let other = scratch.0.join("gsd");
         write_shim(&other, &scratch.0.join("missing Desktop")).unwrap();
         assert_desktop();
-        // A shim from before the rename is ours too.
-        executable(
-            &other,
-            super::shim_body(&scratch.0.join("missing Desktop"))
-                .replace(super::MARKER, super::FORMER_MARKER)
-                .as_str(),
-        );
-        assert_desktop();
+        // A shim from before either rename is ours too.
+        for former in super::FORMER_MARKERS {
+            executable(
+                &other,
+                super::shim_body(&scratch.0.join("missing Desktop"))
+                    .replace(super::MARKER, former)
+                    .as_str(),
+            );
+            assert_desktop();
+        }
         executable(
             &other,
             "#!/bin/sh\nprintf '<%s>\\n' \"$@\"\nprintf 'foreign\\n' >&2\nexit 23\n",

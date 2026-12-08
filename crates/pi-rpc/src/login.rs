@@ -200,7 +200,7 @@ impl LoginHelper {
             None => resolve_node(&spec.cwd)?,
         };
         let script =
-            std::env::temp_dir().join(format!("batrix-ai-login-{}.mjs", env!("CARGO_PKG_VERSION")));
+            std::env::temp_dir().join(format!("polymate-login-{}.mjs", env!("CARGO_PKG_VERSION")));
         if std::fs::read_to_string(&script).ok().as_deref() != Some(SCRIPT) {
             std::fs::write(&script, SCRIPT)?;
         }

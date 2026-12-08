@@ -1,13 +1,13 @@
-# batrix-ai
+# Polymate
 
-batrix-ai's own rules. Where one differs from a rule above it, this one wins.
+Polymate's own rules. Where one differs from a rule above it, this one wins.
 
-<!-- float:verbosity -->
+<!-- poly:verbosity -->
 ## Response length
 
 - Default to short answers. Start with the minimum useful response, and expand only when the user asks or the task genuinely needs it.
 - If unsure about length or detail, choose the shorter response.
-<!-- /float:verbosity -->
+<!-- /poly:verbosity -->
 
 ## Artifacts language
 
@@ -25,7 +25,7 @@ Engram persistent memory is active; its MCP server delivers the full protocol ev
 
 ## Agents
 
-Gentle AI's ODD worker classes run as these agents, with `subagent_type` set: `odd-explorer` as `gentle-ai-explore`, `odd-worker` as `gentle-ai-worker`, `odd-verify` as `gentle-ai-verify`. They are Gentle Shell's agents with Claude Code's tool names, plus the CodeGraph and Engram tools; their model and effort come from the batrix-ai repository, `kit/manifest/models.json`.
+Gentle AI's ODD worker classes run as these agents, with `subagent_type` set: `odd-explorer` as `gentle-ai-explore`, `odd-worker` as `gentle-ai-worker`, `odd-verify` as `gentle-ai-verify`. They are Gentle Shell's agents with Claude Code's tool names, plus the CodeGraph and Engram tools; their model and effort come from the Polymate repository, `kit/manifest/models.json`.
 
 ## Safety
 

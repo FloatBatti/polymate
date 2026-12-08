@@ -1,7 +1,7 @@
 // Matrix: green code rain. Every column carries two falling drops; a drop's
 // head is near white, its trail fades through phosphor green, and the glyphs
 // under it flicker as it passes. Far columns (every third one) fall slower
-// and dimmer, for depth. Written for batrix-ai.
+// and dimmer, for depth. Written for polymate.
 const CODE = '0123456789ABCDEFXYZ:.=+-*<>|';
 const HEAD = '#e4ffe9', NEAR = '#00ff41', FAR = '#12a83f';
 const DROPS = 2;

@@ -6,7 +6,7 @@
 //! next to the server, and the tab's channel is in Claude Code's
 //! environment, which the server inherits: the command line carries no
 //! JSON, line break or token. Its results carry the surface in
-//! `_meta.batrix.details`, which the app reads and the model never sees.
+//! `_meta.polymate.details`, which the app reads and the model never sees.
 //! With Gentle Shell installed, the server also runs its design extension
 //! from Gentle Shell's own package (`design_extension`): `gentle_design` and
 //! `gentle_design_comments`, whose canvas the app shows from the result.
@@ -30,7 +30,7 @@ use crate::claude::Engine;
 use crate::{Incoming, PiProcess, UiMethod, UiRequest};
 
 /// The MCP server's name in the config, and so the tool's prefix.
-pub const SERVER: &str = "batrix";
+pub const SERVER: &str = "polymate";
 
 /// The tool as Claude Code names it.
 pub const TOOL: &str = gentle_core::claude_code::GENUI_TOOL;
@@ -41,7 +41,7 @@ pub const DESIGN_COMMENTS_TOOL: &str = gentle_core::claude_code::DESIGN_COMMENTS
 
 /// Where the server finds Gentle Shell's design extension
 /// (`extensions/gentle-design.ts` in its npm package), when it is installed.
-pub const DESIGN_ENV: &str = "BATRIX_GENTLE_DESIGN";
+pub const DESIGN_ENV: &str = "POLYMATE_GENTLE_DESIGN";
 
 /// Gentle Shell's design extension for a tab in `cwd`: in the package of the
 /// Gentle Shell the app runs there, when it ships one.
@@ -200,9 +200,12 @@ pub fn launch(
     }
     let mut env: Vec<(String, OsString)> = vec![
         (gentle_core::genui::mode::ENV.into(), mode.into()),
-        ("BATRIX_GENUI_CWD".into(), cwd.as_os_str().to_owned()),
-        ("BATRIX_GENUI_PORT".into(), channel.port.to_string().into()),
-        ("BATRIX_GENUI_TOKEN".into(), channel.token.clone().into()),
+        ("POLYMATE_GENUI_CWD".into(), cwd.as_os_str().to_owned()),
+        (
+            "POLYMATE_GENUI_PORT".into(),
+            channel.port.to_string().into(),
+        ),
+        ("POLYMATE_GENUI_TOKEN".into(), channel.token.clone().into()),
     ];
     if let Some(design) = design {
         env.push((DESIGN_ENV.into(), design.as_os_str().to_owned()));
@@ -262,7 +265,7 @@ pub fn prompt(mode: &str) -> String {
         _ => PROACTIVE.iter().map(|rule| named(rule)).collect(),
     };
     format!(
-        "The user works in the batrix-ai desktop app, which can show interactive panels in the conversation: diagrams, sequence diagrams, data models, state machines, timelines, tables, forms, checklists, kanban boards, charts, change reviews and html pages. Its tool is `{TOOL}` (load it with ToolSearch before its first use; its description says how to use it).\n{}\n{PLAN_RULE}",
+        "The user works in the polymate desktop app, which can show interactive panels in the conversation: diagrams, sequence diagrams, data models, state machines, timelines, tables, forms, checklists, kanban boards, charts, change reviews and html pages. Its tool is `{TOOL}` (load it with ToolSearch before its first use; its description says how to use it).\n{}\n{PLAN_RULE}",
         policy.join("\n")
     )
 }
@@ -497,7 +500,7 @@ mod tests {
         assert_eq!(entry["args"][3], server.extension.to_str().unwrap());
         // Nothing of the tab's is in the config: no environment, port or token.
         assert_eq!(entry.get("env"), None);
-        assert!(!text.contains(&channel.token) && !text.contains("BATRIX_GENUI"));
+        assert!(!text.contains(&channel.token) && !text.contains("POLYMATE_GENUI"));
         assert_eq!(&args[2..4], ["--allowedTools", TOOL]);
         assert_eq!(args[4], "--append-system-prompt-file");
         assert_eq!(std::fs::read_to_string(&args[5]).unwrap(), prompt("asked"));
@@ -508,11 +511,11 @@ mod tests {
         }
         // The tab's channel is in Claude Code's environment.
         assert_eq!(env_of(&tab, "GENTLE_UI_MODE"), Some("asked"));
-        assert_eq!(env_of(&tab, "BATRIX_GENUI_CWD"), Some("project"));
+        assert_eq!(env_of(&tab, "POLYMATE_GENUI_CWD"), Some("project"));
         let port = channel.port.to_string();
-        assert_eq!(env_of(&tab, "BATRIX_GENUI_PORT"), Some(port.as_str()));
+        assert_eq!(env_of(&tab, "POLYMATE_GENUI_PORT"), Some(port.as_str()));
         assert_eq!(
-            env_of(&tab, "BATRIX_GENUI_TOKEN"),
+            env_of(&tab, "POLYMATE_GENUI_TOKEN"),
             Some(channel.token.as_str())
         );
 
@@ -526,7 +529,7 @@ mod tests {
             prompt("off")
         );
         assert_eq!(
-            env_of(&off, "BATRIX_GENUI_TOKEN"),
+            env_of(&off, "POLYMATE_GENUI_TOKEN"),
             Some(other.token.as_str())
         );
         // Tokens are fresh per tab.
@@ -772,7 +775,7 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
 
         let opened = call(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
             "params": {"name": "design", "arguments": {"action": "open"}}}));
-        let details = &opened["result"]["_meta"]["batrix"]["details"];
+        let details = &opened["result"]["_meta"]["polymate"]["details"];
         assert_eq!(details["url"], "http://127.0.0.1:5000/t/d/login/");
         assert_eq!(
             details["browserDisabled"], true,
@@ -810,7 +813,7 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
             id += 1;
             let answer = call(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
                 "params": {"name": "design", "arguments": {"action": "idle"}}}));
-            let details = &answer["result"]["_meta"]["batrix"]["details"];
+            let details = &answer["result"]["_meta"]["polymate"]["details"];
             (details["idle"].clone(), details["stored"].clone())
         };
         assert_eq!(idle(), (json!(true), json!(true)));
@@ -920,7 +923,7 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
             json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "ui",
             "arguments": {"action": "show", "id": "sprint", "kind": "kanban", "title": "Sprint", "spec": spec}}}),
         );
-        let details = &shown["result"]["_meta"]["batrix"]["details"];
+        let details = &shown["result"]["_meta"]["polymate"]["details"];
         assert_eq!(
             (&details["id"], &details["version"], &details["kind"]),
             (&json!("sprint"), &json!(1), &json!("kanban"))
@@ -973,7 +976,7 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
             json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "ui",
             "arguments": {"action": "update", "id": "sprint", "patch": {"cards": [{"id": "tests", "title": "Tests", "column": "todo"}]}}}}),
         );
-        let details = &updated["result"]["_meta"]["batrix"]["details"];
+        let details = &updated["result"]["_meta"]["polymate"]["details"];
         assert_eq!(details["version"], 3);
         let column = |id: &str| {
             details["spec"]["cards"]

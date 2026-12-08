@@ -3,7 +3,7 @@
 //! password or an interactive login is handed to the user as a terminal
 //! command (`Fix::Terminal`).
 //!
-//! Toolchains it installs live in `<data dir>/batrix-ai/toolchain/`
+//! Toolchains it installs live in `<data dir>/polymate/toolchain/`
 //! (`node/`, `npm-global/`, `bin/`); `apply_toolchain_path` puts them first
 //! on pi-rpc's search PATH, so sessions find them on every launch.
 
@@ -716,7 +716,7 @@ fn meta(id: CheckId) -> (&'static str, &'static str, Need) {
 }
 
 /// What a check takes when new tabs start on `engine`: with Claude Code
-/// (`BATRIX_AI_ENGINE=claude`), Claude Code and its sign-in are what the
+/// (`POLYMATE_ENGINE=claude`), Claude Code and its sign-in are what the
 /// first tab needs, and Gentle Shell's own checks are only recommended.
 fn need_for_new_tabs(id: CheckId, need: Need, engine: pi_rpc::Engine) -> Need {
     if !engine.is_claude() {
@@ -934,7 +934,7 @@ pub fn mark_done() {
     };
     let value = json!({ "done": true, "version": env!("CARGO_PKG_VERSION") });
     if let Err(err) = crate::shared::themes::write_key(&path, "onboarding", value) {
-        eprintln!("batrix-ai: could not save onboarding state: {err}");
+        eprintln!("polymate: could not save onboarding state: {err}");
     }
 }
 

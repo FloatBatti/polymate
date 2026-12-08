@@ -131,7 +131,7 @@ fn the_host_shows_what_this_machines_server_says(cx: &mut TestAppContext) {
         assert!(
             remote
                 .error()
-                .is_some_and(|e| e.contains("batrix-ai-server"))
+                .is_some_and(|e| e.contains("polymate-server"))
         );
     });
 
@@ -200,7 +200,7 @@ fn the_notification_channels_and_the_last_test_show_as_the_server_says(cx: &mut 
     cx.update(|cx| {
         let (channel, outcome) = get(cx).unwrap().notify_test().cloned().unwrap();
         assert_eq!(channel, wire::NotifyChannel::Ntfy);
-        assert!(outcome.unwrap().unwrap_err().contains("batrix-ai-server"));
+        assert!(outcome.unwrap().unwrap_err().contains("polymate-server"));
     });
     let failed = Err("ntfy answered 403: forbidden".to_string());
     assert!(hear(
@@ -229,7 +229,7 @@ fn only_the_code_asked_for_last_shows(cx: &mut TestAppContext) {
     let port = free_port();
     cx.update(|cx| set(on(port), cx));
     hear(hosting(&on(port), None), cx);
-    let link = "batrix-ai://pair?v=1&host=127.0.0.1&port=1&code=c&fp=f";
+    let link = "polymate://pair?v=1&host=127.0.0.1&port=1&code=c&fp=f";
     // Nothing asked for: an answer is not this app's.
     assert!(!hear(wire::pairing("pair-1", link), cx));
     cx.update(|cx| assert!(get(cx).unwrap().pairing().is_none()));
@@ -297,7 +297,7 @@ fn a_device_asking_to_pair_shows_with_its_code_until_answered(cx: &mut TestAppCo
             get(cx)
                 .unwrap()
                 .devices_error()
-                .is_some_and(|e| e.contains("batrix-ai-server")),
+                .is_some_and(|e| e.contains("polymate-server")),
         )
     });
 

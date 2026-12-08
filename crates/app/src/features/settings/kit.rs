@@ -1,7 +1,7 @@
-//! Configuration › Agents › batrix: the setup batrix keeps for Claude Code
-//! and Gentle Shell, chosen and run from the app. The choices come from `batrix api state`
-//! and go back through `batrix api save`; Install, Check and the updates
-//! run batrix with JSON events, shown as they arrive. The work itself is
+//! Configuration › Agents › poly: the setup poly keeps for Claude Code
+//! and Gentle Shell, chosen and run from the app. The choices come from `poly api state`
+//! and go back through `poly api save`; Install, Check and the updates
+//! run poly with JSON events, shown as they arrive. The work itself is
 //! `features::kit`.
 
 use std::path::{Path, PathBuf};
@@ -27,37 +27,37 @@ const LOG_KEEP: usize = 400;
 
 /// Each subagent's model and effort pickers (ids must be static).
 const MODEL_IDS: [&str; 12] = [
-    "batrix-model-0",
-    "batrix-model-1",
-    "batrix-model-2",
-    "batrix-model-3",
-    "batrix-model-4",
-    "batrix-model-5",
-    "batrix-model-6",
-    "batrix-model-7",
-    "batrix-model-8",
-    "batrix-model-9",
-    "batrix-model-10",
-    "batrix-model-11",
+    "poly-model-0",
+    "poly-model-1",
+    "poly-model-2",
+    "poly-model-3",
+    "poly-model-4",
+    "poly-model-5",
+    "poly-model-6",
+    "poly-model-7",
+    "poly-model-8",
+    "poly-model-9",
+    "poly-model-10",
+    "poly-model-11",
 ];
 const EFFORT_IDS: [&str; 12] = [
-    "batrix-effort-0",
-    "batrix-effort-1",
-    "batrix-effort-2",
-    "batrix-effort-3",
-    "batrix-effort-4",
-    "batrix-effort-5",
-    "batrix-effort-6",
-    "batrix-effort-7",
-    "batrix-effort-8",
-    "batrix-effort-9",
-    "batrix-effort-10",
-    "batrix-effort-11",
+    "poly-effort-0",
+    "poly-effort-1",
+    "poly-effort-2",
+    "poly-effort-3",
+    "poly-effort-4",
+    "poly-effort-5",
+    "poly-effort-6",
+    "poly-effort-7",
+    "poly-effort-8",
+    "poly-effort-9",
+    "poly-effort-10",
+    "poly-effort-11",
 ];
 
 #[derive(Default)]
 pub(super) struct KitUi {
-    /// batrix and PowerShell 7 on this machine, once looked for.
+    /// poly and PowerShell 7 on this machine, once looked for.
     found: Option<Result<Kit, Missing>>,
     /// `api state`'s answer, or why it failed.
     state: Option<Result<State, String>>,
@@ -132,7 +132,7 @@ impl SettingsView {
         self.load_kit(cx);
     }
 
-    /// Looks for batrix (the first time) and reads its state.
+    /// Looks for poly (the first time) and reads its state.
     pub(super) fn load_kit(&mut self, cx: &mut Context<Self>) {
         if self.kit.busy() {
             return;
@@ -175,7 +175,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Opening the page reads batrix's state the first time, and the
+    /// Opening the page reads poly's state the first time, and the
     /// profiles every time: some may have been made or removed on the
     /// Profiles page since. A removed one chosen here gives way to the
     /// workspace folder's, whose state is read.
@@ -314,7 +314,7 @@ impl SettingsView {
         let ui = &self.kit;
         let head = section_described(
             IconName::Wrench,
-            "batrix",
+            "poly",
             language::text(cx, "settings.kit.description"),
         )
         .when_some(self.kit_profile_picker(cx), |head, picker| {
@@ -330,7 +330,7 @@ impl SettingsView {
                 return head
                     .child(note(Tone::Warning, language::text(cx, key)))
                     .child(actions().mt_3().child(self.kit_button(
-                        "batrix-retry",
+                        "poly-retry",
                         IconName::RefreshCw,
                         language::text(cx, "settings.kit.check_again"),
                         cx,
@@ -341,7 +341,7 @@ impl SettingsView {
                     )))
                     .child(
                         actions().mt_2().child(
-                            ActionButton::new("batrix-docs")
+                            ActionButton::new("poly-docs")
                                 .small()
                                 .secondary()
                                 .icon(Icon::new(IconName::ExternalLink))
@@ -363,7 +363,7 @@ impl SettingsView {
                         format!("{} {error}", language::text(cx, "settings.kit.read_failed")),
                     ))
                     .child(actions().mt_3().child(self.kit_button(
-                        "batrix-retry",
+                        "poly-retry",
                         IconName::RefreshCw,
                         language::text(cx, "settings.kit.check_again"),
                         cx,
@@ -400,7 +400,7 @@ impl SettingsView {
             language::text(cx, "settings.kit.profile"),
             Some(language::text(cx, "settings.kit.profile_hint").into()),
             ui::segmented(
-                "batrix-profile",
+                "poly-profile",
                 &labels,
                 selected,
                 cx.listener(move |this, index: &usize, _, cx| {
@@ -479,7 +479,7 @@ impl SettingsView {
             language::text(cx, "settings.kit.scope"),
             Some(state.scope.label.clone().into()),
             ui::segmented(
-                "batrix-scope",
+                "poly-scope",
                 &scopes,
                 Some(usize::from(ui.project)),
                 cx.listener(|this, index: &usize, _, cx| {
@@ -496,7 +496,7 @@ impl SettingsView {
             actions()
                 .mt_3()
                 .child(
-                    ActionButton::new("batrix-install")
+                    ActionButton::new("poly-install")
                         .small()
                         .primary()
                         .icon(Icon::new(IconName::ArrowDown))
@@ -510,7 +510,7 @@ impl SettingsView {
                 )
                 .child(
                     self.kit_button(
-                        "batrix-doctor",
+                        "poly-doctor",
                         IconName::ListChecks,
                         language::text(cx, "settings.kit.doctor"),
                         cx,
@@ -526,7 +526,7 @@ impl SettingsView {
                     updates.kit_behind() && !matches!(&ui.found, Some(Ok(found)) if found.bundled),
                     |d| {
                         d.child(self.kit_button(
-                            "batrix-upgrade",
+                            "poly-upgrade",
                             IconName::Rocket,
                             language::text(cx, "settings.kit.upgrade"),
                             cx,
@@ -540,7 +540,7 @@ impl SettingsView {
                 .when(!tools.is_empty(), |d| {
                     let tools = tools.clone();
                     d.child(self.kit_button(
-                        "batrix-tools",
+                        "poly-tools",
                         IconName::Package,
                         language::text(cx, "settings.kit.update_tools"),
                         cx,
@@ -553,7 +553,7 @@ impl SettingsView {
                 .when(!skills.is_empty(), |d| {
                     let skills = skills.clone();
                     d.child(self.kit_button(
-                        "batrix-skills",
+                        "poly-skills",
                         IconName::Sparkles,
                         language::text(cx, "settings.kit.update_skills"),
                         cx,
@@ -564,7 +564,7 @@ impl SettingsView {
                     ))
                 })
                 .child(self.kit_button(
-                    "batrix-check-updates",
+                    "poly-check-updates",
                     IconName::CloudDownload,
                     language::text(cx, "settings.kit.check_updates"),
                     cx,
@@ -574,7 +574,7 @@ impl SettingsView {
                     },
                 ))
                 .child(self.kit_button(
-                    "batrix-refresh",
+                    "poly-refresh",
                     IconName::RefreshCw,
                     language::text(cx, "settings.kit.check_again"),
                     cx,
@@ -649,7 +649,7 @@ impl SettingsView {
             language::text(cx, "settings.kit.choices_description"),
         )
         .child(single(
-            "batrix-persona",
+            "poly-persona",
             "settings.kit.persona",
             &options.personas,
             &choices.persona,
@@ -657,7 +657,7 @@ impl SettingsView {
             cx,
         ))
         .child(single(
-            "batrix-verbosity",
+            "poly-verbosity",
             "settings.kit.verbosity",
             &options.verbosity,
             &choices.verbosity,
@@ -665,7 +665,7 @@ impl SettingsView {
             cx,
         ))
         .child(single(
-            "batrix-permissions",
+            "poly-permissions",
             "settings.kit.permissions",
             &options.permissions,
             &choices.permissions,
@@ -683,7 +683,7 @@ impl SettingsView {
                 component.label.clone(),
                 Some(component.detail.clone().into()),
                 switch(
-                    ("batrix-component", index),
+                    ("poly-component", index),
                     choices.components.contains(&component.value),
                     cx.listener(move |this, _: &bool, _, cx| {
                         let (value, all) = (value.clone(), all.clone());
@@ -703,7 +703,7 @@ impl SettingsView {
                 plugin.name.clone(),
                 Some(plugin.source.clone().into()),
                 switch(
-                    ("batrix-plugin", index),
+                    ("poly-plugin", index),
                     choices.plugins.contains(&plugin.id),
                     cx.listener(move |this, _: &bool, _, cx| {
                         let id = id.clone();
@@ -718,9 +718,9 @@ impl SettingsView {
             ));
         }
 
-        let (batrix, extras) = skill_groups(&options.skills);
+        let (poly, extras) = skill_groups(&options.skills);
         for (title, group) in [
-            ("settings.kit.skills_batrix", batrix),
+            ("settings.kit.skills_poly", poly),
             ("settings.kit.skills_extras", extras),
         ] {
             if group.is_empty() {
@@ -747,7 +747,7 @@ impl SettingsView {
                     skill.name.clone(),
                     Some(skill.description.clone().into()),
                     control.child(switch(
-                        ("batrix-skill", index),
+                        ("poly-skill", index),
                         choices.skills.contains(&skill.name),
                         cx.listener(move |this, _: &bool, _, cx| {
                             let name = name.clone();
@@ -791,7 +791,7 @@ impl SettingsView {
             language::text(cx, "settings.kit.preset"),
             hint,
             ui::segmented(
-                "batrix-preset",
+                "poly-preset",
                 &names,
                 selected,
                 cx.listener(move |this, index: &usize, _, cx| {
@@ -876,7 +876,7 @@ impl SettingsView {
             .mt_3()
             .when(ui.edited(), |d| {
                 d.child(self.kit_button(
-                    "batrix-discard",
+                    "poly-discard",
                     IconName::Undo2,
                     language::text(cx, "settings.kit.discard"),
                     cx,
@@ -887,7 +887,7 @@ impl SettingsView {
                 ))
             })
             .child(
-                ActionButton::new("batrix-save")
+                ActionButton::new("poly-save")
                     .small()
                     .primary()
                     .icon(Icon::new(IconName::Save))
@@ -968,7 +968,7 @@ fn looking(cx: &App) -> Div {
 }
 
 /// The kit's skills split in two, each with its index in the kit's list:
-/// the ones that come with batrix, then the catalog extras.
+/// the ones that come with poly, then the catalog extras.
 #[allow(clippy::type_complexity)]
 fn skill_groups(
     skills: &[SkillOption],
@@ -976,12 +976,12 @@ fn skill_groups(
     skills
         .iter()
         .enumerate()
-        .partition(|(_, skill)| skill.comes_with_batrix())
+        .partition(|(_, skill)| skill.comes_with_poly())
 }
 
 /// Where a skill is installed in one engine, as text keys: `good` is
 /// `Some(true)` for there as it should be, `Some(false)` for there but not
-/// as batrix puts it, `None` for not there.
+/// as poly puts it, `None` for not there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Mark {
     /// `None` for the one mark of a skill installed everywhere it should be.
@@ -991,8 +991,8 @@ struct Mark {
 }
 
 /// A skill's marks: one when it is installed as it should be in every
-/// engine batrix puts it in; else one per engine, Claude Code's first. None
-/// for an engine batrix does not put it in, nor from a kit that does not say.
+/// engine poly puts it in; else one per engine, Claude Code's first. None
+/// for an engine poly does not put it in, nor from a kit that does not say.
 fn skill_marks(skill: &SkillOption) -> Vec<Mark> {
     let Some(installed) = &skill.installed else {
         return Vec::new();
@@ -1042,7 +1042,7 @@ fn group_title(text: String) -> Div {
 /// The action's output, one line per event, colored by kind.
 fn log_view(log: &[Event]) -> impl IntoElement {
     ui::well_box()
-        .id("batrix-log")
+        .id("poly-log")
         .mt_2()
         .px_3()
         .py_2()
@@ -1100,31 +1100,31 @@ mod tests {
         }
     }
 
-    /// The skills that come with batrix first, then the catalog extras,
+    /// The skills that come with poly first, then the catalog extras,
     /// each group in the kit's order.
     #[test]
-    fn the_skills_that_come_with_batrix_are_listed_apart_from_the_extras() {
+    fn the_skills_that_come_with_poly_are_listed_apart_from_the_extras() {
         let skills = vec![
             skill("judgment-day", "repository", None),
             skill("anatomy", "catalog", None),
             skill("chained-pr", "repository", None),
             skill("brag", "catalog", None),
         ];
-        let (batrix, extras) = skill_groups(&skills);
+        let (poly, extras) = skill_groups(&skills);
         let names = |group: &[(usize, &SkillOption)]| {
             group
                 .iter()
                 .map(|(_, s)| s.name.clone())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names(&batrix), ["judgment-day", "chained-pr"]);
+        assert_eq!(names(&poly), ["judgment-day", "chained-pr"]);
         assert_eq!(names(&extras), ["anatomy", "brag"]);
-        assert_eq!(batrix[1].0, 2, "each keeps its index for its switch");
+        assert_eq!(poly[1].0, 2, "each keeps its index for its switch");
     }
 
-    /// A skill installed as it should be wherever batrix puts it shows one
+    /// A skill installed as it should be wherever poly puts it shows one
     /// mark; otherwise it shows where it is installed, engine by engine. An
-    /// engine batrix does not put it in shows nothing, and a kit that does
+    /// engine poly does not put it in shows nothing, and a kit that does
     /// not say shows no mark at all.
     #[test]
     fn a_skill_shows_where_it_is_installed() {
@@ -1218,11 +1218,11 @@ mod tests {
 
     #[test]
     fn whatever_the_engine_the_kit_gets_the_chosen_profile() {
-        let profiles = std::env::temp_dir().join(format!("batrix-kit-page-{}", std::process::id()));
+        let profiles = std::env::temp_dir().join(format!("poly-kit-page-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&profiles);
         std::fs::create_dir_all(profiles.join("unity")).unwrap();
         let kit = Kit {
-            script: PathBuf::from("batrix.ps1"),
+            script: PathBuf::from("poly.ps1"),
             pwsh: PathBuf::from("pwsh"),
             bundled: true,
             profile: Profile::at(&profiles, "default"),
@@ -1258,7 +1258,7 @@ mod tests {
     #[test]
     fn whatever_the_engine_the_kit_never_runs_without_a_profile() {
         let kit = |profile| Kit {
-            script: PathBuf::from("batrix.ps1"),
+            script: PathBuf::from("poly.ps1"),
             pwsh: PathBuf::from("pwsh"),
             bundled: true,
             profile,

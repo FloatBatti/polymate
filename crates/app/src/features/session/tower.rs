@@ -68,7 +68,7 @@ impl SessionView {
 
     /// The tab's id in the hub: this app's process and the tab.
     fn tower_id(&self, cx: &Context<Self>) -> String {
-        format!("batrix-{}-{}", std::process::id(), cx.entity_id())
+        format!("poly-{}-{}", std::process::id(), cx.entity_id())
     }
 
     fn publishes_floor(&self) -> bool {
@@ -187,16 +187,16 @@ mod tests {
     #[test]
     fn closing_the_tab_removes_its_floor_and_stops_publishing() {
         let dir = std::env::temp_dir()
-            .join(format!("batrix-tower-close-{}", std::process::id()))
+            .join(format!("poly-tower-close-{}", std::process::id()))
             .join("sessions");
-        hub::write(&dir, "batrix-1-2", r#"{"version":1}"#).unwrap();
+        hub::write(&dir, "poly-1-2", r#"{"version":1}"#).unwrap();
         let mut floor = TowerFloor {
-            published: Some((dir.clone(), "batrix-1-2".into())),
+            published: Some((dir.clone(), "poly-1-2".into())),
             _ticker: Some(Task::ready(())),
             ..TowerFloor::default()
         };
         floor.close();
-        assert!(!dir.join("batrix-1-2.json").exists());
+        assert!(!dir.join("poly-1-2.json").exists());
         assert!(floor._ticker.is_none());
         assert!(floor.published.is_none());
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());

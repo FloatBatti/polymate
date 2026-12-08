@@ -48,7 +48,7 @@
       "context7": "Up-to-date library and framework docs"
     },
     "components": {
-      "workflow": "CLAUDE.md with Gentle AI's rules and review and batrix's own, plus the workflow and review subagents",
+      "workflow": "CLAUDE.md with Gentle AI's rules and review and poly's own, plus the workflow and review subagents",
       "themes": "Gentleman color themes for Claude Code"
     }
   },

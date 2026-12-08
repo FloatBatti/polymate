@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds dist/batrix-ai.app, dist/batrix-ai-<version>-macos-<arch>.zip
+# Builds dist/polymate.app, dist/polymate-<version>-macos-<arch>.zip
 # (what the in-app updater downloads) and a .dmg of the same signed app with an
 # Applications shortcut (what people download to install by dragging).
 #
@@ -8,7 +8,7 @@
 #
 # Set GENTLE_BIN=<path> to bundle an already-built binary instead of running
 # `cargo build --profile dist --target <target-triple>` (the shipping profile),
-# and BATRIX_AI_SERVER_BIN=<path> for the batrix-ai-server it carries (the
+# and POLYMATE_SERVER_BIN=<path> for the polymate-server it carries (the
 # server this machine's agents run in, so they outlive the app).
 set -euo pipefail
 
@@ -32,26 +32,26 @@ if [[ -n "${GENTLE_BIN:-}" ]]; then
   binary="$GENTLE_BIN"
 else
   MACOSX_DEPLOYMENT_TARGET="$min_macos" \
-    cargo build --profile dist --locked -p batrix-ai --target "$target"
-  binary="target/$target/dist/batrix-ai"
+    cargo build --profile dist --locked -p polymate --target "$target"
+  binary="target/$target/dist/polymate"
 fi
 [[ -x "$binary" ]] || { echo "missing binary: $binary" >&2; exit 1; }
-if [[ -n "${BATRIX_AI_SERVER_BIN:-}" ]]; then
-  server="$BATRIX_AI_SERVER_BIN"
+if [[ -n "${POLYMATE_SERVER_BIN:-}" ]]; then
+  server="$POLYMATE_SERVER_BIN"
 else
   MACOSX_DEPLOYMENT_TARGET="$min_macos" \
-    cargo build --profile dist --locked -p batrix-ai-server --target "$target"
-  server="target/$target/dist/batrix-ai-server"
+    cargo build --profile dist --locked -p polymate-server --target "$target"
+  server="target/$target/dist/polymate-server"
 fi
 [[ -x "$server" ]] || { echo "missing server: $server" >&2; exit 1; }
 
-app="dist/batrix-ai.app"
+app="dist/polymate.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$binary" "$app/Contents/MacOS/batrix-ai"
-cp "$server" "$app/Contents/MacOS/batrix-ai-server"
+cp "$binary" "$app/Contents/MacOS/polymate"
+cp "$server" "$app/Contents/MacOS/polymate-server"
 cp packaging/icons/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
-# The batrix kit, found in Resources (crates/app/src/features/kit/mod.rs),
+# The poly kit, found in Resources (crates/app/src/features/kit/mod.rs),
 # without its tests.
 tar --exclude=kit/tests --exclude=kit/.github --exclude=kit/.gitignore -cf - kit | tar -C "$app/Contents/Resources" -xf -
 sed -e "s/@VERSION@/$version/g" -e "s/@MIN_MACOS@/$min_macos/g" \
@@ -63,19 +63,19 @@ plutil -lint "$app/Contents/Info.plist" >/dev/null
 xattr -cr "$app"
 codesign --force --deep --sign - "$app"
 
-zip="dist/batrix-ai-$version-macos-$arch.zip"
+zip="dist/polymate-$version-macos-$arch.zip"
 rm -f "$zip"
 # No AppleDouble `._*` entries: non-Apple unzippers (incl. the in-app
 # updater) would write them into the bundle and invalidate the seal.
 ditto -c -k --norsrc --noextattr --noacl --keepParent "$app" "$zip"
 
-dmg="dist/batrix-ai-$version-macos-$arch.dmg"
+dmg="dist/polymate-$version-macos-$arch.dmg"
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
-ditto --norsrc --noextattr --noacl "$app" "$stage/batrix-ai.app"
+ditto --norsrc --noextattr --noacl "$app" "$stage/polymate.app"
 ln -s /Applications "$stage/Applications"
 rm -f "$dmg"
-hdiutil create -quiet -volname "batrix-ai" -srcfolder "$stage" -ov -format UDZO "$dmg"
+hdiutil create -quiet -volname "polymate" -srcfolder "$stage" -ov -format UDZO "$dmg"
 
 echo "$app"
 echo "$zip"

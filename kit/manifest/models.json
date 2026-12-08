@@ -1,5 +1,5 @@
 {
-  "comment": "Model and effort for each subagent. Models: fable, opus, sonnet, haiku. Effort: low, medium, high, xhigh, max, or empty for the model's default (haiku takes none). Install gives each agent the chosen preset's model as it copies it from Gentle Shell; each machine can pick another preset or its own per agent with ./batrix.ps1 setup.",
+  "comment": "Model and effort for each subagent. Models: fable, opus, sonnet, haiku. Effort: low, medium, high, xhigh, max, or empty for the model's default (haiku takes none). Install gives each agent the chosen preset's model as it copies it from Gentle Shell; each machine can pick another preset or its own per agent with ./poly.ps1 setup.",
   "default": "balanced",
   "presets": {
     "balanced": {

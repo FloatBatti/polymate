@@ -10,7 +10,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
     {
-        println!("cargo:rustc-link-arg-bin=batrix-ai=/STACK:8388608");
+        println!("cargo:rustc-link-arg-bin=polymate=/STACK:8388608");
     }
     #[cfg(windows)]
     {
@@ -59,11 +59,11 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "CompanyName", "FloatBatti"
-      VALUE "FileDescription", "batrix-ai"
+      VALUE "FileDescription", "Polymate"
       VALUE "FileVersion", "{version}"
-      VALUE "InternalName", "batrix-ai"
-      VALUE "OriginalFilename", "batrix-ai.exe"
-      VALUE "ProductName", "batrix-ai"
+      VALUE "InternalName", "polymate"
+      VALUE "OriginalFilename", "polymate.exe"
+      VALUE "ProductName", "Polymate"
       VALUE "ProductVersion", "{version}"
       VALUE "LegalCopyright", "MIT License"
     END
@@ -75,7 +75,7 @@ BEGIN
 END
 "#
     );
-    let path = PathBuf::from(env("OUT_DIR")).join("batrix-ai.rc");
+    let path = PathBuf::from(env("OUT_DIR")).join("polymate.rc");
     std::fs::write(&path, rc).expect("writing the resource script");
     embed_resource::compile(&path, embed_resource::NONE)
         .manifest_optional()

@@ -97,6 +97,6 @@ fn save(key: &str, value: serde_json::Value) {
     if let Some(path) = themes::store_path()
         && let Err(err) = themes::write_key(&path, key, value)
     {
-        eprintln!("batrix-ai: could not save the panel borders: {err}");
+        eprintln!("polymate: could not save the panel borders: {err}");
     }
 }

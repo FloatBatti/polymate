@@ -26,7 +26,7 @@ use crate::{Incoming, LaunchSpec, Response, UiMethod, UiRequest};
 
 /// Set to `claude` to start new tabs on Claude Code when nothing else says
 /// which engine they take (a tab opened from no other one, a canvas agent).
-pub const ENGINE_ENV: &str = "BATRIX_AI_ENGINE";
+pub const ENGINE_ENV: &str = "POLYMATE_ENGINE";
 
 /// Claude Code's own setting for its folder, where it saves conversations.
 pub const CONFIG_ENV: &str = "CLAUDE_CONFIG_DIR";

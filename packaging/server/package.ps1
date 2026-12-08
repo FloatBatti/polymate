@@ -1,5 +1,5 @@
-# Builds dist/batrix-ai-server-<version>-windows-x86_64.zip containing
-# batrix-ai-server.exe (static CRT: no Visual C++ Redistributable) and
+# Builds dist/polymate-server-<version>-windows-x86_64.zip containing
+# polymate-server.exe (static CRT: no Visual C++ Redistributable) and
 # README.md: the headless server for Windows.
 #
 #   ./packaging/server/package.ps1 -Version 0.1.0
@@ -13,19 +13,19 @@ $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '../..')
 Set-Location $root
 
-cargo --config packaging/windows/cargo-config.toml build --profile dist --locked -p batrix-ai-server --target $Target
+cargo --config packaging/windows/cargo-config.toml build --profile dist --locked -p polymate-server --target $Target
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-$exe = "target/$Target/dist/batrix-ai-server.exe"
+$exe = "target/$Target/dist/polymate-server.exe"
 & ./packaging/windows/check-runtime.ps1 -Exe $exe
 
-$stage = Join-Path ([System.IO.Path]::GetTempPath()) "batrix-ai-server-$Version"
+$stage = Join-Path ([System.IO.Path]::GetTempPath()) "polymate-server-$Version"
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stage
 New-Item -ItemType Directory -Force $stage | Out-Null
-Copy-Item $exe (Join-Path $stage 'batrix-ai-server.exe')
+Copy-Item $exe (Join-Path $stage 'polymate-server.exe')
 Copy-Item packaging/server/README.md (Join-Path $stage 'README.md')
 
 New-Item -ItemType Directory -Force dist | Out-Null
-$zip = "dist/batrix-ai-server-$Version-windows-x86_64.zip"
+$zip = "dist/polymate-server-$Version-windows-x86_64.zip"
 Compress-Archive -Force -Path (Join-Path $stage '*') -DestinationPath $zip
 Remove-Item -Recurse -Force $stage
 Write-Output $zip

@@ -9,15 +9,15 @@
 // Environment (set by the app on Claude Code, whose MCP servers inherit it;
 // the MCP config file holds no per-tab data):
 //   GENTLE_UI_MODE        proactive | asked | off (the extension reads it)
-//   BATRIX_GENUI_CWD      the tab's folder (refs are checked against it)
-//   BATRIX_GENUI_PORT     the app's local port for panel events, and
-//   BATRIX_GENUI_TOKEN    the token that proves this server is the tab's
-//   BATRIX_GENTLE_DESIGN  Gentle Shell's design extension, when installed
+//   POLYMATE_GENUI_CWD      the tab's folder (refs are checked against it)
+//   POLYMATE_GENUI_PORT     the app's local port for panel events, and
+//   POLYMATE_GENUI_TOKEN    the token that proves this server is the tab's
+//   POLYMATE_GENTLE_DESIGN  Gentle Shell's design extension, when installed
 //                         (extensions/gentle-design.ts in its npm package):
 //                         served too, as `design` and `design_comments`
 //   GENTLE_DESIGN_OPEN_BROWSER  0: the app shows the canvas, not the browser
 //
-// Results carry the surface in `_meta.batrix.details`: Claude Code hands
+// Results carry the surface in `_meta.polymate.details`: Claude Code hands
 // `_meta` to the app (stream-json `tool_use_result`) without showing it to
 // the model, so a panel's spec never costs tokens twice.
 
@@ -88,21 +88,21 @@ const hooks = `
 nodeModule.register(shimUrl(hooks));
 
 // The extensions' tools, served under the app's own names: Claude Code calls
-// them `mcp__batrix__<served>`. Every text the model reads (descriptions,
+// them `mcp__polymate__<served>`. Every text the model reads (descriptions,
 // results, errors, panel events, canvas comments) names them that way, and
 // the design skill by the name Claude Code knows it by (`design`, run as
 // `/design`), so the model never looks for a tool or command it does not
 // have. The app keys panels and the canvas by `details`, untouched.
 const TOOL = "gentle_ui";
 const SERVED_AS = { gentle_ui: "ui", gentle_design: "design", gentle_design_comments: "design_comments" };
-const shown = (name) => `mcp__batrix__${SERVED_AS[name]}`;
+const shown = (name) => `mcp__polymate__${SERVED_AS[name]}`;
 const forModel = (text) =>
 	typeof text === "string"
 		? text
 				.replace(/\b(gentle_ui|gentle_design_comments|gentle_design)\b/g, (name) => shown(name))
 				.replace(/\/gentle:design\b/g, "/design")
 				.replace(/(?<![\w-])gentle-design\b/g, "design")
-				.replaceAll("the Gentle Shell desktop app", "the batrix-ai desktop app")
+				.replaceAll("the Gentle Shell desktop app", "the polymate desktop app")
 		: text;
 const contentForModel = (content) =>
 	Array.isArray(content) ? content.map((block) => (block?.type === "text" ? { ...block, text: forModel(block.text) } : block)) : content;
@@ -112,7 +112,7 @@ if (!extensionPath) {
 	process.stderr.write("gentle-ui-mcp: the path to gentle-ui.ts is missing\n");
 	process.exit(2);
 }
-const designPath = process.env.BATRIX_GENTLE_DESIGN || "";
+const designPath = process.env.POLYMATE_GENTLE_DESIGN || "";
 
 // Pi's extension API, as much of it as gentle-ui.ts and gentle-design.ts use.
 const handlers = new Map();
@@ -164,7 +164,7 @@ const pi = {
 // Panel events carry their own.
 let appIdle = true;
 const context = (idle) => ({
-	cwd: process.env.BATRIX_GENUI_CWD || process.cwd(),
+	cwd: process.env.POLYMATE_GENUI_CWD || process.cwd(),
 	isIdle: () => idle ?? appIdle,
 	sessionManager: { getBranch: () => [] },
 	ui: {
@@ -187,7 +187,7 @@ gentleUi(pi);
 // (its own folder's or the project's).
 const designSkill = () => {
 	const config = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
-	const project = join(process.env.BATRIX_GENUI_CWD || process.cwd(), ".claude");
+	const project = join(process.env.POLYMATE_GENUI_CWD || process.cwd(), ".claude");
 	return [config, project].some((dir) => existsSync(join(dir, "skills", "design", "SKILL.md")));
 };
 let instructions;
@@ -245,7 +245,7 @@ async function callTool(id, params) {
 			if (name === TOOL) channel.send({ type: "update", details: partial?.details ?? null });
 		};
 		const result = await tool.execute(`mcp-${++calls}`, args, controller.signal, onUpdate, context());
-		return { content: contentForModel(result.content), _meta: { batrix: { details: result.details ?? null } } };
+		return { content: contentForModel(result.content), _meta: { polymate: { details: result.details ?? null } } };
 	} catch (error) {
 		return { content: [{ type: "text", text: forModel(error?.message ?? String(error)) }], isError: true };
 	} finally {
@@ -260,7 +260,7 @@ async function answer(message) {
 			return {
 				protocolVersion: params?.protocolVersion ?? "2025-06-18",
 				capabilities: { tools: { listChanged: true } },
-				serverInfo: { name: "batrix", version: "1.0.0" },
+				serverInfo: { name: "polymate", version: "1.0.0" },
 				...(instructions ? { instructions } : {}),
 			};
 		case "ping":
@@ -318,8 +318,8 @@ input.on("close", async () => {
 // which needs no answer.
 
 const channel = (() => {
-	const port = Number(process.env.BATRIX_GENUI_PORT);
-	const token = process.env.BATRIX_GENUI_TOKEN;
+	const port = Number(process.env.POLYMATE_GENUI_PORT);
+	const token = process.env.POLYMATE_GENUI_TOKEN;
 	if (!port || !token) return { send() {}, close() {} };
 	const socket = connect({ host: "127.0.0.1", port });
 	socket.setEncoding("utf8");

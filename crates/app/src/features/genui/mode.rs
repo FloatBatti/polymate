@@ -40,7 +40,7 @@ pub fn set_mode(mode: Mode, cx: &mut App) {
         return;
     };
     if let Err(err) = crate::shared::themes::write_key(&path, mode::SETTINGS_KEY, mode.to_json()) {
-        eprintln!("batrix-ai: could not save Agent UI: {err}");
+        eprintln!("polymate: could not save Agent UI: {err}");
     }
 }
 
