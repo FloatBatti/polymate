@@ -191,6 +191,15 @@ impl PiProcess {
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| home::home_dir().join(".claude")),
         );
+        // Auto-compaction as Claude Code reads it: the launch's variable,
+        // else the one it inherits from the app.
+        let compaction = spec
+            .env
+            .iter()
+            .find(|(key, _)| key == claude::AUTO_COMPACT_OFF)
+            .map(|(_, value)| value.clone())
+            .or_else(|| std::env::var_os(claude::AUTO_COMPACT_OFF));
+        engine.set_auto_compaction(!claude::compaction_off(compaction.as_deref()));
         // Agent UI: the tab's gentle_ui server and its channel back, when
         // Node is there to run it and its files can be written. The token
         // stays out of the caller's spec and off the command line: only

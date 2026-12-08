@@ -31,6 +31,16 @@ pub const ENGINE_ENV: &str = "BATRIX_AI_ENGINE";
 /// Claude Code's own setting for its folder, where it saves conversations.
 pub const CONFIG_ENV: &str = "CLAUDE_CONFIG_DIR";
 
+/// Claude Code's variable that turns its auto-compaction off: read as it
+/// starts, so the switch restarts the tab.
+pub const AUTO_COMPACT_OFF: &str = "DISABLE_AUTO_COMPACT";
+
+/// Whether `value` of [`AUTO_COMPACT_OFF`] turns auto-compaction off: any
+/// value but none, empty, `0` or `false`.
+pub(crate) fn compaction_off(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| !value.is_empty() && value != "0" && value != "false")
+}
+
 /// Whether tabs with nothing else to go by start on Claude Code (see
 /// [`crate::Engine::for_new_tabs`]).
 pub fn selected() -> bool {
@@ -276,6 +286,9 @@ pub(crate) struct Engine {
     /// The transcript last found, by conversation id: asked after every
     /// turn, it is looked up once per conversation.
     found: Mutex<Option<(String, PathBuf)>>,
+    /// Whether this process started with auto-compaction off
+    /// ([`AUTO_COMPACT_OFF`]).
+    compaction_off: std::sync::atomic::AtomicBool,
 }
 
 impl Engine {
@@ -575,7 +588,7 @@ impl Engine {
                 "sessionName": null,
                 "sessionFile": transcript,
                 "sessionId": session.id,
-                "autoCompactionEnabled": true,
+                "autoCompactionEnabled": !self.compaction_off.load(Ordering::Relaxed),
             })),
             "get_commands" => Plan::Reply(json!({
                 "commands": session.commands.iter().map(|(name, description)| {
@@ -692,6 +705,11 @@ impl Engine {
     /// Claude Code's folder, where it saves its conversations.
     pub(crate) fn set_config(&self, dir: PathBuf) {
         let _ = self.config.set(dir);
+    }
+
+    /// Whether this process compacts by itself, as it was started.
+    pub(crate) fn set_auto_compaction(&self, enabled: bool) {
+        self.compaction_off.store(!enabled, Ordering::Relaxed);
     }
 
     /// The saved transcript of this engine's conversation
@@ -1031,6 +1049,21 @@ mod tests {
     }
 
     #[test]
+    fn only_a_set_variable_turns_auto_compaction_off() {
+        for (value, off) in [
+            (None, false),
+            (Some(""), false),
+            (Some("0"), false),
+            (Some("false"), false),
+            (Some("1"), true),
+            (Some("true"), true),
+        ] {
+            let value = value.map(std::ffi::OsStr::new);
+            assert_eq!(compaction_off(value), off, "{value:?}");
+        }
+    }
+
+    #[test]
     fn prompts_are_written_and_gentle_commands_refused() {
         let engine = Engine::default();
         let Plan::Write(line) = engine.plan(&json!({"type": "prompt", "message": "hi"})) else {
@@ -1096,6 +1129,15 @@ mod tests {
             panic!("state is a reply");
         };
         assert_eq!(state["sessionFile"], json!(file));
+        assert_eq!(
+            state["autoCompactionEnabled"], true,
+            "on unless started off"
+        );
+        engine.set_auto_compaction(false);
+        let Plan::Reply(state) = engine.plan(&json!({"type": "get_state"})) else {
+            panic!("state is a reply");
+        };
+        assert_eq!(state["autoCompactionEnabled"], false);
 
         assert_eq!(transcript_file(&config, "../etc"), None, "not an id");
         assert_eq!(transcript_file(&config, "missing"), None);

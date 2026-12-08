@@ -1296,6 +1296,8 @@
   "session.lifecycle.mode_switch.prefix": "Los permisos pasan a",
   "session.lifecycle.mode_switch.suffix": "cuando termina el turno actual.",
   "session.lifecycle.mode_now": "Permisos:",
+  "session.lifecycle.compaction_restart": "La autocompactación cambia en esta pestaña cuando termine el turno actual.",
+  "session.lifecycle.compaction_not_saved": "No se pudo guardar la autocompactación:",
   "genui.diagram.title": "Diagrama",
   "genui.diagram.nodes.one": "nodo",
   "genui.diagram.nodes.other": "nodos",

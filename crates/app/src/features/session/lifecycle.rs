@@ -285,6 +285,35 @@ impl SessionView {
         }
     }
 
+    /// The context panel's auto-compaction switch on a Claude Code tab:
+    /// saved for every Claude Code tab, and applied to this one by restarting
+    /// it on its conversation (mid-turn, once the turn ends), since Claude
+    /// Code reads it only as it starts.
+    pub(super) fn set_claude_auto_compaction(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(error) = super::claude_compaction::set(enabled, cx) {
+            let note = language::text(cx, "session.lifecycle.compaction_not_saved");
+            self.transcript
+                .notice(NoticeLevel::Error, format!("{note} {error}"));
+            cx.notify();
+            return;
+        }
+        self.usage.auto_compaction = Some(enabled);
+        if !self.backend.started {
+            // A tab not started yet starts with the new choice anyway.
+        } else if self.transcript.items.is_empty() {
+            self.start(window, cx);
+        } else {
+            let waiting = language::text(cx, "session.lifecycle.compaction_restart");
+            self.restart_when_idle(&waiting, window, cx);
+        }
+        cx.notify();
+    }
+
     /// The legacy mode switch: save `mode` as the default and restart the
     /// backend on the same conversation (mid-turn, once the turn ends). New
     /// sessions start in it too. Used only when Gentle Desktop cannot switch
@@ -493,6 +522,9 @@ impl SessionView {
         let claude_resume = self.backend.claude_session.clone();
         // The mode picked for the conversation it resumes.
         let claude_mode = claude_resume.as_ref().and(self.mode.map(|mode| mode.id()));
+        // Auto-compaction as the context panel's switch left it.
+        let claude_compaction =
+            super::claude_compaction::launch_env(super::claude_compaction::enabled(cx));
         let launched = resume.clone();
         match &resume {
             // Claude Code's transcript is read by its backend (`get_messages`),
@@ -546,6 +578,8 @@ impl SessionView {
                                 .filter(|(key, _)| key == gentle_core::genui::mode::ENV)
                                 .map(|(key, value)| (key.clone(), value.into())),
                         );
+                        spec.env
+                            .extend(claude_compaction.map(|(key, value)| (key, value.into())));
                         // The profile's own Claude Code folder, never ~/.claude.
                         spec.env.extend(
                             crate::features::claude_profile::for_folder_env(&cwd)
@@ -1204,6 +1238,63 @@ mod tests {
         });
         cx.run_until_parked();
         (watched, cx)
+    }
+
+    /// The auto-compaction switch on a Claude Code tab saves the choice and
+    /// restarts the tab on its conversation, once its turn ends; a Gentle
+    /// Shell tab applies it live and restarts nothing.
+    #[gpui::test]
+    fn claude_auto_compaction_restarts_the_tab_once_its_turn_ends(cx: &mut gpui::TestAppContext) {
+        fn tab(
+            engine: pi_rpc::Engine,
+            cx: &mut gpui::TestAppContext,
+        ) -> (
+            gpui::Entity<super::SessionView>,
+            &mut gpui::VisualTestContext,
+        ) {
+            cx.add_window_view(|window, cx| {
+                let mut view =
+                    super::SessionView::new(std::env::temp_dir(), None, window, cx, false);
+                view.set_engine(engine);
+                view.backend.started = true;
+                view.transcript
+                    .notice(super::NoticeLevel::Info, "earlier work".into());
+                view
+            })
+        }
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let starts = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| cx.set_global(super::super::InertTestBackend(starts.clone())));
+        {
+            let (claude, cx) = tab(pi_rpc::Engine::Claude, cx);
+            claude.update_in(cx, |view, window, cx| {
+                view.transcript.running = true;
+                view.set_auto_compaction(false, window, cx);
+                assert_eq!(view.usage.auto_compaction, Some(false));
+                assert!(view.backend.restart_pending, "waits for the turn");
+                assert!(!super::super::claude_compaction::enabled(cx));
+            });
+            assert_eq!(starts.get(), 0, "restarted mid-turn");
+            claude.update_in(cx, |view, window, cx| {
+                view.transcript.running = false;
+                view.set_auto_compaction(true, window, cx);
+                assert!(super::super::claude_compaction::enabled(cx));
+            });
+            assert_eq!(starts.get(), 1, "an idle tab restarts at once");
+        }
+        let (gentle, cx) = tab(pi_rpc::Engine::Gentle, cx);
+        gentle.update_in(cx, |view, window, cx| {
+            view.set_auto_compaction(false, window, cx);
+            assert!(!view.backend.restart_pending);
+            assert!(
+                super::super::claude_compaction::enabled(cx),
+                "Claude's stays"
+            );
+        });
+        assert_eq!(starts.get(), 1);
     }
 
     /// A tab takes its engine before it first starts; once started it keeps

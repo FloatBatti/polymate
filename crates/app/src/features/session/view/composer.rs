@@ -296,9 +296,10 @@ impl SessionView {
                     .child(checkbox_box(auto.unwrap_or(false)))
                     .child(auto_compact)
                     .when_some(auto.filter(|_| ready), |d, enabled| {
-                        d.on_click(move |_, _, cx| {
-                            let _ = toggle
-                                .update(cx, |this, cx| this.set_auto_compaction(!enabled, cx));
+                        d.on_click(move |_, window, cx| {
+                            let _ = toggle.update(cx, |this, cx| {
+                                this.set_auto_compaction(!enabled, window, cx)
+                            });
                         })
                     })
                     .into_any_element(),

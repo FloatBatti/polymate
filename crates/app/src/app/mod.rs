@@ -143,6 +143,7 @@ pub fn run(
         crate::features::genui::mode::init(cx);
         crate::features::session::input_style::init(cx);
         crate::features::session::chat_width::init(cx);
+        crate::features::session::claude_compaction::init(cx);
         crate::shared::language::init(cx);
         crate::features::session::todo_style::init(cx);
         crate::features::session::thinking_view::init(cx);

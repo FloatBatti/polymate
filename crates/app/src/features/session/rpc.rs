@@ -1457,7 +1457,18 @@ impl SessionView {
         });
     }
 
-    pub(super) fn set_auto_compaction(&mut self, enabled: bool, cx: &mut Context<Self>) {
+    /// The context panel's auto-compaction switch: Gentle Shell applies it
+    /// live; Claude Code only as it starts.
+    pub(super) fn set_auto_compaction(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.claude() {
+            self.set_claude_auto_compaction(enabled, window, cx);
+            return;
+        }
         let command = json!({"type": "set_auto_compaction", "enabled": enabled});
         self.request(command, cx, move |this, result, _| {
             if this.report(result).is_some() {
