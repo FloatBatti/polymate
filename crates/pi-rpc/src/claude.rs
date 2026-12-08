@@ -250,7 +250,7 @@ pub(crate) struct Engine {
     /// `STARTUP_READS` asked meanwhile; answered once none is (`release`).
     held: Mutex<Option<Vec<Held>>>,
     /// The tab's gentle_ui server, once it connected ([`crate::genui`]).
-    genui: Mutex<Option<std::net::TcpStream>>,
+    genui: Mutex<Genui>,
     genui_seq: AtomicU64,
     /// Canvas messages Claude Code did not take, for their notices' ids.
     genui_lost: AtomicU64,
@@ -294,7 +294,10 @@ impl Engine {
     /// the tab for idle until told otherwise, so a running turn is said.
     pub(crate) fn connect_genui(&self, writer: std::net::TcpStream) {
         let mut server = self.genui.lock().unwrap();
-        *server = Some(writer);
+        *server = Genui {
+            writer: Some(writer),
+            dropped: false,
+        };
         if self.translator.lock().unwrap().running() {
             let _ = send_or_drop(&mut server, &crate::genui::state_line(false));
         }
@@ -303,21 +306,26 @@ impl Engine {
     /// Tell the tab's server, when connected, that a turn started or ended.
     fn genui_state(&self, idle: bool) {
         let mut server = self.genui.lock().unwrap();
-        if server.is_some() {
+        if server.writer.is_some() {
             let _ = send_or_drop(&mut server, &crate::genui::state_line(idle));
         }
     }
 
     /// The tab's gentle_ui server went away.
     pub(crate) fn disconnect_genui(&self) {
-        *self.genui.lock().unwrap() = None;
+        *self.genui.lock().unwrap() = Genui::default();
     }
 
     /// Send a panel event (`/gentle-ui:event <args>`) to the tab's server.
     pub(crate) fn genui_event(&self, args: &str) -> Result<()> {
         let idle = !self.translator.lock().unwrap().running();
         let mut server = self.genui.lock().unwrap();
-        if server.is_none() {
+        if server.dropped {
+            return Err(anyhow!(
+                "Agent UI panels are off in this tab: a write to its gentle_ui server failed, so the app stopped writing to it; its canvas comments still arrive"
+            ));
+        }
+        if server.writer.is_none() {
             return Err(anyhow!(
                 "Agent UI is not available in this tab: Node.js was not found when it started, or its gentle_ui server stopped"
             ));
@@ -1021,17 +1029,29 @@ pub(crate) fn read(
     }
 }
 
+/// The app's side of the channel to the tab's gentle_ui server.
+#[derive(Default)]
+struct Genui {
+    /// Writes to the server; `None` before it connects, after it goes away,
+    /// or after a failed write.
+    writer: Option<std::net::TcpStream>,
+    /// A write failed and the app stopped writing, while the server stays
+    /// connected.
+    dropped: bool,
+}
+
 /// Write `line` to the tab's server; a failed write (it may have stopped
 /// partway, on the write timeout) drops the app's writer, so no later line is
-/// glued to the half written one. The socket is not shut down: the server's
-/// reader keeps it open, so canvas comments still come up.
-fn send_or_drop(server: &mut Option<std::net::TcpStream>, line: &[u8]) -> std::io::Result<()> {
-    let Some(writer) = server.as_mut() else {
+/// glued to the half written one. The socket is not shut down: the app's
+/// serve-loop reader keeps it open, so canvas comments still come up.
+fn send_or_drop(server: &mut Genui, line: &[u8]) -> std::io::Result<()> {
+    let Some(writer) = server.writer.as_mut() else {
         return Err(std::io::Error::from(std::io::ErrorKind::NotConnected));
     };
     let sent = crate::genui::send(writer, line);
     if sent.is_err() {
-        *server = None;
+        server.writer = None;
+        server.dropped = true;
     }
     sent
 }
@@ -1472,7 +1492,8 @@ mod tests {
 
     /// A send that fails (a server that stopped reading, whose write timed
     /// out partway) drops the channel: no later line is glued to the half
-    /// written one, and panel events say the server is gone.
+    /// written one, and panel events say a write failed, not that Node.js
+    /// is missing.
     #[test]
     fn a_failed_send_drops_the_channel() {
         use std::net::{TcpListener, TcpStream};
@@ -1489,7 +1510,11 @@ mod tests {
         let failed = (0..1024).find_map(|_| engine.genui_event(&args).err());
         assert!(failed.is_some(), "the write gives up");
         let after = engine.genui_event("{}").unwrap_err().to_string();
-        assert!(after.contains("is not available"), "{after}");
+        assert!(
+            after.contains("a write to its gentle_ui server failed"),
+            "{after}"
+        );
+        assert!(!after.contains("Node.js"), "{after}");
         drop(stalled);
     }
 
@@ -1505,6 +1530,9 @@ mod tests {
         let mut server = TcpStream::connect(("127.0.0.1", port)).unwrap();
         let (stream, _) = listener.accept().unwrap();
         let mut reader = stream.try_clone().unwrap();
+        reader
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
         stream
             .set_write_timeout(Some(std::time::Duration::from_millis(200)))
             .unwrap();
@@ -1517,14 +1545,20 @@ mod tests {
             .set_read_timeout(Some(std::time::Duration::from_millis(500)))
             .unwrap();
         let mut buf = vec![0; 1 << 16];
-        let ended = loop {
+        let quiet = loop {
             match server.read(&mut buf) {
-                Ok(0) => break true,
+                Ok(0) => panic!("the server must not see the connection end"),
                 Ok(_) => continue,
-                Err(_) => break false,
+                Err(error) => break error,
             }
         };
-        assert!(!ended, "the server must not see the connection end");
+        assert!(
+            matches!(
+                quiet.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ),
+            "the connection must stay open, not reset: {quiet}"
+        );
         server.write_all(b"{\"type\":\"message\"}\n").unwrap();
         let mut line = [0; 19];
         reader.read_exact(&mut line).unwrap();
