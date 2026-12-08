@@ -24,7 +24,7 @@ use super::{COMPOSER_MAX, FileStrip, NARROW, TINY, file_tile, image_tile, number
 use crate::features::session::attachments::{self, PastedText};
 use crate::features::session::submit::{IMAGE_TOKEN_ID, SKILL_TOKEN_ID};
 use crate::features::session::{CONTEXT, SessionView, Stop};
-use crate::shared::kisses::{HEART, LIPS, noise, paint_sprite};
+use crate::shared::kisses::{ONE, ZERO, noise, paint_sprite};
 use crate::shared::language;
 use crate::shared::ui;
 use gentle_core::input_style::InputStyle;
@@ -485,8 +485,9 @@ impl SessionView {
         self.composer_pulse.is_some()
     }
 
-    /// The kisses in the air: each rises from where it was blown, swaying,
-    /// pops in small, and fades. Every fourth one is a heart. Painted in
+    /// The bits in the air: each rises from where it was blown, swaying,
+    /// pops in small, and fades. About half are `1`s, in the theme's accent,
+    /// a few dimmer, like digital rain. Painted in
     /// window coordinates, over the composer, on the live layer: while one
     /// flies it asks for the layer's next frame, and the conversation is
     /// reused from its cache.
@@ -517,24 +518,18 @@ impl SessionView {
                             from.y - px(rise * travel),
                         );
                         let grow = ui::spring((age * 3.).min(1.));
-                        let dot = (1.1 + 0.4 * noise(i, 3)) * (0.5 + 0.5 * grow);
+                        let dot = (1.6 + 0.5 * noise(i, 3)) * (0.5 + 0.5 * grow);
                         let alpha = if age > 0.55 { (1. - age) / 0.45 } else { 1. };
-                        let heart = i % 4 == 3;
-                        let (body, line) = if heart {
-                            (ui::petal(), ui::petal())
-                        } else {
-                            (
-                                hsla(340. / 360., 0.85, 0.62, 1.),
-                                hsla(340. / 360., 0.70, 0.30, 1.),
-                            )
-                        };
+                        let one = noise(i, 4) < 0.5;
+                        let glow = if noise(i, 5) < 0.3 { 0.55 } else { 1. };
+                        let color = ui::accent().opacity(alpha * glow);
                         paint_sprite(
                             window,
-                            if heart { &HEART } else { &LIPS },
+                            if one { &ONE } else { &ZERO },
                             at,
                             dot,
-                            body.opacity(alpha),
-                            line.opacity(alpha),
+                            color,
+                            color,
                         );
                     }
                     // Only the layer's copy paints: the slot's is invisible.
