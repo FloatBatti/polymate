@@ -1791,7 +1791,7 @@ Describe 'Gentle Shell: the same skills and agents for both engines' {
   }
 
   It "copies Gentle Shell's version of its skills into the Claude Code folder, each named as its folder, with what they link" {
-    foreach ($name in 'chained-pr', 'cognitive-doc-design', 'judgment-day', 'skill-creator', 'skill-improver', 'work-unit-commits') {
+    foreach ($name in 'branch-pr', 'chained-pr', 'cognitive-doc-design', 'comment-writer', 'gentle-ui-design', 'issue-creation', 'judgment-day', 'skill-creator', 'skill-improver', 'tui-design', 'work-unit-commits') {
       $text = Get-Content -Raw (Join-Path $sb.Home "skills/$name/SKILL.md")
       $text | Should -Match "(?m)^name: $name$"
       $text | Should -Match "Gentle Shell's $name\."
@@ -1834,6 +1834,9 @@ Describe 'Gentle Shell: the same skills and agents for both engines' {
     $text = Get-Content -Raw (Join-Path $sb.Home 'skills/skill-improver/SKILL.md')
     $text | Should -Match 'go through skill-creator\.'
     $text | Should -Not -Match 'gentle-ai-'
+    $design = Get-Content -Raw (Join-Path $sb.Home 'skills/gentle-ui-design/SKILL.md')
+    $design | Should -Match 'follow tui-design\.'
+    $design | Should -Not -Match 'gentle-ai-'
   }
 
   It 'leaves nothing for doctor to report, and changes nothing when it runs again' {
@@ -2039,7 +2042,8 @@ Describe 'Gentle Shell missing or out of scope' {
     $none = @{ BATRIX_GENTLE_PACKAGE = $null }
     $run = Invoke-Batrix $sb @('install', '-SkipPlugins', '-Prune') -Environment $none
     $run.ExitCode | Should -Be 0 -Because $run.Text
-    $run.Text | Should -Match 'Gentle Shell was not found, so these were not installed: skills/chained-pr, '
+    $run.Text | Should -Match 'Gentle Shell was not found, so these were not installed: [^\n]*skills/chained-pr, '
+    $run.Text | Should -Match 'not installed: [^\n]*skills/tui-design'
     $run.Text | Should -Match 'agents/jd-fix-agent\.md'
     $run.Text | Should -Not -Match 'not installed: [^\n]*skills/judgment-day'
     $run.Text | Should -Not -Match 'only on this machine: skills/judgment-day'

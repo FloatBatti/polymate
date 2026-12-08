@@ -142,13 +142,14 @@ function New-BatrixSandbox([string] $Path, [string] $Ref, $SkillFrom) {
 # file, the doc they link, and the Judgment Day agents with Gentle Shell's tool names.
 function New-GentlePackage([string] $Dir) {
   Write-TestJson (Join-Path $Dir 'package.json') ([ordered]@{ name = 'gentle-pi'; version = '5.1.0' })
-  foreach ($name in 'chained-pr', 'cognitive-doc-design', 'judgment-day', 'skill-creator', 'skill-improver', 'work-unit-commits', 'skill-registry') {
+  foreach ($name in 'branch-pr', 'chained-pr', 'cognitive-doc-design', 'comment-writer', 'gentle-ui-design', 'issue-creation', 'judgment-day', 'skill-creator', 'skill-improver', 'tui-design', 'work-unit-commits', 'skill-registry') {
     $skill = Join-Path $Dir "skills/$name"
     New-Item -ItemType Directory -Force -Path $skill | Out-Null
     [IO.File]::WriteAllText((Join-Path $skill 'SKILL.md'), "---`nname: gentle-ai-$name`ndescription: `"Trigger: $name. Gentle Shell's $name.`"`n---`n`nGentle Shell's $name.`n")
   }
   # A skill that sends to another by Gentle Shell's name for it.
   Add-Content -LiteralPath (Join-Path $Dir 'skills/skill-improver/SKILL.md') -Value 'New skills go through gentle-ai-skill-creator.' -NoNewline
+  Add-Content -LiteralPath (Join-Path $Dir 'skills/gentle-ui-design/SKILL.md') -Value 'Terminal screens follow gentle-ai-tui-design.' -NoNewline
   New-Item -ItemType Directory -Force -Path (Join-Path $Dir 'skills/judgment-day/references'), (Join-Path $Dir 'docs'), (Join-Path $Dir 'assets/agents') | Out-Null
   [IO.File]::WriteAllText((Join-Path $Dir 'skills/judgment-day/references/prompts-and-formats.md'), "Prompts.`n")
   # Empty files, as a skill may ship: one Markdown, one not.

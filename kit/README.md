@@ -45,7 +45,7 @@ RDD is gentle-ai's review of a finished change. It freezes the exact change befo
 
 batrix-ai runs Claude Code and Gentle Shell, and both should know the same skills and agents. When the app runs `install`, it names Gentle Shell's package and its agent folder (`BATRIX_GENTLE_PACKAGE`, `BATRIX_GENTLE_DIR`):
 
-- Gentle Shell's own version of chained-pr, cognitive-doc-design, judgment-day, skill-creator, skill-improver and work-unit-commits, the doc they link and its Judgment Day agents go to Claude Code. The agents get Claude Code's tool names and the model and effort you chose. The list is `manifest/gentle.json`. A file you add inside one of those skill folders stays: `install` names it and deletes it only with `-Prune`, after a backup.
+- Gentle Shell's own version of branch-pr, chained-pr, cognitive-doc-design, comment-writer, gentle-ui-design, issue-creation, judgment-day, skill-creator, skill-improver, tui-design and work-unit-commits, the doc they link and its Judgment Day agents go to Claude Code. The agents get Claude Code's tool names and the model and effort you chose. The list is `manifest/gentle.json`. A file you add inside one of those skill folders stays: `install` names it and deletes it only with `-Prune`, after a backup.
 - The catalog skills and the MCP servers go to Gentle Shell too, except engram, which Gentle Shell brings itself; a server it already lists stays as it is. Updating a catalog skill updates Gentle Shell's copy too.
 
 Without Gentle Shell nothing is copied: what an earlier install copied stays, and `install` and `doctor` name what is missing.

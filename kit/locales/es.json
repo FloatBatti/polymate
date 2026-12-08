@@ -376,11 +376,16 @@
     "brag": "Videos de lanzamiento de un proyecto con Hyperframes, o en su modo liviano incluido en los modelos recientes",
     "archify": "Diagramas de arquitectura, flujos, secuencias, ERD y más, como HTML interactivo",
     "archify-pr": "Explica un pull request o un diff con diagramas de cambios de Archify",
+    "branch-pr": "Prepara pull requests según la política de contribución del repositorio",
     "chained-pr": "Divide cambios grandes en pull requests encadenados para revisarlos mejor",
     "cognitive-doc-design": "Documentación que reduce la carga cognitiva",
+    "comment-writer": "Comentarios de colaboración cálidos y directos: PR, issues, revisiones y mensajes",
+    "gentle-ui-design": "Diseño de interfaces de producto: web, críticas de diseño y layouts adaptables",
+    "issue-creation": "Crea y ordena issues de GitHub a partir de la evidencia del repositorio",
     "judgment-day": "La revisión a ciegas con dos jueces para cambios riesgosos",
     "skill-creator": "Crear skills nuevas con un frontmatter válido",
     "skill-improver": "Auditar y mejorar skills existentes",
+    "tui-design": "Diseño de interfaces de terminal: rediseños, barras laterales y de estado",
     "work-unit-commits": "Planificar commits como unidades de trabajo revisables",
     "architecture-docs": "Documentación de arquitectura como código: ADR, C4, modelo de datos y flujos, al día con el código"
   }
