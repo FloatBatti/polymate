@@ -173,6 +173,49 @@ function New-GentlePackage([string] $Dir) {
   [IO.File]::WriteAllText((Join-Path $Dir 'assets/agents/jd-fix-agent.md'), "---`nname: jd-fix-agent`ndescription: Fixer.`ntools:`n  - read`n  - grep`n  - find`n  - edit`n  - write`n  - bash`n  - codemode`n---`n`nYou are the fix agent.`n")
 }
 
+# A fake gentle-ai, Gentle AI's installer, at $Path (a script BATRIX_GENTLE_AI names). It logs
+# its arguments and the variables it ran with to BATRIX_TEST_GENTLE_AI_LOG, fails when
+# BATRIX_TEST_GENTLE_AI_FAIL is set, and otherwise writes into $HOME/.claude what the real one
+# writes for Claude Code: CLAUDE.md with its marked sections, skills (Claude Code's edition),
+# their shared files, agents, an output style and settings.json with its hooks.
+function New-GentleAiInstaller([string] $Path) {
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+  Set-Content -LiteralPath $Path -Value @'
+$log = $env:BATRIX_TEST_GENTLE_AI_LOG
+if ($log) {
+  Add-Content -LiteralPath $log -Value ("args=" + ($args -join ' '))
+  foreach ($name in 'HOME', 'USERPROFILE', 'CLAUDE_CONFIG_DIR', 'GENTLE_AI_HOME', 'DO_NOT_TRACK', 'GENTLE_AI_NO_SELF_UPDATE') { Add-Content -LiteralPath $log -Value "$name=$([Environment]::GetEnvironmentVariable($name))" }
+}
+if ($env:BATRIX_TEST_GENTLE_AI_FAIL) { Write-Output 'install failed: boom'; exit 3 }
+$persona = $args[[array]::IndexOf($args, '--persona') + 1]
+$claude = Join-Path $env:HOME '.claude'
+function Put([string] $Relative, [string] $Text) {
+  $file = Join-Path $claude $Relative
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $file) | Out-Null
+  [IO.File]::WriteAllText($file, $Text)
+}
+Put 'CLAUDE.md' "<!-- gentle-ai:persona -->`r`n## Rules`r`n`r`nGentle AI's $persona rules.`r`n<!-- /gentle-ai:persona -->`r`n`r`n<!-- gentle-ai:orchestrator -->`r`n# Native Compact Review Orchestration`r`n`r`nRun gentle-ai review assess.`r`n<!-- /gentle-ai:orchestrator -->`r`n"
+Put 'skills/judgment-day/SKILL.md' "---`nname: judgment-day`ndescription: Judgment day.`n---`n`nGentle AI's Claude Code judgment-day.`n"
+Put 'skills/go-testing/SKILL.md' "---`nname: go-testing`ndescription: Go tests.`n---`n`nGentle AI's go-testing.`n"
+Put 'skills/_shared/skill-resolver.md' "Gentle AI's skill resolver.`n"
+Put 'agents/jd-judge-a.md' "---`nname: jd-judge-a`ndescription: Judge.`nmodel: sonnet`ntools: Read, Glob, Grep`n---`n`nGentle AI's judge A for Claude Code.`n"
+Put 'agents/review-risk.md' "---`nname: review-risk`ndescription: Risk lens.`nmodel: sonnet`ntools: []`n---`n`nGentle AI's risk lens.`n"
+Put 'output-styles/gentleman.md' "Gentle AI's output style.`n"
+Put 'settings.json' (@{
+  outputStyle = 'Gentleman'
+  permissions = @{ defaultMode = 'bypassPermissions' }
+  hooks = [ordered]@{
+    SessionStart = @(@{ matcher = 'startup'; hooks = @(@{ type = 'command'; command = 'gentle-ai review stop-hook --agent claude-code'; timeout = 30 }) })
+    Stop = @(
+      @{ matcher = ''; hooks = @(@{ type = 'command'; command = 'gentle-ai review stop-hook --agent claude-code'; timeout = 60 }) },
+      @{ matcher = ''; hooks = @(@{ type = 'command'; command = 'gentle-ai telemetry runtime claude --json'; async = $true; timeout = 5 }) })
+    SubagentStop = @(@{ matcher = ''; hooks = @(@{ type = 'command'; command = 'gentle-ai telemetry runtime claude --json'; async = $true; timeout = 5 }) })
+  }
+} | ConvertTo-Json -Depth 10)
+exit 0
+'@
+}
+
 # Pins the catalog skill demo at $Ref in the sandbox's manifest/skills.json.
 function Set-SkillPin($Sandbox, [string] $Ref) {
   $repo = $Sandbox.SkillRepo.Replace('\', '/')
@@ -195,6 +238,10 @@ function Invoke-Batrix($Sandbox, [string[]] $Arguments = @(), [hashtable] $Envir
     BATRIX_GENTLE_DIR = $null
     # As the app does when Gentle Shell is installed; a test passes $null for a machine without it.
     BATRIX_GENTLE_PACKAGE = $Sandbox.GentlePackage
+    # No Gentle AI installer unless a test names one (New-GentleAiInstaller).
+    BATRIX_GENTLE_AI = $null
+    BATRIX_TEST_GENTLE_AI_LOG = $null
+    BATRIX_TEST_GENTLE_AI_FAIL = $null
     BATRIX_LINES = $null
     BATRIX_COLUMNS = $null
     BATRIX_COLOR = $null

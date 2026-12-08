@@ -81,7 +81,7 @@ Describe "CLAUDE.md: batrix's own section" {
     $sb = New-BatrixSandbox (Join-Path $TestDrive 'section')
     $file = Join-Path $sb.Home 'CLAUDE.md'
     $repoFile = Join-Path $sb.Repo 'claude/CLAUDE.md'
-    $heading = '## Organic Driven Development (ODD)'
+    $heading = '## Engram memory'
     function Get-Count([string] $Text, [string] $Part) { return ([regex]::Matches($Text, [regex]::Escape($Part))).Count }
     # The user's own CLAUDE.md, there before batrix's first install.
     Set-Content -LiteralPath $file -Value "# My rules`nAlways use tabs." -NoNewline
@@ -460,16 +460,19 @@ Describe 'the console: header, update stars, live install and its summary' {
 
   It 'lists every warning in the summary box, and runs the plugin commands under the live screen' {
     $live = New-BatrixSandbox (Join-Path $TestDrive 'look-warn')
-    (Invoke-Batrix $live @('install', '-SkipPlugins')).ExitCode | Should -Be 0
+    # Gentle Shell as it ships, with Gentle AI's installer: no warning of its own.
+    $installer = Join-Path $TestDrive 'look-warn/installer/gentle-ai.ps1'
+    New-GentleAiInstaller $installer
+    (Invoke-Batrix $live @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_AI = $installer }).ExitCode | Should -Be 0
     Set-Content -LiteralPath (Join-Path $live.Home 'agents/stray.md') -Value 'stray'
     # A file install replaces (so a backup is made), and a plugin to install through claude.
-    Set-Content -LiteralPath (Join-Path $live.Home 'skills/_shared/README.md') -Value 'changed here'
+    Set-Content -LiteralPath (Join-Path $live.Home 'skills/own-one/SKILL.md') -Value 'changed here'
     $settingsFile = Join-Path $live.Repo 'manifest/settings.json'
     $settings = Read-TestJson $settingsFile
     $settings['enabledPlugins']['new@m'] = $true
     Write-TestJson $settingsFile $settings
     Set-Content -LiteralPath $live.Log -Value $null
-    $run = Invoke-Batrix $live @('install') -Environment @{ BATRIX_LIVE = '1'; BATRIX_COLUMNS = '100'; BATRIX_LINES = '40' }
+    $run = Invoke-Batrix $live @('install') -Environment @{ BATRIX_LIVE = '1'; BATRIX_COLUMNS = '100'; BATRIX_LINES = '40'; BATRIX_GENTLE_AI = $installer }
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $summary = Get-Summary $run.Text
     $summary | Should -Match '1 warning'
@@ -1680,7 +1683,7 @@ Describe 'optimize: your part of CLAUDE.md, with Claude' {
     (Get-Content $sb.Log) -join "`n" | Should -Match '(?m)^-p --model sonnet --tools +--strict-mcp-config --no-session-persistence$'
     $sent = Get-Content -Raw $prompt
     $sent | Should -Match 'Please, always use tabs\.'
-    $sent | Should -Match '## Organic Driven Development'
+    $sent | Should -Match '## Engram memory'
     $run.Text | Should -Match '- Please, always use tabs\.'
     $run.Text | Should -Match '\+ - Use tabs\.'
     $run.Text | Should -Match 'Always commit after each change vs Never commit unless the user asks'
@@ -1731,7 +1734,7 @@ Describe 'optimize: your part of CLAUDE.md, with Claude' {
     (Invoke-Optimize 'Enter').ExitCode | Should -Be 0
     $sent = Get-Content -Raw $prompt
     $sent | Should -Match ([regex]::Escape('Write {0} and {1} literally.'))
-    ([regex]::Matches($sent, '## Organic Driven Development')).Count | Should -Be 1
+    ([regex]::Matches($sent, '## Engram memory')).Count | Should -Be 1
   }
 
   It 'only shows the proposal without a terminal to answer in' {
@@ -1907,7 +1910,10 @@ Describe "Gentle Shell: its workflow agents in place of batrix's own" {
     foreach ($name in 'odd-explorer', 'odd-worker', 'odd-verify') { Set-Content -LiteralPath (Join-Path $agents "$name.md") -Value "---`nname: $name`n---`nOld $name." }
     # A variable of the user's own in Claude Code's settings.
     Write-TestJson (Join-Path $sb.Home 'settings.json') ([ordered]@{ env = [ordered]@{ MINE = 'kept' } })
-    $install = Invoke-Batrix $sb @('install', '-SkipPlugins')
+    # Gentle Shell as it ships, with Gentle AI's installer.
+    $installer = Join-Path $TestDrive 'gentle-flow/installer/gentle-ai.ps1'
+    New-GentleAiInstaller $installer
+    $install = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_AI = $installer }
     function Get-Env { return (Read-TestJson (Join-Path $sb.Home 'settings.json'))['env'] }
     $preparer = [IO.Path]::GetFullPath((Join-Path $sb.GentlePackage 'scripts/prepare-verifier.mjs'))
     $runner = [IO.Path]::GetFullPath((Join-Path $sb.GentlePackage 'scripts/run-probe.mjs'))
@@ -2219,6 +2225,118 @@ Describe 'Gentle Shell: what the repository dropped' {
     @($installed['gentleMcp']) | Should -Not -Contain 'codegraph'
     $doctor = Invoke-Batrix $sb @('doctor', '-Offline') -Environment $vars
     $doctor.ExitCode | Should -Be 0 -Because $doctor.Text
+  }
+}
+
+Describe "Gentle AI's installer: its Claude Code edition, with batrix's own on top" {
+  BeforeAll {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'gentle-ai')
+    $installer = Join-Path $TestDrive 'gentle-ai/installer/gentle-ai.ps1'
+    New-GentleAiInstaller $installer
+    $log = Join-Path $TestDrive 'gentle-ai/installer.log'
+    $vars = @{ BATRIX_GENTLE_AI = $installer; BATRIX_TEST_GENTLE_AI_LOG = $log }
+    $install = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars
+    $claudeMd = Get-Content -Raw (Join-Path $sb.Home 'CLAUDE.md')
+    $settings = Read-TestJson (Join-Path $sb.Home 'settings.json')
+    $doctor = Invoke-Batrix $sb @('doctor') -Environment $vars
+  }
+
+  It 'installs without errors' {
+    $install.ExitCode | Should -Be 0 -Because $install.Text
+  }
+
+  It "runs the installer for Claude Code's persona and skills in a staging folder, with no telemetry and no self-update" {
+    $lines = Get-Content -LiteralPath $log
+    $lines | Should -Contain 'args=install --agent claude-code --components persona,skills --persona gentleman'
+    $lines | Should -Contain 'DO_NOT_TRACK=1'
+    $lines | Should -Contain 'GENTLE_AI_NO_SELF_UPDATE=1'
+    # The install's run (doctor runs it again, into a folder of its own).
+    $first = { param($Name) $lines | Where-Object { $_.StartsWith("$Name=") } | Select-Object -First 1 }
+    $stageHome = (& $first 'HOME') -replace '^HOME=', ''
+    $stageHome | Should -Not -BeNullOrEmpty
+    & $first 'USERPROFILE' | Should -Be "USERPROFILE=$stageHome"
+    & $first 'CLAUDE_CONFIG_DIR' | Should -Be "CLAUDE_CONFIG_DIR=$(Join-Path $stageHome '.claude')"
+    $stageHome | Should -Not -Be (Split-Path -Parent $sb.Home)
+    Test-Path -LiteralPath $stageHome | Should -BeFalse -Because 'the staging folder is removed when batrix ends'
+  }
+
+  It "puts Gentle AI's rules in batrix's section of CLAUDE.md, then batrix's own" {
+    $claudeMd | Should -Match "(?s)<!-- float:start -->.*<!-- gentle-ai:persona -->.*Gentle AI's gentleman rules\..*Run gentle-ai review assess\..*# batrix-ai.*## CodeGraph.*<!-- float:end -->"
+    $claudeMd | Should -Not -Match "`r"
+    $claudeMd | Should -Not -Match '## Organic Driven Development'
+  }
+
+  It "takes the installer's skills, shared files and agents as it wrote them" {
+    Get-Content -Raw (Join-Path $sb.Home 'skills/judgment-day/SKILL.md') | Should -Match "Gentle AI's Claude Code judgment-day\."
+    Get-Content -Raw (Join-Path $sb.Home 'skills/go-testing/SKILL.md') | Should -Match "Gentle AI's go-testing\."
+    Get-Content -Raw (Join-Path $sb.Home 'skills/_shared/skill-resolver.md') | Should -Match "Gentle AI's skill resolver\."
+    Get-Content -Raw (Join-Path $sb.Home 'agents/review-risk.md') | Should -Match "Gentle AI's risk lens\."
+    $judge = Get-Content -Raw (Join-Path $sb.Home 'agents/jd-judge-a.md')
+    $judge | Should -Match "Gentle AI's judge A for Claude Code\."
+    $judge | Should -Match '(?m)^tools: Read, Glob, Grep$'
+    $judge | Should -Match '(?m)^model: opus$' -Because "this machine's model choice still applies"
+  }
+
+  It 'keeps taking from the package what the installer does not write' {
+    Get-Content -Raw (Join-Path $sb.Home 'skills/design/SKILL.md') | Should -Match 'mcp__batrix__design'
+    Get-Content -Raw (Join-Path $sb.Home 'agents/gentle-ai-explore.md') | Should -Match '(?m)^name: gentle-ai-explore$'
+  }
+
+  It "keeps batrix's output style and settings, and adds the installer's hooks but the telemetry ones" {
+    Get-Content -Raw (Join-Path $sb.Home 'output-styles/gentleman.md') | Should -Not -Match "Gentle AI's output style"
+    $commands = @($settings['hooks'].Values | ForEach-Object { $_ } | ForEach-Object { $_['hooks'] } | ForEach-Object { $_['command'] })
+    $commands | Should -Contain 'gentle-ai review stop-hook --agent claude-code'
+    @($commands | Where-Object { $_ -match 'telemetry' }) | Should -HaveCount 0
+    $settings['hooks'].Contains('SubagentStop') | Should -BeFalse
+    @($settings['hooks']['Stop']) | Should -HaveCount 1
+    @($commands | Where-Object { $_ -match 'codegraph' }).Count | Should -BeGreaterThan 0 -Because "batrix's own hooks stay"
+  }
+
+  It 'installs the /rdd command' {
+    Get-Content -Raw (Join-Path $sb.Home 'commands/rdd.md') | Should -Match 'gentle-ai review mode \$ARGUMENTS'
+  }
+
+  It 'finds nothing to change on doctor right after' {
+    $doctor.ExitCode | Should -Be 0 -Because $doctor.Text
+  }
+}
+
+Describe "Gentle AI's installer missing or failing" {
+  It "installs batrix's rules alone and says why, when the package has no installer" {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'no-installer')
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins')
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $run.Text | Should -Match "Gentle AI's installer \(gentle-ai\) was not found"
+    $text = Get-Content -Raw (Join-Path $sb.Home 'CLAUDE.md')
+    $text | Should -Match '(?s)<!-- float:start -->.*# batrix-ai.*<!-- float:end -->'
+    $text | Should -Not -Match 'gentle-ai:persona'
+    Join-Path $sb.Home 'skills/go-testing' | Should -Not -Exist
+    $run.Text | Should -Not -Match 'Gentle Shell has no skills/go-testing'
+    Get-Content -Raw (Join-Path $sb.Home 'skills/judgment-day/SKILL.md') | Should -Match "Gentle Shell's judgment-day\." -Because 'the package still gives its own'
+  }
+
+  It "says the installer failed, with its last line, and keeps going without it" {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'failing-installer')
+    $installer = Join-Path $TestDrive 'failing-installer/installer/gentle-ai.ps1'
+    New-GentleAiInstaller $installer
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_AI = $installer; BATRIX_TEST_GENTLE_AI_FAIL = '1' }
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $run.Text | Should -Match "Gentle AI's installer .*gentle-ai\.ps1 failed \(exit 3: install failed: boom\)"
+    Get-Content -Raw (Join-Path $sb.Home 'CLAUDE.md') | Should -Not -Match 'gentle-ai:persona'
+  }
+
+  It 'finds the newest installer the package carries' {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'packaged-installer')
+    $name = if ($IsWindows) { 'gentle-ai.exe' } else { 'gentle-ai' }
+    foreach ($version in 'v5.1.0', 'v5.10.0', 'v5.9.2') {
+      $dir = Join-Path $sb.GentlePackage ".gentle-ai/$version"
+      New-Item -ItemType Directory -Force -Path $dir | Out-Null
+      Set-Content -LiteralPath (Join-Path $dir $name) -Value ''
+    }
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins', '-DryRun')
+    # An empty file is no program: the run says the newest one failed.
+    $run.Text | Should -Match "Gentle AI's installer \S*v5\.10\.0\S* failed"
+    $run.Text | Should -Not -Match 'was not found'
   }
 }
 

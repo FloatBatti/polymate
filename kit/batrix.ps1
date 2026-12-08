@@ -77,7 +77,12 @@
   already lists as it is (whole machine only, not -Project); skills <name> updates that
   copy too. It records what it puts there, and -Prune removes what the repository no
   longer lists, after a backup; a skill or server you set up there yourself stays.
-  Without the package, install and doctor name what is missing.
+  Without the package, install and doctor name what is missing. Gentle AI's installer,
+  gentle-ai, which the package carries under .gentle-ai/v<version>/ (or the file
+  BATRIX_GENTLE_AI names), runs for its Claude Code edition in a staging folder with a
+  HOME of its own and no telemetry: its part of CLAUDE.md goes above batrix's rules, its
+  skills and agents (manifest/gentle.json installer) and its hooks but the telemetry ones
+  are installed too (whole machine only, not -Project).
 
   -Project <folder> works on one project instead of the whole machine: files go to
   <folder>/.claude, MCP servers to <folder>/.mcp.json, plugins are enabled for the
@@ -587,6 +592,14 @@ $GentleClaudeTools = if ($GentleManifest.Contains('claudeTools')) { $GentleManif
 $GentleEnv = if ($GentleManifest.Contains('env')) { $GentleManifest['env'] } else { [ordered]@{} }
 $GentleReplaces = if ($GentleManifest.Contains('replaces')) { $GentleManifest['replaces'] } else { [ordered]@{} }
 $GentleMcpSkip = @(if ($GentleManifest.Contains('mcpSkip')) { $GentleManifest['mcpSkip'] })
+# Gentle AI's installer (gentle-ai) writes its own Claude Code edition; installer names the
+# components install asks it for and the skills and agents that come from it rather than from
+# the package. Those join the lists above, so they are managed as Gentle Shell's.
+$GentleInstaller = if ($GentleManifest.Contains('installer')) { $GentleManifest['installer'] } else { [ordered]@{} }
+$GentleInstallerSkills = @(if ($GentleInstaller.Contains('skills')) { $GentleInstaller['skills'] })
+$GentleInstallerAgents = @(if ($GentleInstaller.Contains('agents')) { $GentleInstaller['agents'] })
+$GentleSkills = @(@($GentleSkills) + @($GentleInstallerSkills | Where-Object { $GentleSkills -notcontains $_ }))
+$GentleAgents = @(@($GentleAgents) + @($GentleInstallerAgents | Where-Object { $GentleAgents -notcontains $_ }))
 $GentlePackage = if ($env:BATRIX_GENTLE_PACKAGE) { $env:BATRIX_GENTLE_PACKAGE } else { $null }
 $GentleDir = if ($env:BATRIX_GENTLE_DIR) { $env:BATRIX_GENTLE_DIR } else { $null }
 
@@ -764,9 +777,12 @@ function Split-ClaudeMd([string] $Text) {
   }
 }
 
-# batrix's section as this machine should have it, marks included.
+# batrix's section as this machine should have it, marks included: Gentle AI's rules, as its
+# installer writes them (Get-GentleAiClaudeMd), then batrix's own (claude/CLAUDE.md).
 function Get-BatrixSection {
   $body = (Set-VerbosityBlock (Read-Text (Join-Path $RepoClaude 'CLAUDE.md')) (Get-Verbosity)).TrimEnd()
+  $gentle = Get-GentleAiClaudeMd
+  if ($gentle) { $body = "$gentle`n`n$body" }
   return "$SectionStart`n$SectionNote`n$body`n$SectionEnd"
 }
 
@@ -947,6 +963,7 @@ function Test-Selected([string] $Relative) {
   switch ($parts[0]) {
     'CLAUDE.md' { return (Test-Chosen 'components' 'workflow') }
     'agents' { return (Test-Chosen 'components' 'workflow') }
+    'commands' { return (-not $script:ProjectDir -and (Test-Chosen 'components' 'workflow')) }
     # Claude Code reads themes from the user's folder only.
     'themes' { return (-not $script:ProjectDir -and (Test-Chosen 'components' 'themes')) }
     'output-styles' {
@@ -997,6 +1014,8 @@ function Get-WantedSettings {
     }
     $settings['hooks'] = $hooks
   }
+  $gentleHooks = Get-GentleAiHooks
+  if ($gentleHooks.Count -gt 0) { $settings['hooks'] = Join-Hooks $(if ($settings.Contains('hooks')) { $settings['hooks'] } else { [ordered]@{} }) $gentleHooks }
   $plugins = [ordered]@{}
   if ($settings.Contains('enabledPlugins')) {
     foreach ($id in @($settings['enabledPlugins'].Keys)) {
@@ -1124,7 +1143,9 @@ function Test-Excluded([string] $Relative) {
   foreach ($skill in $Catalog) {
     if ($Relative.StartsWith("skills/$($skill.name)/")) { return $true }
   }
-  # Gentle Shell's skills and agents come from its package (Install-FromGentle).
+  # Gentle Shell's skills and agents come from its package (Install-FromGentle), and the
+  # skills' shared files from Gentle AI's installer.
+  if ($Relative.StartsWith('skills/_shared/')) { return $true }
   foreach ($name in $GentleSkills) {
     if ($Relative.StartsWith("skills/$name/")) { return $true }
   }
@@ -1865,6 +1886,161 @@ function Install-Skills {
 
 function Test-GentlePackage { return [bool] $GentlePackage -and (Test-Path -LiteralPath (Join-Path $GentlePackage 'package.json')) }
 
+# Gentle AI ships its own Claude Code edition: the rules of CLAUDE.md, skills, agents and
+# hooks, its receipt-driven review among them. Install runs its installer, gentle-ai, into a
+# staging folder with a HOME of its own, never into the Claude Code folder, and takes from
+# there Gentle AI's part of CLAUDE.md, the installer's skills and agents, and its hooks but
+# the telemetry ones; batrix's own rules and files go on top. The run sends no telemetry
+# (DO_NOT_TRACK) and does not update itself. Only for the whole machine, not a project.
+
+# The gentle-ai installer: BATRIX_GENTLE_AI, or the newest one in the gentle-pi package
+# (.gentle-ai/v<version>/); $null when there is none.
+function Find-GentleAi {
+  if ($env:BATRIX_GENTLE_AI) { return $(if (Test-Path -LiteralPath $env:BATRIX_GENTLE_AI -PathType Leaf) { $env:BATRIX_GENTLE_AI }) }
+  if (-not (Test-GentlePackage)) { return $null }
+  $base = Join-Path $GentlePackage '.gentle-ai'
+  if (-not (Test-Path -LiteralPath $base -PathType Container)) { return $null }
+  $name = if ($IsWindows) { 'gentle-ai.exe' } else { 'gentle-ai' }
+  $found = @(Get-ChildItem -LiteralPath $base -Directory | ForEach-Object {
+      $number = [regex]::Match($_.Name, '^v(\d+(?:\.\d+){1,3})$').Groups[1].Value
+      $path = Join-Path $_.FullName $name
+      if ($number -and (Test-Path -LiteralPath $path -PathType Leaf)) { [pscustomobject]@{ Version = [version] $number; Path = $path } }
+    } | Sort-Object Version -Descending)
+  if ($found.Count -eq 0) { return $null }
+  return $found[0].Path
+}
+
+# The persona Gentle AI's installer gets for this machine's.
+function Get-GentleAiPersona { return $(if ((Get-Persona) -eq 'gentleman') { 'gentleman' } else { 'neutral' }) }
+
+# The Claude Code folder Gentle AI's installer wrote in its staging folder, running it on the
+# first call; $null when it is not wanted here, not found or failed (Warning says why).
+$script:GentleAiRun = $null
+function Get-GentleAiOutput {
+  if ($null -ne $script:GentleAiRun) { return $script:GentleAiRun.Dir }
+  $script:GentleAiRun = [pscustomobject]@{ Dir = $null; Stage = $null; Warning = $null }
+  if ($script:ProjectDir -or -not (Test-Chosen 'components' 'workflow')) { return $null }
+  $bin = Find-GentleAi
+  if (-not $bin) {
+    $script:GentleAiRun.Warning = T "Gentle AI's installer (gentle-ai) was not found in Gentle Shell's package: CLAUDE.md gets only batrix's rules, and Gentle AI's review, skills and agents are not installed"
+    return $null
+  }
+  $stage = Join-Path ([IO.Path]::GetTempPath()) "batrix-gentle-ai-$PID"
+  $script:GentleAiRun.Stage = $stage
+  if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+  New-Item -ItemType Directory -Path $stage -Force | Out-Null
+  $vars = [ordered]@{
+    HOME = $stage
+    USERPROFILE = $stage
+    CLAUDE_CONFIG_DIR = Join-Path $stage '.claude'
+    GENTLE_AI_HOME = Join-Path $stage 'state'
+    GENTLE_AI_PI_CONFIG_DIR = Join-Path $stage 'pi'
+    GENTLE_PI_CONFIG_HOME = Join-Path $stage 'pi'
+    DO_NOT_TRACK = '1'
+    GENTLE_AI_NO_SELF_UPDATE = '1'
+  }
+  $saved = @{}
+  foreach ($key in $vars.Keys) { $saved[$key] = [Environment]::GetEnvironmentVariable($key); [Environment]::SetEnvironmentVariable($key, $vars[$key]) }
+  $components = if ($GentleInstaller.Contains('components')) { [string] $GentleInstaller['components'] } else { 'persona,skills' }
+  $arguments = @('install', '--agent', 'claude-code', '--components', $components, '--persona', (Get-GentleAiPersona))
+  try { $out = @($null | & $bin @arguments 2>&1 | ForEach-Object { "$_" }); $code = $LASTEXITCODE }
+  catch { $out = @($_.Exception.Message); $code = -1 }
+  finally { foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key]) } }
+  $dir = Join-Path $stage '.claude'
+  if ($code -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $dir 'CLAUDE.md') -PathType Leaf)) {
+    $last = @($out | Where-Object { $_.Trim() -ne '' } | Select-Object -Last 1)
+    $script:GentleAiRun.Warning = T "Gentle AI's installer {0} failed (exit {1}: {2}): CLAUDE.md gets only batrix's rules, and Gentle AI's review, skills and agents are not installed" @((Format-Home $bin), $code, "$last".Trim())
+    return $null
+  }
+  $script:GentleAiRun.Dir = $dir
+  return $dir
+}
+
+# Says why Gentle AI's part was left out, once a run tried its installer.
+function Show-GentleAiWarning {
+  if ($null -ne $script:GentleAiRun -and $script:GentleAiRun.Warning) { Warn $script:GentleAiRun.Warning }
+}
+
+# Gentle AI's rules, as its installer wrote CLAUDE.md (line endings LF), or $null.
+function Get-GentleAiClaudeMd {
+  $dir = Get-GentleAiOutput
+  if (-not $dir) { return $null }
+  return ((Read-Text (Join-Path $dir 'CLAUDE.md')) -replace "\r\n", "`n").Trim()
+}
+
+# The hooks Gentle AI's installer wrote (event -> groups), without its telemetry ones.
+function Get-GentleAiHooks {
+  $out = [ordered]@{}
+  $dir = Get-GentleAiOutput
+  if (-not $dir) { return $out }
+  $path = Join-Path $dir 'settings.json'
+  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $out }
+  $settings = Read-Json $path
+  if ($settings -isnot [System.Collections.IDictionary] -or -not $settings.Contains('hooks')) { return $out }
+  foreach ($event in @($settings['hooks'].Keys)) {
+    $groups = [System.Collections.Generic.List[object]]::new()
+    foreach ($group in @($settings['hooks'][$event])) {
+      $kept = @($group['hooks'] | Where-Object { ([string] $_['command']) -notmatch '\bgentle-ai(\.exe)?"?\s+telemetry\b' })
+      if ($kept.Count -eq 0) { continue }
+      $copy = Copy-Dict $group
+      $copy['hooks'] = $kept
+      $groups.Add($copy)
+    }
+    if ($groups.Count -gt 0) { $out[$event] = $groups.ToArray() }
+  }
+  return $out
+}
+
+# $Hooks with the groups of $More added, each event's after its own; a group whose commands
+# $Hooks already runs for that event is left out.
+function Join-Hooks($Hooks, $More) {
+  $out = [ordered]@{}
+  foreach ($event in @($Hooks.Keys)) { $out[$event] = @($Hooks[$event]) }
+  foreach ($event in @($More.Keys)) {
+    $groups = [System.Collections.Generic.List[object]]::new()
+    if ($out.Contains($event)) { foreach ($group in $out[$event]) { $groups.Add($group) } }
+    $have = @($groups | ForEach-Object { @($_['hooks']) } | ForEach-Object { [string] $_['command'] })
+    foreach ($group in $More[$event]) {
+      if (@($group['hooks'] | Where-Object { $have -notcontains [string] $_['command'] }).Count -eq 0) { continue }
+      $groups.Add($group)
+    }
+    $out[$event] = $groups.ToArray()
+  }
+  return $out
+}
+
+# The folder Gentle AI's installer wrote for skill $Name, or $null.
+function Get-GentleAiSkillDir([string] $Name) {
+  $dir = Get-GentleAiOutput
+  if (-not $dir) { return $null }
+  $skill = Join-Path $dir "skills/$Name"
+  if ($Name -eq '_shared') { return $(if (Test-Path -LiteralPath $skill -PathType Container) { $skill }) }
+  return $(if (Test-Path -LiteralPath (Join-Path $skill 'SKILL.md') -PathType Leaf) { $skill })
+}
+
+# The files of a folder (relative path -> bytes), junk left out.
+function Get-FolderFiles([string] $Source) {
+  $files = [ordered]@{}
+  foreach ($file in Get-ChildItem -LiteralPath $Source -Recurse -File -Force | Sort-Object FullName) {
+    $relative = [IO.Path]::GetRelativePath($Source, $file.FullName).Replace('\', '/')
+    if (Test-JunkPath $relative) { continue }
+    $files[$relative] = [IO.File]::ReadAllBytes($file.FullName)
+  }
+  return $files
+}
+
+# Gentle AI's agent $Name as its installer wrote it, with this machine's model, or $null.
+function Get-GentleAiAgent([string] $Name) {
+  $dir = Get-GentleAiOutput
+  if (-not $dir) { return $null }
+  $path = Join-Path $dir "agents/$Name.md"
+  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+  $text = (Read-Text $path) -replace "\r\n", "`n"
+  $models = Get-WantedModels
+  if ($models.Contains($Name) -and (Test-ModelChoice $Name $models[$Name])) { $text = Format-AgentFrontmatter $text $models[$Name].model (Get-Effort $models[$Name]) }
+  return $text
+}
+
 # $Text with its frontmatter's name set to $Name: Gentle Shell calls its skills
 # gentle-ai-<name>, and in the Claude Code folder each keeps the name of its folder.
 function Set-SkillName([string] $Text, [string] $Name) {
@@ -1893,6 +2069,11 @@ function Set-GentleText([string] $Text, $Map) {
 # bytes), or $null when the package has no such skill. Its Markdown files name the copied
 # skills as the Claude Code folder does.
 function Get-GentleSkillFiles([string] $Name) {
+  # Gentle AI's installer writes its skills for Claude Code already: they are taken as they are.
+  $installed = Get-GentleAiSkillDir $Name
+  if ($installed) { return Get-FolderFiles $installed }
+  if ($GentleInstallerSkills -contains $Name -and $GentleManifest['skills'] -notcontains $Name) { return $null }
+  if (-not (Test-GentlePackage)) { return $null }
   $source = Join-Path $GentlePackage "skills/$Name"
   if (-not (Test-Path -LiteralPath (Join-Path $source 'SKILL.md') -PathType Leaf)) { return $null }
   $files = [ordered]@{}
@@ -1969,6 +2150,9 @@ function Resolve-GentleExtras($Item) {
 # become LF.
 function Get-GentleAgent([string] $Name) {
   $none = [pscustomobject]@{ Text = $null; Lacks = @() }
+  # Gentle AI's installer writes its agents for Claude Code already.
+  $installed = Get-GentleAiAgent $Name
+  if ($null -ne $installed) { return [pscustomobject]@{ Text = $installed; Lacks = @() } }
   $path = Join-Path $GentlePackage "assets/agents/$Name.md"
   if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $none }
   $text = (Read-Text $path) -replace "\r\n", "`n"
@@ -2040,8 +2224,17 @@ function Get-GentleItems([switch] $AgentsOnly) {
       if (-not (Test-Chosen 'skills' $name)) { continue }
       $target = Join-Path $ClaudeDir "skills/$name"
       $files = Get-GentleSkillFiles $name
+      # One only Gentle AI's installer brings is not looked for elsewhere (Show-GentleAiWarning says why it is missing).
+      if ($null -eq $files -and (Test-InstallerOnly $name 'skills')) { continue }
       $diff = if ($null -ne $files) { Get-FolderDiff $target $files } else { $null }
       $items.Add([pscustomobject]@{ Kind = 'skill'; Name = $name; Label = "skills/$name"; Target = $target; Files = $files; Diff = $diff; Text = $null; Source = $null; Lacks = @(); Ok = $null -ne $diff -and $diff.Changed.Count -eq 0 })
+    }
+    $shared = Get-GentleAiSkillDir '_shared'
+    if ($shared) {
+      $target = Join-Path $ClaudeDir 'skills/_shared'
+      $files = Get-FolderFiles $shared
+      $diff = Get-FolderDiff $target $files
+      $items.Add([pscustomobject]@{ Kind = 'skill'; Name = '_shared'; Label = 'skills/_shared'; Target = $target; Files = $files; Diff = $diff; Text = $null; Source = $null; Lacks = @(); Ok = $diff.Changed.Count -eq 0 })
     }
     foreach ($doc in $GentleDocs) {
       $source = Join-Path $GentlePackage $doc
@@ -2056,10 +2249,18 @@ function Get-GentleItems([switch] $AgentsOnly) {
       $target = Join-Path $ClaudeDir "agents/$name.md"
       $agent = Get-GentleAgent $name
       $text = $agent.Text
+      if ($null -eq $text -and (Test-InstallerOnly $name 'agents')) { continue }
       $items.Add([pscustomobject]@{ Kind = 'agent'; Name = $name; Label = "agents/$name.md"; Target = $target; Files = $null; Diff = $null; Text = $text; Source = $null; Lacks = $agent.Lacks; Ok = $null -ne $text -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Read-Text $target) -ceq $text })
     }
   }
   return , $items.ToArray()
+}
+
+# Whether $Name (of manifest/gentle.json's $Group, skills or agents) comes only from Gentle AI's installer.
+function Test-InstallerOnly([string] $Name, [string] $Group) {
+  $listed = @(if ($GentleManifest.Contains($Group)) { $GentleManifest[$Group] })
+  $installer = if ($Group -eq 'skills') { $GentleInstallerSkills } else { $GentleInstallerAgents }
+  return $installer -contains $Name -and $listed -notcontains $Name
 }
 
 # Whether $Item was found in the package.
@@ -2070,11 +2271,13 @@ function Get-GentleMissing([switch] $AgentsOnly) {
   $labels = [System.Collections.Generic.List[string]]::new()
   if (-not $AgentsOnly) {
     foreach ($name in $GentleSkills) {
+      if (Test-InstallerOnly $name 'skills') { continue }
       if ((Test-Chosen 'skills' $name) -and -not (Test-Path -LiteralPath (Join-Path $ClaudeDir "skills/$name/SKILL.md"))) { $labels.Add("skills/$name") }
     }
   }
   if (Test-Chosen 'components' 'workflow') {
     foreach ($name in $GentleAgents) {
+      if (Test-InstallerOnly $name 'agents') { continue }
       if (-not (Test-Path -LiteralPath (Join-Path $ClaudeDir "agents/$name.md"))) { $labels.Add("agents/$name.md") }
     }
   }
@@ -2093,6 +2296,7 @@ function Install-FromGentle([switch] $AgentsOnly) {
   }
   Section 'From Gentle Shell'
   $items = Get-GentleItems -AgentsOnly:$AgentsOnly
+  Show-GentleAiWarning
   if ($null -eq $items) { Warn (T 'Gentle Shell was not found at {0}: its skills ({1}) and agents were not installed' @($GentlePackage, ($GentleSkills -join ', '))); return }
   foreach ($item in $items) {
     if (-not (Test-GentleFound $item)) { Warn (T 'Gentle Shell has no {0} that Claude Code can use' @($item.Label)); continue }
@@ -2101,7 +2305,7 @@ function Install-FromGentle([switch] $AgentsOnly) {
       Step (T 'copy {0} from Gentle Shell' @($item.Label))
       if (-not $DryRun) {
         switch ($item.Kind) {
-          'skill' { Write-GentleSkill $item; Add-InstalledRecord 'skills' $item.Name }
+          'skill' { Write-GentleSkill $item; if ($item.Name -ne '_shared') { Add-InstalledRecord 'skills' $item.Name } }
           'doc' { Backup $item.Target; New-Item -ItemType Directory -Path (Split-Path -Parent $item.Target) -Force | Out-Null; Copy-Item -LiteralPath $item.Source -Destination $item.Target -Force }
           'agent' { Backup $item.Target; Write-Text $item.Target $item.Text }
         }
@@ -3593,6 +3797,8 @@ function Get-SkillDescription([string] $Name) {
   $path = Join-Path $RepoClaude "skills/$Name/SKILL.md"
   # A skill batrix takes from Gentle Shell is described by Gentle Shell's copy.
   if (-not (Test-Path -LiteralPath $path) -and $GentleSkills -contains $Name -and (Test-GentlePackage)) { $path = Join-Path $GentlePackage "skills/$Name/SKILL.md" }
+  # One only Gentle AI's installer brings, by its copy once a run wrote it (the menu runs no installer for it).
+  if (-not (Test-Path -LiteralPath $path) -and $null -ne $script:GentleAiRun -and $script:GentleAiRun.Dir) { $path = Join-Path $script:GentleAiRun.Dir "skills/$Name/SKILL.md" }
   if (-not (Test-Path -LiteralPath $path)) { return '' }
   $text = Read-Text $path
   $line = [regex]::Match($text, '(?m)^description:\s*"?(.*?)"?\s*$').Groups[1].Value
@@ -4338,4 +4544,5 @@ finally {
   if ($Interactive) { [Console]::Out.Write("$Esc[?25h") }
   if ($OutputEncodingWas) { try { [Console]::OutputEncoding = $OutputEncodingWas } catch { } }
   foreach ($dir in $script:Checkouts.Values) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+  if ($null -ne $script:GentleAiRun -and $script:GentleAiRun.Stage) { Remove-Item -LiteralPath $script:GentleAiRun.Stage -Recurse -Force -ErrorAction SilentlyContinue }
 }
