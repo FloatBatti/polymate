@@ -565,6 +565,15 @@ impl Engine {
         match kind {
             "prompt" => {
                 let message = command["message"].as_str().unwrap_or_default();
+                // Out of the chat (the Handoff button): its echo is dropped.
+                if let Some(text) = gentle_core::hidden_prompt::parse(message) {
+                    self.quiet.lock().unwrap().push(text.clone());
+                    return Plan::Write(json!({
+                        "type": "user",
+                        "message": {"role": "user", "content": text},
+                        "parent_tool_use_id": null,
+                    }));
+                }
                 let event = format!("/{}", gentle_core::genui::EVENT_COMMAND);
                 if let Some(args) = message.strip_prefix(&event)
                     && (args.is_empty() || args.starts_with(char::is_whitespace))
@@ -1934,6 +1943,26 @@ go on"
             panic!("{shown:?}");
         };
         request.clone()
+    }
+
+    /// A prompt sent out of the chat (the Handoff button) reaches Claude
+    /// Code as the user's message; its echo shows nowhere, once.
+    #[test]
+    fn a_hidden_prompt_is_sent_without_its_echo() {
+        let engine = Engine::default();
+        let line = gentle_core::hidden_prompt::command("Write handoff.md.");
+        let Plan::Write(written) = engine.plan(&json!({"type": "prompt", "message": line})) else {
+            panic!("not written");
+        };
+        assert_eq!(written["type"], "user");
+        assert_eq!(written["message"]["content"], "Write handoff.md.");
+        let echo = json!({
+            "type": "user",
+            "message": {"role": "user", "content": "Write handoff.md."},
+            "parent_tool_use_id": null,
+        });
+        assert!(engine.line(&echo).is_empty(), "the echo is dropped");
+        assert!(!engine.line(&echo).is_empty(), "only once");
     }
 
     /// A request Claude Code withdraws (a turn stopped mid-prompt) closes

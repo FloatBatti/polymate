@@ -655,6 +655,7 @@ pub fn transcript_messages(text: &str) -> Vec<Value> {
     let mut calls: HashMap<String, (String, Value)> = HashMap::new();
     // The assistant message the last records added to, by its id.
     let mut open: Option<String> = None;
+    let handoff = crate::handoff::prompt();
     for line in text.lines() {
         let Ok(record) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -700,7 +701,8 @@ pub fn transcript_messages(text: &str) -> Vec<Value> {
                     .filter(|block| block["type"] == "tool_result")
                     .collect();
                 if results.is_empty() {
-                    if record["isMeta"] == true {
+                    // The Handoff button's prompt was sent out of the chat.
+                    if record["isMeta"] == true || content.as_str() == Some(handoff.as_str()) {
                         continue;
                     }
                     let content = match (content, typed_command(content)) {
@@ -1334,6 +1336,26 @@ mod tests {
         assert_eq!(messages[0]["content"][1]["name"], "bash");
         assert_eq!(messages[1]["details"], json!({"surface": 1}));
         assert_eq!(messages.len(), 2, "the Bash call has no result");
+    }
+
+    /// The Handoff button's prompt went out of the chat: a restored
+    /// conversation leaves it out too, and keeps the agent's reply.
+    #[test]
+    fn a_restored_conversation_leaves_the_handoff_prompt_out() {
+        let records = [
+            json!({"type": "user", "message": {"role": "user", "content": "Fix the login."}}),
+            json!({"type": "user", "message": {"role": "user", "content": crate::handoff::prompt()}}),
+            json!({"type": "assistant", "message": {"id": "m1", "role": "assistant",
+                "content": [{"type": "text", "text": "handoff.md is written."}]}}),
+        ];
+        let text: Vec<String> = records.iter().map(Value::to_string).collect();
+        let messages = transcript_messages(&text.join(
+            "
+",
+        ));
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert_eq!(messages[0]["content"], "Fix the login.");
+        assert_eq!(messages[1]["role"], "assistant");
     }
 
     #[test]
