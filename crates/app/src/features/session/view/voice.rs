@@ -40,7 +40,8 @@ impl SessionView {
     }
 
     /// The microphone beside attach: click to record, click again to stop.
-    pub(super) fn render_voice_button(&self, cx: &mut Context<Self>) -> Button {
+    /// While this tab records, a red halo breathes behind it.
+    pub(super) fn render_voice_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let tab = cx.entity_id();
         let phase = Voice::phase(cx);
         let mine = Voice::owner(cx) == Some(tab);
@@ -53,7 +54,7 @@ impl SessionView {
             _ if elsewhere => (ui::faint(), "session.voice.busy_elsewhere"),
             _ => (ui::muted(), "session.voice.start"),
         };
-        Button::new("voice")
+        let button = Button::new("voice")
             .debug_selector(|| "composer-voice".into())
             .ghost()
             .xsmall()
@@ -61,7 +62,98 @@ impl SessionView {
             .icon(Icon::new(IconName::Mic))
             .tooltip(language::text(cx, tip))
             .disabled(elsewhere || (mine && phase == Phase::Transcribing))
-            .on_click(cx.listener(|_, _, _, cx| Voice::click(cx.entity_id(), cx)))
+            .on_click(cx.listener(|_, _, _, cx| Voice::click(cx.entity_id(), cx)));
+        if !(mine && phase == Phase::Recording) {
+            return button.into_any_element();
+        }
+        div()
+            .relative()
+            .flex_none()
+            .child(ui::pulse(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_full()
+                    .bg(ui::danger().opacity(0.22)),
+            ))
+            .child(button)
+            .into_any_element()
+    }
+
+    /// While this tab records or transcribes, a line beside the microphone in
+    /// the composer: a breathing red dot, "Recording" and its clock, the
+    /// microphone's waveform and a discard button; then "Transcribing…".
+    pub(super) fn render_voice_strip(
+        &self,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if Voice::owner(cx) != Some(cx.entity_id()) {
+            return None;
+        }
+        let label = |text: String, color: Hsla| {
+            div()
+                .flex_none()
+                .text_size(rems(12. / 16.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color)
+                .child(text)
+        };
+        match Voice::phase(cx) {
+            Phase::Recording => {
+                let seconds = Voice::recording_for(cx).map_or(0, |d| d.as_secs());
+                let clock = format!("{}:{:02}", seconds / 60, seconds % 60);
+                Some(
+                    h_flex()
+                        .debug_selector(|| "composer-voice-recording".into())
+                        .min_w_0()
+                        .gap_2()
+                        .pl_1()
+                        .items_center()
+                        .child(ui::pulse(
+                            div()
+                                .flex_none()
+                                .size(px(7.))
+                                .rounded_full()
+                                .bg(ui::danger()),
+                        ))
+                        .child(label(
+                            language::text(cx, "session.voice.recording"),
+                            ui::fg(),
+                        ))
+                        .child(label(clock, ui::muted()))
+                        .when(!narrow, |row| row.child(waveform(Voice::levels(cx))))
+                        .child(
+                            Button::new("voice-discard")
+                                .debug_selector(|| "voice-cancel".into())
+                                .ghost()
+                                .xsmall()
+                                .text_color(ui::muted())
+                                .icon(Icon::new(IconName::Close))
+                                .tooltip(language::text(cx, "session.voice.discard"))
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| Voice::cancel(cx.entity_id(), cx)),
+                                ),
+                        )
+                        .child(ui::each_second())
+                        .into_any_element(),
+                )
+            }
+            Phase::Transcribing => Some(
+                h_flex()
+                    .debug_selector(|| "composer-voice-transcribing".into())
+                    .gap_1p5()
+                    .pl_1()
+                    .items_center()
+                    .child(ui::spinner(px(12.), ui::accent()))
+                    .child(label(
+                        language::text(cx, "session.voice.transcribing"),
+                        ui::muted(),
+                    ))
+                    .into_any_element(),
+            ),
+            _ => None,
+        }
     }
 
     /// The card over the composer while this tab's dictation asks, downloads,
@@ -88,13 +180,8 @@ impl SessionView {
                 Some("session.voice.cancel"),
                 cx,
             )),
-            Phase::Recording => Some(recording_card(Voice::levels(cx), cx)),
-            Phase::Transcribing => Some(line_card(
-                IconName::Mic,
-                language::text(cx, "session.voice.transcribing"),
-                Some("session.voice.cancel"),
-                cx,
-            )),
+            // Recording and transcribing show in the composer itself
+            // (render_voice_strip).
             _ => None,
         }
     }
@@ -230,37 +317,26 @@ fn line_card(
     ui::pop_in(ElementId::Name("voice-line-card".into()), card).into_any_element()
 }
 
-/// The recording: a waveform of the microphone's latest loudness, newest on
-/// the right (flat until the first reading), and a button that drops it.
-fn recording_card(levels: Vec<u8>, cx: &mut Context<SessionView>) -> AnyElement {
+/// The microphone's latest loudness as thin bars, newest on the right, flat
+/// until the first reading.
+fn waveform(levels: Vec<u8>) -> Div {
     let pad = voice::WAVE_BARS.saturating_sub(levels.len());
     let bars = std::iter::repeat_n(0u8, pad).chain(levels).map(|level| {
         let loud = f32::from(level) / 100.;
         div()
-            .flex_shrink_0()
-            .w(px(3.))
-            .h(px(3. + 25. * loud))
+            .flex_none()
+            .w(px(2.))
+            .h(px(2. + 14. * loud))
             .rounded_full()
-            .bg(ui::accent().opacity(0.35 + 0.65 * loud))
+            .bg(ui::danger().opacity(0.4 + 0.6 * loud))
     });
-    let wave = h_flex()
+    h_flex()
         .debug_selector(|| "voice-waveform".into())
-        .h(px(28.))
+        .flex_none()
+        .h(px(18.))
         .gap(px(2.))
         .items_center()
-        .children(bars);
-    let card = card(IconName::Mic, language::text(cx, "session.voice.recording"))
-        .child(wave)
-        .child(
-            h_flex().child(
-                ActionButton::new("voice-cancel")
-                    .small()
-                    .label(language::text(cx, "session.voice.cancel"))
-                    .debug_selector(|| "voice-cancel".into())
-                    .on_click(cx.listener(|_, _, _, cx| Voice::cancel(cx.entity_id(), cx))),
-            ),
-        );
-    ui::pop_in(ElementId::Name("voice-line-card".into()), card).into_any_element()
+        .children(bars)
 }
 
 fn note_card(note: Note, cx: &mut Context<SessionView>) -> AnyElement {

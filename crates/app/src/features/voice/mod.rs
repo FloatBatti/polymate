@@ -15,7 +15,7 @@ use bridge::{Bridge, Event, Request, Status};
 use gpui_kit::{App, EntityId, Global, Task};
 
 /// How many of the latest loudness readings the waveform shows.
-pub const WAVE_BARS: usize = 40;
+pub const WAVE_BARS: usize = 28;
 
 /// Where dictation is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -66,6 +66,8 @@ pub struct Voice {
     /// The microphone's latest loudness readings (0-100), oldest first, while
     /// recording.
     levels: VecDeque<u8>,
+    /// When the recording started, for its clock.
+    since: Option<std::time::Instant>,
     bridge: Option<Bridge>,
     _events: Option<Task<()>>,
 }
@@ -90,6 +92,13 @@ impl Voice {
         cx.try_global::<Self>()
             .map(|v| v.levels.iter().copied().collect())
             .unwrap_or_default()
+    }
+
+    /// How long the recording has run; `None` when not recording.
+    pub fn recording_for(cx: &App) -> Option<std::time::Duration> {
+        cx.try_global::<Self>()
+            .and_then(|v| v.since)
+            .map(|since| since.elapsed())
     }
 
     pub fn note(tab: EntityId, cx: &App) -> Option<Note> {
@@ -185,6 +194,7 @@ fn set_phase(phase: Phase, cx: &mut App) {
     // A new recording starts flat; anything but recording shows no waveform.
     if phase != Phase::Recording || voice.phase != Phase::Recording {
         voice.levels.clear();
+        voice.since = (phase == Phase::Recording).then(std::time::Instant::now);
     }
     voice.phase = phase;
 }
@@ -452,6 +462,7 @@ mod tests {
             on_event(Event::Level { level: 50 }, cx);
             assert!(Voice::levels(cx).is_empty());
             record(cx);
+            assert!(Voice::recording_for(cx).is_some());
             for level in 0..(WAVE_BARS as u8 + 5) {
                 on_event(Event::Level { level }, cx);
             }
@@ -471,6 +482,7 @@ mod tests {
                 cx,
             );
             assert!(Voice::levels(cx).is_empty());
+            assert!(Voice::recording_for(cx).is_none());
             on_event(Event::Level { level: 70 }, cx);
             assert!(Voice::levels(cx).is_empty());
         });

@@ -656,12 +656,15 @@ impl SessionView {
             .tooltip(language::text(cx, "session.composer.attach_tooltip"))
             .disabled(!ready)
             .on_click(cx.listener(|this, _, window, cx| this.pick_attachments(window, cx)));
-        // Dictation sits beside attach in every style.
+        // Dictation sits beside attach in every style; while it records, its
+        // line (waveform, clock) follows the microphone.
         let attach = h_flex()
+            .min_w_0()
             .gap_0p5()
             .items_center()
             .child(attach)
-            .child(self.render_voice_button(cx));
+            .child(self.render_voice_button(cx))
+            .children(self.render_voice_strip(narrow, cx));
         // The model, effort and plan chips every style keeps together.
         let controls = h_flex()
             .min_w_0()
