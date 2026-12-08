@@ -2912,11 +2912,20 @@ function Test-All {
       $want = if ($wanted.Contains('permissions')) { $wanted['permissions']['defaultMode'] } else { $null }
       if ($have -ne $want) { Drift-Note "$label.permissions.defaultMode differs" } elseif ($null -ne $want) { Ok "$label.permissions.defaultMode" }
     }
-    if ($target.Contains('Env') -and $null -ne $target.Env) {
+    # Gentle Shell's variables: with its package, as install sets them; without it (a run
+    # from a terminal), each one set must still name a file that is there.
+    if ($target.Contains('Env')) {
       $have = if ($machine.Contains('env') -and $machine['env'] -is [System.Collections.IDictionary]) { $machine['env'] } else { [ordered]@{} }
-      foreach ($name in @($target.Env.Keys)) {
+      foreach ($name in @($GentleEnv.Keys)) {
         $value = if ($have.Contains($name)) { [string] $have[$name] } else { $null }
-        if ($value -ne $target.Env[$name]) { Drift-Note "$label.env.$name differs" } elseif ($null -ne $value) { Ok "$label.env.$name" }
+        if ($null -ne $target.Env) {
+          $want = $target.Env[$name]
+          if ($null -eq $want -and (Test-Chosen 'components' 'workflow')) { Warn (T 'Gentle Shell has no {0} that Claude Code can use' @($GentleEnv[$name])) }
+          if ($value -ne $want) { Drift-Note "$label.env.$name differs"; continue }
+        }
+        if ($null -eq $value) { continue }
+        if (Test-Path -LiteralPath $value -PathType Leaf) { Ok "$label.env.$name" }
+        else { Drift-Note (T '{0} names a file that is not there: {1} (the next install from batrix-ai fixes it)' @("$label.env.$name", $value)) }
       }
     }
     foreach ($key in $Config.settings.replace) {

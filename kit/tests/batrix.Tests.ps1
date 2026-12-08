@@ -1942,6 +1942,29 @@ Describe "Gentle Shell: its workflow agents in place of batrix's own" {
     (Get-Env)['GENTLE_PI_VERIFIER_PREPARER'] | Should -Be $preparer
   }
 
+  It 'checks in doctor, even without Gentle Shell, that those variables name files that are there' {
+    $moved = New-BatrixSandbox (Join-Path $TestDrive 'gentle-flow-moved')
+    (Invoke-Batrix $moved @('install', '-SkipPlugins')).ExitCode | Should -Be 0
+    $ok = Invoke-Batrix $moved @('doctor', '-Offline') -Environment @{ BATRIX_GENTLE_PACKAGE = $null }
+    $ok.Text | Should -Match 'settings\.env\.GENTLE_PI_VERIFIER_PREPARER'
+    $ok.Text | Should -Not -Match 'not there'
+    # The package moved, as after a change of Node version.
+    $gone = Join-Path $TestDrive 'gentle-flow-moved/gentle-pi-old'
+    Rename-Item -LiteralPath $moved.GentlePackage -NewName 'gentle-pi-old'
+    $doctor = Invoke-Batrix $moved @('doctor', '-Offline') -Environment @{ BATRIX_GENTLE_PACKAGE = $null }
+    $doctor.Text | Should -Match ([regex]::Escape('settings.env.GENTLE_PI_VERIFIER_PREPARER names a file that is not there: ' + [IO.Path]::GetFullPath((Join-Path $moved.GentlePackage 'scripts/prepare-verifier.mjs')) + ' (the next install from batrix-ai fixes it)'))
+    $doctor.Text | Should -Match 'settings\.env\.GENTLE_PI_VERIFIER_PROBE_RUNNER names a file that is not there'
+  }
+
+  It "says in doctor when Gentle Shell's package lacks a helper of its verifier" {
+    $lack = New-BatrixSandbox (Join-Path $TestDrive 'gentle-flow-lack')
+    Remove-Item -LiteralPath (Join-Path $lack.GentlePackage 'scripts/run-probe.mjs')
+    $run = Invoke-Batrix $lack @('install', '-SkipPlugins')
+    $run.Text | Should -Match 'Gentle Shell has no scripts/run-probe\.mjs that Claude Code can use'
+    $doctor = Invoke-Batrix $lack @('doctor', '-Offline')
+    $doctor.Text | Should -Match 'Gentle Shell has no scripts/run-probe\.mjs that Claude Code can use'
+  }
+
   It 'takes those variables out when the workflow is not chosen' {
     $off = New-BatrixSandbox (Join-Path $TestDrive 'gentle-flow-off')
     (Invoke-Batrix $off @('install', '-SkipPlugins')).ExitCode | Should -Be 0

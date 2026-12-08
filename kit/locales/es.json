@@ -370,7 +370,8 @@
     "Gentle Shell has no {0} that Claude Code can use": "Gentle Shell no tiene {0} que Claude Code pueda usar",
     "delete {0} ({1} replaces it)": "borrar {0} ({1} lo reemplaza)",
     "{0} names {1}, a Gentle Shell tool Claude Code lacks: what it says of it does not apply there": "{0} nombra {1}, una herramienta de Gentle Shell que Claude Code no tiene: lo que dice de ella no aplica ahí",
-    "{0} is still here, replaced by {1} (the next install from batrix-ai removes it)": "{0} sigue aquí, reemplazado por {1} (la próxima instalación desde batrix-ai lo borra)"
+    "{0} is still here, replaced by {1} (the next install from batrix-ai removes it)": "{0} sigue aquí, reemplazado por {1} (la próxima instalación desde batrix-ai lo borra)",
+    "{0} names a file that is not there: {1} (the next install from batrix-ai fixes it)": "{0} nombra un archivo que no está: {1} (la próxima instalación desde batrix-ai lo corrige)"
   },
   "skills": {
     "anatomy": "Figuras SVG isométricas e interactivas que explican ideas técnicas",
