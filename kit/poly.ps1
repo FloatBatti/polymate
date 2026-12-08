@@ -972,10 +972,13 @@ function Get-SectionContent([string] $Text) {
 }
 
 # The skills that come with poly rather than from a catalog repository: its own under
-# claude/skills, and the ones it takes from Gentle Shell (manifest/gentle.json).
+# claude/skills, and the ones it takes from Gentle Shell (manifest/gentle.json). The
+# repository ships no claude/skills folder of its own: a missing one means none.
 function Get-RepoSkillNames {
-  $own = @(Get-ChildItem -LiteralPath (Join-Path $RepoClaude 'skills') -Directory |
-      Where-Object { $_.Name -ne '_shared' } | ForEach-Object Name)
+  $dir = Join-Path $RepoClaude 'skills'
+  $own = @(if (Test-Path -LiteralPath $dir -PathType Container) {
+      Get-ChildItem -LiteralPath $dir -Directory | Where-Object { $_.Name -ne '_shared' } | ForEach-Object Name
+    })
   return @($own + @($GentleSkills | Where-Object { $own -notcontains $_ }))
 }
 
