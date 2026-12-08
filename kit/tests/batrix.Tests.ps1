@@ -2485,6 +2485,50 @@ Describe "Gentle AI's installer: its Claude Code edition, with batrix's own on t
     $text.Contains((Split-Path -Parent $own.Home).Replace('\', '\\')) | Should -BeFalse
   }
 
+  It 'replaces a read-only copy when the installer changes' -Skip:(-not $IsWindows) {
+    $ro = New-BatrixSandbox (Join-Path $TestDrive 'gentle-ai-read-only')
+    (Invoke-Batrix $ro @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_AI = $installer }).ExitCode | Should -Be 0
+    $roCopy = Join-Path $ro.Home 'batrix/bin/gentle-ai.ps1'
+    Set-ItemProperty -LiteralPath $roCopy -Name IsReadOnly -Value $true
+    $newer = Join-Path $TestDrive 'gentle-ai-read-only/newer/gentle-ai.ps1'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $newer) | Out-Null
+    Set-Content -LiteralPath $newer -Value ((Get-Content -Raw -LiteralPath $installer) + "`n# a newer build`n")
+    Set-ItemProperty -LiteralPath $newer -Name IsReadOnly -Value $true
+    $run = Invoke-Batrix $ro @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_AI = $newer }
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $run.Text | Should -Not -Match 'could not copy'
+    (Get-FileHash -LiteralPath $roCopy -Algorithm SHA256).Hash | Should -Be (Get-FileHash -LiteralPath $newer -Algorithm SHA256).Hash
+    (Get-Item -LiteralPath $roCopy).IsReadOnly | Should -BeFalse -Because 'the next update must be able to replace it'
+  }
+
+  It "drops a repository hook that calls gentle-ai by name for what Gentle AI's own hook already runs" {
+    $dup = New-BatrixSandbox (Join-Path $TestDrive 'gentle-ai-duplicate-hook')
+    $manifest = Join-Path $dup.Repo 'manifest/settings.json'
+    $repo = Read-TestJson $manifest
+    if (-not $repo.Contains('hooks')) { $repo['hooks'] = [ordered]@{} }
+    $repo['hooks']['Stop'] = @(@($repo['hooks']['Stop'] | Where-Object { $null -ne $_ }) + [ordered]@{ matcher = ''; hooks = @([ordered]@{ type = 'command'; command = 'gentle-ai review stop-hook --agent claude-code'; timeout = 60 }) })
+    $repo['hooks']['SessionEnd'] = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = 'gentle-ai sdd-status --quiet' }) })
+    Write-TestJson $manifest $repo
+    $run = Invoke-Batrix $dup @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_AI = $installer }
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $hooks = (Read-TestJson (Join-Path $dup.Home 'settings.json'))['hooks']
+    $stop = @($hooks['Stop'] | ForEach-Object { $_['hooks'] } | ForEach-Object { [string] $_['command'] } | Where-Object { $_ -match 'review stop-hook' })
+    $stop.Count | Should -Be 1 -Because ($stop -join ' | ')
+    $stop[0].StartsWith('"') | Should -BeTrue -Because "Gentle AI's own hook, by its path, is the one kept"
+    @($hooks['SessionEnd'] | ForEach-Object { $_['hooks'] } | ForEach-Object { [string] $_['command'] }) | Should -Contain 'gentle-ai sdd-status --quiet'
+  }
+
+  It "names only the missing copy on doctor when the copy install wrote is gone" {
+    $gone = New-BatrixSandbox (Join-Path $TestDrive 'gentle-ai-copy-gone')
+    (Invoke-Batrix $gone @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_AI = $installer }).ExitCode | Should -Be 0
+    $goneCopy = Join-Path $gone.Home 'batrix/bin/gentle-ai.ps1'
+    Remove-Item -LiteralPath $goneCopy
+    $doctor = Invoke-Batrix $gone @('doctor') -Environment @{ BATRIX_GENTLE_AI = $installer }
+    $doctor.Text | Should -Match "Gentle AI's hooks run \S*gentle-ai\.ps1, which is not there"
+    $doctor.Text | Should -Not -Match 'hooks differs'
+    $doctor.Text | Should -Not -Match 'hooks run its installer'
+  }
+
   It "keeps Gentle AI's hooks and this machine's paths out of the repository's settings on export" {
     $ex = New-BatrixSandbox (Join-Path $TestDrive 'gentle-ai-export-hooks')
     (Invoke-Batrix $ex @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_AI = $installer }).ExitCode | Should -Be 0

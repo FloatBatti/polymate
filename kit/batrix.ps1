@@ -1027,7 +1027,7 @@ function Get-WantedSettings {
     $settings['hooks'] = $hooks
   }
   $gentleHooks = Get-GentleAiHooks
-  if ($gentleHooks.Count -gt 0) { $settings['hooks'] = Join-Hooks $(if ($settings.Contains('hooks')) { $settings['hooks'] } else { [ordered]@{} }) $gentleHooks }
+  if ($gentleHooks.Count -gt 0) { $settings['hooks'] = Join-Hooks $(if ($settings.Contains('hooks')) { Remove-GentleAiDuplicates $settings['hooks'] $gentleHooks } else { [ordered]@{} }) $gentleHooks }
   $plugins = [ordered]@{}
   if ($settings.Contains('enabledPlugins')) {
     foreach ($id in @($settings['enabledPlugins'].Keys)) {
@@ -2007,9 +2007,7 @@ function Get-GentleAiOutput {
       $script:GentleAiRun.Warning = T "Gentle AI's installer {0} failed (exit {1}: {2}): CLAUDE.md gets only batrix's rules, and Gentle AI's review, skills and agents are not installed" @((Format-Home $bin), $result.Code, "$last".Trim())
       return $null
     }
-    # The hooks call install's copy when it is there, else the installer itself (Install-GentleAiCopy).
-    $copy = Get-GentleAiCopyPath $bin
-    $script:GentleAiRun.Hooks = Read-GentleAiHooks $dir $(if (Test-Path -LiteralPath $copy -PathType Leaf) { $copy } else { $bin })
+    $script:GentleAiRun.Hooks = Read-GentleAiHooks $dir (Get-GentleAiHookTarget $bin)
     $script:GentleAiRun.Bin = $bin
     $script:GentleAiRun.Dir = $dir
     return $dir
@@ -2100,6 +2098,21 @@ function Get-GentleAiCopyPath([string] $Bin) {
   return [IO.Path]::GetFullPath((Join-Path $ClaudeDir 'batrix' 'bin' $name))
 }
 
+# The program Gentle AI's hooks call for the installer $Bin: install's copy (Get-GentleAiCopyPath),
+# or $Bin itself while there is no copy and the last install recorded that its hooks call $Bin
+# (it could not write the copy; Get-GentleAiRecordedPrograms). A copy that went missing after
+# install wrote it stays the target: doctor names it, and the next install writes it again.
+function Get-GentleAiHookTarget([string] $Bin) {
+  $copy = Get-GentleAiCopyPath $Bin
+  if (Test-Path -LiteralPath $copy -PathType Leaf) { return $copy }
+  $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+  try { $full = [IO.Path]::GetFullPath($Bin) } catch { return $copy }
+  foreach ($program in @(Get-GentleAiRecordedPrograms)) {
+    try { if ([string]::Equals([IO.Path]::GetFullPath($program), $full, $comparison)) { return $Bin } } catch { }
+  }
+  return $copy
+}
+
 # Install's copy of the gentle-ai that ran (Get-GentleAiCopyPath), written only when its size
 # or SHA-256 differ from the installer's, executable on Linux and macOS, and written whole: to a
 # temporary file beside it, then renamed over it, so a hook never runs half a copy. A copy that
@@ -2121,6 +2134,11 @@ function Install-GentleAiCopy {
     New-Item -ItemType Directory -Path (Split-Path -Parent $copy) -Force | Out-Null
     $temp = Join-Path (Split-Path -Parent $copy) ('.gentle-ai-' + [guid]::NewGuid().ToString('N') + '.tmp')
     Copy-Item -LiteralPath $bin -Destination $temp
+    if ($IsWindows) {
+      # Read-only (copied from the installer, or set by hand) would block this and every later update.
+      [IO.File]::SetAttributes($temp, [IO.File]::GetAttributes($temp) -band -bnot [IO.FileAttributes]::ReadOnly)
+      if (Test-Path -LiteralPath $copy -PathType Leaf) { [IO.File]::SetAttributes($copy, [IO.File]::GetAttributes($copy) -band -bnot [IO.FileAttributes]::ReadOnly) }
+    }
     if (-not $IsWindows) { [IO.File]::SetUnixFileMode($temp, [IO.File]::GetUnixFileMode($bin) -bor [IO.UnixFileMode] 'UserRead, UserWrite, UserExecute') }
     [IO.File]::Move($temp, $copy, $true)
     $script:GentleAiRun.Hooks = Read-GentleAiHooks $script:GentleAiRun.Dir $copy
@@ -2265,6 +2283,35 @@ function Remove-GentleAiHooks($Hooks) {
       if ($group -isnot [System.Collections.IDictionary] -or -not $group.Contains('hooks')) { $groups.Add($group); continue }
       $all = @(@($group['hooks']) | Where-Object { $null -ne $_ })
       $kept = @($all | Where-Object { -not ($_ -is [System.Collections.IDictionary] -and (Test-GentleAiPathCommand ([string] $_['command']))) })
+      if ($kept.Count -eq $all.Count) { $groups.Add($group); continue }
+      if ($kept.Count -eq 0) { continue }
+      $copy = Copy-Dict $group
+      $copy['hooks'] = $kept
+      $groups.Add($copy)
+    }
+    if ($groups.Count -gt 0) { $out[$event] = $groups.ToArray() }
+  }
+  return $out
+}
+
+# What a hook command runs after its program (quoted or not), trimmed.
+function Get-HookArguments([string] $Command) {
+  return [regex]::Match($Command, '^\s*(?:"[^"]*"|\S+)(?<rest>.*)$').Groups['rest'].Value.Trim()
+}
+
+# $Hooks without the hooks that call gentle-ai by name to run what one of Gentle AI's own hooks
+# in $Gentle (by its path) already runs for the same event, and without the groups and events
+# left with none: both would run, twice each time.
+function Remove-GentleAiDuplicates($Hooks, $Gentle) {
+  $out = [ordered]@{}
+  foreach ($event in @($Hooks.Keys)) {
+    $runs = @(if ($Gentle.Contains($event)) { Get-HookCommands ([ordered]@{ $event = $Gentle[$event] }) | ForEach-Object { Get-HookArguments $_ } })
+    if ($runs.Count -eq 0) { $out[$event] = $Hooks[$event]; continue }
+    $groups = [System.Collections.Generic.List[object]]::new()
+    foreach ($group in @($Hooks[$event])) {
+      if ($group -isnot [System.Collections.IDictionary] -or -not $group.Contains('hooks')) { $groups.Add($group); continue }
+      $all = @(@($group['hooks']) | Where-Object { $null -ne $_ })
+      $kept = @($all | Where-Object { -not ($_ -is [System.Collections.IDictionary] -and [string] $_['command'] -match '^\s*gentle-ai(?:\.exe)?(?=\s|$)' -and $runs -contains (Get-HookArguments ([string] $_['command']))) })
       if ($kept.Count -eq $all.Count) { $groups.Add($group); continue }
       if ($kept.Count -eq 0) { continue }
       $copy = Copy-Dict $group
@@ -3458,7 +3505,7 @@ function Test-All {
     # Without install's copy, Gentle AI's hooks call the installer itself (Get-GentleAiOutput).
     if ((Get-GentleAiOutput) -and $script:GentleAiRun.Bin) {
       $copy = Get-GentleAiCopyPath $script:GentleAiRun.Bin
-      if (-not (Test-Path -LiteralPath $copy -PathType Leaf)) { Drift-Note (T "Gentle AI's hooks run its installer {0} because its copy {1} is not there (the next install writes it)" @((Format-Home $script:GentleAiRun.Bin), (Format-Home $copy))) }
+      if ((Get-GentleAiHookTarget $script:GentleAiRun.Bin) -ne $copy) { Drift-Note (T "Gentle AI's hooks run its installer {0} because its copy {1} is not there (the next install writes it)" @((Format-Home $script:GentleAiRun.Bin), (Format-Home $copy))) }
     }
   }
 
