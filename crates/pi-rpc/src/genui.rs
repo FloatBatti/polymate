@@ -59,6 +59,9 @@ const CONNECT_WITHIN: Duration = Duration::from_secs(60);
 /// How long one connection has to send its token line.
 const PROOF_WITHIN: Duration = Duration::from_secs(5);
 
+/// How long a write to the server may wait for it to read.
+const SEND_WITHIN: Duration = Duration::from_secs(2);
+
 /// The longest token line taken: `{"token":"<32 hex>"}` is 44 bytes.
 const PROOF_BYTES: usize = 256;
 
@@ -271,7 +274,7 @@ pub(crate) fn serve(channel: Channel, engine: Arc<Engine>, process: Weak<PiProce
     let Some(stream) = accept(&channel) else {
         return;
     };
-    let Ok(writer) = stream.try_clone() else {
+    let Ok(writer) = writer(&stream) else {
         return;
     };
     engine.connect_genui(writer);
@@ -348,6 +351,15 @@ fn proves(stream: &TcpStream, token: &str, until: Instant) -> bool {
     }
     let proved = serde_json::from_slice::<Value>(&line).is_ok_and(|hello| hello["token"] == token);
     proved && stream.set_read_timeout(None).is_ok()
+}
+
+/// The writing end of the server's `stream`: a write the server does not
+/// read within `SEND_WITHIN` fails, so a stalled server never holds the
+/// thread that tells it a turn's state (the one reading Claude Code).
+fn writer(stream: &TcpStream) -> std::io::Result<TcpStream> {
+    let writer = stream.try_clone()?;
+    writer.set_write_timeout(Some(SEND_WITHIN))?;
+    Ok(writer)
 }
 
 /// One panel event for the server: the command's arguments, and whether
@@ -622,13 +634,16 @@ type Pi = { registerTool(tool: unknown): void; on(event: string, handler: () => 
 export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string | undefined> } = {}): void {
 	const env = deps.env ?? process.env;
 	let cwd = "";
+	// As the real one, it keeps the context of a call and asks it later.
+	let latest: { isIdle(): boolean } | undefined;
 	pi.registerTool({
 		name: "gentle_design",
 		description: "Drive the canvas; then call gentle_design_comments.",
 		parameters: Type.Object({ action: Type.Union([Type.Literal("open"), Type.Literal("stop"), Type.Literal("idle")]), ids: Type.Optional(Type.Array(Type.String())) }),
 		async execute(_id: string, params: { action: string }, _signal: unknown, _update: unknown, ctx: { cwd: string; isIdle(): boolean }) {
-			if (params.action === "idle") return { content: [{ type: "text", text: "idle" }], details: { idle: ctx.isIdle() } };
+			if (params.action === "idle") return { content: [{ type: "text", text: "idle" }], details: { idle: ctx.isIdle(), stored: latest?.isIdle() ?? null } };
 			cwd = ctx.cwd;
+			latest = ctx;
 			const url = "http://127.0.0.1:5000/t/d/login/";
 			pi.sendUserMessage([{ type: "text", text: "Canvas comment: bigger button. Resolve it with gentle_design_comments." }, { type: "image", data: "AAAA", mimeType: "image/png" }]);
 			return { content: [{ type: "text", text: `Design canvas: ${url} (gentle_design)` }], details: { url, opened: false, browserDisabled: env.GENTLE_DESIGN_OPEN_BROWSER === "0" } };
@@ -787,26 +802,32 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
             json!({"type": "image", "data": "AAAA", "mimeType": "image/png"})
         );
 
-        // Idle until the app says a turn runs, and again once it ends.
+        // Idle until the app says a turn runs, and again once it ends: in a
+        // new call's context and in the one kept from the `open` call, which
+        // reads the state when asked, as Pi's does.
         let mut id = 10;
         let mut idle = || {
             id += 1;
             let answer = call(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
                 "params": {"name": "design", "arguments": {"action": "idle"}}}));
-            answer["result"]["_meta"]["batrix"]["details"]["idle"].clone()
+            let details = &answer["result"]["_meta"]["batrix"]["details"];
+            (details["idle"].clone(), details["stored"].clone())
         };
-        assert_eq!(idle(), true);
+        assert_eq!(idle(), (json!(true), json!(true)));
         let mut writer = link.try_clone().unwrap();
         for state in [false, true] {
             writeln!(writer, "{}", json!({"type": "state", "idle": state})).unwrap();
             let heard = (0..100).any(|_| {
-                if idle() == state {
+                if idle() == (json!(state), json!(state)) {
                     return true;
                 }
                 std::thread::sleep(Duration::from_millis(20));
                 false
             });
-            assert!(heard, "the server takes the app's state: idle {state}");
+            assert!(
+                heard,
+                "the server takes the app's state, in kept contexts too: idle {state}"
+            );
         }
 
         // The tab ends: the canvas stops before the server exits.
@@ -984,6 +1005,27 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
             .write_all(format!("{{\"token\":\"{token}\"}}\n").as_bytes())
             .unwrap();
         assert!(accepted.join().unwrap());
+    }
+
+    /// A server that stops reading does not hold whoever writes to it (the
+    /// thread reading Claude Code's output tells it a turn's state): the
+    /// write fails after a short while instead.
+    #[test]
+    fn a_server_that_stops_reading_does_not_hold_the_writer() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stalled = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let mut writer = writer(&stream).unwrap();
+        let (done, outcome) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let chunk = vec![b'x'; 1 << 20];
+            let failed = (0..1024).any(|_| send(&mut writer, &chunk).is_err());
+            let _ = done.send(failed);
+        });
+        let failed = outcome.recv_timeout(SEND_WITHIN * 10);
+        assert_eq!(failed, Ok(true), "the write gives up");
+        drop(stalled);
     }
 
     /// A line longer than a token's is refused as soon as it passes the

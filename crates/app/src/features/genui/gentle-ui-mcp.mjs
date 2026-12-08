@@ -159,11 +159,13 @@ const pi = {
 };
 // Whether the tab is between turns, as the app reports it
 // (`{type: "state", idle}` down the channel): what the design extension's
-// tools and canvas messages take for Pi's isIdle. Panel events carry their own.
+// tools and canvas messages take for Pi's isIdle, read when asked, as Pi's
+// is, so a context the extension keeps for later still tells the truth.
+// Panel events carry their own.
 let appIdle = true;
-const context = (idle = appIdle) => ({
+const context = (idle) => ({
 	cwd: process.env.BATRIX_GENUI_CWD || process.cwd(),
-	isIdle: () => idle,
+	isIdle: () => idle ?? appIdle,
 	sessionManager: { getBranch: () => [] },
 	ui: {
 		setWidget(key, lines) {

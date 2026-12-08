@@ -294,16 +294,17 @@ impl Engine {
     /// the tab for idle until told otherwise, so a running turn is said.
     pub(crate) fn connect_genui(&self, writer: std::net::TcpStream) {
         let mut server = self.genui.lock().unwrap();
-        let writer = server.insert(writer);
+        *server = Some(writer);
         if self.translator.lock().unwrap().running() {
-            let _ = crate::genui::send(writer, &crate::genui::state_line(false));
+            let _ = send_or_drop(&mut server, &crate::genui::state_line(false));
         }
     }
 
     /// Tell the tab's server, when connected, that a turn started or ended.
     fn genui_state(&self, idle: bool) {
-        if let Some(writer) = self.genui.lock().unwrap().as_mut() {
-            let _ = crate::genui::send(writer, &crate::genui::state_line(idle));
+        let mut server = self.genui.lock().unwrap();
+        if server.is_some() {
+            let _ = send_or_drop(&mut server, &crate::genui::state_line(idle));
         }
     }
 
@@ -316,13 +317,13 @@ impl Engine {
     pub(crate) fn genui_event(&self, args: &str) -> Result<()> {
         let idle = !self.translator.lock().unwrap().running();
         let mut server = self.genui.lock().unwrap();
-        let writer = server.as_mut().ok_or_else(|| {
-            anyhow!(
+        if server.is_none() {
+            return Err(anyhow!(
                 "Agent UI is not available in this tab: Node.js was not found when it started, or its gentle_ui server stopped"
-            )
-        })?;
+            ));
+        }
         let seq = self.genui_seq.fetch_add(1, Ordering::Relaxed) + 1;
-        crate::genui::send(writer, &crate::genui::event_line(seq, args, idle))
+        send_or_drop(&mut server, &crate::genui::event_line(seq, args, idle))
             .map_err(|error| anyhow!("Agent UI could not reach its gentle_ui server: {error}"))
     }
 
@@ -331,7 +332,8 @@ impl Engine {
     /// Claude Code with `write` (or kept for the next prompt). A `message`
     /// line (a comment left on Gentle Shell's design canvas) is the user's:
     /// written as their message, images included, and shown when echoed;
-    /// an empty one is dropped, and one Claude Code did not take is a notice.
+    /// an empty or blank one is dropped, and one Claude Code did not take is
+    /// a notice.
     pub(crate) fn genui_answer(
         &self,
         answer: &Value,
@@ -341,9 +343,13 @@ impl Engine {
         match answer["type"].as_str() {
             Some("message") => {
                 let content = user_content(&answer["content"]);
+                // Blank text says nothing: only images or words are sent.
+                let blank = |text: &str| text.trim().is_empty();
                 let empty = match &content {
-                    Value::Array(blocks) => blocks.is_empty(),
-                    Value::String(text) => text.is_empty(),
+                    Value::Array(blocks) => blocks
+                        .iter()
+                        .all(|block| block["text"].as_str().is_some_and(blank)),
+                    Value::String(text) => blank(text),
                     _ => true,
                 };
                 if !empty
@@ -1015,6 +1021,22 @@ pub(crate) fn read(
     }
 }
 
+/// Write `line` to the tab's server; a failed write (it may have stopped
+/// partway, on the write timeout) drops the channel, so no later line is
+/// glued to the half written one.
+fn send_or_drop(server: &mut Option<std::net::TcpStream>, line: &[u8]) -> std::io::Result<()> {
+    let Some(writer) = server.as_mut() else {
+        return Err(std::io::Error::from(std::io::ErrorKind::NotConnected));
+    };
+    let sent = crate::genui::send(writer, line);
+    if sent.is_err()
+        && let Some(writer) = server.take()
+    {
+        let _ = writer.shutdown(std::net::Shutdown::Write);
+    }
+    sent
+}
+
 /// A Pi message's content as Claude Code's: text as it is, and Pi's image
 /// blocks (`{type, data, mimeType}`) as Claude Code's base64 ones.
 fn user_content(content: &Value) -> Value {
@@ -1449,6 +1471,29 @@ mod tests {
         assert!(!engine.line(&echo).is_empty());
     }
 
+    /// A send that fails (a server that stopped reading, whose write timed
+    /// out partway) drops the channel: no later line is glued to the half
+    /// written one, and panel events say the server is gone.
+    #[test]
+    fn a_failed_send_drops_the_channel() {
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stalled = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_write_timeout(Some(std::time::Duration::from_millis(200)))
+            .unwrap();
+        let engine = Engine::default();
+        engine.connect_genui(stream);
+        let args = "x".repeat(1 << 20);
+        let failed = (0..1024).find_map(|_| engine.genui_event(&args).err());
+        assert!(failed.is_some(), "the write gives up");
+        let after = engine.genui_event("{}").unwrap_err().to_string();
+        assert!(after.contains("is not available"), "{after}");
+        drop(stalled);
+    }
+
     /// A comment left on Gentle Shell's design canvas reaches Claude Code as
     /// the user's message, screenshot included, and shows as one when Claude
     /// Code echoes it.
@@ -1513,14 +1558,16 @@ mod tests {
     }
 
     /// A canvas message with nothing Claude Code can read (no text, no
-    /// image) is not written, and says nothing.
+    /// image; blank text counts as none) is not written, and says nothing.
     #[test]
     fn an_empty_canvas_message_is_not_written() {
         let engine = Engine::default();
         for content in [
             json!(""),
+            json!(" \n\t"),
             json!([]),
             json!([{"type": "thinking", "thinking": "x"}]),
+            json!([{"type": "text", "text": ""}, {"type": "text", "text": "  \n"}]),
             Value::Null,
         ] {
             let incoming = engine
