@@ -22,6 +22,18 @@ pub const PROVIDER: &str = "anthropic";
 /// name, `gentle_ui`, so both engines draw the same panels.
 pub const GENUI_TOOL: &str = "mcp__batrix__ui";
 
+/// Gentle Shell's `gentle_design` and `gentle_design_comments`, served by
+/// the same server as `design` and `design_comments` when Gentle Shell is
+/// installed; the transcript shows them under Pi's names too.
+pub const DESIGN_TOOL: &str = "mcp__batrix__design";
+pub const DESIGN_COMMENTS_TOOL: &str = "mcp__batrix__design_comments";
+
+/// Whether `name` is a tool of the app's MCP server, whose results carry
+/// what the app shows in `_meta.batrix.details`.
+fn served(name: &str) -> bool {
+    matches!(name, GENUI_TOOL | DESIGN_TOOL | DESIGN_COMMENTS_TOOL)
+}
+
 /// Claude Code's stdin line for the app's `prompt` command
 /// (`{"type":"prompt","message":…,"images":[{"type":"image","data":…,"mimeType":…}]}`).
 /// `None` for any other command.
@@ -67,6 +79,8 @@ pub fn tool_call(name: &str, input: &Value) -> (String, Value) {
     let path = || input["file_path"].clone();
     match name {
         GENUI_TOOL => (crate::genui::TOOL.into(), input.clone()),
+        DESIGN_TOOL => ("gentle_design".into(), input.clone()),
+        DESIGN_COMMENTS_TOOL => ("gentle_design_comments".into(), input.clone()),
         "Bash" => (
             "bash".into(),
             json!({"command": input["command"], "description": input["description"]}),
@@ -618,9 +632,9 @@ impl Translator {
                 Some((name, input)) if name == "Edit" => {
                     edit_diff(input).map_or(Value::Null, |diff| json!({"diff": diff}))
                 }
-                // The surface, from the server's `_meta` (the model never
-                // sees it); the panel is drawn from it.
-                Some((name, _)) if name == GENUI_TOOL => {
+                // The surface (or the design canvas), from the server's
+                // `_meta` (the model never sees it); the app draws from it.
+                Some((name, _)) if served(name) => {
                     if self.open_genui.as_deref() == Some(call_id) {
                         self.open_genui = None;
                     }
@@ -628,9 +642,14 @@ impl Translator {
                 }
                 _ => Value::Null,
             };
+            let tool_name = self
+                .calls
+                .get(call_id)
+                .map(|(name, input)| tool_call(name, input).0);
             out.push(json!({
                 "type": "tool_execution_end",
                 "toolCallId": call_id,
+                "toolName": tool_name,
                 "isError": result["is_error"].as_bool().unwrap_or(false),
                 "result": {"content": pi_content(&result["content"]), "details": details},
             }));
@@ -718,7 +737,7 @@ pub fn transcript_messages(text: &str) -> Vec<Value> {
                         Some((name, input)) if name == "Edit" => {
                             edit_diff(input).map_or(Value::Null, |diff| json!({"diff": diff}))
                         }
-                        Some((name, _)) if name == GENUI_TOOL => {
+                        Some((name, _)) if served(name) => {
                             let saved = &record["toolUseResult"]["_meta"]["batrix"]["details"];
                             if saved.is_null() {
                                 record["tool_use_result"]["_meta"]["batrix"]["details"].clone()
@@ -1317,6 +1336,56 @@ mod tests {
         );
         assert!(items.contains("Done") && items.contains("a.rs"), "{items}");
         assert!(!items.contains("helper"), "{items}");
+    }
+
+    /// Gentle Shell's design tools through the app's MCP server go by Pi's
+    /// names, and their results end with the tool's name and the canvas
+    /// `details` from `_meta`, which open the canvas in the app.
+    #[test]
+    fn a_design_call_by_mcp_ends_with_its_canvas() {
+        let mut t = Translator::default();
+        let canvas = json!({"url": "http://127.0.0.1:5000/t/d/login/", "opened": false, "browserDisabled": true});
+        let start = t.record(&json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m",
+            "content": [{"type": "tool_use", "id": "d-1", "name": DESIGN_TOOL, "input": {"action": "open", "slug": "login"}},
+                {"type": "tool_use", "id": "c-1", "name": DESIGN_COMMENTS_TOOL, "input": {"action": "list"}}]}}));
+        let names: Vec<_> = start
+            .iter()
+            .filter(|e| e["type"] == "tool_execution_start")
+            .map(|e| e["toolName"].clone())
+            .collect();
+        assert_eq!(
+            names,
+            [json!("gentle_design"), json!("gentle_design_comments")]
+        );
+        assert_eq!(
+            t.open_genui_call(),
+            None,
+            "only gentle_ui waits for panel updates"
+        );
+        let end = t.record(&json!({"type": "user", "parent_tool_use_id": null,
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "d-1",
+                "content": [{"type": "text", "text": "Design canvas: http://127.0.0.1:5000/t/d/login/"}]}]},
+            "tool_use_result": {"content": "Design canvas", "_meta": {"batrix": {"details": canvas}}}}));
+        assert_eq!(end[0]["toolName"], "gentle_design");
+        assert_eq!(end[0]["result"]["details"], canvas);
+        // Every tool's end names it, as Pi's do.
+        let bash = t.record(&json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m2",
+            "content": [{"type": "tool_use", "id": "b-1", "name": "Bash", "input": {"command": "ls"}}]}}));
+        assert!(!bash.is_empty());
+        let ended = t.record(&json!({"type": "user", "parent_tool_use_id": null,
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "b-1", "content": "ok"}]}}));
+        assert_eq!(ended[0]["toolName"], "bash");
+        assert_eq!(ended[0]["result"]["details"], Value::Null);
+
+        let text = saved(&[
+            json!({"type": "assistant", "message": {"id": "m1", "content": [
+                {"type": "tool_use", "id": "d1", "name": DESIGN_TOOL, "input": {"action": "open"}}]}}),
+            json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "d1", "content": [{"type": "text", "text": "open"}]}]},
+                "toolUseResult": {"_meta": {"batrix": {"details": canvas}}}}),
+        ]);
+        let messages = transcript_messages(&text);
+        assert_eq!(messages[0]["content"][0]["name"], "gentle_design");
+        assert_eq!(messages[1]["details"], canvas);
     }
 
     #[test]

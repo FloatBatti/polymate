@@ -7,6 +7,9 @@
 //! environment, which the server inherits: the command line carries no
 //! JSON, line break or token. Its results carry the surface in
 //! `_meta.batrix.details`, which the app reads and the model never sees.
+//! With Gentle Shell installed, the server also runs its design extension
+//! from Gentle Shell's own package (`design_extension`): `gentle_design` and
+//! `gentle_design_comments`, whose canvas the app shows from the result.
 //!
 //! What the user does in a panel goes back through a local channel: the app
 //! listens on `127.0.0.1` (a port per tab), the server connects with the
@@ -31,6 +34,24 @@ pub const SERVER: &str = "batrix";
 
 /// The tool as Claude Code names it.
 pub const TOOL: &str = gentle_core::claude_code::GENUI_TOOL;
+
+/// Gentle Shell's design tools as Claude Code names them.
+pub const DESIGN_TOOL: &str = gentle_core::claude_code::DESIGN_TOOL;
+pub const DESIGN_COMMENTS_TOOL: &str = gentle_core::claude_code::DESIGN_COMMENTS_TOOL;
+
+/// Where the server finds Gentle Shell's design extension
+/// (`extensions/gentle-design.ts` in its npm package), when it is installed.
+pub const DESIGN_ENV: &str = "BATRIX_GENTLE_DESIGN";
+
+/// Gentle Shell's design extension for a tab in `cwd`: in the package of the
+/// Gentle Shell the app runs there, when it ships one.
+pub fn design_extension(cwd: &Path) -> Option<PathBuf> {
+    let spec = crate::resolve_backend(cwd).ok()?;
+    let extension = crate::gentle_pi_root(&spec)?
+        .join("extensions")
+        .join("gentle-design.ts");
+    extension.is_file().then_some(extension)
+}
 
 /// How long a tab waits for its server to connect back.
 const CONNECT_WITHIN: Duration = Duration::from_secs(60);
@@ -128,13 +149,17 @@ pub struct Launch {
 /// Claude Code's launch for a tab in `cwd` whose Agent UI is `mode`
 /// (`proactive`, `asked` or `off`): the server, the tool allowed without a
 /// prompt (it only shows things in the app), and what the model is told.
-/// The config and the prompt are files written next to the server; an
-/// error means they could not be written (the tab then has no panels).
+/// With `design`, Gentle Shell's design extension, the server runs it too:
+/// its tools need no prompt either (the canvas is local and the app shows
+/// it, never the system browser). The config and the prompt are files
+/// written next to the server; an error means they could not be written
+/// (the tab then has no panels).
 pub fn launch(
     server: &Server,
     channel: &Channel,
     mode: &str,
     cwd: &Path,
+    design: Option<&Path>,
 ) -> std::io::Result<Launch> {
     let dir = server
         .adapter
@@ -155,26 +180,32 @@ pub fn launch(
     };
     let prompt_path = dir.join(format!("gentle-ui-prompt-{policy}.md"));
     write_atomic(&prompt_path, &prompt(mode))?;
+    let allowed = match design {
+        Some(_) => format!("{TOOL},{DESIGN_TOOL},{DESIGN_COMMENTS_TOOL}"),
+        None => TOOL.to_string(),
+    };
     let args = vec![
         "--mcp-config".into(),
         text(&config_path),
         "--allowedTools".into(),
-        TOOL.into(),
+        allowed,
         "--append-system-prompt-file".into(),
         text(&prompt_path),
     ];
     if args.iter().any(|arg| arg.contains(['\n', '\r'])) {
         return Err(std::io::Error::other("a path holds a line break"));
     }
-    Ok(Launch {
-        args,
-        env: vec![
-            (gentle_core::genui::mode::ENV.into(), mode.into()),
-            ("BATRIX_GENUI_CWD".into(), cwd.as_os_str().to_owned()),
-            ("BATRIX_GENUI_PORT".into(), channel.port.to_string().into()),
-            ("BATRIX_GENUI_TOKEN".into(), channel.token.clone().into()),
-        ],
-    })
+    let mut env: Vec<(String, OsString)> = vec![
+        (gentle_core::genui::mode::ENV.into(), mode.into()),
+        ("BATRIX_GENUI_CWD".into(), cwd.as_os_str().to_owned()),
+        ("BATRIX_GENUI_PORT".into(), channel.port.to_string().into()),
+        ("BATRIX_GENUI_TOKEN".into(), channel.token.clone().into()),
+    ];
+    if let Some(design) = design {
+        env.push((DESIGN_ENV.into(), design.as_os_str().to_owned()));
+        env.push(("GENTLE_DESIGN_OPEN_BROWSER".into(), "0".into()));
+    }
+    Ok(Launch { args, env })
 }
 
 /// Write `content` to `path` unless it is there already, through a
@@ -432,7 +463,7 @@ mod tests {
             adapter: dir.join("gentle-ui-mcp.mjs"),
             extension: dir.join("gentle-ui.ts"),
         };
-        let tab = launch(&server, &channel, "asked", Path::new("project")).unwrap();
+        let tab = launch(&server, &channel, "asked", Path::new("project"), None).unwrap();
         let args = &tab.args;
         assert_eq!(args[0], "--mcp-config");
         assert_eq!(Path::new(&args[1]), dir.join(CONFIG_FILE));
@@ -465,7 +496,7 @@ mod tests {
 
         // Another tab shares the config, with its own prompt and token.
         let other = Channel::open().unwrap();
-        let off = launch(&server, &other, "off", Path::new("elsewhere")).unwrap();
+        let off = launch(&server, &other, "off", Path::new("elsewhere"), None).unwrap();
         assert_eq!(off.args[1], args[1]);
         assert_eq!(std::fs::read_to_string(&off.args[1]).unwrap(), text);
         assert_eq!(
@@ -485,7 +516,45 @@ mod tests {
             adapter: PathBuf::from("gentle-ui-mcp.mjs"),
             ..server
         };
-        assert!(launch(&nowhere, &channel, "asked", Path::new("project")).is_err());
+        assert!(launch(&nowhere, &channel, "asked", Path::new("project"), None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With Gentle Shell installed, a tab's server also runs its design
+    /// extension, named in the environment, and its tools need no prompt;
+    /// the canvas never opens the system browser (the app shows it).
+    #[test]
+    fn a_tab_with_gentle_shell_gets_its_design_tools() {
+        let dir = scratch("design-launch");
+        let channel = Channel::open().unwrap();
+        let server = Server {
+            node: PathBuf::from("node"),
+            adapter: dir.join("gentle-ui-mcp.mjs"),
+            extension: dir.join("gentle-ui.ts"),
+        };
+        let design = dir.join("gentle-pi/extensions/gentle-design.ts");
+        let tab = launch(
+            &server,
+            &channel,
+            "asked",
+            Path::new("project"),
+            Some(&design),
+        )
+        .unwrap();
+        assert_eq!(
+            &tab.args[2..4],
+            [
+                "--allowedTools",
+                &format!("{TOOL},{DESIGN_TOOL},{DESIGN_COMMENTS_TOOL}")
+            ]
+        );
+        assert_eq!(env_of(&tab, DESIGN_ENV), design.to_str());
+        assert_eq!(env_of(&tab, "GENTLE_DESIGN_OPEN_BROWSER"), Some("0"));
+        // The config stays the same for every tab.
+        let plain = launch(&server, &channel, "asked", Path::new("project"), None).unwrap();
+        assert_eq!(plain.args[1], tab.args[1]);
+        assert_eq!(&plain.args[2..4], ["--allowedTools", TOOL]);
+        assert_eq!(env_of(&plain, DESIGN_ENV), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -502,6 +571,179 @@ mod tests {
         let major: u32 = parts.next()?.parse().ok()?;
         let minor: u32 = parts.next()?.parse().ok()?;
         (major > 22 || (major == 22 && minor >= 6)).then_some(node)
+    }
+
+    /// A design extension where Gentle Shell installs it (under
+    /// `node_modules`, whose TypeScript Node does not strip itself), with
+    /// what the server takes from the real one: its tools, the canvas URL in
+    /// a result, a comment for the session, the prompt hint and the stop at
+    /// shutdown.
+    fn fake_design(root: &Path) -> PathBuf {
+        let package = root.join("node_modules/gentle-pi");
+        std::fs::create_dir_all(package.join("extensions")).unwrap();
+        std::fs::create_dir_all(package.join("lib")).unwrap();
+        std::fs::write(
+            package.join("lib/gentle-design.ts"),
+            "export const DESIGN_PROMPT_HINT: string = \"Gentle Design: use the gentle-design skill; call the gentle_design tool (action \\\"list\\\") first.\";\n",
+        )
+        .unwrap();
+        let extension = package.join("extensions/gentle-design.ts");
+        std::fs::write(
+            &extension,
+            r#"import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Type } from "typebox";
+type Pi = { registerTool(tool: unknown): void; on(event: string, handler: () => void): void; sendUserMessage(content: unknown, options?: unknown): void };
+export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string | undefined> } = {}): void {
+	const env = deps.env ?? process.env;
+	let cwd = "";
+	pi.registerTool({
+		name: "gentle_design",
+		description: "Drive the canvas; then call gentle_design_comments.",
+		parameters: Type.Object({ action: Type.Union([Type.Literal("open"), Type.Literal("stop")]), ids: Type.Optional(Type.Array(Type.String())) }),
+		async execute(_id: string, params: { action: string }, _signal: unknown, _update: unknown, ctx: { cwd: string }) {
+			cwd = ctx.cwd;
+			const url = "http://127.0.0.1:5000/t/d/login/";
+			pi.sendUserMessage([{ type: "text", text: "Canvas comment: bigger button. Resolve it with gentle_design_comments." }, { type: "image", data: "AAAA", mimeType: "image/png" }]);
+			return { content: [{ type: "text", text: `Design canvas: ${url} (gentle_design)` }], details: { url, opened: false, browserDisabled: env.GENTLE_DESIGN_OPEN_BROWSER === "0" } };
+		},
+	});
+	pi.registerTool({ name: "gentle_design_comments", description: "Comments.", parameters: Type.Object({ action: Type.String() }), async execute() { return { content: [{ type: "text", text: "none" }], details: {} }; } });
+	pi.on("session_shutdown", () => { if (cwd) writeFileSync(join(cwd, "stopped"), "yes"); });
+}
+"#,
+        )
+        .unwrap();
+        extension
+    }
+
+    /// The server with Gentle Shell's design extension: its tools served as
+    /// `design` and `design_comments` beside `ui`, every text naming them as
+    /// Claude Code does, the canvas in `_meta`, a canvas comment sent to the
+    /// app as the user's message, and the canvas stopped when the tab ends.
+    #[test]
+    fn the_server_runs_gentle_shells_design_and_relays_its_comments() {
+        use std::process::{Command, Stdio};
+
+        let Some(node) = node() else {
+            eprintln!("skipped: Node.js 22.6+ is not on PATH");
+            return;
+        };
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/src/features/genui");
+        let dir = scratch("design-node");
+        for file in ["gentle-ui-mcp.mjs", "gentle-ui.ts"] {
+            std::fs::copy(source.join(file), dir.join(file)).unwrap();
+        }
+        let design = fake_design(&dir);
+        let project = dir.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let channel = Channel::open().unwrap();
+        let tab = launch(
+            &Server {
+                node,
+                adapter: dir.join("gentle-ui-mcp.mjs"),
+                extension: dir.join("gentle-ui.ts"),
+            },
+            &channel,
+            "proactive",
+            &project,
+            Some(&design),
+        )
+        .unwrap();
+        let config: Value =
+            serde_json::from_str(&std::fs::read_to_string(&tab.args[1]).unwrap()).unwrap();
+        let entry = &config["mcpServers"][SERVER];
+        let mut server = Command::new(entry["command"].as_str().unwrap())
+            .args(
+                entry["args"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|arg| arg.as_str().unwrap()),
+            )
+            .envs(tab.env.iter().map(|(key, value)| (key, value)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = server.stdin.take().unwrap();
+        let mut stdout = BufReader::new(server.stdout.take().unwrap());
+        let mut call = |request: Value| {
+            writeln!(stdin, "{request}").unwrap();
+            let mut line = String::new();
+            stdout.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+
+        let started =
+            call(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}));
+        let hint = started["result"]["instructions"].as_str().unwrap();
+        assert!(
+            hint.contains(DESIGN_TOOL) && hint.contains("the design skill"),
+            "{hint}"
+        );
+        assert!(
+            !hint.contains("gentle_design") && !hint.contains("gentle-design"),
+            "{hint}"
+        );
+        let listed = call(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        let names: Vec<_> = tools.iter().map(|tool| tool["name"].clone()).collect();
+        assert_eq!(
+            names,
+            [json!("ui"), json!("design"), json!("design_comments")]
+        );
+        let described = tools[1]["description"].as_str().unwrap();
+        assert!(described.contains(DESIGN_COMMENTS_TOOL), "{described}");
+        assert!(!described.contains("gentle_design"), "{described}");
+        assert_eq!(
+            tools[1]["inputSchema"]["properties"]["action"]["anyOf"][0]["const"],
+            "open"
+        );
+
+        let opened = call(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "design", "arguments": {"action": "open"}}}));
+        let details = &opened["result"]["_meta"]["batrix"]["details"];
+        assert_eq!(details["url"], "http://127.0.0.1:5000/t/d/login/");
+        assert_eq!(
+            details["browserDisabled"], true,
+            "the system browser stays closed"
+        );
+        let text = opened["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains(DESIGN_TOOL) && !text.contains("gentle_design"),
+            "{text}"
+        );
+
+        // The comment goes up the channel as the user's message.
+        let link = accept(&channel).expect("the server connects with its token");
+        let mut line = String::new();
+        BufReader::new(link.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let message: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(message["type"], "message");
+        let said = message["content"][0]["text"].as_str().unwrap();
+        assert!(
+            said.contains(DESIGN_COMMENTS_TOOL) && !said.contains("gentle_design"),
+            "{said}"
+        );
+        assert_eq!(
+            message["content"][1],
+            json!({"type": "image", "data": "AAAA", "mimeType": "image/png"})
+        );
+
+        // The tab ends: the canvas stops before the server exits.
+        drop(stdin);
+        let _ = server.wait();
+        assert_eq!(
+            std::fs::read_to_string(project.join("stopped"))
+                .ok()
+                .as_deref(),
+            Some("yes")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The real server under Node: a kanban shown by the model carries its
@@ -531,6 +773,7 @@ mod tests {
             &channel,
             "proactive",
             Path::new(env!("CARGO_MANIFEST_DIR")),
+            None,
         )
         .unwrap();
         // Run it as Claude Code does: the config's command, with Claude

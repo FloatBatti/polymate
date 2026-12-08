@@ -192,7 +192,8 @@ impl PiProcess {
                 .unwrap_or_else(|| home::home_dir().join(".claude")),
         );
         // Agent UI: the tab's gentle_ui server and its channel back, when
-        // Node is there to run it and its files can be written. The token
+        // Node is there to run it and its files can be written; with
+        // Gentle Shell installed, it serves its design tools too. The token
         // stays out of the caller's spec and off the command line: only
         // `launch`'s environment carries it.
         let mode = spec
@@ -203,7 +204,9 @@ impl PiProcess {
             .unwrap_or("proactive");
         let genui = genui::server().and_then(|server| {
             let channel = genui::Channel::open().ok()?;
-            let extra = genui::launch(&server, &channel, mode, &spec.cwd).ok()?;
+            let design = genui::design_extension(&spec.cwd);
+            let extra =
+                genui::launch(&server, &channel, mode, &spec.cwd, design.as_deref()).ok()?;
             Some((channel, extra))
         });
         let mut launch = spec.clone();

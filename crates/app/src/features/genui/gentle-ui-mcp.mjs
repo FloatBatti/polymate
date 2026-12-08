@@ -12,6 +12,10 @@
 //   BATRIX_GENUI_CWD      the tab's folder (refs are checked against it)
 //   BATRIX_GENUI_PORT     the app's local port for panel events, and
 //   BATRIX_GENUI_TOKEN    the token that proves this server is the tab's
+//   BATRIX_GENTLE_DESIGN  Gentle Shell's design extension, when installed
+//                         (extensions/gentle-design.ts in its npm package):
+//                         served too, as `design` and `design_comments`
+//   GENTLE_DESIGN_OPEN_BROWSER  0: the app shows the canvas, not the browser
 //
 // Results carry the surface in `_meta.batrix.details`: Claude Code hands
 // `_meta` to the app (stream-json `tool_use_result`) without showing it to
@@ -42,6 +46,10 @@ const SHIMS = {
 			Optional(schema) { return { ...schema, [OPTIONAL]: true }; },
 			String(options = {}) { return { type: "string", ...options }; },
 			Boolean(options = {}) { return { type: "boolean", ...options }; },
+			Number(options = {}) { return { type: "number", ...options }; },
+			Literal(value, options = {}) { return { const: value, ...options }; },
+			Union(schemas, options = {}) { return { anyOf: schemas, ...options }; },
+			Array(items, options = {}) { return { type: "array", items, ...options }; },
 		};
 		export default { Type };
 	`,
@@ -51,25 +59,43 @@ const SHIMS = {
 	"@earendil-works/pi-coding-agent": "export {};",
 };
 const shimUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
+// Gentle Shell's TypeScript sits under node_modules, where Node refuses to
+// strip types itself: this hook strips them there, from the files as they are.
 const hooks = `
+	import { readFile } from "node:fs/promises";
+	import { stripTypeScriptTypes } from "node:module";
+	import { fileURLToPath } from "node:url";
 	const shims = ${JSON.stringify(Object.fromEntries(Object.entries(SHIMS).map(([name, source]) => [name, shimUrl(source)])))};
 	export async function resolve(specifier, context, next) {
 		if (Object.hasOwn(shims, specifier)) return { url: shims[specifier], shortCircuit: true };
 		return next(specifier, context);
 	}
+	export async function load(url, context, next) {
+		if (url.startsWith("file:") && url.endsWith(".ts") && url.includes("/node_modules/")) {
+			const source = await readFile(fileURLToPath(url), "utf8");
+			return { format: "module", source: stripTypeScriptTypes(source), shortCircuit: true };
+		}
+		return next(url, context);
+	}
 `;
 register(shimUrl(hooks));
 
-// The extension's tool, served under the app's own name: Claude Code calls
-// it `mcp__batrix__ui`. Every text the model reads (the description, results,
-// errors, panel events) names it that way, so the model never looks for a
-// `gentle_ui` it does not have. The app keys panels by `details`, untouched.
+// The extensions' tools, served under the app's own names: Claude Code calls
+// them `mcp__batrix__<served>`. Every text the model reads (descriptions,
+// results, errors, panel events, canvas comments) names them that way, and
+// the design skill by the name Claude Code knows it by (`design`, run as
+// `/design`), so the model never looks for a tool or command it does not
+// have. The app keys panels and the canvas by `details`, untouched.
 const TOOL = "gentle_ui";
-const SERVED = "ui";
-const SHOWN = `mcp__batrix__${SERVED}`;
+const SERVED_AS = { gentle_ui: "ui", gentle_design: "design", gentle_design_comments: "design_comments" };
+const shown = (name) => `mcp__batrix__${SERVED_AS[name]}`;
 const forModel = (text) =>
 	typeof text === "string"
-		? text.replace(/\bgentle_ui\b/g, SHOWN).replaceAll("the Gentle Shell desktop app", "the batrix-ai desktop app")
+		? text
+				.replace(/\b(gentle_ui|gentle_design_comments|gentle_design)\b/g, (name) => shown(name))
+				.replace(/\/gentle:design\b/g, "/design")
+				.replace(/(?<![\w-])gentle-design\b/g, "design")
+				.replaceAll("the Gentle Shell desktop app", "the batrix-ai desktop app")
 		: text;
 const contentForModel = (content) =>
 	Array.isArray(content) ? content.map((block) => (block?.type === "text" ? { ...block, text: forModel(block.text) } : block)) : content;
@@ -79,11 +105,12 @@ if (!extensionPath) {
 	process.stderr.write("gentle-ui-mcp: the path to gentle-ui.ts is missing\n");
 	process.exit(2);
 }
+const designPath = process.env.BATRIX_GENTLE_DESIGN || "";
 
-// Pi's extension API, as much of it as gentle-ui.ts uses.
+// Pi's extension API, as much of it as gentle-ui.ts and gentle-design.ts use.
 const handlers = new Map();
 const commands = new Map();
-let tool;
+const tools = new Map();
 let active = [];
 // What a command run asks of the app: messages for the agent, widget
 // updates (the outcome line) and notices.
@@ -94,17 +121,25 @@ const pi = {
 		handlers.get(event).push(handler);
 	},
 	registerTool(definition) {
-		tool = definition;
-		if (definition.defaultActive !== false) active = [definition.name];
+		if (!Object.hasOwn(SERVED_AS, definition.name)) return;
+		tools.set(definition.name, definition);
+		if (definition.defaultActive !== false && !active.includes(definition.name)) active.push(definition.name);
 	},
 	registerCommand(name, definition) {
 		commands.set(name, definition);
 	},
+	getCommands: () => [],
+	events: { on() {} },
 	getActiveTools: () => [...active],
 	setActiveTools(names) {
 		const before = active.includes(TOOL);
 		active = [...names];
 		if (before !== active.includes(TOOL)) notify("notifications/tools/list_changed");
+	},
+	// What the user sends from a canvas (comments, an Implement click) is
+	// theirs: the app writes it to Claude Code as their message.
+	sendUserMessage(content) {
+		channel.send({ type: "message", content: typeof content === "string" ? forModel(content) : contentForModel(content) });
 	},
 	sendMessage(message, options = {}) {
 		collected?.messages.push({
@@ -131,6 +166,22 @@ const context = (idle = true) => ({
 
 const { default: gentleUi } = await import(pathToFileURL(extensionPath).href);
 gentleUi(pi);
+// Gentle Shell's design extension, straight from its package; without it
+// (or when it fails to load) the server serves gentle_ui alone. What the
+// extension appends to Pi's system prompt goes in this server's
+// instructions, which Claude Code gives the model.
+let instructions;
+if (designPath) {
+	try {
+		const { default: gentleDesign } = await import(pathToFileURL(designPath).href);
+		gentleDesign(pi, { env: { ...process.env, GENTLE_DESIGN_OPEN_BROWSER: "0" } });
+		const lib = await import(new URL("../lib/gentle-design.ts", pathToFileURL(designPath)).href).catch(() => ({}));
+		const hint = Array.isArray(lib.DESIGN_PROMPT_HINT) ? lib.DESIGN_PROMPT_HINT.join("\n") : lib.DESIGN_PROMPT_HINT;
+		if (typeof hint === "string" && hint) instructions = forModel(hint);
+	} catch (error) {
+		process.stderr.write(`gentle-ui-mcp: Gentle Shell's design extension did not load: ${error?.message ?? error}\n`);
+	}
+}
 for (const handler of handlers.get("session_start") ?? []) await handler({}, context());
 
 // ── MCP over stdio ─────────────────────────────────────────────────────────
@@ -141,10 +192,13 @@ function notify(method, params) {
 }
 
 function toolList() {
-	if (!tool || !active.includes(TOOL)) return [];
-	const rules = Array.isArray(tool.promptGuidelines) ? tool.promptGuidelines : [];
-	const description = rules.length === 0 ? tool.description : `${tool.description}\n\nHow to use it:\n${rules.map((rule) => `- ${rule}`).join("\n")}`;
-	return [{ name: SERVED, description: forModel(description), inputSchema: tool.parameters }];
+	return [...tools.values()]
+		.filter((tool) => active.includes(tool.name))
+		.map((tool) => {
+			const rules = Array.isArray(tool.promptGuidelines) ? tool.promptGuidelines : [];
+			const description = rules.length === 0 ? tool.description : `${tool.description}\n\nHow to use it:\n${rules.map((rule) => `- ${rule}`).join("\n")}`;
+			return { name: SERVED_AS[tool.name], description: forModel(description), inputSchema: tool.parameters };
+		});
 }
 
 // Calls in flight, by request id, so `notifications/cancelled` can stop a
@@ -153,7 +207,9 @@ const running = new Map();
 let calls = 0;
 
 async function callTool(id, params) {
-	if (params?.name !== SERVED || !tool || !active.includes(TOOL)) {
+	const name = Object.keys(SERVED_AS).find((key) => SERVED_AS[key] === params?.name);
+	const tool = name && tools.get(name);
+	if (!tool || !active.includes(name)) {
 		return { content: [{ type: "text", text: `Unknown tool: ${params?.name}` }], isError: true };
 	}
 	const controller = new AbortController();
@@ -161,8 +217,11 @@ async function callTool(id, params) {
 	try {
 		let args = params.arguments ?? {};
 		if (typeof tool.prepareArguments === "function") args = tool.prepareArguments(args);
-		if (!["show", "update", "close"].includes(args?.action)) throw new Error("gentle_ui: action must be show, update or close");
-		const onUpdate = (partial) => channel.send({ type: "update", details: partial?.details ?? null });
+		if (name === TOOL && !["show", "update", "close"].includes(args?.action)) throw new Error("gentle_ui: action must be show, update or close");
+		// Only a gentle_ui review shows while it waits.
+		const onUpdate = (partial) => {
+			if (name === TOOL) channel.send({ type: "update", details: partial?.details ?? null });
+		};
 		const result = await tool.execute(`mcp-${++calls}`, args, controller.signal, onUpdate, context());
 		return { content: contentForModel(result.content), _meta: { batrix: { details: result.details ?? null } } };
 	} catch (error) {
@@ -180,6 +239,7 @@ async function answer(message) {
 				protocolVersion: params?.protocolVersion ?? "2025-06-18",
 				capabilities: { tools: { listChanged: true } },
 				serverInfo: { name: "batrix", version: "1.0.0" },
+				...(instructions ? { instructions } : {}),
 			};
 		case "ping":
 			return {};
@@ -213,7 +273,16 @@ input.on("line", (line) => {
 		(error) => send({ jsonrpc: "2.0", id: message.id, error: { code: error?.code ?? -32603, message: error?.message ?? String(error) } }),
 	);
 });
-input.on("close", () => {
+// The tab ends: the extensions stop what they run (the design canvas)
+// before the server exits.
+input.on("close", async () => {
+	for (const handler of handlers.get("session_shutdown") ?? []) {
+		try {
+			await handler({}, context());
+		} catch {
+			/* exiting anyway */
+		}
+	}
 	channel.close();
 	process.exit(0);
 });

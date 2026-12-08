@@ -314,7 +314,9 @@ impl Engine {
 
     /// What one line from the tab's gentle_ui server means: events and
     /// notices for the app, and the messages for the agent, written to
-    /// Claude Code with `write` (or kept for the next prompt).
+    /// Claude Code with `write` (or kept for the next prompt). A `message`
+    /// line (a comment left on Gentle Shell's design canvas) is the user's:
+    /// written as their message, images included, and shown when echoed.
     pub(crate) fn genui_answer(
         &self,
         answer: &Value,
@@ -322,6 +324,14 @@ impl Engine {
     ) -> Vec<Incoming> {
         let mut out = Vec::new();
         match answer["type"].as_str() {
+            Some("message") => {
+                let content = user_content(&answer["content"]);
+                write(&json!({
+                    "type": "user",
+                    "message": {"role": "user", "content": content},
+                    "parent_tool_use_id": null,
+                }));
+            }
             // A review waiting for the user's decisions shows meanwhile.
             Some("update") => {
                 if let Some(call) = self.translator.lock().unwrap().open_genui_call() {
@@ -970,6 +980,28 @@ pub(crate) fn read(
     }
 }
 
+/// A Pi message's content as Claude Code's: text as it is, and Pi's image
+/// blocks (`{type, data, mimeType}`) as Claude Code's base64 ones.
+fn user_content(content: &Value) -> Value {
+    let Some(blocks) = content.as_array() else {
+        return Value::String(content.as_str().unwrap_or_default().to_string());
+    };
+    Value::Array(
+        blocks
+            .iter()
+            .filter_map(|block| match block["type"].as_str()? {
+                "text" => Some(json!({"type": "text", "text": block["text"].as_str()?})),
+                "image" => Some(json!({"type": "image", "source": {
+                    "type": "base64",
+                    "media_type": block["mimeType"].as_str()?,
+                    "data": block["data"].as_str()?,
+                }})),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod program_tests {
     use super::native_candidates;
@@ -1379,6 +1411,42 @@ mod tests {
         let echo = json!({"type": "user", "parent_tool_use_id": null,
             "message": {"role": "user", "content": "The user moved Login to Done"}});
         assert!(engine.line(&echo).is_empty());
+        assert!(!engine.line(&echo).is_empty());
+    }
+
+    /// A comment left on Gentle Shell's design canvas reaches Claude Code as
+    /// the user's message, screenshot included, and shows as one when Claude
+    /// Code echoes it.
+    #[test]
+    fn a_canvas_comment_reaches_claude_code_as_the_users_message() {
+        let engine = Engine::default();
+        let written = std::sync::Mutex::new(Vec::new());
+        let write = |line: &Value| {
+            written.lock().unwrap().push(line.clone());
+            true
+        };
+        let incoming = engine.genui_answer(
+            &json!({"type": "message", "content": [
+                {"type": "text", "text": "Canvas comment on login/01-calm.html: bigger button"},
+                {"type": "image", "data": "AAAA", "mimeType": "image/png"}]}),
+            write,
+        );
+        assert!(incoming.is_empty(), "{incoming:?}");
+        engine.genui_answer(
+            &json!({"type": "message", "content": "Two comments on login"}),
+            write,
+        );
+        let written = written.lock().unwrap().clone();
+        assert_eq!(
+            written[0],
+            json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user", "content": [
+                {"type": "text", "text": "Canvas comment on login/01-calm.html: bigger button"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}]}})
+        );
+        assert_eq!(written[1]["message"]["content"], "Two comments on login");
+        // The echo shows: it is the user's message, not a panel's.
+        let echo = json!({"type": "user", "parent_tool_use_id": null,
+            "message": {"role": "user", "content": "Two comments on login"}});
         assert!(!engine.line(&echo).is_empty());
     }
 
