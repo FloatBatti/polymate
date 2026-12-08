@@ -127,14 +127,17 @@ pub struct Launch {
 
 /// Claude Code's launch for a tab in `cwd` whose Agent UI is `mode`
 /// (`proactive`, `asked` or `off`): the server, the tool allowed without a
-/// prompt (it only shows things in the app), and what the model is told.
-/// The config and the prompt are files written next to the server; an
-/// error means they could not be written (the tab then has no panels).
+/// prompt (it only shows things in the app), and what the model is told,
+/// after the app's own instructions (`host`), if any: Claude Code reads one
+/// `--append-system-prompt-file`, the last. The config and the prompt are
+/// files written next to the server; an error means they could not be
+/// written (the tab then has no panels).
 pub fn launch(
     server: &Server,
     channel: &Channel,
     mode: &str,
     cwd: &Path,
+    host: Option<&str>,
 ) -> std::io::Result<Launch> {
     let dir = server
         .adapter
@@ -153,8 +156,21 @@ pub fn launch(
         "off" | "asked" => mode,
         _ => "proactive",
     };
-    let prompt_path = dir.join(format!("gentle-ui-prompt-{policy}.md"));
-    write_atomic(&prompt_path, &prompt(mode))?;
+    let (said, app) = match host {
+        Some(host) => (
+            format!(
+                "{}
+
+{}",
+                host.trim_end(),
+                prompt(mode)
+            ),
+            "-app",
+        ),
+        None => (prompt(mode), ""),
+    };
+    let prompt_path = dir.join(format!("gentle-ui-prompt-{policy}{app}.md"));
+    write_atomic(&prompt_path, &said)?;
     let args = vec![
         "--mcp-config".into(),
         text(&config_path),
@@ -432,7 +448,7 @@ mod tests {
             adapter: dir.join("gentle-ui-mcp.mjs"),
             extension: dir.join("gentle-ui.ts"),
         };
-        let tab = launch(&server, &channel, "asked", Path::new("project")).unwrap();
+        let tab = launch(&server, &channel, "asked", Path::new("project"), None).unwrap();
         let args = &tab.args;
         assert_eq!(args[0], "--mcp-config");
         assert_eq!(Path::new(&args[1]), dir.join(CONFIG_FILE));
@@ -465,7 +481,7 @@ mod tests {
 
         // Another tab shares the config, with its own prompt and token.
         let other = Channel::open().unwrap();
-        let off = launch(&server, &other, "off", Path::new("elsewhere")).unwrap();
+        let off = launch(&server, &other, "off", Path::new("elsewhere"), None).unwrap();
         assert_eq!(off.args[1], args[1]);
         assert_eq!(std::fs::read_to_string(&off.args[1]).unwrap(), text);
         assert_eq!(
@@ -478,6 +494,37 @@ mod tests {
         );
         // Tokens are fresh per tab.
         assert_ne!(other.token, channel.token);
+
+        // The app's own instructions come first, in the one file Claude
+        // Code reads; the panels' rules follow.
+        let third = Channel::open().unwrap();
+        let hosted = launch(
+            &server,
+            &third,
+            "asked",
+            Path::new("p"),
+            Some(
+                "App rules.
+",
+            ),
+        )
+        .unwrap();
+        assert_eq!(hosted.args[4], "--append-system-prompt-file");
+        let text = std::fs::read_to_string(&hosted.args[5]).unwrap();
+        assert_eq!(
+            text,
+            format!(
+                "App rules.
+
+{}",
+                prompt("asked")
+            )
+        );
+        assert_eq!(
+            std::fs::read_to_string(&args[5]).unwrap(),
+            prompt("asked"),
+            "a tab without them keeps its own file"
+        );
         assert_eq!(channel.token.len(), 32);
 
         // Without a folder for the files there is no launch (and no panels).
@@ -485,7 +532,7 @@ mod tests {
             adapter: PathBuf::from("gentle-ui-mcp.mjs"),
             ..server
         };
-        assert!(launch(&nowhere, &channel, "asked", Path::new("project")).is_err());
+        assert!(launch(&nowhere, &channel, "asked", Path::new("project"), None).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -531,6 +578,7 @@ mod tests {
             &channel,
             "proactive",
             Path::new(env!("CARGO_MANIFEST_DIR")),
+            None,
         )
         .unwrap();
         // Run it as Claude Code does: the config's command, with Claude

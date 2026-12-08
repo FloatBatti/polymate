@@ -210,9 +210,15 @@ impl PiProcess {
             .find(|(key, _)| key == gentle_core::genui::mode::ENV)
             .and_then(|(_, value)| value.to_str())
             .unwrap_or("proactive");
+        // The app's own instructions (how to make app themes): in Agent
+        // UI's prompt file, as Claude Code reads only the last one, else
+        // alone.
+        let host = claude::host_prompt()
+            .and_then(|file| Some((std::fs::read_to_string(&file).ok()?, file)));
         let genui = genui::server().and_then(|server| {
             let channel = genui::Channel::open().ok()?;
-            let extra = genui::launch(&server, &channel, mode, &spec.cwd).ok()?;
+            let text = host.as_ref().map(|(text, _)| text.as_str());
+            let extra = genui::launch(&server, &channel, mode, &spec.cwd, text).ok()?;
             Some((channel, extra))
         });
         let mut launch = spec.clone();
@@ -221,6 +227,12 @@ impl PiProcess {
             launch.env.extend(extra.env);
             channel
         });
+        if genui.is_none()
+            && let Some((_, file)) = &host
+        {
+            launch.args.push("--append-system-prompt-file".into());
+            launch.args.push(file.to_string_lossy().into_owned());
+        }
         let (process, rx) = Self::start(&launch, Some(engine.clone()))?;
         if let Some(channel) = genui {
             let (engine, process) = (engine.clone(), Arc::downgrade(&process));

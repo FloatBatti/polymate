@@ -123,6 +123,8 @@ fn main() {
     pi_rpc::set_system_prompt(features::devices::agent_instructions(
         setup::devices::prefs(),
     ));
+    // And what Claude Code tabs are told: how to make app themes.
+    pi_rpc::claude::set_host_prompt(features::devices::claude_instructions());
     // The generative UI extension (`gentle_ui` tool) every agent loads, the
     // `browser` and `screen` tools, and the canvas tools (active only in an
     // agent opened beside a canvas).

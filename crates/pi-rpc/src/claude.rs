@@ -35,6 +35,24 @@ pub const CONFIG_ENV: &str = "CLAUDE_CONFIG_DIR";
 /// starts, so the switch restarts the tab.
 pub const AUTO_COMPACT_OFF: &str = "DISABLE_AUTO_COMPACT";
 
+static HOST_PROMPT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// The app's own instructions for Claude Code tabs (how to make app
+/// themes), a file appended to every new tab's system prompt; `None` for
+/// none. Tabs already running keep what they started with, and a resumed
+/// conversation the prompt it was first sent with.
+pub fn set_host_prompt(file: Option<PathBuf>) {
+    *HOST_PROMPT.lock().unwrap_or_else(|e| e.into_inner()) = file;
+}
+
+/// The file [`set_host_prompt`] set.
+pub(crate) fn host_prompt() -> Option<PathBuf> {
+    HOST_PROMPT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
 /// Whether `value` of [`AUTO_COMPACT_OFF`] turns auto-compaction off: any
 /// value but none, empty, `0` or `false`.
 pub(crate) fn compaction_off(value: Option<&std::ffi::OsStr>) -> bool {
