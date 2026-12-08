@@ -88,12 +88,7 @@ impl SessionView {
                 Some("session.voice.cancel"),
                 cx,
             )),
-            Phase::Recording => Some(line_card(
-                IconName::Mic,
-                language::text(cx, "session.voice.recording"),
-                Some("session.voice.cancel"),
-                cx,
-            )),
+            Phase::Recording => Some(recording_card(Voice::levels(cx), cx)),
             Phase::Transcribing => Some(line_card(
                 IconName::Mic,
                 language::text(cx, "session.voice.transcribing"),
@@ -232,6 +227,39 @@ fn line_card(
             ),
         )
     });
+    ui::pop_in(ElementId::Name("voice-line-card".into()), card).into_any_element()
+}
+
+/// The recording: a waveform of the microphone's latest loudness, newest on
+/// the right (flat until the first reading), and a button that drops it.
+fn recording_card(levels: Vec<u8>, cx: &mut Context<SessionView>) -> AnyElement {
+    let pad = voice::WAVE_BARS.saturating_sub(levels.len());
+    let bars = std::iter::repeat_n(0u8, pad).chain(levels).map(|level| {
+        let loud = f32::from(level) / 100.;
+        div()
+            .flex_shrink_0()
+            .w(px(3.))
+            .h(px(3. + 25. * loud))
+            .rounded_full()
+            .bg(ui::accent().opacity(0.35 + 0.65 * loud))
+    });
+    let wave = h_flex()
+        .debug_selector(|| "voice-waveform".into())
+        .h(px(28.))
+        .gap(px(2.))
+        .items_center()
+        .children(bars);
+    let card = card(IconName::Mic, language::text(cx, "session.voice.recording"))
+        .child(wave)
+        .child(
+            h_flex().child(
+                ActionButton::new("voice-cancel")
+                    .small()
+                    .label(language::text(cx, "session.voice.cancel"))
+                    .debug_selector(|| "voice-cancel".into())
+                    .on_click(cx.listener(|_, _, _, cx| Voice::cancel(cx.entity_id(), cx))),
+            ),
+        );
     ui::pop_in(ElementId::Name("voice-line-card".into()), card).into_any_element()
 }
 

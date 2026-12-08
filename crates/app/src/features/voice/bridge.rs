@@ -95,6 +95,10 @@ pub enum Event {
         text: String,
         truncated: bool,
     },
+    /// How loud the microphone is while recording, 0-100, for the waveform.
+    Level {
+        level: u8,
+    },
     /// A fixed message from Gentle Shell's modules, safe to show.
     Error {
         code: String,
@@ -237,6 +241,10 @@ mod tests {
             })
         );
         assert_eq!(parse(r#"{"event":"installed"}"#), Some(Event::Installed));
+        assert_eq!(
+            parse(r#"{"event":"level","level":42}"#),
+            Some(Event::Level { level: 42 })
+        );
         assert_eq!(
             parse(r#"{"event":"state","state":"recording"}"#),
             Some(Event::State {

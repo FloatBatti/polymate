@@ -14,7 +14,9 @@
 //   {"op":"stop"}     stop recording and transcribe
 //   {"op":"cancel"}   abort a download or drop a recording
 // Events on stdout, each with "event":
-//   status, progress, installed, state, transcript, error
+//   status, progress, installed, state, transcript, error,
+//   level (while recording, about 20 a second: "level" 0-100, how loud the
+//   microphone is, for the waveform the app draws)
 // An error carries a fixed "code" and "message" from Gentle Shell's modules;
 // no path, environment value or native error text reaches the app.
 
@@ -96,6 +98,72 @@ let busy;
 let download;
 let dictation;
 
+// The waveform's meter: a second, read-only stream from the default
+// microphone through the capture module Gentle Shell's voice runtime already
+// installed (node-cpal), opened only once the worker is recording, so the
+// runtime has passed its checks. It only measures loudness; nothing is kept.
+// Any failure leaves the waveform flat and dictation as it is.
+const SAMPLE_SCALES = { f32: [0, 1], f64: [0, 1], i8: [0, 128], i16: [0, 32768], i24: [0, 8388608], i32: [0, 2147483648], u8: [128, 128], u16: [32768, 32768], u32: [2147483648, 2147483648] };
+let meter;
+
+async function startMeter() {
+	if (meter || !runtimeManifest) return;
+	const current = (meter = { stream: undefined, closed: false });
+	try {
+		// WSL records through the PulseAudio facade, which this meter does not load.
+		if (process.platform === "linux" && /microsoft/i.test((await import("node:os")).release())) return;
+		const root = install.voiceComponentPath(install.resolveVoiceHome(), "runtime", runtimeManifest);
+		const cpal = nodeModule.createRequire(join(root, "package.json"))(join(root, "node_modules", "node-cpal", "index.js"));
+		const audio = cpal?.convenience;
+		const device = audio.getDefaultInputDevice();
+		const defaults = audio.getDefaultInputConfig(device.deviceId);
+		const formats = audio.getSupportedFormats(device.deviceId);
+		const sampleFormat = Array.isArray(formats) && formats.includes("f32") ? "f32" : defaults.sampleFormat;
+		const [offset, scale] = SAMPLE_SCALES[sampleFormat] ?? [];
+		if (!scale) return;
+		const config = { sampleRate: defaults.sampleRate, channels: defaults.channels, sampleFormat };
+		let squares = 0;
+		let count = 0;
+		let last = 0;
+		const stream = await audio.createInputStream({
+			deviceId: device.deviceId,
+			config,
+			onData: (data) => {
+				if (current.closed || !ArrayBuffer.isView(data)) return;
+				for (let i = 0; i < data.length; i++) {
+					const value = (Number(data[i]) - offset) / scale;
+					if (Number.isFinite(value)) squares += value * value;
+				}
+				count += data.length;
+				const now = Date.now();
+				if (now - last < 50 || count === 0) return;
+				const rms = Math.sqrt(squares / count);
+				squares = 0;
+				count = 0;
+				last = now;
+				// -55 dBFS (a quiet room) to -5 dBFS (loud speech), as 0-100.
+				const db = 20 * Math.log10(Math.max(rms, 1e-6));
+				send({ event: "level", level: Math.round(Math.max(0, Math.min(1, (db + 55) / 50)) * 100) });
+			},
+			onError: () => {},
+			autoStart: true,
+			queueCapacityBuffers: 64,
+		});
+		if (current.closed) return void Promise.resolve(stream?.close()).catch(() => {});
+		current.stream = stream;
+	} catch {
+		// No meter: the waveform stays flat.
+	}
+}
+
+function stopMeter() {
+	const current = meter;
+	meter = undefined;
+	if (!current) return;
+	current.closed = true;
+	if (current.stream) void Promise.resolve(current.stream.close()).catch(() => {});
+}
+
 function fail(error, fallback) {
 	const code = typeof error?.code === "string" ? error.code : fallback;
 	// VoiceSessionError messages are fixed text; an install error's message can
@@ -144,11 +212,16 @@ async function runStart() {
 	dictation = session.createVoiceSession({
 		target,
 		...(minutes ? { maxRecordingMs: minutes * 60_000 } : {}),
-		onStateChange: (state) => send({ event: "state", state }),
+		onStateChange: (state) => {
+			if (state === "recording") void startMeter();
+			else stopMeter();
+			send({ event: "state", state });
+		},
 	});
 	try {
 		await dictation.start();
 	} catch (error) {
+		stopMeter();
 		dictation = undefined;
 		fail(error, "internal");
 	}
@@ -157,6 +230,7 @@ async function runStart() {
 async function runStop() {
 	const current = dictation;
 	if (!current) return;
+	stopMeter();
 	try {
 		const transcript = await current.stop();
 		send({ event: "transcript", text: transcript.text, truncated: transcript.truncated });
@@ -170,6 +244,7 @@ async function runStop() {
 
 async function runCancel() {
 	download?.abort();
+	stopMeter();
 	const current = dictation;
 	dictation = undefined;
 	if (current) {

@@ -9,8 +9,13 @@
 
 pub mod bridge;
 
+use std::collections::VecDeque;
+
 use bridge::{Bridge, Event, Request, Status};
 use gpui_kit::{App, EntityId, Global, Task};
+
+/// How many of the latest loudness readings the waveform shows.
+pub const WAVE_BARS: usize = 40;
 
 /// Where dictation is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -58,6 +63,9 @@ pub struct Voice {
     note: Option<(EntityId, Note)>,
     /// The last transcript, until its owner takes it.
     transcript: Option<(EntityId, String)>,
+    /// The microphone's latest loudness readings (0-100), oldest first, while
+    /// recording.
+    levels: VecDeque<u8>,
     bridge: Option<Bridge>,
     _events: Option<Task<()>>,
 }
@@ -74,6 +82,14 @@ impl Voice {
     /// The tab whose microphone started what runs.
     pub fn owner(cx: &App) -> Option<EntityId> {
         cx.try_global::<Self>().and_then(|v| v.owner)
+    }
+
+    /// The waveform: the latest loudness readings, oldest first, at most
+    /// [`WAVE_BARS`]; empty when not recording.
+    pub fn levels(cx: &App) -> Vec<u8> {
+        cx.try_global::<Self>()
+            .map(|v| v.levels.iter().copied().collect())
+            .unwrap_or_default()
     }
 
     pub fn note(tab: EntityId, cx: &App) -> Option<Note> {
@@ -165,6 +181,10 @@ fn set_phase(phase: Phase, cx: &mut App) {
     let voice = cx.default_global::<Voice>();
     if phase == Phase::Idle {
         voice.owner = None;
+    }
+    // A new recording starts flat; anything but recording shows no waveform.
+    if phase != Phase::Recording || voice.phase != Phase::Recording {
+        voice.levels.clear();
     }
     voice.phase = phase;
 }
@@ -267,6 +287,16 @@ fn on_event(event: Event, cx: &mut App) {
                 Phase::Starting | Phase::Recording | Phase::Transcribing
             ) {
                 set_phase(next, cx);
+            }
+        }
+        Event::Level { level } => {
+            if phase != Phase::Recording {
+                return;
+            }
+            let voice = cx.default_global::<Voice>();
+            voice.levels.push_back(level.min(100));
+            while voice.levels.len() > WAVE_BARS {
+                voice.levels.pop_front();
             }
         }
         Event::Transcript { text, truncated } => {
@@ -402,6 +432,47 @@ mod tests {
                 cx,
             );
             assert_eq!(Voice::phase(cx), Phase::Recording);
+        });
+    }
+
+    #[gpui::test]
+    fn the_waveform_follows_the_microphone_while_recording(cx: &mut TestAppContext) {
+        let tab = EntityId::from(1u64);
+        let record = |cx: &mut App| {
+            on_event(
+                Event::State {
+                    state: "recording".into(),
+                },
+                cx,
+            )
+        };
+        cx.update(|cx| {
+            checked(tab, status(true, "known"), cx);
+            // Before recording, a reading draws nothing.
+            on_event(Event::Level { level: 50 }, cx);
+            assert!(Voice::levels(cx).is_empty());
+            record(cx);
+            for level in 0..(WAVE_BARS as u8 + 5) {
+                on_event(Event::Level { level }, cx);
+            }
+            let levels = Voice::levels(cx);
+            assert_eq!(levels.len(), WAVE_BARS, "only the latest readings");
+            assert_eq!(levels.first(), Some(&5));
+            assert_eq!(levels.last(), Some(&(WAVE_BARS as u8 + 4)));
+            on_event(Event::Level { level: 250 }, cx);
+            assert_eq!(Voice::levels(cx).last(), Some(&100));
+            // Another recording state keeps the waveform; transcribing clears it.
+            record(cx);
+            assert_eq!(Voice::levels(cx).len(), WAVE_BARS);
+            on_event(
+                Event::State {
+                    state: "transcribing".into(),
+                },
+                cx,
+            );
+            assert!(Voice::levels(cx).is_empty());
+            on_event(Event::Level { level: 70 }, cx);
+            assert!(Voice::levels(cx).is_empty());
         });
     }
 
