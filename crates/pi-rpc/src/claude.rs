@@ -240,6 +240,9 @@ pub(crate) enum Plan {
     /// A panel event (`/gentle-ui:event <args>`) for the tab's gentle_ui
     /// server ([`crate::genui`]); answered once it is sent.
     GenUi(String),
+    /// A prompt out of the chat (the Handoff button), sent with
+    /// [`Engine::hidden`].
+    Hidden(String),
     /// The saved conversation (`get_messages`): read and parsed off the
     /// caller's thread, as a long transcript takes a while
     /// ([`Engine::saved_messages`]).
@@ -439,6 +442,28 @@ impl Engine {
         out
     }
 
+    /// Send `text` as the user's message through `write`, its echo
+    /// dropped; nothing is left waiting for an echo if the write fails.
+    pub(crate) fn hidden(
+        &self,
+        text: &str,
+        write: impl FnOnce(&Value) -> Result<()>,
+    ) -> Result<()> {
+        self.quiet.lock().unwrap().push(text.to_string());
+        let written = write(&json!({
+            "type": "user",
+            "message": {"role": "user", "content": text},
+            "parent_tool_use_id": null,
+        }));
+        if written.is_err() {
+            let mut quiet = self.quiet.lock().unwrap();
+            if let Some(at) = quiet.iter().position(|waiting| waiting == text) {
+                quiet.remove(at);
+            }
+        }
+        written
+    }
+
     /// Whether `record` echoes a panel message the engine wrote; the echo
     /// is dropped (once) instead of showing as the user's prompt.
     fn quiet_echo(&self, record: &Value) -> bool {
@@ -540,7 +565,13 @@ impl Engine {
             let (success, data, error) = match self.plan(&command) {
                 Plan::Reply(data) => (true, data, None),
                 Plan::Fail(error) => (false, Value::Null, Some(error)),
-                Plan::Write(_) | Plan::Control(_) | Plan::GenUi(_) | Plan::Saved => continue,
+                Plan::Write(_)
+                | Plan::Hidden(_)
+                | Plan::Control(_)
+                | Plan::GenUi(_)
+                | Plan::Saved => {
+                    continue;
+                }
             };
             let _ = reply.send_blocking(Response {
                 id: None,
@@ -567,12 +598,7 @@ impl Engine {
                 let message = command["message"].as_str().unwrap_or_default();
                 // Out of the chat (the Handoff button): its echo is dropped.
                 if let Some(text) = gentle_core::hidden_prompt::parse(message) {
-                    self.quiet.lock().unwrap().push(text.clone());
-                    return Plan::Write(json!({
-                        "type": "user",
-                        "message": {"role": "user", "content": text},
-                        "parent_tool_use_id": null,
-                    }));
+                    return Plan::Hidden(text);
                 }
                 let event = format!("/{}", gentle_core::genui::EVENT_COMMAND);
                 if let Some(args) = message.strip_prefix(&event)
@@ -1951,8 +1977,18 @@ go on"
     fn a_hidden_prompt_is_sent_without_its_echo() {
         let engine = Engine::default();
         let line = gentle_core::hidden_prompt::command("Write handoff.md.");
-        let Plan::Write(written) = engine.plan(&json!({"type": "prompt", "message": line})) else {
-            panic!("not written");
+        let Plan::Hidden(text) = engine.plan(&json!({"type": "prompt", "message": line})) else {
+            panic!("not a hidden prompt");
+        };
+        let mut sent = Vec::new();
+        engine
+            .hidden(&text, |line| {
+                sent.push(line.clone());
+                Ok(())
+            })
+            .unwrap();
+        let [written] = sent.as_slice() else {
+            panic!("{sent:?}");
         };
         assert_eq!(written["type"], "user");
         assert_eq!(written["message"]["content"], "Write handoff.md.");
@@ -1963,6 +1999,22 @@ go on"
         });
         assert!(engine.line(&echo).is_empty(), "the echo is dropped");
         assert!(!engine.line(&echo).is_empty(), "only once");
+
+        // Not written: no echo is waited for, so a later one shows.
+        assert!(engine.hidden("Again.", |_| Err(anyhow!("gone"))).is_err());
+        let again = json!({
+            "type": "user",
+            "message": {"role": "user", "content": "Again."},
+            "parent_tool_use_id": null,
+        });
+        assert!(!engine.line(&again).is_empty());
+
+        // A malformed one is an ordinary prompt.
+        let typed = "/gentle-ui:prompt not json";
+        let Plan::Write(written) = engine.plan(&json!({"type": "prompt", "message": typed})) else {
+            panic!("not written");
+        };
+        assert_eq!(written["message"]["content"], typed);
     }
 
     /// A request Claude Code withdraws (a turn stopped mid-prompt) closes

@@ -483,6 +483,10 @@ impl PiProcess {
                 self.write(&line)?;
                 let _ = tx.try_send(reply(true, Value::Null, None));
             }
+            claude::Plan::Hidden(text) => {
+                engine.hidden(&text, |line| self.write(line))?;
+                let _ = tx.try_send(reply(true, Value::Null, None));
+            }
             claude::Plan::Saved => {
                 let engine = self.claude.clone();
                 std::thread::Builder::new()
