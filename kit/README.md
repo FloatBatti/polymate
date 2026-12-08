@@ -55,7 +55,7 @@ Without Gentle Shell nothing is copied: what an earlier install copied stays, an
 
 ## Get started
 
-poly ships inside the [Polymate](https://github.com/FloatBatti/polymate) repository, in its `kit/` folder; that repository is private, so the one-line installers below need access to it.
+poly ships inside the [Polymate](https://github.com/FloatBatti/polymate) repository, in its `kit/` folder.
 
 poly was called batrix. Its next install keeps what batrix left: the choices saved in `float.local.json` (the next save writes `poly.local.json`), the `CLAUDE.md` section marked `float:`, the `float-<time>` backups and the skills it installed; it replaces the `batrix` command with `poly`.
 

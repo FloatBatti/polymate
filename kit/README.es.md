@@ -55,7 +55,7 @@ Sin Gentle Shell no se copia nada: lo que copió una instalación anterior se qu
 
 ## Primeros pasos
 
-poly viene dentro del repositorio [Polymate](https://github.com/FloatBatti/polymate), en su carpeta `kit/`; ese repositorio es privado, así que los instaladores de una línea de abajo necesitan acceso a él.
+poly viene dentro del repositorio [Polymate](https://github.com/FloatBatti/polymate), en su carpeta `kit/`.
 
 poly se llamaba batrix. Su próxima instalación conserva lo que dejó batrix: las elecciones guardadas en `float.local.json` (el próximo guardado escribe `poly.local.json`), la sección de `CLAUDE.md` marcada con `float:`, las copias `float-<hora>` y las skills que instaló; reemplaza el comando `batrix` por `poly`.
 
