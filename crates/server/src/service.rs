@@ -314,27 +314,80 @@ pub fn uninstall(paths: &Paths) -> Result<()> {
 /// When `batrix-ai-server install` registered the server to start with the
 /// machine or the session, register this one instead, with the options that
 /// one ran with, so the person keeps it starting there; the former one is
-/// removed. Called as the server starts serving: the new registration
-/// applies from the next sign-in or boot, and this server goes on. A failure
-/// is said on stderr and never stops the server. A server given its own
-/// state folder (`POLYMATE_SERVER_DIR`: a test, a second copy) leaves the
-/// account's registrations alone, as it leaves the former state folder.
+/// removed. When this server is registered already, its registration is
+/// kept as it is and only the former one is removed: a removal that keeps
+/// failing never brings the former options back over the person's own.
+/// Called as the server starts serving: the new registration applies from
+/// the next sign-in or boot, and this server goes on. A failure is said on
+/// stderr and never stops the server. A server given its own state folder
+/// (`POLYMATE_SERVER_DIR`: a test, a second copy) leaves the account's
+/// registrations alone, as it leaves the former state folder.
 pub fn adopt_former(paths: &Paths) {
     if std::env::var_os("POLYMATE_SERVER_DIR").is_some_and(|dir| !dir.is_empty()) {
         return;
     }
-    let adopted = (|| -> Result<Option<String>> {
+    let adopted = (|| -> Result<Option<(Adoption, String)>> {
         let Some(former) = find_former()? else {
             return Ok(None);
         };
-        register(paths, &dunce_exe()?, &former.options)?;
-        retire_former()?;
-        Ok(Some(former.what))
+        let adoption = adoption(registered()?, true);
+        if adoption == Adoption::RegisterAndRetire {
+            register(paths, &dunce_exe()?, &former.options)?;
+        }
+        if adoption != Adoption::Nothing {
+            retire_former()?;
+        }
+        Ok(Some((adoption, former.what)))
     })();
     match adopted {
-        Ok(Some(what)) => eprintln!("replaced {what} with this server's registration"),
-        Ok(None) => {}
+        Ok(Some((Adoption::RegisterAndRetire, what))) => {
+            eprintln!("replaced {what} with this server's registration")
+        }
+        Ok(Some((Adoption::Retire, what))) => eprintln!("removed {what}"),
+        Ok(_) => {}
         Err(error) => eprintln!("could not replace the batrix-ai-server registration: {error:#}"),
+    }
+}
+
+/// What [`adopt_former`] does with a former registration.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Adoption {
+    /// There is none.
+    Nothing,
+    /// Remove it; this server's own registration stays as it is.
+    Retire,
+    /// Register this server with its options, then remove it.
+    RegisterAndRetire,
+}
+
+/// What to do given whether this server is registered and whether a former
+/// registration was found.
+fn adoption(registered: bool, former: bool) -> Adoption {
+    match (registered, former) {
+        (_, false) => Adoption::Nothing,
+        (true, true) => Adoption::Retire,
+        (false, true) => Adoption::RegisterAndRetire,
+    }
+}
+
+/// Whether this server is registered to start with the machine or the
+/// session: what `install` writes, where `uninstall` looks for it.
+fn registered() -> Result<bool> {
+    if cfg!(target_os = "linux") {
+        Ok(config_dir()?.join("systemd/user").join(UNIT).exists())
+    } else if cfg!(target_os = "macos") {
+        Ok(launch_agent()?.exists())
+    } else if cfg!(windows) {
+        let status = Command::new("reg")
+            .args(["query", RUN_KEY, "/v", RUN_VALUE])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .context("could not run reg")?;
+        Ok(status.success())
+    } else {
+        Ok(false)
     }
 }
 
@@ -846,6 +899,16 @@ mod tests {
         );
         assert_eq!(unit_args("ExecStart=/bin/true"), None);
         assert_eq!(run_value_args("ERROR: not found"), None);
+    }
+
+    /// A registration of this server is never written over with the former
+    /// one's options, however often removing the former one fails.
+    #[test]
+    fn a_former_registration_is_only_retired_when_this_server_is_registered() {
+        assert_eq!(adoption(true, true), Adoption::Retire);
+        assert_eq!(adoption(false, true), Adoption::RegisterAndRetire);
+        assert_eq!(adoption(true, false), Adoption::Nothing);
+        assert_eq!(adoption(false, false), Adoption::Nothing);
     }
 
     #[test]

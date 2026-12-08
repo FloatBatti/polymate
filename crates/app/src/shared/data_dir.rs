@@ -50,37 +50,81 @@ pub fn formers() -> Vec<PathBuf> {
 /// nothing is left behind in it, says why on stderr and tries again on the
 /// next start; when another process moved it first, the new folder is used.
 /// After a move, the absolute paths saved inside that still name the former
-/// folder are pointed at the new one (`repoint_saved_paths`).
+/// folder are pointed at the new one (`finish_repoint`), on this start or,
+/// when that walk is cut short, on a later one.
 fn adopt_former(
     data: &std::path::Path,
     rename: impl FnOnce(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
 ) -> PathBuf {
     let new = data.join("polymate");
-    let Some(former) = FORMERS
+    let former = FORMERS
         .iter()
         .map(|name| data.join(name))
-        .find(|dir| dir.is_dir())
-    else {
-        return new;
-    };
-    if new.exists() {
-        return new;
-    }
-    if let Err(error) = rename(&former, &new) {
-        // Another instance starting at the same time may have moved it.
-        if new.is_dir() {
-            return new;
+        .find(|dir| dir.is_dir());
+    let mut moved_from = None;
+    if let Some(former) = former.filter(|_| !new.exists()) {
+        // Written inside the former folder so it moves with it: a start that
+        // stops before every saved path is rewritten finds it in the new
+        // folder and finishes the walk.
+        let marker = former.join(REPOINT_MARKER);
+        if let Err(error) = std::fs::write(&marker, former.to_string_lossy().as_bytes()) {
+            eprintln!("Could not write {}: {error}", marker.display());
         }
-        eprintln!(
-            "Could not move {} to {}: {error}. Using {} until the next start.",
-            former.display(),
-            new.display(),
-            former.display()
-        );
-        return former;
+        if let Err(error) = rename(&former, &new) {
+            // A later move writes a fresh marker.
+            let _ = std::fs::remove_file(&marker);
+            // Another instance starting at the same time may have moved it.
+            if !new.is_dir() {
+                eprintln!(
+                    "Could not move {} to {}: {error}. Using {} until the next start.",
+                    former.display(),
+                    new.display(),
+                    former.display()
+                );
+                return former;
+            }
+        } else {
+            moved_from = Some(former);
+        }
     }
-    repoint_saved_paths(&former, &new);
+    finish_repoint(&new, moved_from.as_deref());
     new
+}
+
+/// The file, inside the app's folder, that records the former folder whose
+/// saved paths are still being pointed at the new one.
+const REPOINT_MARKER: &str = ".polymate-repoint";
+
+/// Point the saved paths in `new` that name the former folder at `new`: the
+/// one recorded in `new`'s marker, else `moved_from`, the folder this start
+/// just moved. The marker is removed only once every file was rewritten, so
+/// a walk cut short runs again on the next start; rewritten paths no longer
+/// match, so walking twice changes nothing more.
+fn finish_repoint(new: &std::path::Path, moved_from: Option<&std::path::Path>) {
+    let marker = new.join(REPOINT_MARKER);
+    let recorded = std::fs::read_to_string(&marker).ok().map(PathBuf::from);
+    if recorded
+        .as_deref()
+        .is_some_and(|former| !former.is_absolute())
+    {
+        // Not a path this app wrote (an empty or cut short marker): it would
+        // match text that names no folder, so nothing is walked.
+        eprintln!("Ignoring {}: it names no folder.", marker.display());
+        let _ = std::fs::remove_file(&marker);
+        return;
+    }
+    let Some(former) = recorded.as_deref().or(moved_from) else {
+        return;
+    };
+    if !repoint_saved_paths(former, new) {
+        return;
+    }
+    match std::fs::remove_file(&marker) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            eprintln!("Could not remove {}: {error}", marker.display());
+        }
+        _ => {}
+    }
 }
 
 /// Folders inside the app's folder that hold no file of the app's own
@@ -98,15 +142,17 @@ const MAX_SIZE: u64 = 5 * 1024 * 1024;
 /// record of installed programs. Without it, those paths name a folder that
 /// no longer exists. Only `.json` files: Claude Code's own `.jsonl`
 /// transcripts are left as they are. A failure is said on stderr and never
-/// stops the start.
-fn repoint_saved_paths(former: &std::path::Path, new: &std::path::Path) {
+/// stops the start; whether every file was read and rewritten is returned.
+fn repoint_saved_paths(former: &std::path::Path, new: &std::path::Path) -> bool {
     let spellings = spellings(former, new);
     let mut folders = vec![(new.to_path_buf(), 0)];
+    let mut done = true;
     while let Some((dir, depth)) = folders.pop() {
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(error) => {
                 eprintln!("Could not read {}: {error}", dir.display());
+                done = false;
                 continue;
             }
         };
@@ -129,9 +175,11 @@ fn repoint_saved_paths(former: &std::path::Path, new: &std::path::Path) {
                 && let Err(error) = repoint_file(&path, &spellings)
             {
                 eprintln!("Could not update the paths in {}: {error}", path.display());
+                done = false;
             }
         }
     }
+    done
 }
 
 /// The former folder's path and the new one's, in the three ways a JSON
@@ -158,17 +206,38 @@ fn repoint_file(path: &std::path::Path, spellings: &[(String, String)]) -> std::
     if changed == text {
         return Ok(());
     }
-    let temp = path.with_extension("json.polymate-move.tmp");
-    std::fs::write(&temp, &changed)
-        .and_then(|()| std::fs::rename(&temp, path))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&temp);
-        })
+    // Named after this process, so two starts finishing the same walk never
+    // write into one temporary file.
+    let temp = path.with_extension(format!("json.{}.polymate-move.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&temp);
+    // As `profiles::files::write_atomic` does: private until it takes the
+    // original's permissions, which a settings file holding a key keeps.
+    let result = (|| {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp)?;
+        std::io::Write::write_all(&mut file, changed.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::set_permissions(&temp, std::fs::metadata(path)?.permissions())?;
+        std::fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
 }
 
 /// `text` with `from` turned into `to` wherever it is a whole folder: followed
-/// by a path separator or a closing quote, so `batrix-ai-old` stays. Windows
-/// paths compare without regard to case, as the file system does.
+/// by a path separator or a closing quote, so `batrix-ai-old` stays, and not
+/// preceded by a byte of a path, so `/mnt/x/home/me/...` stays when `from` is
+/// `/home/me/...`. Windows paths compare without regard to case, as the file
+/// system does.
 fn repoint(text: &str, from: &str, to: &str) -> String {
     let fold = |s: &str| {
         if cfg!(windows) {
@@ -184,7 +253,11 @@ fn repoint(text: &str, from: &str, to: &str) -> String {
     let mut last = 0;
     for (at, _) in haystack.match_indices(&needle) {
         let end = at + needle.len();
-        if matches!(text.as_bytes().get(end), Some(b'\\' | b'/' | b'"' | b'\'')) {
+        let starts = at
+            .checked_sub(1)
+            .and_then(|before| text.as_bytes().get(before))
+            .is_none_or(|&byte| !is_path_byte(byte));
+        if starts && matches!(text.as_bytes().get(end), Some(b'\\' | b'/' | b'"' | b'\'')) {
             out.push_str(&text[last..at]);
             out.push_str(to);
             last = end;
@@ -192,6 +265,12 @@ fn repoint(text: &str, from: &str, to: &str) -> String {
     }
     out.push_str(&text[last..]);
     out
+}
+
+/// Whether `byte` may be part of a path, so a match right after it is the
+/// tail of a longer path rather than the folder itself.
+fn is_path_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'\\' | b'.' | b'-' | b'_' | b':')
 }
 
 #[cfg(test)]
@@ -214,10 +293,14 @@ mod tests {
         assert_eq!(failed, data.join(FORMER));
         assert!(failed.join("settings.json").is_file());
         assert!(!data.join("polymate").exists());
+        // A later move writes a fresh marker, so none is left behind.
+        assert!(!failed.join(REPOINT_MARKER).exists());
 
         assert_eq!(adopt_former(&data, rename), data.join("polymate"));
         assert!(data.join("polymate").join("settings.json").is_file());
         assert!(!data.join(FORMER).exists());
+        // Every saved path was walked, so the walk is not resumed.
+        assert!(!data.join("polymate").join(REPOINT_MARKER).exists());
         // A former folder that comes back later stays where it is.
         std::fs::create_dir_all(data.join(FORMER)).unwrap();
         assert_eq!(adopt_former(&data, rename), data.join("polymate"));
@@ -346,6 +429,103 @@ mod tests {
         assert_eq!(adopt_former(&data, rename), data.join("polymate"));
         let moved = std::fs::read_to_string(data.join("polymate").join("from")).unwrap();
         assert_eq!(moved, "float-ai-ui");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_walk_cut_short_is_finished_by_a_later_start() {
+        let data = std::env::temp_dir().join(format!("poly-resume-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let (former, new) = (data.join(FORMER), data.join("polymate"));
+        std::fs::create_dir_all(&former).unwrap();
+        let escaped = former.to_string_lossy().replace('\\', "\\\\");
+        let new_escaped = new.to_string_lossy().replace('\\', "\\\\");
+        let saved = format!("{{\"dir\":\"{escaped}\"}}");
+        let rewritten = format!("{{\"dir\":\"{new_escaped}\"}}");
+        for name in ["a.json", "b.json"] {
+            std::fs::write(former.join(name), &saved).unwrap();
+        }
+        // A folder where b.json's temporary file goes makes its rewrite fail.
+        let blocked = former.join(format!("b.json.{}.polymate-move.tmp", std::process::id()));
+        std::fs::create_dir_all(&blocked).unwrap();
+        let rename = |from: &std::path::Path, to: &std::path::Path| std::fs::rename(from, to);
+
+        assert_eq!(adopt_former(&data, rename), new);
+        let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap();
+        assert_eq!(read(new.join("a.json")), rewritten);
+        assert_eq!(read(new.join("b.json")), saved);
+        assert_eq!(read(new.join(REPOINT_MARKER)), former.to_string_lossy());
+
+        std::fs::remove_dir(new.join(blocked.file_name().unwrap())).unwrap();
+        let later = adopt_former(&data, |_, _| panic!("nothing moves twice"));
+        assert_eq!(later, new);
+        assert_eq!(read(new.join("a.json")), rewritten);
+        assert_eq!(read(new.join("b.json")), rewritten);
+        assert!(!new.join(REPOINT_MARKER).exists());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_start_with_no_marker_walks_nothing() {
+        let data = std::env::temp_dir().join(format!("poly-unmarked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let (former, new) = (data.join(FORMER), data.join("polymate"));
+        std::fs::create_dir_all(&former).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        let escaped = former.to_string_lossy().replace('\\', "\\\\");
+        let text = format!("{{\"dir\":\"{escaped}\"}}");
+        std::fs::write(new.join("workspaces.json"), &text).unwrap();
+        assert_eq!(
+            adopt_former(&data, |_, _| panic!("the new folder exists")),
+            new
+        );
+        assert_eq!(
+            std::fs::read_to_string(new.join("workspaces.json")).unwrap(),
+            text
+        );
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_match_inside_a_longer_path_is_left_alone() {
+        let (from, to) = (
+            "/home/me/.local/share/batrix-ai",
+            "/home/me/.local/share/polymate",
+        );
+        let longer = "/mnt/x/home/me/.local/share/batrix-ai/a";
+        assert_eq!(repoint(longer, from, to), longer);
+        assert_eq!(
+            repoint("\"/home/me/.local/share/batrix-ai/a\"", from, to),
+            "\"/home/me/.local/share/polymate/a\""
+        );
+        assert_eq!(
+            repoint("/home/me/.local/share/batrix-ai/a", from, to),
+            "/home/me/.local/share/polymate/a"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rewritten_file_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let data = std::env::temp_dir().join(format!("poly-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let (former, new) = (data.join(FORMER), data.join("polymate"));
+        std::fs::create_dir_all(&former).unwrap();
+        let settings = former.join("settings.json");
+        std::fs::write(&settings, format!("{{\"dir\":\"{}\"}}", former.display())).unwrap();
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            adopt_former(&data, |from, to| std::fs::rename(from, to)),
+            new
+        );
+        let moved = new.join("settings.json");
+        assert_eq!(
+            std::fs::read_to_string(&moved).unwrap(),
+            format!("{{\"dir\":\"{}\"}}", new.display())
+        );
+        let mode = std::fs::metadata(&moved).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(&data);
     }
 }

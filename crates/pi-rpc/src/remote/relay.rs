@@ -164,6 +164,29 @@ pub const LAUNCH_ENV: [&str; 4] = [
 /// then keeps the app's settings. It is not in [`LAUNCH_ENV`].
 const FORMER_INSTANCE_ENV: &str = "BATRIX_AI_INSTANCE";
 
+/// The app's data folder names before it was renamed Polymate; the app
+/// moved that folder to `polymate`.
+const FORMER_DATA_FOLDERS: [&str; 2] = ["batrix-ai", "float-ai-ui"];
+
+/// `value`, the instance record a launch saved under [`FORMER_INSTANCE_ENV`],
+/// in the folder the app moved it to: `<data dir>/batrix-ai/instance.json`
+/// (or `float-ai-ui`) as `<data dir>/polymate/instance.json`, in the same
+/// separator style. A record anywhere else is kept as it is.
+fn moved_instance_record(value: &str) -> String {
+    let separator = |c: char| c == '/' || c == '\\';
+    let Some(file_at) = value.rfind(separator) else {
+        return value.to_string();
+    };
+    if &value[file_at + 1..] != "instance.json" {
+        return value.to_string();
+    }
+    let folder_at = value[..file_at].rfind(separator).map_or(0, |at| at + 1);
+    if !FORMER_DATA_FOLDERS.contains(&&value[folder_at..file_at]) {
+        return value.to_string();
+    }
+    format!("{}polymate{}", &value[..folder_at], &value[file_at..])
+}
+
 /// The generative UI's event prompt (`gentle_core::genui::EVENT_COMMAND`,
 /// which this crate can't depend on: the app's tests check the two match).
 pub const UI_EVENT_COMMAND: &str = "/gentle-ui:event";
@@ -225,7 +248,8 @@ impl Launch {
                     let mut key = text(key, "variable")?;
                     // Sessions saved before the app was renamed Polymate
                     // carry its instance record under the former name.
-                    if key == FORMER_INSTANCE_ENV {
+                    let former = key == FORMER_INSTANCE_ENV;
+                    if former {
                         key = "POLYMATE_INSTANCE".to_string();
                     }
                     if !LAUNCH_ENV.contains(&key.as_str()) {
@@ -237,6 +261,9 @@ impl Launch {
                         .ok_or(format!(
                             "a launch's value must be text of up to {PATH_LIMIT} bytes"
                         ))?;
+                    if former {
+                        return Ok((key, moved_instance_record(value)));
+                    }
                     Ok((key, value.to_string()))
                 }
                 _ => Err("a launch's env entries are [name, value]".to_string()),
@@ -2066,6 +2093,47 @@ mod tests {
             ]
         );
         assert!(!LAUNCH_ENV.contains(&FORMER_INSTANCE_ENV));
+    }
+
+    #[test]
+    fn a_former_instance_record_points_at_the_moved_folder() {
+        let parsed = |key: &str, value: &str| {
+            Launch::parse(&json!({"env": [[key, value]]}))
+                .unwrap()
+                .env
+                .remove(0)
+        };
+        let instance = |value: &str| ("POLYMATE_INSTANCE".to_string(), value.to_string());
+        assert_eq!(
+            parsed(
+                "BATRIX_AI_INSTANCE",
+                r"C:\Users\me\AppData\Roaming\batrix-ai\instance.json"
+            ),
+            instance(r"C:\Users\me\AppData\Roaming\polymate\instance.json")
+        );
+        assert_eq!(
+            parsed(
+                "BATRIX_AI_INSTANCE",
+                "/home/me/.local/share/float-ai-ui/instance.json"
+            ),
+            instance("/home/me/.local/share/polymate/instance.json")
+        );
+        assert_eq!(
+            parsed("BATRIX_AI_INSTANCE", "batrix-ai/instance.json"),
+            instance("polymate/instance.json")
+        );
+        // Under any other folder, or another file, the value is kept.
+        for kept in [
+            "/data/instance.json",
+            "/data/batrix-ai-old/instance.json",
+            "/data/batrix-ai/other.json",
+            "/data/batrix-ai/sub/instance.json",
+        ] {
+            assert_eq!(parsed("BATRIX_AI_INSTANCE", kept), instance(kept));
+        }
+        // Only a launch saved under the former name is moved.
+        let current = "/home/me/.local/share/batrix-ai/instance.json";
+        assert_eq!(parsed("POLYMATE_INSTANCE", current), instance(current));
     }
 
     #[test]
