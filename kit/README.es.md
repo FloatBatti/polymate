@@ -13,13 +13,13 @@ Son archivos de texto y un script de PowerShell, solo para Claude Code: no hay b
 ## Qué incluye
 
 - **Un flujo de trabajo en `CLAUDE.md`.** ODD dimensiona cada tarea, registra las grandes en un documento por funcionalidad, trabaja con los tests primero y cierra cada cambio con una línea de riesgo (Risk). Cuando un cambio toca algo delicado (datos, seguridad, contratos que usan otros, concurrencia, entrega), una revisión ciega de dos jueces lo controla antes de publicarlo.
-- **Subagentes con el modelo que elijas.** Un explorador, un ejecutor y un verificador para ODD, y dos jueces y un corrector para la revisión. Elige un preset (equilibrado, rendimiento, económico) o un modelo y un nivel de esfuerzo por agente desde el menú.
+- **Subagentes con el modelo que elijas.** El explorador, el ejecutor y el verificador de Gentle Shell para ODD, y sus dos jueces y su corrector para la revisión. Elige un preset (equilibrado, rendimiento, económico) o un modelo y un nivel de esfuerzo por agente desde el menú.
 - **Tus skills y plugins, reproducibles.** Las skills escritas aquí se guardan en el repositorio. Las skills de terceros se instalan desde sus propios repositorios en un commit fijo, así que solo cambian cuando las actualizas. Los plugins y los marketplaces figuran en un manifiesto.
 - **Copias de seguridad y simulación.** Nada se sobrescribe sin hacer antes una copia, y cada cambio se puede previsualizar. batrix conserva sus 10 copias más recientes y la primera, la de su primera ejecución: los archivos que esa ejecución cambió, tal como estaban antes.
 
 ## Cómo funciona el flujo de trabajo: ODD y RDD
 
-Las dos ideas vienen de [gentle-ai](https://github.com/Gentleman-Programming/gentle-ai), creado por Alan Buscaglia ([Gentleman Programming](https://github.com/Gentleman-Programming)). batrix mantiene su flujo de trabajo en `CLAUDE.md` y adapta su revisión a los subagentes de Claude Code.
+Las dos ideas vienen de [gentle-ai](https://github.com/Gentleman-Programming/gentle-ai), creado por Alan Buscaglia ([Gentleman Programming](https://github.com/Gentleman-Programming)). batrix mantiene su flujo de trabajo en `CLAUDE.md`, la versión para Claude Code de las reglas que Gentle Shell da en cada turno, y copia sus agentes desde Gentle Shell.
 
 ### ODD: Organic Driven Development
 
@@ -45,7 +45,7 @@ RDD es la revisión de gentle-ai para un cambio terminado. Congela el cambio exa
 
 batrix-ai usa Claude Code y Gentle Shell, y los dos deberían conocer las mismas skills y los mismos agentes. Cuando la app ejecuta `install`, le indica el paquete de Gentle Shell y su carpeta de agente (`BATRIX_GENTLE_PACKAGE`, `BATRIX_GENTLE_DIR`):
 
-- La versión propia de Gentle Shell de branch-pr, chained-pr, cognitive-doc-design, comment-writer, gentle-ui-design, issue-creation, judgment-day, skill-creator, skill-improver, tui-design y work-unit-commits, el documento que enlazan y sus agentes de Judgment Day van a Claude Code. Los agentes reciben los nombres de herramientas de Claude Code y el modelo y el esfuerzo que elegiste. La lista está en `manifest/gentle.json`. Un archivo que agregues dentro de una de esas carpetas de skill se queda: `install` lo nombra y solo lo borra con `-Prune`, después de una copia de respaldo.
+- La versión propia de Gentle Shell de branch-pr, chained-pr, cognitive-doc-design, comment-writer, gentle-ui-design, issue-creation, judgment-day, skill-creator, skill-improver, tui-design y work-unit-commits, el documento que enlazan, sus agentes de flujo de trabajo (gentle-ai-explore, gentle-ai-verify, gentle-ai-worker) y sus agentes de Judgment Day van a Claude Code. Los agentes reciben los nombres de herramientas de Claude Code, en su frontmatter y en su texto, y el modelo y el esfuerzo que elegiste; si el texto de uno todavía nombra una herramienta que Claude Code no tiene, aparece un aviso. Los agentes de flujo de trabajo reemplazan a los anteriores odd-explorer, odd-verify y odd-worker de batrix: `install` los borra después de una copia de respaldo, y el modelo que hayas elegido para uno pasa a su reemplazo. La lista está en `manifest/gentle.json`. Un archivo que agregues dentro de una de esas carpetas de skill se queda: `install` lo nombra y solo lo borra con `-Prune`, después de una copia de respaldo.
 - Las skills del catálogo y los servidores MCP van también a Gentle Shell, salvo engram, que Gentle Shell ya trae; un servidor que ya tenga queda como está. Al actualizar una skill del catálogo también se actualiza la copia de Gentle Shell.
 
 Sin Gentle Shell no se copia nada: lo que copió una instalación anterior se queda, y `install` y `doctor` dicen qué falta.
@@ -125,9 +125,9 @@ Este repositorio también es mi propia configuración: haz un fork para cambiar 
 
 | Ruta | Contiene |
 | --- | --- |
-| `claude/` | Los archivos que se copian en `~/.claude`: `CLAUDE.md`, estilos de salida, temas, subagentes y las skills que se mantienen aquí |
+| `claude/` | Los archivos que se copian en `~/.claude`: `CLAUDE.md`, estilos de salida, temas y las skills que se mantienen aquí (los subagentes vienen de Gentle Shell) |
 | `manifest/settings.json` | Permisos, hooks, estilo de salida, plugins, marketplaces y opciones de plugins |
-| `manifest/models.json` | Presets de modelos para los subagentes y qué hace cada subagente; los archivos de agentes del repositorio usan el preset predeterminado |
+| `manifest/models.json` | Presets de modelos para los subagentes y qué hace cada subagente |
 | `manifest/mcp.json` | Servidores MCP. Los secretos nunca se guardan: los valores de `env` y `headers` quedan como `{{SECRET}}` |
 | `manifest/skills.json` | Skills de terceros: repositorio, carpeta y commit fijado |
 | `manifest/clones.json` | Marketplaces que se mantienen como clones locales de git |

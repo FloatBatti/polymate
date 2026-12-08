@@ -367,7 +367,10 @@
     "add MCP server {0} to {1}": "agregar el servidor MCP {0} a {1}",
     "{0} is not valid: its MCP servers were left as they are": "{0} no es válido: sus servidores MCP quedaron como estaban",
     "Gentle Shell was not found, so these were not installed: {0}": "No se encontró Gentle Shell, así que no se instaló esto: {0}",
-    "Gentle Shell has no {0} that Claude Code can use": "Gentle Shell no tiene {0} que Claude Code pueda usar"
+    "Gentle Shell has no {0} that Claude Code can use": "Gentle Shell no tiene {0} que Claude Code pueda usar",
+    "delete {0} ({1} replaces it)": "borrar {0} ({1} lo reemplaza)",
+    "{0} names {1}, a Gentle Shell tool Claude Code lacks: what it says of it does not apply there": "{0} nombra {1}, una herramienta de Gentle Shell que Claude Code no tiene: lo que dice de ella no aplica ahí",
+    "{0} is still here, replaced by {1} ({2} removes it)": "{0} sigue aquí, reemplazado por {1} ({2} lo borra)"
   },
   "skills": {
     "anatomy": "Figuras SVG isométricas e interactivas que explican ideas técnicas",

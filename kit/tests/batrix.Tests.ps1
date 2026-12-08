@@ -463,7 +463,7 @@ Describe 'the console: header, update stars, live install and its summary' {
     (Invoke-Batrix $live @('install', '-SkipPlugins')).ExitCode | Should -Be 0
     Set-Content -LiteralPath (Join-Path $live.Home 'agents/stray.md') -Value 'stray'
     # A file install replaces (so a backup is made), and a plugin to install through claude.
-    Set-Content -LiteralPath (Join-Path $live.Home 'agents/odd-worker.md') -Value 'changed here'
+    Set-Content -LiteralPath (Join-Path $live.Home 'skills/_shared/README.md') -Value 'changed here'
     $settingsFile = Join-Path $live.Repo 'manifest/settings.json'
     $settings = Read-TestJson $settingsFile
     $settings['enabledPlugins']['new@m'] = $true
@@ -1611,7 +1611,7 @@ Describe 'backups: the .md files batrix saved' {
 
   It 'lists each batrix backup, newest first, with the full path of every .md file in it' {
     $first = Add-Backup 'float-20200101-120000/.claude/CLAUDE.md'
-    $agent = Add-Backup 'float-20200101-120000/.claude/agents/odd-worker.md'
+    $agent = Add-Backup 'float-20200101-120000/.claude/agents/gentle-ai-worker.md'
     $style = Add-Backup 'float-20200105-090000/.claude/output-styles/gentleman.md'
     Add-Backup 'float-20200105-090000/.claude/settings.json' | Out-Null
     Add-Backup 'float-20200103-120000/.claude/settings.json' | Out-Null
@@ -1883,6 +1883,99 @@ Describe 'Gentle Shell: the same skills and agents for both engines' {
     $fix = Get-Content -Raw (Join-Path $sb.Home 'agents/jd-fix-agent.md')
     $fix | Should -Match '(?m)^model: opus$'
     $fix | Should -Match '(?m)^effort: high$'
+  }
+}
+
+Describe "Gentle Shell: its workflow agents in place of batrix's own" {
+  BeforeAll {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'gentle-flow')
+    $agents = Join-Path $sb.Home 'agents'
+    New-Item -ItemType Directory -Force -Path $agents | Out-Null
+    # What an older batrix installed: its own explorer, worker and verifier.
+    foreach ($name in 'odd-explorer', 'odd-worker', 'odd-verify') { Set-Content -LiteralPath (Join-Path $agents "$name.md") -Value "---`nname: $name`n---`nOld $name." }
+    $install = Invoke-Batrix $sb @('install', '-SkipPlugins')
+    function Get-Agent([string] $Name) { return [IO.File]::ReadAllText((Join-Path $agents "$Name.md")) }
+  }
+
+  It 'installs without warnings' {
+    $install.ExitCode | Should -Be 0 -Because $install.Text
+    $install.Text | Should -Not -Match ([regex]::Escape([string] [char] 0x26A0))
+  }
+
+  It "copies Gentle Shell's explorer, verifier and worker with Claude Code's tool names" {
+    Get-Agent 'gentle-ai-explore' | Should -Match '(?m)^tools: Read, Grep, Glob, WebSearch, WebFetch$'
+    Get-Agent 'gentle-ai-verify' | Should -Match '(?m)^tools: Read, Grep, Glob, Bash$'
+    Get-Agent 'gentle-ai-worker' | Should -Match '(?m)^tools: Read, Grep, Glob, Edit, Write, Bash, mcp__engram__mem_save$'
+  }
+
+  It 'names those tools the same way in what each agent says' {
+    $explore = Get-Agent 'gentle-ai-explore'
+    $explore | Should -Match 'use `Read`, `Grep`, and `Glob`\.'
+    $explore | Should -Match 'search and fetch\. Cite the URLs\.'
+    $explore | Should -Not -Match 'web_enable'
+    Get-Agent 'gentle-ai-verify' | Should -Match 'dedicated `Grep`/`Glob` tools over raw `Bash` grep'
+    $worker = Get-Agent 'gentle-ai-worker'
+    $worker | Should -Match 'Never delegate or invoke `Agent` tools\.'
+    $worker | Should -Match '(?m)^- Use `Glob` for scoped file discovery\.$'
+    $worker | Should -Match 'one `Edit` call'
+    $worker | Should -Match 'Use `mcp__engram__mem_save` only'
+    $worker | Should -Match 'Never run `git add` or any `Agent` tool\.'
+  }
+
+  It 'gives them the models of the chosen preset' {
+    Get-Agent 'gentle-ai-explore' | Should -Match '(?m)^model: sonnet\neffort: medium$'
+    Get-Agent 'gentle-ai-worker' | Should -Match '(?m)^model: opus\neffort: high$'
+    Get-Agent 'gentle-ai-verify' | Should -Match '(?m)^model: sonnet\neffort: low$'
+  }
+
+  It "removes batrix's old agents that Gentle Shell's replace, after a backup" {
+    foreach ($pair in @(@('odd-explorer', 'gentle-ai-explore'), @('odd-worker', 'gentle-ai-worker'), @('odd-verify', 'gentle-ai-verify'))) {
+      Join-Path $agents "$($pair[0]).md" | Should -Not -Exist
+      $install.Text | Should -Match ([regex]::Escape("delete agents/$($pair[0]).md ($($pair[1]) replaces it)"))
+      $install.Text | Should -Not -Match "only on this machine: agents/$($pair[0])"
+    }
+    $backup = Get-ChildItem -LiteralPath (Join-Path $sb.Home '..') -Recurse -Filter 'odd-worker.md' -File -Force | Where-Object { $_.FullName -match 'float-\d{8}-\d{6}' }
+    $backup | Should -Not -BeNullOrEmpty
+    Get-Content -Raw $backup[0].FullName | Should -Match 'Old odd-worker\.'
+  }
+
+  It 'finds nothing to report in doctor' {
+    $doctor = Invoke-Batrix $sb @('doctor')
+    $doctor.Text | Should -Not -Match 'gentle-ai-(explore|verify|worker)[^\n]*(differs|missing|lacks)'
+    $doctor.Text | Should -Not -Match 'odd-'
+  }
+
+  It 'keeps a model chosen for an old agent as the choice for the agent that replaces it' {
+    $own = New-BatrixSandbox (Join-Path $TestDrive 'gentle-flow-own')
+    Write-TestJson (Join-Path $own.Repo 'float.local.json') ([ordered]@{ modelPreset = 'custom'; models = [ordered]@{ 'odd-worker' = [ordered]@{ model = 'haiku'; effort = '' }; 'jd-fix-agent' = [ordered]@{ model = 'opus'; effort = 'max' } } })
+    $run = Invoke-Batrix $own @('install', '-SkipPlugins')
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $worker = [IO.File]::ReadAllText((Join-Path $own.Home 'agents/gentle-ai-worker.md'))
+    $worker | Should -Match '(?m)^model: haiku$'
+    $worker | Should -Not -Match '(?m)^effort:'
+    $models = ((Invoke-Batrix $own @('api', 'state')).Text | ConvertFrom-Json -AsHashtable)['choices']['models']
+    $models.Keys | Should -Contain 'gentle-ai-worker'
+    $models.Keys | Should -Not -Contain 'odd-worker'
+    $models['jd-fix-agent']['effort'] | Should -Be 'max'
+  }
+
+  It 'warns when an agent still names a tool Claude Code lacks' {
+    $gap = New-BatrixSandbox (Join-Path $TestDrive 'gentle-flow-gap')
+    Add-Content -LiteralPath (Join-Path $gap.GentlePackage 'assets/agents/gentle-ai-verify.md') -Value 'Batch reads with `codemode`.'
+    $run = Invoke-Batrix $gap @('install', '-SkipPlugins')
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $run.Text | Should -Match 'agents/gentle-ai-verify\.md names codemode, a Gentle Shell tool Claude Code lacks'
+    (Invoke-Batrix $gap @('doctor')).Text | Should -Match 'agents/gentle-ai-verify\.md names codemode, a Gentle Shell tool Claude Code lacks'
+  }
+
+  It "keeps batrix's old agents where Gentle Shell is not installed" {
+    $none = New-BatrixSandbox (Join-Path $TestDrive 'gentle-flow-none')
+    New-Item -ItemType Directory -Force -Path (Join-Path $none.Home 'agents') | Out-Null
+    Set-Content -LiteralPath (Join-Path $none.Home 'agents/odd-worker.md') -Value 'Old odd-worker.'
+    $run = Invoke-Batrix $none @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_PACKAGE = $null }
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    Join-Path $none.Home 'agents/odd-worker.md' | Should -Exist
+    $run.Text | Should -Not -Match 'only on this machine: agents/odd-worker'
   }
 }
 

@@ -1,5 +1,5 @@
 {
-  "comment": "What install takes from Gentle Shell, the app's other engine, so both engines run the same: its version of these skills (with the docs they link) and its Judgment Day agents, copied from the gentle-pi package in BATRIX_GENTLE_PACKAGE into the Claude Code folder. An agent's tools take Claude Code's names (tools: Gentle Shell's name -> Claude Code's); one with no Claude Code name is left out. mcpSkip: MCP servers install leaves out of Gentle Shell's mcp.json because Gentle Shell brings its own (engram comes with its companion setup, gentle-engram).",
+  "comment": "What install takes from Gentle Shell, the app's other engine, so both engines run the same: its version of these skills (with the docs they link) and its workflow and Judgment Day agents, copied from the gentle-pi package in BATRIX_GENTLE_PACKAGE into the Claude Code folder. An agent's tools take Claude Code's names (tools: Gentle Shell's name -> Claude Code's), in its frontmatter and where its text names one in backticks; a tool with no Claude Code name is left out, and an agent whose text still names one gets a warning. agentText: text in an agent replaced before that (Gentle Shell's text -> Claude Code's), for sentences about tools Claude Code lacks. replaces: batrix's own agents that Gentle Shell's replace (old -> new): install deletes the old one after a backup, and a model chosen for it becomes the new one's. mcpSkip: MCP servers install leaves out of Gentle Shell's mcp.json because Gentle Shell brings its own (engram comes with its companion setup, gentle-engram).",
   "skills": [
     "branch-pr",
     "chained-pr",
@@ -17,6 +17,9 @@
     "docs/skill-style-guide.md"
   ],
   "agents": [
+    "gentle-ai-explore",
+    "gentle-ai-verify",
+    "gentle-ai-worker",
     "jd-judge-a",
     "jd-judge-b",
     "jd-fix-agent"
@@ -28,7 +31,21 @@
     "ls": "Glob",
     "edit": "Edit",
     "write": "Write",
-    "bash": "Bash"
+    "bash": "Bash",
+    "web_search": "WebSearch",
+    "fetch_content": "WebFetch",
+    "get_search_content": "WebFetch",
+    "mem_save": "mcp__engram__mem_save"
+  },
+  "agentText": {
+    " Use `web_enable` if activation is needed.": "",
+    " Do not assume an unsupported `glob` tool exists.": "",
+    "`subagent_*`": "`Agent`"
+  },
+  "replaces": {
+    "odd-explorer": "gentle-ai-explore",
+    "odd-verify": "gentle-ai-verify",
+    "odd-worker": "gentle-ai-worker"
   },
   "mcpSkip": [
     "engram"

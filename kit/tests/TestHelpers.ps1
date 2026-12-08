@@ -139,7 +139,7 @@ function New-BatrixSandbox([string] $Path, [string] $Ref, $SkillFrom) {
 
 # A gentle-pi package as Gentle Shell 5.1 ships it, with what batrix takes from it
 # (manifest/gentle.json): its skills, named gentle-ai-<name>, one of them with a reference
-# file, the doc they link, and the Judgment Day agents with Gentle Shell's tool names.
+# file, the doc they link, and the workflow and Judgment Day agents with Gentle Shell's tool names.
 function New-GentlePackage([string] $Dir) {
   Write-TestJson (Join-Path $Dir 'package.json') ([ordered]@{ name = 'gentle-pi'; version = '5.1.0' })
   foreach ($name in 'branch-pr', 'chained-pr', 'cognitive-doc-design', 'comment-writer', 'gentle-ui-design', 'issue-creation', 'judgment-day', 'skill-creator', 'skill-improver', 'tui-design', 'work-unit-commits', 'skill-registry') {
@@ -160,6 +160,10 @@ function New-GentlePackage([string] $Dir) {
   foreach ($name in 'jd-judge-a', 'jd-judge-b') {
     [IO.File]::WriteAllText((Join-Path $Dir "assets/agents/$name.md"), "---`nname: $name`ndescription: Judge.`ntools:`n  - `"*`": false`n  - read`n  - grep`n  - find`n  - bash`n---`n`nYou are $name for Gentle AI.`n")
   }
+  # The workflow agents, with what their texts say of Gentle Shell's tools.
+  [IO.File]::WriteAllText((Join-Path $Dir 'assets/agents/gentle-ai-explore.md'), "---`nname: gentle-ai-explore`ndescription: Explorer.`ntools:`n  - read`n  - grep`n  - find`n  - web_enable`n  - web_search`n  - source_check`n  - fetch_content`n  - get_search_content`n  - codemode`n---`n`n- For local questions, use ``read``, ``grep``, and ``find``.`n- For online questions, search and fetch. Use ``web_enable`` if activation is needed. Cite the URLs.`n")
+  [IO.File]::WriteAllText((Join-Path $Dir 'assets/agents/gentle-ai-verify.md'), "---`nname: gentle-ai-verify`ndescription: Verifier.`ntools:`n  - read`n  - grep`n  - find`n  - bash`n  - codemode`n---`n`nPrefer the dedicated ``grep``/``find`` tools over raw ``bash`` grep.`n")
+  [IO.File]::WriteAllText((Join-Path $Dir 'assets/agents/gentle-ai-worker.md'), "---`nname: gentle-ai-worker`ndescription: Worker.`ntools:`n  - read`n  - grep`n  - find`n  - edit`n  - write`n  - bash`n  - codemode`n  - mem_save`n---`n`nNever delegate or invoke ``subagent_*`` tools.`n- Use ``find`` for scoped file discovery. Do not assume an unsupported ``glob`` tool exists.`n- Make all edits to one file in one ``edit`` call.`n- Use ``mem_save`` only for verified facts.`n- Never run ``git add`` or any ``subagent_*`` tool.`n")
   [IO.File]::WriteAllText((Join-Path $Dir 'assets/agents/jd-fix-agent.md'), "---`nname: jd-fix-agent`ndescription: Fixer.`ntools:`n  - read`n  - grep`n  - find`n  - edit`n  - write`n  - bash`n  - codemode`n---`n`nYou are the fix agent.`n")
 }
 

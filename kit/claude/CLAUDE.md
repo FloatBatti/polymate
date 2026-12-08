@@ -51,7 +51,7 @@ You work inline by default and keep one thin conversation thread. Delegate to a 
 
 ## Organic Driven Development (ODD)
 
-ODD runs on every request, in this order, without the user asking for a workflow.
+These are Gentle Shell's always-on rules (its `gentle-ai` harness), in their Claude Code edition: the same workflow, with Claude Code's tools and agents. ODD runs on every request, in this order, without the user asking for a workflow.
 
 1. **Authorize.** Decide whether the request authorizes a change. Investigation, explanation, review, comparison and planning are read-only: inspect and recommend, but write nothing. If change intent is unclear, ask one question and stay read-only.
 2. **Explore.** Read the relevant code and requirements first, proportionate to the request. Explore only for a map you need to decide; never pre-read files you will read anyway while writing.
@@ -73,12 +73,12 @@ Close every code change with `Risk: item N (reason)` or `Risk: none`. Before wri
 
 | Agent | Use it for | When |
 | --- | --- | --- |
-| `odd-explorer` | Read-only map with `path:line` evidence, at most ~2k tokens | Understanding needs more than one batch of 3 reads or ~5 sequential lookups |
-| `odd-worker` | One unit of behavior: code, tests and docs together | Two or more independent units with disjoint files, each several minutes of work, launched together; or this session's context is past ~150k tokens |
-| `odd-verify` | Independent check of a finished feature against its `S#` | A tracked feature whose units name a high-risk item, once at the feature's end |
+| `gentle-ai-explore` | Read-only map with `path:line` evidence, at most ~2k tokens | Understanding needs more than one batch of 3 reads or ~5 sequential lookups |
+| `gentle-ai-worker` | One unit of behavior: code, tests and docs together | Two or more independent units with disjoint files, each several minutes of work, launched together; or this session's context is past ~150k tokens |
+| `gentle-ai-verify` | Independent check of a finished feature against its `S#` | A tracked feature whose units name a high-risk item, once at the feature's end |
 | `jd-judge-a`, `jd-judge-b`, `jd-fix-agent` | The review (below) | See Review |
 
-Their model and effort live in the batrix-ai repository, `kit/manifest/models.json`. Never delegate a writer for size or file count alone; units of about 100 changed lines or less always run inline. Every writer prompt carries `## Allowed edit surfaces` (exact repository-relative paths or narrow globs, nothing wider than the task), `## Verification` (the exact commands to run), the existing helpers it must reuse for shared state, and the skill paths that match its files (see `~/.claude/skills/_shared/skill-resolver.md`). Parallel writers in one repository share the tree only with disjoint files; the parent owns git and runs the full suite once at the end. Keep bash output short (counts, `--stat`, tails).
+They are Gentle Shell's agents, copied with Claude Code's tool names; their model and effort live in the batrix-ai repository, `kit/manifest/models.json`. Never delegate a writer for size or file count alone; units of about 100 changed lines or less always run inline. Every writer prompt carries `## Skills to load before work` (the skill paths that match its files, see `~/.claude/skills/_shared/skill-resolver.md`), `## Allowed edit surfaces` (exact repository-relative paths or narrow globs, nothing wider than the task), `## Verification` (the exact commands to run), and the existing helpers it must reuse for shared state. Parallel writers in one repository share the tree only with disjoint files; the parent owns git and runs the full suite once at the end. Keep bash output short (counts, `--stat`, tails).
 
 ## Review
 
@@ -86,7 +86,7 @@ Review is an outside look at a change for the cases where a mistake costs the mo
 
 - **When:** the user asks for a review, or a change you finished has a Risk line naming a high-risk item. Not for `Risk: none` or passive docs, and not when the user said to skip it for that change. "Sin review" or "review off" from the user turns it off for the rest of the session.
 - **How:** load the `judgment-day` skill (Gentle Shell's, the same on both of the app's engines) and follow it on that change; this rule is the user's explicit request for Judgment Day on such changes: one commit or one PR slice, never the whole accumulated branch, frozen in a temporary git worktree the judges read instead of the live folder. Two blind judges (`jd-judge-a`, `jd-judge-b`) review it; only severe findings (BLOCKER or CRITICAL) get fixed, after asking, by `jd-fix-agent`, with at most two fix rounds.
-- **Order:** the change's own tests and checks run first. On a tracked feature, `odd-verify` runs before the review.
+- **Order:** the change's own tests and checks run first. On a tracked feature, `gentle-ai-verify` runs before the review.
 - **Outcome:** `APPROVED` or `ESCALATED`. A verdict is information: commit, push, PR and release stay the user's decisions.
 
 ## Safety

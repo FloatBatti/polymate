@@ -14,9 +14,9 @@ Status: **done** (a Claude Code tab has it), **copy** (a file the kit can copy a
 | tui-design | done, partly | Copied; its capture step runs a Gentle Shell checkout's `scripts/shell-snapshot.mjs`, and its mockups go through `design`. |
 | jd-judge-a, jd-judge-b, jd-fix-agent | done | Copied, tools renamed to Claude Code's. |
 | design | port | Needs the `gentle_design` tool: see Design below. |
-| gentle-ai-explore, gentle-ai-verify, gentle-ai-worker | port | Copy with the tool map, plus web tools (`WebSearch`, `WebFetch`) and Engram's `mem_save`; their texts name Pi tools (`codemode`, `delegate`, `gentle_review`). Same roles as the kit's own `odd-*` agents. |
+| gentle-ai-explore, gentle-ai-verify, gentle-ai-worker | done | Copied, tools renamed to Claude Code's in the frontmatter and the text (web tools to `WebSearch` and `WebFetch`, `mem_save` to Engram's MCP tool, `subagent_*` to `Agent`); sentences about tools Claude Code lacks are dropped (`agentText` in `gentle.json`). They replace the kit's old `odd-*` agents. |
 | review-risk, review-resilience, review-readability, review-reliability | port | Driven by the review controller (`gentle_review_*`): see Review below. |
-| gentle-ai (harness rules), orchestrator assets | port | Pi injects them into every turn (`extensions/gentle-ai.ts`, `before_agent_start`); on Claude Code the always-on part is the kit's `CLAUDE.md`, which carries the same ODD rules without Pi's tool names. |
+| gentle-ai (harness rules), orchestrator assets | done, Claude edition | Pi builds them into every turn in code (`extensions/gentle-ai.ts`, `before_agent_start`), so there is no file to copy; the kit's `CLAUDE.md` is their Claude Code edition: the same ODD rules with Claude Code's tools and Gentle Shell's agents. |
 | skill-registry | n/a | Claude Code lists and triggers skills itself. |
 | rdd-defect-workflow, provider-defect-report | n/a | For fixing Gentle AI's own review and provider defects. |
 
@@ -45,6 +45,5 @@ Status: **done** (a Claude Code tab has it), **copy** (a file the kit can copy a
 ## Order
 
 1. Design (the `design` skill, `tui-design`'s mockups).
-2. Gentle's `gentle-ai-*` agents in place of the kit's `odd-*`.
-3. Review (RDD) on Claude Code.
-4. Voice and Tower in the app, for every engine.
+2. Review (RDD) on Claude Code.
+3. Voice and Tower in the app, for every engine.

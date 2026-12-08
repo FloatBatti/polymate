@@ -581,6 +581,8 @@ $GentleSkills = @(if ($GentleManifest.Contains('skills')) { $GentleManifest['ski
 $GentleAgents = @(if ($GentleManifest.Contains('agents')) { $GentleManifest['agents'] })
 $GentleDocs = @(if ($GentleManifest.Contains('docs')) { $GentleManifest['docs'] })
 $GentleTools = if ($GentleManifest.Contains('tools')) { $GentleManifest['tools'] } else { [ordered]@{} }
+$GentleAgentText = if ($GentleManifest.Contains('agentText')) { $GentleManifest['agentText'] } else { [ordered]@{} }
+$GentleReplaces = if ($GentleManifest.Contains('replaces')) { $GentleManifest['replaces'] } else { [ordered]@{} }
 $GentleMcpSkip = @(if ($GentleManifest.Contains('mcpSkip')) { $GentleManifest['mcpSkip'] })
 $GentlePackage = if ($env:BATRIX_GENTLE_PACKAGE) { $env:BATRIX_GENTLE_PACKAGE } else { $null }
 $GentleDir = if ($env:BATRIX_GENTLE_DIR) { $env:BATRIX_GENTLE_DIR } else { $null }
@@ -596,8 +598,20 @@ $SeedLocalPath = Join-Path $Root 'float.local.json'
 # This machine's choices at $Path. The global ones come from $Root's float.local.json while
 # the state folder has none yet; that file is only read, the next save goes to the state folder.
 function Read-Local([string] $Path) {
-  if ($Path -eq $GlobalLocalPath -and $GlobalLocalPath -ne $SeedLocalPath -and -not (Test-Path -LiteralPath $Path)) { return Read-Json $SeedLocalPath }
-  return Read-Json $Path
+  if ($Path -eq $GlobalLocalPath -and $GlobalLocalPath -ne $SeedLocalPath -and -not (Test-Path -LiteralPath $Path)) { return Rename-ReplacedModels (Read-Json $SeedLocalPath) }
+  return Rename-ReplacedModels (Read-Json $Path)
+}
+
+# $Local with a model chosen for one of batrix's old agents (manifest/gentle.json replaces)
+# kept as the choice for Gentle Shell's agent that replaces it, unless that one has its own.
+function Rename-ReplacedModels($Local) {
+  if (-not $Local.Contains('models') -or $Local['models'] -isnot [System.Collections.IDictionary]) { return $Local }
+  $own = $Local['models']
+  $models = [ordered]@{}
+  foreach ($name in @($own.Keys)) { if (-not $GentleReplaces.Contains($name)) { $models[$name] = $own[$name] } }
+  foreach ($name in @($own.Keys)) { if ($GentleReplaces.Contains($name) -and -not $models.Contains($GentleReplaces[$name])) { $models[$GentleReplaces[$name]] = $own[$name] } }
+  $Local['models'] = $models
+  return $Local
 }
 
 function Get-SavedLanguage {
@@ -1085,7 +1099,7 @@ function Test-Excluded([string] $Relative) {
   foreach ($name in $GentleSkills) {
     if ($Relative.StartsWith("skills/$name/")) { return $true }
   }
-  foreach ($name in $GentleAgents) {
+  foreach ($name in @($GentleAgents) + @($GentleReplaces.Keys)) {
     if ($Relative -eq "agents/$name.md") { return $true }
   }
   foreach ($prefix in $Config.exclude) {
@@ -1904,20 +1918,30 @@ function Resolve-GentleExtras($Item) {
   }
 }
 
-# Gentle Shell's agent $Name as a Claude Code agent, or $null when the package has none
-# or none of its tools has a Claude Code name: its tools by Claude Code's names
-# (manifest/gentle.json; one with no such name is left out; an agent that lists no tools
-# keeps every tool, as in Gentle Shell), and the model and effort this machine chose for it
-# (manifest/models.json, setup). Line endings become LF, like batrix's own agents.
-function Get-GentleAgentText([string] $Name) {
+# Gentle Shell's agent $Name as a Claude Code agent: Text, or $null when the package has
+# none or none of its tools has a Claude Code name, and Lacks, the tools it lists that
+# Claude Code lacks but its text still names. Its tools take Claude Code's names
+# (manifest/gentle.json), in its frontmatter and where its text names one in backticks
+# (`read` -> `Read`), after the agentText replacements; a tool with no such name is left
+# out, and an agent that lists no tools keeps every tool, as in Gentle Shell. It gets the
+# model and effort this machine chose for it (manifest/models.json, setup). Line endings
+# become LF.
+function Get-GentleAgent([string] $Name) {
+  $none = [pscustomobject]@{ Text = $null; Lacks = @() }
   $path = Join-Path $GentlePackage "assets/agents/$Name.md"
-  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $none }
   $text = (Read-Text $path) -replace "\r\n", "`n"
   $match = [regex]::Match($text, $FrontmatterPattern)
-  if (-not $match.Success) { return $null }
+  if (-not $match.Success) { return $none }
   $lines = [System.Collections.Generic.List[string]]::new()
   $tools = [System.Collections.Generic.List[string]]::new()
-  $add = { param([string] $Item) $Item = $Item.Trim().Trim('"', "'"); if ($GentleTools.Contains($Item) -and $tools -notcontains $GentleTools[$Item]) { $tools.Add($GentleTools[$Item]) } }
+  $dropped = [System.Collections.Generic.List[string]]::new()
+  $add = {
+    param([string] $Item)
+    $Item = $Item.Trim().Trim('"', "'")
+    if ($GentleTools.Contains($Item)) { if ($tools -notcontains $GentleTools[$Item]) { $tools.Add($GentleTools[$Item]) } }
+    elseif ($Item -match '^[A-Za-z_][\w-]*$') { $dropped.Add($Item) }
+  }
   $inTools = $false
   $listed = $false
   foreach ($line in $match.Groups[1].Value -split '\n') {
@@ -1932,12 +1956,35 @@ function Get-GentleAgentText([string] $Name) {
     if ($line -match '^(model|effort):') { continue }
     $lines.Add($line)
   }
-  if ($listed -and $tools.Count -eq 0) { return $null }
+  if ($listed -and $tools.Count -eq 0) { return $none }
   if ($listed) { $lines.Add("tools: $($tools -join ', ')") }
-  $converted = "---`n" + ($lines -join "`n") + "`n---" + $text.Substring($match.Length)
+  $body = $text.Substring($match.Length)
+  foreach ($from in @($GentleAgentText.Keys)) { $body = $body.Replace($from, [string] $GentleAgentText[$from]) }
+  foreach ($tool in @($GentleTools.Keys)) { $body = $body.Replace("``$tool``", "``$($GentleTools[$tool])``") }
+  $lacks = @($dropped | Where-Object { $body.Contains("``$_``") })
+  $converted = "---`n" + ($lines -join "`n") + "`n---" + $body
   $models = Get-WantedModels
-  if (-not $models.Contains($Name) -or -not (Test-ModelChoice $Name $models[$Name])) { return $converted }
-  return Format-AgentFrontmatter $converted $models[$Name].model (Get-Effort $models[$Name])
+  if ($models.Contains($Name) -and (Test-ModelChoice $Name $models[$Name])) { $converted = Format-AgentFrontmatter $converted $models[$Name].model (Get-Effort $models[$Name]) }
+  return [pscustomobject]@{ Text = $converted; Lacks = $lacks }
+}
+
+# The warning for an agent whose text names $Tool, which Claude Code lacks.
+function Get-LacksWarning([string] $Label, [string] $Tool) { return T '{0} names {1}, a Gentle Shell tool Claude Code lacks: what it says of it does not apply there' @($Label, $Tool) }
+
+# batrix's own agents that Gentle Shell's replace (manifest/gentle.json replaces) and are
+# still in the Claude Code folder, once $Items has their replacement: each one's label and
+# the replacement's name.
+function Get-ReplacedAgents($Items) {
+  $out = [System.Collections.Generic.List[object]]::new()
+  if (-not (Test-Chosen 'components' 'workflow')) { return , $out.ToArray() }
+  foreach ($old in @($GentleReplaces.Keys)) {
+    $new = $GentleReplaces[$old]
+    $target = Join-Path $ClaudeDir "agents/$old.md"
+    if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { continue }
+    if (-not @($Items | Where-Object { $_.Kind -eq 'agent' -and $_.Name -eq $new -and (Test-GentleFound $_) })) { continue }
+    $out.Add([pscustomobject]@{ Label = "agents/$old.md"; Target = $target; New = $new })
+  }
+  return , $out.ToArray()
 }
 
 # What Gentle Shell brings to the Claude Code folder: each item's label, its target and
@@ -1952,21 +1999,22 @@ function Get-GentleItems([switch] $AgentsOnly) {
       $target = Join-Path $ClaudeDir "skills/$name"
       $files = Get-GentleSkillFiles $name
       $diff = if ($null -ne $files) { Get-FolderDiff $target $files } else { $null }
-      $items.Add([pscustomobject]@{ Kind = 'skill'; Name = $name; Label = "skills/$name"; Target = $target; Files = $files; Diff = $diff; Text = $null; Source = $null; Ok = $null -ne $diff -and $diff.Changed.Count -eq 0 })
+      $items.Add([pscustomobject]@{ Kind = 'skill'; Name = $name; Label = "skills/$name"; Target = $target; Files = $files; Diff = $diff; Text = $null; Source = $null; Lacks = @(); Ok = $null -ne $diff -and $diff.Changed.Count -eq 0 })
     }
     foreach ($doc in $GentleDocs) {
       $source = Join-Path $GentlePackage $doc
       $target = Join-Path $ClaudeDir $doc
       $found = Test-Path -LiteralPath $source -PathType Leaf
-      $items.Add([pscustomobject]@{ Kind = 'doc'; Name = $doc; Label = $doc; Target = $target; Files = $null; Diff = $null; Text = $null; Source = $(if ($found) { $source }); Ok = $found -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Get-Hash $source) -eq (Get-Hash $target) })
+      $items.Add([pscustomobject]@{ Kind = 'doc'; Name = $doc; Label = $doc; Target = $target; Files = $null; Diff = $null; Text = $null; Source = $(if ($found) { $source }); Lacks = @(); Ok = $found -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Get-Hash $source) -eq (Get-Hash $target) })
     }
   }
   # The agents belong to the workflow, as batrix's own do.
   if (Test-Chosen 'components' 'workflow') {
     foreach ($name in $GentleAgents) {
       $target = Join-Path $ClaudeDir "agents/$name.md"
-      $text = Get-GentleAgentText $name
-      $items.Add([pscustomobject]@{ Kind = 'agent'; Name = $name; Label = "agents/$name.md"; Target = $target; Files = $null; Diff = $null; Text = $text; Source = $null; Ok = $null -ne $text -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Read-Text $target) -ceq $text })
+      $agent = Get-GentleAgent $name
+      $text = $agent.Text
+      $items.Add([pscustomobject]@{ Kind = 'agent'; Name = $name; Label = "agents/$name.md"; Target = $target; Files = $null; Diff = $null; Text = $text; Source = $null; Lacks = $agent.Lacks; Ok = $null -ne $text -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Read-Text $target) -ceq $text })
     }
   }
   return , $items.ToArray()
@@ -2017,7 +2065,14 @@ function Install-FromGentle([switch] $AgentsOnly) {
         }
       }
     }
+    foreach ($tool in $item.Lacks) { Warn (Get-LacksWarning $item.Label $tool) }
     if ($item.Kind -eq 'skill') { Resolve-GentleExtras $item }
+  }
+  foreach ($old in (Get-ReplacedAgents $items)) {
+    Step (T 'delete {0} ({1} replaces it)' @($old.Label, $old.New))
+    if ($DryRun) { continue }
+    Backup $old.Target
+    Remove-Item -LiteralPath $old.Target -Force
   }
 }
 
@@ -2182,7 +2237,9 @@ function Test-Gentle {
       elseif (-not $item.Ok) { Drift-Note (T 'differs: {0}' @($item.Label)) }
       else { Ok $item.Label }
       if ($null -ne $item.Diff) { foreach ($relative in $item.Diff.Extra) { Drift-Note (T 'only on this machine: {0}' @("$($item.Label)/$relative")) } }
+      foreach ($tool in $item.Lacks) { Warn (Get-LacksWarning $item.Label $tool) }
     }
+    foreach ($old in (Get-ReplacedAgents $items)) { Drift-Note (T '{0} is still here, replaced by {1} ({2} removes it)' @($old.Label, $old.New, "batrix install$(Get-ProjectArgument)")) }
   }
   if ($script:ProjectDir -or -not $GentleDir) { return }
   Section 'Gentle Shell'

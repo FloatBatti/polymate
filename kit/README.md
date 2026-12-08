@@ -13,13 +13,13 @@ It is plain files and one PowerShell script, for Claude Code only: no binary to 
 ## What you get
 
 - **A workflow in `CLAUDE.md`.** ODD sizes each task, tracks large ones in a feature document, works test first and ends every change with a Risk line. When a change touches something risky (data, security, contracts others use, concurrency, delivery), a blind two-judge review checks it before you ship.
-- **Subagents with the model you choose.** An explorer, a worker and a verifier for ODD, and two judges and a fixer for the review. Pick a preset (balanced, performance, economy) or a model and effort per agent from the menu.
+- **Subagents with the model you choose.** Gentle Shell's explorer, worker and verifier for ODD, and its two judges and fixer for the review. Pick a preset (balanced, performance, economy) or a model and effort per agent from the menu.
 - **Your skills and plugins, reproducible.** Skills written here are kept in the repository. Third-party skills install from their own repositories at a pinned commit, so they only change when you update them. Plugins and marketplaces are listed in a manifest.
 - **Backups and a dry run.** Nothing is overwritten without a copy first, and every change can be previewed. batrix keeps its 10 newest backups and the first one, from its first run: the files that run changed, as they were before.
 
 ## How the workflow works: ODD and RDD
 
-Both ideas come from [gentle-ai](https://github.com/Gentleman-Programming/gentle-ai), created by Alan Buscaglia ([Gentleman Programming](https://github.com/Gentleman-Programming)). batrix keeps his workflow in `CLAUDE.md` and adapts his review to Claude Code subagents.
+Both ideas come from [gentle-ai](https://github.com/Gentleman-Programming/gentle-ai), created by Alan Buscaglia ([Gentleman Programming](https://github.com/Gentleman-Programming)). batrix keeps his workflow in `CLAUDE.md`, the Claude Code edition of the rules Gentle Shell gives every turn, and copies his agents from Gentle Shell.
 
 ### ODD: Organic Driven Development
 
@@ -45,7 +45,7 @@ RDD is gentle-ai's review of a finished change. It freezes the exact change befo
 
 batrix-ai runs Claude Code and Gentle Shell, and both should know the same skills and agents. When the app runs `install`, it names Gentle Shell's package and its agent folder (`BATRIX_GENTLE_PACKAGE`, `BATRIX_GENTLE_DIR`):
 
-- Gentle Shell's own version of branch-pr, chained-pr, cognitive-doc-design, comment-writer, gentle-ui-design, issue-creation, judgment-day, skill-creator, skill-improver, tui-design and work-unit-commits, the doc they link and its Judgment Day agents go to Claude Code. The agents get Claude Code's tool names and the model and effort you chose. The list is `manifest/gentle.json`. A file you add inside one of those skill folders stays: `install` names it and deletes it only with `-Prune`, after a backup.
+- Gentle Shell's own version of branch-pr, chained-pr, cognitive-doc-design, comment-writer, gentle-ui-design, issue-creation, judgment-day, skill-creator, skill-improver, tui-design and work-unit-commits, the doc they link, its workflow agents (gentle-ai-explore, gentle-ai-verify, gentle-ai-worker) and its Judgment Day agents go to Claude Code. The agents get Claude Code's tool names, in their frontmatter and in their text, and the model and effort you chose; one whose text still names a tool Claude Code lacks gets a warning. The workflow agents replace batrix's older odd-explorer, odd-verify and odd-worker: `install` deletes those after a backup, and a model you chose for one moves to its replacement. The list is `manifest/gentle.json`. A file you add inside one of those skill folders stays: `install` names it and deletes it only with `-Prune`, after a backup.
 - The catalog skills and the MCP servers go to Gentle Shell too, except engram, which Gentle Shell brings itself; a server it already lists stays as it is. Updating a catalog skill updates Gentle Shell's copy too.
 
 Without Gentle Shell nothing is copied: what an earlier install copied stays, and `install` and `doctor` name what is missing.
@@ -126,9 +126,9 @@ This repository is also my own setup: fork it to change the defaults, the catalo
 
 | Path | Holds |
 | --- | --- |
-| `claude/` | Files copied into `~/.claude`: `CLAUDE.md`, output styles, themes, subagents and the skills maintained here |
+| `claude/` | Files copied into `~/.claude`: `CLAUDE.md`, output styles, themes and the skills maintained here (the subagents come from Gentle Shell) |
 | `manifest/settings.json` | Permissions, hooks, output style, plugins, marketplaces and plugin options |
-| `manifest/models.json` | Model presets for the subagents, and what each subagent does; the repository's agent files use the default preset |
+| `manifest/models.json` | Model presets for the subagents, and what each subagent does |
 | `manifest/mcp.json` | MCP servers. Secrets are never stored: `env` and `headers` values are kept as `{{SECRET}}` |
 | `manifest/skills.json` | Third-party skills: repository, folder and pinned commit |
 | `manifest/clones.json` | Marketplaces kept as local git clones |
