@@ -4,9 +4,16 @@
 
 <h1 align="center">Polymate</h1>
 
+<p align="center"><strong>English</strong> · <a href="README.es.md">Español</a></p>
+
 <p align="center"><strong>A desktop home for AI coding agents, with its own kit inside: set up and keep Claude Code in sync from the same window as your agents, terminals, files and previews.</strong></p>
 
-Polymate is a fork of [gentle-shell-gpui](https://github.com/Gentleman-Programming/gentle-shell-gpui), the native Rust + [GPUI](https://gpui.rs) desktop app for [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell). It keeps everything that app does, adds Claude Code as an agent engine, and ships the poly kit (`kit/`, formerly batrix and before that float-ai), the Claude Code setup tool, with a screen inside the app. It is not affiliated with or endorsed by Gentleman Programming; see [FORK.md](FORK.md) for what differs from upstream and how upstream changes come in.
+<p align="center">
+  <a href="docs/media/polymate.mp4"><img src="docs/media/polymate.jpg" width="820" alt="Polymate in 48 seconds: watch the video"></a>
+  <br><a href="docs/media/polymate.mp4">▶ Watch Polymate in 48 seconds</a>
+</p>
+
+Polymate is a fork of [gentle-shell-gpui](https://github.com/Gentleman-Programming/gentle-shell-gpui), the native Rust + [GPUI](https://gpui.rs) desktop app for [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell). It keeps everything that app does, adds Claude Code as an agent engine, and ships the poly kit (`kit/`), the Claude Code setup tool, with a screen inside the app. It is not affiliated with or endorsed by Gentleman Programming; see [FORK.md](FORK.md) for what differs from upstream and how upstream changes come in.
 
 ## What it adds
 
@@ -46,10 +53,6 @@ cargo run --release -- .
 ```
 
 `.` opens the current folder as a workspace. `POLYMATE_DATA_DIR=<folder>` runs a separate copy with its own workspaces and settings.
-
-## Coming from batrix-ai
-
-The app was called batrix-ai and its kit batrix. On its first start Polymate moves the data folder (`<data dir>/batrix-ai`) and the remote access server's folder (`batrix-ai-server`) to their new names, so workspaces, settings, Claude profiles and saved remote sessions carry over, and sessions saved before the rename open with their panels. The Windows installer replaces `batrix-ai.exe`, its server and its shortcuts. Environment variables are now `POLYMATE_*`: the `BATRIX_*` and `BATRIX_AI_*` ones are no longer read.
 
 ## Icons
 

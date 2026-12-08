@@ -57,8 +57,6 @@ Without Gentle Shell nothing is copied: what an earlier install copied stays, an
 
 poly ships inside the [Polymate](https://github.com/FloatBatti/polymate) repository, in its `kit/` folder.
 
-poly was called batrix. Its next install keeps what batrix left: the choices saved in `float.local.json` (the next save writes `poly.local.json`), the `CLAUDE.md` section marked `float:`, the `float-<time>` backups and the skills it installed; it replaces the `batrix` command with `poly`.
-
 You need [Claude Code](https://code.claude.com/docs/en/setup). The installer checks for git and PowerShell 7.5 or later and offers to install them on Windows.
 
 **Windows**: run this in PowerShell, or download [`install.cmd`](install.cmd) and double-click it:
