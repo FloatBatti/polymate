@@ -175,9 +175,11 @@ function New-GentlePackage([string] $Dir) {
 
 # A fake gentle-ai, Gentle AI's installer, at $Path (a script BATRIX_GENTLE_AI names). It logs
 # its arguments and the variables it ran with to BATRIX_TEST_GENTLE_AI_LOG, fails when
-# BATRIX_TEST_GENTLE_AI_FAIL is set, and otherwise writes into $HOME/.claude what the real one
-# writes for Claude Code: CLAUDE.md with its marked sections, skills (Claude Code's edition),
-# their shared files, agents, an output style and settings.json with its hooks.
+# BATRIX_TEST_GENTLE_AI_FAIL is set, never ends when BATRIX_TEST_GENTLE_AI_HANG is set, writes a
+# settings.json that is not JSON when BATRIX_TEST_GENTLE_AI_BAD_SETTINGS is set, and otherwise
+# writes into $HOME/.claude what the real one writes for Claude Code: CLAUDE.md with its marked
+# sections, skills (Claude Code's edition), their shared files, agents, an output style and
+# settings.json with its hooks.
 function New-GentleAiInstaller([string] $Path) {
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
   Set-Content -LiteralPath $Path -Value @'
@@ -187,6 +189,7 @@ if ($log) {
   foreach ($name in 'HOME', 'USERPROFILE', 'CLAUDE_CONFIG_DIR', 'GENTLE_AI_HOME', 'DO_NOT_TRACK', 'GENTLE_AI_NO_SELF_UPDATE') { Add-Content -LiteralPath $log -Value "$name=$([Environment]::GetEnvironmentVariable($name))" }
 }
 if ($env:BATRIX_TEST_GENTLE_AI_FAIL) { Write-Output 'install failed: boom'; exit 3 }
+if ($env:BATRIX_TEST_GENTLE_AI_HANG) { Start-Sleep -Seconds 600 }
 $persona = $args[[array]::IndexOf($args, '--persona') + 1]
 $claude = Join-Path $env:HOME '.claude'
 function Put([string] $Relative, [string] $Text) {
@@ -218,6 +221,7 @@ Put 'settings.json' (@{
     UserPromptSubmit = @(@{ matcher = ''; hooks = @(@{ type = 'command'; command = 'gentle-ai skill-registry refresh --quiet' }) })
   }
 } | ConvertTo-Json -Depth 10)
+if ($env:BATRIX_TEST_GENTLE_AI_BAD_SETTINGS) { Put 'settings.json' '{ "hooks": ' }
 exit 0
 '@
 }
@@ -249,6 +253,9 @@ function Invoke-Batrix($Sandbox, [string[]] $Arguments = @(), [hashtable] $Envir
     BATRIX_TEST_GENTLE_AI_LOG = $null
     BATRIX_TEST_GENTLE_AI_FAIL = $null
     BATRIX_TEST_GENTLE_AI_SKIP = $null
+    BATRIX_TEST_GENTLE_AI_HANG = $null
+    BATRIX_TEST_GENTLE_AI_BAD_SETTINGS = $null
+    BATRIX_GENTLE_AI_TIMEOUT = $null
     BATRIX_LINES = $null
     BATRIX_COLUMNS = $null
     BATRIX_COLOR = $null

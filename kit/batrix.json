@@ -5,7 +5,7 @@
     "themes",
     "agents",
     "skills",
-    "commands"
+    "commands/rdd.md"
   ],
   "exclude": [
     "skills/synced",

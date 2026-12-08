@@ -108,7 +108,7 @@ No tab works inside this folder, which its installer replaces whole: the first t
 
 ### gentle-ai on a Claude Code tab's PATH
 
-The kit installs Gentle AI's own Claude Code edition into each Claude Code profile (`kit/README.md`, Gentle Shell): its rules run `gentle-ai review ...` through Bash and its hooks run `gentle-ai review stop-hook --agent claude-code` and `gentle-ai skill-registry refresh`, by name. So `Process::spawn_claude` (`crates/pi-rpc/src/lib.rs`) puts the folder of the newest `gentle-ai` the Gentle Shell package carries (`claude::gentle_ai_dir`: `<package>/.gentle-ai/v<version>/gentle-ai[.exe]`, versions compared as numbers) first on the tab's PATH, before the launch's own PATH or `child_path()`. Without Gentle Shell, or a package without one, the tab keeps the PATH it had.
+The kit installs Gentle AI's own Claude Code edition into each Claude Code profile (`kit/README.md`, Gentle Shell): its rules and the kit's `/rdd` run `gentle-ai review ...` through Bash, by name; its hooks (`review stop-hook --agent claude-code`, `skill-registry refresh`) call the `gentle-ai` the kit ran by its quoted full path, and the profile's `settings.json` `env` sets `DO_NOT_TRACK=1` and `GENTLE_AI_NO_SELF_UPDATE=1` for all of them. So `Process::spawn_claude` (`crates/pi-rpc/src/lib.rs`) puts the folder of the newest `gentle-ai` the Gentle Shell package carries (`claude::gentle_ai_dir`: `<package>/.gentle-ai/v<version>/gentle-ai[.exe]`, versions compared as numbers) first on the tab's PATH, before the launch's own PATH or `child_path()`. Without Gentle Shell, or a package without one, the tab keeps the PATH it had.
 
 ### Combined PATH
 

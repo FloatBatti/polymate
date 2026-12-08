@@ -27,6 +27,17 @@ Engram persistent memory is active; its MCP server delivers the full protocol ev
 
 Gentle AI's ODD worker classes run as these agents, with `subagent_type` set: `odd-explorer` as `gentle-ai-explore`, `odd-worker` as `gentle-ai-worker`, `odd-verify` as `gentle-ai-verify`. They are Gentle Shell's agents with Claude Code's tool names, plus the CodeGraph and Engram tools; their model and effort come from the batrix-ai repository, `kit/manifest/models.json`.
 
+## Safety
+
+- Never add "Co-Authored-By" or AI attribution to commits. Use conventional commits only.
+- Never commit unless the user asks, except the work-unit commits of an authorized large task on its feature branch.
+- Ask before destructive git operations, publishing, or irreversible file changes.
+- The user's decisions beat momentum.
+
+### Remote operations
+
+Permission to work locally does not authorize remote execution or file transfer. Before remote work, get explicit authorization for the destination, the operation and the credential or session to use; if any part is missing, ask and stay local, without probing the destination. Do not discover or reuse SSH agents, sockets, credentials or sessions just because they exist. This applies to every tool, wrapper and delegate.
+
 ## CodeGraph
 
 Use it before broad Read/Glob/Grep for structural questions; its MCP server explains the tool. These rules add to it:

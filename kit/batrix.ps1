@@ -82,7 +82,10 @@
   BATRIX_GENTLE_AI names), runs for its Claude Code edition in a staging folder with a
   HOME of its own and no telemetry: its part of CLAUDE.md goes above batrix's rules, its
   skills and agents (manifest/gentle.json installer) and its hooks but the telemetry ones
-  are installed too (whole machine only, not -Project).
+  are installed too (whole machine only, not -Project). Those hooks call that gentle-ai by
+  its full path, and settings.json's env gets DO_NOT_TRACK=1 and GENTLE_AI_NO_SELF_UPDATE=1.
+  The installer is stopped after 120 seconds; BATRIX_GENTLE_AI_TIMEOUT=<seconds> sets another
+  limit.
 
   -Project <folder> works on one project instead of the whole machine: files go to
   <folder>/.claude, MCP servers to <folder>/.mcp.json, plugins are enabled for the
@@ -923,6 +926,15 @@ function Test-ClaudeMdBroken {
   return (Test-Path -LiteralPath $target) -and (Split-ClaudeMd (Read-Text $target)).Kind -eq 'broken'
 }
 
+# $Content (batrix's section) without Gentle AI's part, which install puts above batrix's own
+# rules: everything before the "# batrix-ai" heading, or, without that heading, its marked
+# sections (<!-- gentle-ai:name --> to <!-- /gentle-ai:name -->).
+function Remove-GentleAiRules([string] $Content) {
+  $heading = [regex]::Match($Content, '(?m)^# batrix-ai[ \t]*\r?$')
+  if ($heading.Success) { return $Content.Substring($heading.Index) }
+  return ([regex]::Replace($Content, '(?s)<!-- gentle-ai:([\w-]+) -->.*?<!-- /gentle-ai:\1 -->\s*', '')).TrimStart()
+}
+
 # The content of batrix's section in $Text, as claude/CLAUDE.md holds it; $null without one.
 function Get-SectionContent([string] $Text) {
   $parts = Split-ClaudeMd $Text
@@ -1059,7 +1071,7 @@ function Test-DirectoryMarket($Market) {
 function Get-SettingsTargets {
   $wanted = Get-WantedSettings
   # Paths on this machine: in a project, they go to settings.local.json.
-  $gentleEnv = Get-GentleEnv
+  $gentleEnv = Get-ProfileEnv
   if (-not $script:ProjectDir) { return , @([ordered]@{ File = 'settings.json'; Wanted = $wanted; Env = $gentleEnv }) }
   $shared = [ordered]@{}
   $local = [ordered]@{}
@@ -1106,6 +1118,20 @@ function Get-GentleEnv {
     $path = Join-Path $GentlePackage $GentleEnv[$name]
     $out[$name] = if ($wanted -and (Test-Path -LiteralPath $path -PathType Leaf)) { [IO.Path]::GetFullPath($path) } else { $null }
   }
+  return $out
+}
+
+# What Claude Code runs of Gentle AI (its hooks, its review, /rdd) sends no telemetry and does
+# not update itself, as the installer's own run (Get-GentleAiOutput).
+$GentleAiEnv = [ordered]@{ DO_NOT_TRACK = '1'; GENTLE_AI_NO_SELF_UPDATE = '1' }
+
+# The variables install manages in the profile's env: Gentle Shell's (Get-GentleEnv), and
+# $GentleAiEnv once Gentle AI's installer ran. $null when there are none to manage.
+function Get-ProfileEnv {
+  $out = Get-GentleEnv
+  if (-not (Get-GentleAiOutput)) { return $out }
+  if ($null -eq $out) { $out = [ordered]@{} }
+  foreach ($name in @($GentleAiEnv.Keys)) { $out[$name] = $GentleAiEnv[$name] }
   return $out
 }
 
@@ -1754,6 +1780,8 @@ function Export-All {
       # Only batrix's section goes back; the user's own text around it stays on this machine.
       $content = Get-SectionContent (Read-Text $source)
       if ($null -eq $content) { Warn "CLAUDE.md here has no batrix section to take: the repository keeps its copy"; continue }
+      # Gentle AI's rules come from its installer on every install: only batrix's own go back.
+      $content = Remove-GentleAiRules $content
       Step (T 'take {0}' @($relative))
       # The machine's response length is a personal choice: the repository keeps the default.
       Write-Text $target (Set-VerbosityBlock $content $Config.verbosity.default)
@@ -1913,52 +1941,119 @@ function Find-GentleAi {
 # The persona Gentle AI's installer gets for this machine's.
 function Get-GentleAiPersona { return $(if ((Get-Persona) -eq 'gentleman') { 'gentleman' } else { 'neutral' }) }
 
-# The Claude Code folder Gentle AI's installer wrote in its staging folder, running it on the
-# first call; $null when it is not wanted here, not found or failed (Warning says why).
+# How long the installer may run before it is stopped: BATRIX_GENTLE_AI_TIMEOUT seconds, else 120.
+$GentleAiTimeout = if ("$env:BATRIX_GENTLE_AI_TIMEOUT" -match '^\d{1,6}$' -and [int] $env:BATRIX_GENTLE_AI_TIMEOUT -gt 0) { [int] $env:BATRIX_GENTLE_AI_TIMEOUT } else { 120 }
+
+# The Claude Code folder Gentle AI's installer wrote in its staging folder; $null when it is not
+# wanted here, not found, failed, did not finish in time, or its staging folder or output
+# could not be used (Warning says why). A run stands for what decided it (the scope, the
+# workflow choice, the installer and the persona): when one of those changes, as after the
+# menu's setup, the old staging folder goes and the installer runs again.
 $script:GentleAiRun = $null
 function Get-GentleAiOutput {
-  if ($null -ne $script:GentleAiRun) { return $script:GentleAiRun.Dir }
-  $script:GentleAiRun = [pscustomobject]@{ Dir = $null; Stage = $null; Warning = $null }
-  if ($script:ProjectDir -or -not (Test-Chosen 'components' 'workflow')) { return $null }
-  $bin = Find-GentleAi
+  $wanted = -not $script:ProjectDir -and (Test-Chosen 'components' 'workflow')
+  $bin = if ($wanted) { Find-GentleAi } else { $null }
+  $persona = Get-GentleAiPersona
+  $key = "$wanted|$($script:ProjectDir)|$bin|$persona"
+  if ($null -ne $script:GentleAiRun -and $script:GentleAiRun.Key -ceq $key) { return $script:GentleAiRun.Dir }
+  Remove-GentleAiStage
+  $script:GentleAiRun = [pscustomobject]@{ Key = $key; Dir = $null; Stage = $null; Hooks = [ordered]@{}; Warning = $null }
+  if (-not $wanted) { return $null }
   if (-not $bin) {
     $script:GentleAiRun.Warning = T "Gentle AI's installer (gentle-ai) was not found in Gentle Shell's package: CLAUDE.md gets only batrix's rules, and Gentle AI's review, skills and agents are not installed"
     return $null
   }
-  $stage = Join-Path ([IO.Path]::GetTempPath()) "batrix-gentle-ai-$PID"
-  $script:GentleAiRun.Stage = $stage
-  if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
-  New-Item -ItemType Directory -Path $stage -Force | Out-Null
-  $vars = [ordered]@{
-    HOME = $stage
-    USERPROFILE = $stage
-    CLAUDE_CONFIG_DIR = Join-Path $stage '.claude'
-    GENTLE_AI_HOME = Join-Path $stage 'state'
-    GENTLE_AI_PI_CONFIG_DIR = Join-Path $stage 'pi'
-    GENTLE_PI_CONFIG_HOME = Join-Path $stage 'pi'
-    DO_NOT_TRACK = '1'
-    GENTLE_AI_NO_SELF_UPDATE = '1'
+  $bin = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($bin)
+  try {
+    # A new folder for each run, under a name no one can guess before it is made.
+    $stage = Join-Path ([IO.Path]::GetTempPath()) "batrix-gentle-ai-$(New-Guid)"
+    $script:GentleAiRun.Stage = $stage
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    $vars = [ordered]@{
+      HOME = $stage
+      USERPROFILE = $stage
+      CLAUDE_CONFIG_DIR = Join-Path $stage '.claude'
+      GENTLE_AI_HOME = Join-Path $stage 'state'
+      GENTLE_AI_PI_CONFIG_DIR = Join-Path $stage 'pi'
+      GENTLE_PI_CONFIG_HOME = Join-Path $stage 'pi'
+      DO_NOT_TRACK = '1'
+      GENTLE_AI_NO_SELF_UPDATE = '1'
+    }
+    $components = if ($GentleInstaller.Contains('components')) { [string] $GentleInstaller['components'] } else { 'persona,skills' }
+    $arguments = @('install', '--agent', 'claude-code', '--components', $components, '--persona', $persona)
+    $result = Invoke-GentleAi $bin $arguments $vars
+    if ($result.TimedOut) {
+      $script:GentleAiRun.Warning = T "Gentle AI's installer {0} did not finish in {1} s and was stopped: CLAUDE.md gets only batrix's rules, and Gentle AI's review, skills and agents are not installed" @((Format-Home $bin), $GentleAiTimeout)
+      return $null
+    }
+    $dir = Join-Path $stage '.claude'
+    if ($result.Code -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $dir 'CLAUDE.md') -PathType Leaf)) {
+      $last = @($result.Output | Where-Object { $_.Trim() -ne '' } | Select-Object -Last 1)
+      $script:GentleAiRun.Warning = T "Gentle AI's installer {0} failed (exit {1}: {2}): CLAUDE.md gets only batrix's rules, and Gentle AI's review, skills and agents are not installed" @((Format-Home $bin), $result.Code, "$last".Trim())
+      return $null
+    }
+    $script:GentleAiRun.Hooks = Read-GentleAiHooks $dir $bin
+    $script:GentleAiRun.Dir = $dir
+    return $dir
   }
-  $saved = @{}
-  foreach ($key in $vars.Keys) { $saved[$key] = [Environment]::GetEnvironmentVariable($key); [Environment]::SetEnvironmentVariable($key, $vars[$key]) }
-  $components = if ($GentleInstaller.Contains('components')) { [string] $GentleInstaller['components'] } else { 'persona,skills' }
-  $arguments = @('install', '--agent', 'claude-code', '--components', $components, '--persona', (Get-GentleAiPersona))
-  try { $out = @($null | & $bin @arguments 2>&1 | ForEach-Object { "$_" }); $code = $LASTEXITCODE }
-  catch { $out = @($_.Exception.Message); $code = -1 }
-  finally { foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key]) } }
-  $dir = Join-Path $stage '.claude'
-  if ($code -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $dir 'CLAUDE.md') -PathType Leaf)) {
-    $last = @($out | Where-Object { $_.Trim() -ne '' } | Select-Object -Last 1)
-    $script:GentleAiRun.Warning = T "Gentle AI's installer {0} failed (exit {1}: {2}): CLAUDE.md gets only batrix's rules, and Gentle AI's review, skills and agents are not installed" @((Format-Home $bin), $code, "$last".Trim())
+  catch {
+    $script:GentleAiRun.Hooks = [ordered]@{}
+    $script:GentleAiRun.Warning = T "Gentle AI's installer {0} could not be used ({1}): CLAUDE.md gets only batrix's rules, and Gentle AI's review, skills and agents are not installed" @((Format-Home $bin), $_.Exception.Message)
     return $null
   }
-  $script:GentleAiRun.Dir = $dir
-  return $dir
+}
+
+# Runs Gentle AI's installer $Bin with $Arguments and the variables $Vars on top of this
+# process's, its input empty, for at most $GentleAiTimeout seconds (then it is stopped, with
+# the programs it started). Code, Output (its lines) and TimedOut. A .ps1 runs under this
+# PowerShell. A program that cannot start gives Code -1 and the reason as Output.
+function Invoke-GentleAi([string] $Bin, [string[]] $Arguments, $Vars) {
+  $info = [Diagnostics.ProcessStartInfo]::new()
+  if ($Bin -match '\.ps1$') {
+    $info.FileName = [Environment]::ProcessPath
+    foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $Bin)) { $info.ArgumentList.Add($argument) }
+  } else { $info.FileName = $Bin }
+  foreach ($argument in $Arguments) { $info.ArgumentList.Add($argument) }
+  foreach ($key in @($Vars.Keys)) { $info.Environment[$key] = [string] $Vars[$key] }
+  $info.UseShellExecute = $false
+  $info.CreateNoWindow = $true
+  $info.RedirectStandardInput = $true
+  $info.RedirectStandardOutput = $true
+  $info.RedirectStandardError = $true
+  $info.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+  $info.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+  try { $process = [Diagnostics.Process]::Start($info) }
+  catch { return [pscustomobject]@{ Code = -1; Output = @($_.Exception.Message); TimedOut = $false } }
+  try {
+    $process.StandardInput.Close()
+    $stdout = $process.StandardOutput.ReadToEndAsync()
+    $stderr = $process.StandardError.ReadToEndAsync()
+    if (-not $process.WaitForExit($GentleAiTimeout * 1000)) {
+      try { $process.Kill($true) } catch { }
+      return [pscustomobject]@{ Code = -1; Output = @(); TimedOut = $true }
+    }
+    $process.WaitForExit()
+    $text = $stdout.GetAwaiter().GetResult() + "`n" + $stderr.GetAwaiter().GetResult()
+    return [pscustomobject]@{ Code = $process.ExitCode; Output = @($text -split '\r?\n'); TimedOut = $false }
+  }
+  finally { $process.Dispose() }
+}
+
+# Removes the staging folder of the last run, if any.
+function Remove-GentleAiStage {
+  if ($null -ne $script:GentleAiRun -and $script:GentleAiRun.Stage) { Remove-Item -LiteralPath $script:GentleAiRun.Stage -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 # Says why Gentle AI's part was left out, once a run tried its installer.
 function Show-GentleAiWarning {
-  if ($null -ne $script:GentleAiRun -and $script:GentleAiRun.Warning) { Warn $script:GentleAiRun.Warning }
+  [void] (Get-GentleAiOutput)
+  if ($script:GentleAiRun.Warning) { Warn $script:GentleAiRun.Warning }
+}
+
+# Whether the installer's run has something to say (Show-GentleAiWarning).
+function Test-GentleAiWarning {
+  [void] (Get-GentleAiOutput)
+  return [bool] $script:GentleAiRun.Warning
 }
 
 # Gentle AI's rules, as its installer wrote CLAUDE.md (line endings LF), or $null.
@@ -1968,19 +2063,38 @@ function Get-GentleAiClaudeMd {
   return ((Read-Text (Join-Path $dir 'CLAUDE.md')) -replace "\r\n", "`n").Trim()
 }
 
-# The hooks Gentle AI's installer wrote (event -> groups), without its telemetry ones.
+# The hooks Gentle AI's installer wrote (event -> groups), without its telemetry ones; read
+# when it ran (Read-GentleAiHooks).
 function Get-GentleAiHooks {
+  if (-not (Get-GentleAiOutput)) { return [ordered]@{} }
+  return $script:GentleAiRun.Hooks
+}
+
+# The hooks in the settings.json Gentle AI's installer wrote in $Dir, without its telemetry
+# ones, each that runs gentle-ai calling $Bin (the installer that ran) by its quoted full path:
+# the app puts gentle-ai on its Claude Code tabs' PATH, but a session started elsewhere has
+# none. Throws when the file is not what Claude Code reads (Get-GentleAiOutput says so).
+function Read-GentleAiHooks([string] $Dir, [string] $Bin) {
   $out = [ordered]@{}
-  $dir = Get-GentleAiOutput
-  if (-not $dir) { return $out }
-  $path = Join-Path $dir 'settings.json'
+  $path = Join-Path $Dir 'settings.json'
   if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $out }
-  $settings = Read-Json $path
+  try { $settings = Read-Json $path } catch { throw "settings.json is not valid JSON: $($_.Exception.Message)" }
   if ($settings -isnot [System.Collections.IDictionary] -or -not $settings.Contains('hooks')) { return $out }
+  if ($settings['hooks'] -isnot [System.Collections.IDictionary]) { throw 'settings.json: hooks is not an object' }
+  $quoted = '"' + $Bin + '"'
   foreach ($event in @($settings['hooks'].Keys)) {
     $groups = [System.Collections.Generic.List[object]]::new()
     foreach ($group in @($settings['hooks'][$event])) {
-      $kept = @($group['hooks'] | Where-Object { ([string] $_['command']) -notmatch '\bgentle-ai(\.exe)?"?\s+telemetry\b' })
+      if ($group -isnot [System.Collections.IDictionary]) { throw "settings.json: a $event hook group is not an object" }
+      # A group without hooks runs nothing: it is left out.
+      $kept = @(foreach ($hook in @(@($group['hooks']) | Where-Object { $null -ne $_ })) {
+          if ($hook -isnot [System.Collections.IDictionary]) { throw "settings.json: a $event hook is not an object" }
+          $command = [string] $hook['command']
+          if ($command -match '\bgentle-ai(\.exe)?"?\s+telemetry\b') { continue }
+          $copy = Copy-Dict $hook
+          if ($hook.Contains('command')) { $copy['command'] = [regex]::Replace($command, '^\s*(?:"[^"]*gentle-ai(?:\.exe)?"|[^\s"]*gentle-ai(?:\.exe)?)(?=\s|$)', { param($m) $quoted }) }
+          $copy
+        })
       if ($kept.Count -eq 0) { continue }
       $copy = Copy-Dict $group
       $copy['hooks'] = $kept
@@ -2290,9 +2404,10 @@ function Get-GentleMissing([switch] $AgentsOnly) {
 function Install-FromGentle([switch] $AgentsOnly) {
   if (-not $GentlePackage) {
     $missing = Get-GentleMissing -AgentsOnly:$AgentsOnly
-    if ($missing.Count -eq 0) { return }
+    if ($missing.Count -eq 0 -and -not (Test-GentleAiWarning)) { return }
     Section 'From Gentle Shell'
-    Warn (T 'Gentle Shell was not found, so these were not installed: {0}' @($missing -join ', '))
+    Show-GentleAiWarning
+    if ($missing.Count -gt 0) { Warn (T 'Gentle Shell was not found, so these were not installed: {0}' @($missing -join ', ')) }
     return
   }
   Section 'From Gentle Shell'
@@ -2471,13 +2586,19 @@ function Test-Gentle {
   $items = Get-GentleItems
   if (-not $GentlePackage) {
     $missing = Get-GentleMissing
-    if ($missing.Count -gt 0) { Section 'From Gentle Shell'; Warn (T 'Gentle Shell was not found, so these were not installed: {0}' @($missing -join ', ')) }
+    if ($missing.Count -gt 0 -or (Test-GentleAiWarning)) {
+      Section 'From Gentle Shell'
+      Show-GentleAiWarning
+      if ($missing.Count -gt 0) { Warn (T 'Gentle Shell was not found, so these were not installed: {0}' @($missing -join ', ')) }
+    }
   } elseif ($null -eq $items) {
     Section 'From Gentle Shell'
+    Show-GentleAiWarning
     Warn (T 'Gentle Shell was not found at {0}: its skills ({1}) and agents were not installed' @($GentlePackage, ($GentleSkills -join ', ')))
   }
   if ($null -ne $items) {
     Section 'From Gentle Shell'
+    Show-GentleAiWarning
     foreach ($item in $items) {
       if (-not (Test-GentleFound $item)) { Warn (T 'Gentle Shell has no {0} that Claude Code can use' @($item.Label)) }
       elseif (-not (Test-Path -LiteralPath $item.Target)) { Drift-Note (T 'missing on this machine: {0}' @($item.Label)) }
@@ -3131,7 +3252,7 @@ function Test-All {
       $have = if ($machine.Contains('env') -and $machine['env'] -is [System.Collections.IDictionary]) { $machine['env'] } else { [ordered]@{} }
       foreach ($name in @($GentleEnv.Keys)) {
         $value = if ($have.Contains($name)) { [string] $have[$name] } else { $null }
-        if ($null -ne $target.Env) {
+        if ($null -ne $target.Env -and $target.Env.Contains($name)) {
           $want = $target.Env[$name]
           if ($null -eq $want -and (Test-Chosen 'components' 'workflow')) { Warn (T 'Gentle Shell has no {0} that Claude Code can use' @($GentleEnv[$name])) }
           if ($value -ne $want) { Drift-Note "$label.env.$name differs"; continue }
@@ -3139,6 +3260,11 @@ function Test-All {
         if ($null -eq $value) { continue }
         if (Test-Path -LiteralPath $value -PathType Leaf) { Ok "$label.env.$name" }
         else { Drift-Note (T '{0} names a file that is not there: {1} (the next install from batrix-ai fixes it)' @("$label.env.$name", $value)) }
+      }
+      foreach ($name in @($GentleAiEnv.Keys)) {
+        if ($null -eq $target.Env -or -not $target.Env.Contains($name)) { continue }
+        $value = if ($have.Contains($name)) { [string] $have[$name] } else { $null }
+        if ($value -ne $target.Env[$name]) { Drift-Note "$label.env.$name differs" } else { Ok "$label.env.$name" }
       }
     }
     foreach ($key in $Config.settings.replace) {
@@ -4545,5 +4671,5 @@ finally {
   if ($Interactive) { [Console]::Out.Write("$Esc[?25h") }
   if ($OutputEncodingWas) { try { [Console]::OutputEncoding = $OutputEncodingWas } catch { } }
   foreach ($dir in $script:Checkouts.Values) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
-  if ($null -ne $script:GentleAiRun -and $script:GentleAiRun.Stage) { Remove-Item -LiteralPath $script:GentleAiRun.Stage -Recurse -Force -ErrorAction SilentlyContinue }
+  Remove-GentleAiStage
 }
