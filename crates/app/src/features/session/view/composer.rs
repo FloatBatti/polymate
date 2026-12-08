@@ -656,6 +656,12 @@ impl SessionView {
             .tooltip(language::text(cx, "session.composer.attach_tooltip"))
             .disabled(!ready)
             .on_click(cx.listener(|this, _, window, cx| this.pick_attachments(window, cx)));
+        // Dictation sits beside attach in every style.
+        let attach = h_flex()
+            .gap_0p5()
+            .items_center()
+            .child(attach)
+            .child(self.render_voice_button(cx));
         // The model, effort and plan chips every style keeps together.
         let controls = h_flex()
             .min_w_0()
@@ -960,6 +966,7 @@ impl SessionView {
             .children(self.render_slash_menu(cx))
             .children(self.render_dialog(cx))
             .children(self.render_review_confirm(cx))
+            .children(self.render_voice_card(cx))
             .child(self.render_activity(rem_size, window, cx))
             // Drawer: the task list rises from behind the input box, so the
             // sheet goes first and the box paints over its tucked-in edge.

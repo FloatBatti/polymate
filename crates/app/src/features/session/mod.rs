@@ -510,6 +510,10 @@ impl SessionView {
             cx.observe_global_in::<language::InterfaceLanguage>(window, |this, window, cx| {
                 this.refresh_placeholders(window, cx)
             }),
+            // Dictation this tab started finished: its text goes in.
+            cx.observe_global_in::<crate::features::voice::Voice>(window, |this, window, cx| {
+                this.take_voice_transcript(window, cx)
+            }),
         ];
         let live_slots = crate::shared::overlay::LiveSlots::default();
         let live_layer = cx.new(|_| crate::shared::overlay::LiveLayer::new(live_slots.clone()));

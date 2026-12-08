@@ -33,6 +33,8 @@ pub(super) const BUILTINS: &[(&str, &str)] = &[
     ("gentle:review-mode", "session.builtins.gentle_review_mode"),
     ("gentle:music", "session.builtins.gentle_music"),
     ("music", "session.builtins.gentle_music"),
+    ("gentle:voice", "session.builtins.gentle_voice"),
+    ("voice", "session.builtins.gentle_voice"),
     ("compact", "session.builtins.compact"),
     ("name", "session.builtins.name"),
     ("copy", "session.builtins.copy"),
@@ -66,13 +68,14 @@ pub(crate) fn description_key_for(name: &str, claude: bool) -> Option<&'static s
 
 /// The built-ins the `/` menu and the palette leave out for the engine:
 /// with Claude Code (`claude`) every Gentle Shell command (`/gentle:…`), the
-/// app's player going by `/music` and its permission picker by `/mode`; with
-/// Gentle Shell, those two, which it names `/gentle:music` and `/gentle:mode`.
+/// app's player going by `/music`, its permission picker by `/mode` and its
+/// dictation by `/voice`; with Gentle Shell, those three, which it names
+/// `/gentle:music`, `/gentle:mode` and `/gentle:voice`.
 pub(crate) fn left_out(name: &str, claude: bool) -> bool {
     if claude {
         name.starts_with("gentle:")
     } else {
-        matches!(name, "music" | "mode")
+        matches!(name, "music" | "mode" | "voice")
     }
 }
 
@@ -90,6 +93,8 @@ pub(super) enum Builtin {
     Web(String),
     /// `/ui-template [name]`; no name opens the templates manager.
     UiTemplate(String),
+    /// `/gentle:voice` (`/voice` on Claude Code): the composer's microphone.
+    Voice,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,6 +124,7 @@ pub(super) fn parse_builtin(text: &str) -> Option<Builtin> {
         "reload" => Builtin::Reload,
         "web" => Builtin::Web(args.to_string()),
         "ui-template" => Builtin::UiTemplate(args.to_string()),
+        "gentle:voice" | "voice" => Builtin::Voice,
         _ => return None,
     })
 }
@@ -207,9 +213,16 @@ mod tests {
                 "gentle:yolo",
                 "gentle:review-mode",
                 "gentle:music",
+                "gentle:voice",
             ]
         );
         assert!(!left_out("music", true), "Claude Code tabs play /music");
+        assert!(
+            !left_out("voice", true),
+            "Claude Code tabs dictate by /voice"
+        );
+        assert!(left_out("voice", false));
+        assert!(!left_out("gentle:voice", false));
         assert!(
             !left_out("mode", true),
             "Claude Code tabs pick a mode by /mode"
@@ -269,6 +282,8 @@ mod tests {
             Some(Builtin::Export(Some("~/a.html".into())))
         );
         assert_eq!(parse_builtin("/reload"), Some(Builtin::Reload));
+        assert_eq!(parse_builtin("/gentle:voice"), Some(Builtin::Voice));
+        assert_eq!(parse_builtin("/voice"), Some(Builtin::Voice));
         // Not built-ins: other names, prefixes of them, plain text.
         assert_eq!(parse_builtin("/compacting"), None);
         assert_eq!(parse_builtin("/gentle:doctor"), None);

@@ -120,7 +120,6 @@ const SOON: &[(&str, &str)] = &[
     ("import", "session.soon.import"),
     ("share", "session.soon.share"),
     ("trust", "session.soon.trust"),
-    ("gentle:voice", "session.soon.voice"),
     ("gentle:images", "session.soon.images"),
     (
         "gentle:review-session-permission",
@@ -507,6 +506,8 @@ mod tests {
         assert_eq!(route("/gentle:music pause"), Some(Screen::Music));
         assert!(!extension_pending("gentle:music", Some(false)));
         assert!(!soon("gentle:music"));
+        // The app dictates itself, in the composer (`/gentle:voice`).
+        assert!(!soon("gentle:voice"));
         for (name, screen) in [
             ("gentle:customize", Screen::Settings),
             ("history", Screen::PromptHistory),

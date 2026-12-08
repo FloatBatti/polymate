@@ -53,6 +53,8 @@ gpui_kit::assets::icon_assets!(
         X,
         Zap,
         Paperclip,
+        // The composer's voice dictation.
+        Mic,
         // Configuration → Water reminder.
         Droplets,
         // Configuration → Keyboard.

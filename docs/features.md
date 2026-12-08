@@ -8,7 +8,7 @@ Everything the Gentle Shell app does, screen by screen. The [README](../README.m
 | --- | --- |
 | [How it works](#how-it-works) | One Gentle Shell per tab, and the limits of an RPC host. |
 | [Your workspace](#your-workspace) | Workspaces and tiling, vertical tabs, `gsd` and the folder explorer, terminals, files, Git, the command palette, sessions, instances and notifications. |
-| [The conversation](#the-conversation) | Start screen, streaming answers and tool cards, the composer, attachments, session chips, changed files and sounds. |
+| [The conversation](#the-conversation) | Start screen, streaming answers and tool cards, the composer, voice dictation, attachments, session chips, changed files and sounds. |
 | [Generative UI](#generative-ui) | Diagrams, panels, run plans, change review, sequence diagrams, data models, state machines, timelines and HTML pages. |
 | [Agents and control](#agents-and-control) | Agents, profiles, permissions, review mode, where agents run, providers, the kit, and usage. |
 | [Build, test and preview](#build-test-and-preview) | Gentle Design, the in-app browser, devices, Maestro and architecture docs. |
@@ -186,7 +186,7 @@ Each skill row, here and in the composer's `/` list, says where the skill comes 
 
 <br>
 
-`/gentle:customize` opens Configuration, `/history` searches the current tab's prompt history, `/gentle:persona` and `/gentle:status` open the corresponding settings, and bare permission and review-mode commands open their existing chips. Explicit RPC arguments keep their backend semantics. `/gentle:music` opens the existing native player (or its installation settings); explicit controls and mood text use the same gentle-stream client. On Claude Code tabs the player is `/music` and the permission picker `/mode`, and a typed `/gentle:…` command says it is Gentle Shell's instead of running. A command or skill you run there shows in the conversation as you typed it (`/find-skills`), not as the tags Claude Code echoes it with, and the instructions Claude Code adds for the model (a skill's text) stay out of it. Commands without a native implementation or RPC support are visible but disabled with a SOON label in both command menus. Internal transport commands and the terminal-only `/gentle:guide` and `/gentle:panel` are hidden. Double-click an agent tab to rename its session.
+`/gentle:customize` opens Configuration, `/history` searches the current tab's prompt history, `/gentle:persona` and `/gentle:status` open the corresponding settings, and bare permission and review-mode commands open their existing chips. Explicit RPC arguments keep their backend semantics. `/gentle:music` opens the existing native player (or its installation settings); explicit controls and mood text use the same gentle-stream client. `/gentle:voice` is the composer's microphone ([Voice dictation](#voice-dictation--speak-into-the-composer)). On Claude Code tabs the player is `/music`, the permission picker `/mode` and dictation `/voice`, and a typed `/gentle:…` command says it is Gentle Shell's instead of running. A command or skill you run there shows in the conversation as you typed it (`/find-skills`), not as the tags Claude Code echoes it with, and the instructions Claude Code adds for the model (a skill's text) stay out of it. Commands without a native implementation or RPC support are visible but disabled with a SOON label in both command menus. Internal transport commands and the terminal-only `/gentle:guide` and `/gentle:panel` are hidden. Double-click an agent tab to rename its session.
 
 </details>
 
@@ -274,6 +274,10 @@ Under the slider, **Thinking in the chat** shows or hides the model's thinking i
 </details>
 
 ---
+
+### Voice dictation (🎤) — Speak into the composer
+
+The microphone beside attach dictates into the composer, on Gentle Shell and Claude Code tabs alike. It is Gentle Shell's own local dictation (NVIDIA Parakeet on sherpa-onnx, no API key, audio never leaves the computer): the app runs the installed package's voice modules through `features/voice/voice-bridge.mjs`, so the model, its runtime and its folder (`voice/` in the Gentle AI config home, `~/.pi/gentle-ai` by default) are the ones Gentle Shell uses, and a download made by either serves both. The first click, with voice not yet installed, asks first: it lists the runtime and the model with their sizes (about 650 MB in all), the folder and the licenses, and downloads only on **Download**, with its progress on the card and **Cancel**. Once installed, a click starts recording (the microphone turns red) and another stops it; the text goes in at the cursor and is never sent. Gentle Shell's recording limit applies (2 minutes, `maxRecordingMinutes` in `voice-settings.json`). One dictation runs at a time in the whole app; the other tabs' microphones wait. `/gentle:voice` (`/voice` on Claude Code) is the same button. There is no push-to-talk key.
 
 ### Attachments — Files, images and long pastes
 
