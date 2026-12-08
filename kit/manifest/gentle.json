@@ -1,10 +1,11 @@
 {
-  "comment": "What install takes from Gentle Shell, the app's other engine, so both engines run the same: its version of these skills (with the docs they link) and its workflow and Judgment Day agents, copied from the gentle-pi package in BATRIX_GENTLE_PACKAGE into the Claude Code folder. An agent's tools take Claude Code's names (tools: Gentle Shell's name -> Claude Code's), in its frontmatter and where its text names one in backticks; a tool with no Claude Code name is left out, and an agent whose text still names one gets a warning. claudeTools: tools added to an agent on Claude Code, for the MCP servers batrix installs (CodeGraph, Engram). agentText: text in an agent replaced before that (Gentle Shell's text -> Claude Code's), for sentences about tools Claude Code lacks. env: variables an agent needs, set in Claude Code's settings (env) to a file of the package, as Gentle Shell sets them for its agents. replaces: batrix's own agents that Gentle Shell's replace (old -> new): install deletes the old one after a backup, and a model chosen for it becomes the new one's. mcpSkip: MCP servers install leaves out of Gentle Shell's mcp.json because Gentle Shell brings its own (engram comes with its companion setup, gentle-engram).",
+  "comment": "What install takes from Gentle Shell, the app's other engine, so both engines run the same: its version of these skills (with the docs they link) and its workflow and Judgment Day agents, copied from the gentle-pi package in BATRIX_GENTLE_PACKAGE into the Claude Code folder. An agent's tools take Claude Code's names (tools: Gentle Shell's name -> Claude Code's), in its frontmatter and where its text names one in backticks; a tool with no Claude Code name is left out, and an agent whose text still names one gets a warning. claudeTools: tools added to an agent on Claude Code, for the MCP servers batrix installs (CodeGraph, Engram). skillText: text in a copied skill's Markdown replaced the same way (Gentle Shell's text -> Claude Code's), for its design tools and command, which the app's Claude Code tabs serve as mcp__batrix__design and mcp__batrix__design_comments, and the design skill runs as /design. agentText: text in an agent replaced before that (Gentle Shell's text -> Claude Code's), for sentences about tools Claude Code lacks. env: variables an agent needs, set in Claude Code's settings (env) to a file of the package, as Gentle Shell sets them for its agents. replaces: batrix's own agents that Gentle Shell's replace (old -> new): install deletes the old one after a backup, and a model chosen for it becomes the new one's. mcpSkip: MCP servers install leaves out of Gentle Shell's mcp.json because Gentle Shell brings its own (engram comes with its companion setup, gentle-engram).",
   "skills": [
     "branch-pr",
     "chained-pr",
     "cognitive-doc-design",
     "comment-writer",
+    "design",
     "gentle-ui-design",
     "issue-creation",
     "judgment-day",
@@ -16,6 +17,14 @@
   "docs": [
     "docs/skill-style-guide.md"
   ],
+  "skillText": {
+    " When `gentle_design` or `gentle_design_comments` is not declared, call it from `codemode` as `tools.gentle_design({...})` or `tools.gentle_design_comments({...})` with the same arguments.": "",
+    "`gentle_design_comments`": "`mcp__batrix__design_comments`",
+    "`gentle_design`": "`mcp__batrix__design`",
+    "`/gentle:design": "`/design",
+    "`gentle-design`": "`design`",
+    "gentle-design owns delivery": "design owns delivery"
+  },
   "agents": [
     "gentle-ai-explore",
     "gentle-ai-verify",

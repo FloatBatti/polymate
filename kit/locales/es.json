@@ -384,6 +384,7 @@
     "chained-pr": "Divide cambios grandes en pull requests encadenados para revisarlos mejor",
     "cognitive-doc-design": "Documentación que reduce la carga cognitiva",
     "comment-writer": "Comentarios de colaboración cálidos y directos: PR, issues, revisiones y mensajes",
+    "design": "Diseños en HTML: pantallas, maquetas y direcciones visuales en un lienzo con comentarios",
     "gentle-ui-design": "Diseño de interfaces de producto: web, críticas de diseño y layouts adaptables",
     "issue-creation": "Crea y ordena issues de GitHub a partir de la evidencia del repositorio",
     "judgment-day": "La revisión a ciegas con dos jueces para cambios riesgosos",

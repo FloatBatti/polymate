@@ -581,6 +581,7 @@ $GentleSkills = @(if ($GentleManifest.Contains('skills')) { $GentleManifest['ski
 $GentleAgents = @(if ($GentleManifest.Contains('agents')) { $GentleManifest['agents'] })
 $GentleDocs = @(if ($GentleManifest.Contains('docs')) { $GentleManifest['docs'] })
 $GentleTools = if ($GentleManifest.Contains('tools')) { $GentleManifest['tools'] } else { [ordered]@{} }
+$GentleSkillText = if ($GentleManifest.Contains('skillText')) { $GentleManifest['skillText'] } else { [ordered]@{} }
 $GentleAgentText = if ($GentleManifest.Contains('agentText')) { $GentleManifest['agentText'] } else { [ordered]@{} }
 $GentleClaudeTools = if ($GentleManifest.Contains('claudeTools')) { $GentleManifest['claudeTools'] } else { [ordered]@{} }
 $GentleEnv = if ($GentleManifest.Contains('env')) { $GentleManifest['env'] } else { [ordered]@{} }
@@ -1884,6 +1885,13 @@ function Set-GentleSkillNames([string] $Text) {
 # The files Gentle Shell's skill $Name should have in a skills folder (relative path ->
 # bytes), or $null when the package has no such skill. Its Markdown files name the copied
 # skills as the Claude Code folder does.
+# $Text with the replacements of $Map (Gentle Shell's text -> Claude Code's, from
+# manifest/gentle.json), the longest first so a sentence goes before the names in it.
+function Set-GentleText([string] $Text, $Map) {
+  foreach ($from in @($Map.Keys | Sort-Object { $_.Length } -Descending)) { $Text = $Text.Replace($from, [string] $Map[$from]) }
+  return $Text
+}
+
 function Get-GentleSkillFiles([string] $Name) {
   $source = Join-Path $GentlePackage "skills/$Name"
   if (-not (Test-Path -LiteralPath (Join-Path $source 'SKILL.md') -PathType Leaf)) { return $null }
@@ -1893,8 +1901,8 @@ function Get-GentleSkillFiles([string] $Name) {
     $relative = [IO.Path]::GetRelativePath($source, $file.FullName).Replace('\', '/')
     if (Test-JunkPath $relative) { continue }
     # Assigned inside each branch: an if used as a value would unroll the bytes, and an empty file would become $null.
-    if ($relative -eq 'SKILL.md') { $bytes = $utf8.GetBytes((Set-GentleSkillNames (Set-SkillName (Read-Text $file.FullName) $Name))) }
-    elseif ($relative.EndsWith('.md')) { $bytes = $utf8.GetBytes((Set-GentleSkillNames (Read-Text $file.FullName))) }
+    if ($relative -eq 'SKILL.md') { $bytes = $utf8.GetBytes((Set-GentleText (Set-GentleSkillNames (Set-SkillName (Read-Text $file.FullName) $Name)) $GentleSkillText)) }
+    elseif ($relative.EndsWith('.md')) { $bytes = $utf8.GetBytes((Set-GentleText (Set-GentleSkillNames (Read-Text $file.FullName)) $GentleSkillText)) }
     else { $bytes = [IO.File]::ReadAllBytes($file.FullName) }
     $files[$relative] = $bytes
   }
@@ -1993,7 +2001,7 @@ function Get-GentleAgent([string] $Name) {
   if ($listed -and $GentleClaudeTools.Contains($Name)) { foreach ($tool in $GentleClaudeTools[$Name]) { if ($tools -notcontains $tool) { $tools.Add($tool) } } }
   if ($listed) { $lines.Add("tools: $($tools -join ', ')") }
   $body = $text.Substring($match.Length)
-  foreach ($from in @($GentleAgentText.Keys)) { $body = $body.Replace($from, [string] $GentleAgentText[$from]) }
+  $body = Set-GentleText $body $GentleAgentText
   foreach ($tool in @($GentleTools.Keys)) { $body = $body.Replace("``$tool``", "``$($GentleTools[$tool])``") }
   $lacks = @($dropped | Where-Object { $body.Contains("``$_``") })
   $converted = "---`n" + ($lines -join "`n") + "`n---" + $body

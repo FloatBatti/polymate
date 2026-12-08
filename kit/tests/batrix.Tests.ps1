@@ -1791,7 +1791,7 @@ Describe 'Gentle Shell: the same skills and agents for both engines' {
   }
 
   It "copies Gentle Shell's version of its skills into the Claude Code folder, each named as its folder, with what they link" {
-    foreach ($name in 'branch-pr', 'chained-pr', 'cognitive-doc-design', 'comment-writer', 'gentle-ui-design', 'issue-creation', 'judgment-day', 'skill-creator', 'skill-improver', 'tui-design', 'work-unit-commits') {
+    foreach ($name in 'branch-pr', 'chained-pr', 'cognitive-doc-design', 'comment-writer', 'design', 'gentle-ui-design', 'issue-creation', 'judgment-day', 'skill-creator', 'skill-improver', 'tui-design', 'work-unit-commits') {
       $text = Get-Content -Raw (Join-Path $sb.Home "skills/$name/SKILL.md")
       $text | Should -Match "(?m)^name: $name$"
       $text | Should -Match "Gentle Shell's $name\."
@@ -1837,6 +1837,18 @@ Describe 'Gentle Shell: the same skills and agents for both engines' {
     $design = Get-Content -Raw (Join-Path $sb.Home 'skills/gentle-ui-design/SKILL.md')
     $design | Should -Match 'follow tui-design\.'
     $design | Should -Not -Match 'gentle-ai-'
+    $design | Should -Match 'Pair with `design` when producing artboards: design owns delivery\.'
+  }
+
+  It "copies the design skill with the names the app's Claude Code tabs give its tools and command" {
+    $text = Get-Content -Raw (Join-Path $sb.Home 'skills/design/SKILL.md')
+    $text | Should -Match '(?m)^name: design$'
+    $text | Should -Match 'The `/design` commands are optional shortcuts: every action also works through this skill and the `mcp__batrix__design` tool\.
+'
+    $text | Should -Match '`/design sync` writes'
+    $text | Should -Match 'with the `mcp__batrix__design_comments` tool'
+    $text | Should -Match '`/design open <slug>` shows'
+    $text | Should -Not -Match 'gentle_design|gentle:design|gentle-design|codemode'
   }
 
   It 'leaves nothing for doctor to report, and changes nothing when it runs again' {
