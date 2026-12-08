@@ -106,6 +106,10 @@ gentle-ai is what updates and repairs this install, so for it (`managed_by_gentl
 
 No tab works inside this folder, which its installer replaces whole: the first tab of a launch inside it (a shortcut may start the app there) opens the profile instead (`cli::launch_folder`), and a workspace root or tab folder an older build saved there (the install's `home` standing in for the profile turned `%LOCALAPPDATA%\Programs\Gentle Shell` into `<root>\home\AppData\Local\Programs\Gentle Shell`, a folder that never existed) comes back at the profile when `workspaces.json` loads, and such recent folders are forgotten (`workspaces::heal_installed_roots`). Folders compare as Windows does: letter case, either separator and the `\\?\` prefix don't matter (`gentle_core::paths::within`). A missing folder anywhere else still says so.
 
+### gentle-ai on a Claude Code tab's PATH
+
+The kit installs Gentle AI's own Claude Code edition into each Claude Code profile (`kit/README.md`, Gentle Shell): its rules run `gentle-ai review ...` through Bash and its hooks run `gentle-ai review stop-hook --agent claude-code` and `gentle-ai skill-registry refresh`, by name. So `Process::spawn_claude` (`crates/pi-rpc/src/lib.rs`) puts the folder of the newest `gentle-ai` the Gentle Shell package carries (`claude::gentle_ai_dir`: `<package>/.gentle-ai/v<version>/gentle-ai[.exe]`, versions compared as numbers) first on the tab's PATH, before the launch's own PATH or `child_path()`. Without Gentle Shell, or a package without one, the tab keeps the PATH it had.
+
 ### Combined PATH
 
 | Function | What it does |

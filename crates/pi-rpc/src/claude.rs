@@ -1029,6 +1029,41 @@ pub(crate) fn read(
     }
 }
 
+/// The folder of the newest `gentle-ai` (Gentle AI's installer and review
+/// authority) the Gentle Shell package at `root` carries, under
+/// `.gentle-ai/v<version>/`: Gentle AI's hooks and review rules in the
+/// Claude Code profile call it by name, so a tab puts it on its PATH.
+pub(crate) fn gentle_ai_dir(root: &Path) -> Option<PathBuf> {
+    let name = if cfg!(windows) {
+        "gentle-ai.exe"
+    } else {
+        "gentle-ai"
+    };
+    let version = |dir: &str| -> Option<Vec<u64>> {
+        dir.strip_prefix('v')?
+            .split('.')
+            .map(|part| part.parse().ok())
+            .collect()
+    };
+    std::fs::read_dir(root.join(".gentle-ai"))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let number = version(entry.file_name().to_str()?)?;
+            let dir = entry.path();
+            dir.join(name).is_file().then_some((number, dir))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, dir)| dir)
+}
+
+/// `path` with `dir` first.
+pub(crate) fn path_with(dir: &Path, path: &std::ffi::OsStr) -> std::ffi::OsString {
+    let rest = std::env::split_paths(path).filter(|part| !part.as_os_str().is_empty());
+    std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(rest))
+        .unwrap_or_else(|_| path.to_os_string())
+}
+
 /// The app's side of the channel to the tab's gentle_ui server.
 #[derive(Default)]
 struct Genui {
@@ -1488,6 +1523,36 @@ mod tests {
             "message": {"role": "user", "content": "The user moved Login to Done"}});
         assert!(engine.line(&echo).is_empty());
         assert!(!engine.line(&echo).is_empty());
+    }
+
+    /// The tab's PATH starts with the folder of the newest `gentle-ai` the
+    /// Gentle Shell package carries, so Gentle AI's hooks and review
+    /// commands, which call it by name, find it; folders without one, or
+    /// not named for a version, are passed over.
+    #[test]
+    fn a_tab_finds_the_newest_gentle_ai_of_the_package() {
+        let root = std::env::temp_dir().join(format!("gentle-ai-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let name = if cfg!(windows) {
+            "gentle-ai.exe"
+        } else {
+            "gentle-ai"
+        };
+        for version in ["v5.1.0", "v5.10.0", "v5.9.2", "latest"] {
+            let dir = root.join(".gentle-ai").join(version);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        std::fs::create_dir_all(root.join(".gentle-ai").join("v6.0.0")).unwrap();
+        let dir = gentle_ai_dir(&root).expect("a gentle-ai");
+        assert_eq!(dir, root.join(".gentle-ai").join("v5.10.0"));
+        let path = path_with(&dir, std::ffi::OsStr::new(""));
+        assert_eq!(std::env::split_paths(&path).next(), Some(dir.clone()));
+        let before = std::env::join_paths([Path::new("a"), Path::new("b")]).unwrap();
+        let after: Vec<PathBuf> = std::env::split_paths(&path_with(&dir, &before)).collect();
+        assert_eq!(after, vec![dir, PathBuf::from("a"), PathBuf::from("b")]);
+        assert_eq!(gentle_ai_dir(&root.join("missing")), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A send that fails (a server that stopped reading, whose write timed

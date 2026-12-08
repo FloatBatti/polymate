@@ -15,9 +15,9 @@ Status: **done** (a Claude Code tab has it), **copy** (a file the kit can copy a
 | jd-judge-a, jd-judge-b, jd-fix-agent | done | Copied, tools renamed to Claude Code's. |
 | design | done | Copied as `design` (run as `/design`), its tool and command names rewritten to the ones Claude Code tabs get (`skillText` in `gentle.json`); outside the app (no `mcp__batrix__design`) it falls back to `comments.json`, as the skill says. |
 | gentle-ai-explore, gentle-ai-verify, gentle-ai-worker | done | Copied, tools renamed to Claude Code's in the frontmatter and the text (web tools to `WebSearch` and `WebFetch`, `mem_save` to Engram's MCP tool, `subagent_*` to `Agent`); sentences about tools Claude Code lacks are dropped (`agentText` in `gentle.json`); CodeGraph and Engram tools are added (`claudeTools`); the verifier's helpers (`scripts/prepare-verifier.mjs`, `scripts/run-probe.mjs`) are named in Claude Code's settings `env`, as Pi's agent runner does. They replace the kit's old `odd-*` agents. |
-| review-risk, review-resilience, review-readability, review-reliability | port | Driven by the review controller (`gentle_review_*`): see Review below. |
-| gentle-ai (harness rules), orchestrator assets | done, Claude edition | Pi builds them into every turn in code (`extensions/gentle-ai.ts`, `before_agent_start`), so there is no file to copy; the kit's `CLAUDE.md` is their Claude Code edition: the same ODD rules with Claude Code's tools and Gentle Shell's agents. |
-| skill-registry | n/a | Claude Code lists and triggers skills itself. |
+| review-risk, review-resilience, review-readability, review-reliability, review-refuter | done | Gentle AI's installer writes them for Claude Code; the kit takes them from it (`installer` in `gentle.json`). |
+| gentle-ai (harness rules), orchestrator assets | done | Gentle AI's installer (`gentle-ai install --agent claude-code`, the binary the package carries) writes their Claude Code edition; the kit runs it in a staging folder and puts its CLAUDE.md above batrix's own rules. |
+| skill-registry, go-testing | done | From Gentle AI's installer, with its `skill-registry refresh` hook. |
 | rdd-defect-workflow, provider-defect-report | n/a | For fixing Gentle AI's own review and provider defects. |
 
 ## Extensions
@@ -26,7 +26,7 @@ Status: **done** (a Claude Code tab has it), **copy** (a file the kit can copy a
 | --- | --- | --- | --- |
 | gentle-ui (`gentle_ui`) | Panels: kanban, diagrams, tables, forms, charts | done | MCP server `mcp__batrix__ui` (`features/genui/gentle-ui-mcp.mjs`) |
 | gentle-design | `/gentle:design`, `gentle_design`, `gentle_design_comments`: HTML artboards on a local canvas, comments, implement handoff | done | `gentle-ui-mcp.mjs` also runs the installed package's `extensions/gentle-design.ts` (types stripped as it loads), served as `mcp__batrix__design` and `mcp__batrix__design_comments`; the canvas opens in the app's browser surface from the result, canvas comments come back as the user's message, and the canvas stops with the tab. The `/gentle:design` command is the `design` skill's `/design`. |
-| gentle-ai review (RDD) | `/gentle:rdd`, `gentle_review*`, frozen scope, receipts, the four lenses, refuter and validator slots | port (L) | Rebuild on Claude Code's subagents or wrap the controller in an MCP server; judgment-day covers the lighter review today |
+| gentle-ai review (RDD) | `/gentle:rdd`, `gentle_review*`, frozen scope, receipts, the four lenses, refuter and validator slots | done | Owned by the `gentle-ai` binary, which supports Claude Code itself (`--agent claude-code`, a tool-free Claude reviewer per lens): Gentle AI's installer gives the profile its review rules, agents and hooks, the app puts `gentle-ai` on the tab's PATH, and `/rdd` is the kit's command for `gentle-ai review mode` |
 | ask-user-question, ask-user-choice | Structured questions | done on `fix/claude-tabs` | Claude Code's AskUserQuestion answered in the app's dialog (ee8af881) |
 | ExitPlanMode | Plan approval | done on `fix/claude-tabs` | Shown as a confirmation (ee8af881) |
 | gentle-agents | Subagents, jobs, per-agent model routing | n/a | Claude Code's own subagents; Helpers and Jobs read their task records; models per agent in the kit's `models.json` |
@@ -44,5 +44,4 @@ Status: **done** (a Claude Code tab has it), **copy** (a file the kit can copy a
 
 ## Order
 
-1. Review (RDD) on Claude Code.
-2. Voice and Tower in the app, for every engine.
+1. Voice and Tower in the app, for every engine.

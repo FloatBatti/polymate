@@ -210,6 +210,26 @@ impl PiProcess {
             Some((channel, extra))
         });
         let mut launch = spec.clone();
+        // Gentle AI's hooks and review rules in the profile call `gentle-ai`
+        // by name: the one Gentle Shell's package carries goes first on the
+        // tab's PATH.
+        if let Some(dir) = crate::resolve_backend(&spec.cwd)
+            .ok()
+            .as_ref()
+            .and_then(gentle_pi_root)
+            .and_then(|root| claude::gentle_ai_dir(&root))
+        {
+            let path = launch
+                .env
+                .iter()
+                .rev()
+                .find(|(key, _)| key == "PATH")
+                .map(|(_, value)| value.clone())
+                .unwrap_or_else(child_path);
+            launch
+                .env
+                .push(("PATH".into(), claude::path_with(&dir, &path)));
+        }
         let genui = genui.map(|(channel, extra)| {
             launch.args.extend(extra.args);
             launch.env.extend(extra.env);
