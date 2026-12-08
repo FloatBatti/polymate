@@ -1022,17 +1022,16 @@ pub(crate) fn read(
 }
 
 /// Write `line` to the tab's server; a failed write (it may have stopped
-/// partway, on the write timeout) drops the channel, so no later line is
-/// glued to the half written one.
+/// partway, on the write timeout) drops the app's writer, so no later line is
+/// glued to the half written one. The socket is not shut down: the server's
+/// reader keeps it open, so canvas comments still come up.
 fn send_or_drop(server: &mut Option<std::net::TcpStream>, line: &[u8]) -> std::io::Result<()> {
     let Some(writer) = server.as_mut() else {
         return Err(std::io::Error::from(std::io::ErrorKind::NotConnected));
     };
     let sent = crate::genui::send(writer, line);
-    if sent.is_err()
-        && let Some(writer) = server.take()
-    {
-        let _ = writer.shutdown(std::net::Shutdown::Write);
+    if sent.is_err() {
+        *server = None;
     }
     sent
 }
@@ -1492,6 +1491,44 @@ mod tests {
         let after = engine.genui_event("{}").unwrap_err().to_string();
         assert!(after.contains("is not available"), "{after}");
         drop(stalled);
+    }
+
+    /// Dropping the channel after a failed send leaves the server's way up
+    /// open: the server is not told the connection ended, so its canvas
+    /// comments still reach the tab's reader.
+    #[test]
+    fn a_dropped_channel_still_hears_the_server() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut server = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = stream.try_clone().unwrap();
+        stream
+            .set_write_timeout(Some(std::time::Duration::from_millis(200)))
+            .unwrap();
+        let engine = Engine::default();
+        engine.connect_genui(stream);
+        let args = "x".repeat(1 << 20);
+        let failed = (0..1024).find_map(|_| engine.genui_event(&args).err());
+        assert!(failed.is_some(), "the write gives up");
+        server
+            .set_read_timeout(Some(std::time::Duration::from_millis(500)))
+            .unwrap();
+        let mut buf = vec![0; 1 << 16];
+        let ended = loop {
+            match server.read(&mut buf) {
+                Ok(0) => break true,
+                Ok(_) => continue,
+                Err(_) => break false,
+            }
+        };
+        assert!(!ended, "the server must not see the connection end");
+        server.write_all(b"{\"type\":\"message\"}\n").unwrap();
+        let mut line = [0; 19];
+        reader.read_exact(&mut line).unwrap();
+        assert_eq!(&line, b"{\"type\":\"message\"}\n");
     }
 
     /// A comment left on Gentle Shell's design canvas reaches Claude Code as
