@@ -4246,6 +4246,31 @@ function Save-Choices($Choices) {
 # else from standard input) merged over the current ones, checked, then saved to float.local.json.
 # Both answer in JSON; a refused save exits 1 with {"error": ...}.
 
+# Where a skill batrix keeps is installed, for api state. claude: ok, outdated (differs from
+# what install puts there), or missing. gentle: builtin for the skills batrix takes from
+# Gentle Shell (they come with it), else $null (batrix does not put them there).
+function Get-RepoSkillInstalled([string] $Name) {
+  $target = Join-Path $ClaudeDir "skills/$Name"
+  $claude = 'missing'
+  if (Test-Path -LiteralPath (Join-Path $target 'SKILL.md')) {
+    $claude = 'ok'
+    if ($GentleSkills -contains $Name -and (Test-GentlePackage)) {
+      $files = Get-GentleSkillFiles $Name
+      if ($null -ne $files -and (Get-FolderDiff $target $files).Changed.Count -gt 0) { $claude = 'outdated' }
+    }
+  }
+  return [ordered]@{ claude = $claude; gentle = $(if ($GentleSkills -contains $Name) { 'builtin' } else { $null }) }
+}
+
+# Where a catalog skill is installed, for api state: Get-SkillState in the Claude Code
+# folder and in Gentle Shell's (ok, outdated, untracked or missing); gentle is $null when
+# Gentle Shell was not found or the scope is a project, where batrix does not put it.
+function Get-CatalogSkillInstalled($Skill) {
+  $skill = Resolve-Skill $Skill
+  $gentle = if (-not $script:ProjectDir -and $GentleDir) { Get-SkillState $skill (Join-Path $GentleDir 'skills') } else { $null }
+  return [ordered]@{ claude = Get-SkillState $skill; gentle = $gentle }
+}
+
 function Get-ApiState {
   $descriptions = $Config.descriptions
   $choices = Get-CurrentChoices
@@ -4273,8 +4298,8 @@ function Get-ApiState {
         (& $option 'bypass' (T 'Act without asking') (T 'faster: Claude edits files and runs commands on its own')))
       components = $components
       plugins = @(foreach ($id in $choices.allPlugins) { , [ordered]@{ id = $id; name = $id.Split('@')[0]; source = $id.Split('@')[-1] } })
-      skills = @(@(foreach ($name in (Get-RepoSkillNames)) { , [ordered]@{ name = $name; kind = 'repository'; description = Get-SkillDescription $name } }) +
-        @(foreach ($skill in $Catalog) { , [ordered]@{ name = $skill.name; kind = 'catalog'; description = $(if ($script:SkillText.Contains($skill.name)) { $script:SkillText[$skill.name] } else { $skill.description }); repo = $skill.repo } }))
+      skills = @(@(foreach ($name in (Get-RepoSkillNames)) { , [ordered]@{ name = $name; kind = 'repository'; description = Get-SkillDescription $name; installed = Get-RepoSkillInstalled $name } }) +
+        @(foreach ($skill in $Catalog) { , [ordered]@{ name = $skill.name; kind = 'catalog'; description = $(if ($script:SkillText.Contains($skill.name)) { $script:SkillText[$skill.name] } else { $skill.description }); repo = $skill.repo; installed = Get-CatalogSkillInstalled $skill } }))
       modelPresets = @(@(foreach ($name in @($presets.Keys)) { , [ordered]@{ value = $name; detail = T $presets[$name]['description']; agents = $presets[$name]['agents'] } }) +
         @(, [ordered]@{ value = 'custom'; detail = T 'choose the model and effort of each agent'; agents = $null }))
       models = $ValidModels
