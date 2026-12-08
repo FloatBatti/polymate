@@ -920,83 +920,100 @@ impl Engine {
         Some(Incoming::UiWithdrawn(id))
     }
 
-    /// What answering dialog `id` leads to: the control response for
-    /// Claude Code, or the next question's dialog; `None` for a dialog this
-    /// engine did not show (or one already answered).
-    pub(crate) fn decided(&self, id: &str, answer: &UiAnswer) -> Option<Answered> {
+    /// Answer dialog `id`: the control response to write to Claude Code,
+    /// or `None` once the next question's dialog is sent (and for a dialog
+    /// this engine did not show, or one already answered). That dialog is
+    /// sent before the prompts are unlocked, so a withdrawal of its request
+    /// ([`Self::withdrawn`], on the reader thread) always reaches the app
+    /// after it and closes it.
+    pub(crate) fn decided(&self, id: &str, answer: &UiAnswer) -> Option<Value> {
         let mut prompts = self.prompts.lock().unwrap();
-        let mut prompt = prompts.remove(id)?;
-        let respond = |prompt: &Prompt, decision: Value| {
-            Answered::Write(json!({
-                "type": "control_response",
-                "response": {"subtype": "success", "request_id": prompt.request_id, "response": decision},
-            }))
+        match step(&mut prompts, id, answer)? {
+            Answered::Write(record) => Some(record),
+            Answered::Ask(next) => {
+                // The channel is unbounded: sending never waits.
+                self.emit(next);
+                None
+            }
+        }
+    }
+}
+
+/// What answering dialog `id` leads to: the control response for Claude
+/// Code, or the next question's dialog; `None` for a dialog not in
+/// `prompts`.
+fn step(prompts: &mut HashMap<String, Prompt>, id: &str, answer: &UiAnswer) -> Option<Answered> {
+    let mut prompt = prompts.remove(id)?;
+    let respond = |prompt: &Prompt, decision: Value| {
+        Answered::Write(json!({
+            "type": "control_response",
+            "response": {"subtype": "success", "request_id": prompt.request_id, "response": decision},
+        }))
+    };
+    let allow = |input: Value| json!({"behavior": "allow", "updatedInput": input});
+    let deny = |message: &str| json!({"behavior": "deny", "message": message});
+    let given = match answer {
+        UiAnswer::Value(value) => Some(value.clone()),
+        UiAnswer::Confirmed(true) => Some(String::new()),
+        UiAnswer::Confirmed(false) | UiAnswer::Cancelled => None,
+    };
+    let Ask::Questions {
+        at,
+        answers,
+        typing,
+    } = &mut prompt.kind
+    else {
+        let decision = match (&prompt.kind, given) {
+            (_, Some(_)) => allow(prompt.input.clone()),
+            (Ask::Plan, None) => deny("The person wants to keep planning: refine the plan."),
+            _ => deny("The person declined this tool call."),
         };
-        let allow = |input: Value| json!({"behavior": "allow", "updatedInput": input});
-        let deny = |message: &str| json!({"behavior": "deny", "message": message});
-        let given = match answer {
-            UiAnswer::Value(value) => Some(value.clone()),
-            UiAnswer::Confirmed(true) => Some(String::new()),
-            UiAnswer::Confirmed(false) | UiAnswer::Cancelled => None,
-        };
-        let Ask::Questions {
-            at,
-            answers,
-            typing,
-        } = &mut prompt.kind
-        else {
-            let decision = match (&prompt.kind, given) {
-                (_, Some(_)) => allow(prompt.input.clone()),
-                (Ask::Plan, None) => deny("The person wants to keep planning: refine the plan."),
-                _ => deny("The person declined this tool call."),
-            };
-            return Some(respond(&prompt, decision));
-        };
-        let Some(value) = given else {
-            return Some(respond(&prompt, deny("The person dismissed the question.")));
-        };
-        let asked = questions(&prompt.input);
-        let question = asked.get(*at)?;
-        let multi = question["multiSelect"] == true;
-        let next = if !*typing && !multi && value == OTHER {
-            *typing = true;
-            Some(question_dialog(question, true))
+        return Some(respond(&prompt, decision));
+    };
+    let Some(value) = given else {
+        return Some(respond(&prompt, deny("The person dismissed the question.")));
+    };
+    let asked = questions(&prompt.input);
+    let question = asked.get(*at)?;
+    let multi = question["multiSelect"] == true;
+    let next = if !*typing && !multi && value == OTHER {
+        *typing = true;
+        Some(question_dialog(question, true))
+    } else {
+        let text = if *typing || multi {
+            value.trim().to_string()
         } else {
-            let text = if *typing || multi {
-                value.trim().to_string()
-            } else {
-                option_label(question, &value)
-            };
-            let key = question["question"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
-            answers.insert(key, Value::String(text));
-            *at += 1;
-            *typing = false;
-            asked
-                .get(*at)
-                .map(|question| question_dialog(question, false))
+            option_label(question, &value)
         };
-        match next {
-            Some(method) => {
-                prompt.step += 1;
-                let next_id = format!("cc-{}-{}", prompt.request_id, prompt.step);
-                prompts.insert(next_id.clone(), prompt);
-                Some(Answered::Ask(Incoming::Ui(UiRequest {
-                    id: next_id,
-                    timeout: None,
-                    method,
-                })))
-            }
-            None => {
-                let Ask::Questions { answers, .. } = &prompt.kind else {
-                    return None;
-                };
-                let mut input = prompt.input.clone();
-                input["answers"] = Value::Object(answers.clone());
-                Some(respond(&prompt, allow(input)))
-            }
+        let key = question["question"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        answers.insert(key, Value::String(text));
+        *at += 1;
+        *typing = false;
+        asked
+            .get(*at)
+            .map(|question| question_dialog(question, false))
+    };
+    match next {
+        Some(method) => {
+            prompt.step += 1;
+            let next_id = format!("cc-{}-{}", prompt.request_id, prompt.step);
+            prompts.insert(next_id.clone(), prompt);
+            Some(Answered::Ask(Incoming::Ui(UiRequest {
+                id: next_id,
+                timeout: None,
+                method,
+            })))
+        }
+        None => {
+            let Ask::Questions { answers, .. } = &prompt.kind else {
+                return None;
+            };
+            let mut input = prompt.input.clone();
+            input["answers"] = Value::Object(answers.clone());
+            Some(respond(&prompt, allow(input)))
         }
     }
 }
@@ -1027,7 +1044,7 @@ enum Ask {
 
 /// What answering a dialog leads to.
 #[derive(Debug)]
-pub(crate) enum Answered {
+enum Answered {
     /// The control response to write to Claude Code.
     Write(Value),
     /// The next dialog to show.
@@ -1879,17 +1896,30 @@ go on"
     }
 
     /// The control response an answer writes to Claude Code.
-    fn written(answered: Option<Answered>) -> Value {
-        match answered {
-            Some(Answered::Write(record)) => record,
-            other => panic!("{other:?}"),
-        }
+    fn written(answered: Option<Value>) -> Value {
+        answered.expect("a control response")
     }
 
-    /// The next dialog an answer shows.
-    fn next_dialog(answered: Option<Answered>) -> UiRequest {
-        match answered {
-            Some(Answered::Ask(Incoming::Ui(request))) => request,
+    /// An engine whose own events (the next question's dialog) land in
+    /// the receiver.
+    fn listening() -> (Engine, async_channel::Receiver<Incoming>) {
+        let engine = Engine::default();
+        let (tx, rx) = async_channel::unbounded();
+        engine.set_incoming(tx);
+        (engine, rx)
+    }
+
+    /// The next dialog answering `id` shows: sent by the time the answer
+    /// returns, with nothing written to Claude Code yet.
+    fn next_dialog(
+        engine: &Engine,
+        shown: &async_channel::Receiver<Incoming>,
+        id: &str,
+        answer: UiAnswer,
+    ) -> UiRequest {
+        assert!(engine.decided(id, &answer).is_none(), "nothing written yet");
+        match shown.try_recv() {
+            Ok(Incoming::Ui(request)) => request,
             other => panic!("{other:?}"),
         }
     }
@@ -1926,12 +1956,36 @@ go on"
         assert!(unknown.is_empty(), "{unknown:?}");
     }
 
+    /// The next question is on its way to the app before Claude Code can
+    /// withdraw it, so the withdrawal that follows closes it.
+    #[test]
+    fn a_follow_up_question_is_shown_before_its_withdrawal() {
+        let (engine, shown) = listening();
+        let input = json!({"questions": [
+            {"question": "First?", "multiSelect": false, "options": [{"label": "a"}]},
+            {"question": "Second?", "multiSelect": false, "options": [{"label": "b"}]},
+        ]});
+        let first = can_use_tool(&engine, "q1", "AskUserQuestion", input);
+        let second = next_dialog(&engine, &shown, &first.id, UiAnswer::Value("a".into()));
+        let closed = engine.line(&json!({"type": "control_cancel_request", "request_id": "q1"}));
+        assert!(
+            matches!(closed.as_slice(), [Incoming::UiWithdrawn(id)] if *id == second.id),
+            "{closed:?}"
+        );
+        assert!(
+            engine
+                .decided(&second.id, &UiAnswer::Value("b".into()))
+                .is_none()
+        );
+        assert!(shown.try_recv().is_err(), "nothing more to show");
+    }
+
     /// AskUserQuestion asks each question in turn, with its options (and
     /// Other… to type one's own); the answers go back as Claude Code
     /// reads them, question text to answer.
     #[test]
     fn ask_user_question_asks_each_question_and_returns_the_answers() {
-        let engine = Engine::default();
+        let (engine, shown) = listening();
         let input = json!({"questions": [
             {"question": "Which theme?", "header": "Theme", "multiSelect": false, "options": [
                 {"label": "EVA-01", "description": "Purple and green"},
@@ -1951,19 +2005,25 @@ go on"
         assert_eq!(title, "Which theme?");
         assert_eq!(options, &["EVA-01 — Purple and green", "Matrix", OTHER]);
 
-        let second = next_dialog(engine.decided(
+        let second = next_dialog(
+            &engine,
+            &shown,
             &first.id,
-            &UiAnswer::Value("EVA-01 — Purple and green".into()),
-        ));
+            UiAnswer::Value("EVA-01 — Purple and green".into()),
+        );
         assert!(
             matches!(&second.method, UiMethod::Input { title, placeholder: Some(hint) }
                 if title == "Which parts?" && hint.contains("Colors, Scene")),
             "several options are typed: {second:?}"
         );
-        let third =
-            next_dialog(engine.decided(&second.id, &UiAnswer::Value(" Colors, Scene ".into())));
+        let third = next_dialog(
+            &engine,
+            &shown,
+            &second.id,
+            UiAnswer::Value(" Colors, Scene ".into()),
+        );
         // Other… lets the user type their own answer.
-        let typed = next_dialog(engine.decided(&third.id, &UiAnswer::Value(OTHER.into())));
+        let typed = next_dialog(&engine, &shown, &third.id, UiAnswer::Value(OTHER.into()));
         assert!(matches!(&typed.method, UiMethod::Input { title, .. } if title == "Name?"));
         let done = written(engine.decided(&typed.id, &UiAnswer::Value("unit-01".into())));
         let decision = &done["response"]["response"];

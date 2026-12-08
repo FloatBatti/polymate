@@ -583,11 +583,7 @@ impl PiProcess {
     pub fn respond_ui(&self, id: &str, answer: UiAnswer) -> Result<()> {
         if let Some(engine) = &self.claude {
             return match engine.decided(id, &answer) {
-                Some(claude::Answered::Write(record)) => self.write(&record),
-                Some(claude::Answered::Ask(next)) => {
-                    engine.emit(next);
-                    Ok(())
-                }
+                Some(record) => self.write(&record),
                 None => Ok(()),
             };
         }

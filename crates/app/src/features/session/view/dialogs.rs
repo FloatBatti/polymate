@@ -233,11 +233,18 @@ impl SessionView {
                         Some(KeyAction::Answer(UiAnswer::Cancelled)),
                     ),
                 ];
+                // A long message (a plan to start on) scrolls; the buttons
+                // stay in view.
                 v_flex()
+                    .min_h_0()
                     .gap_3()
                     .when(!message.is_empty(), |this| {
                         this.child(
                             div()
+                                .id(SharedString::from(format!("dialog-message-{}", dialog.id)))
+                                .debug_selector(|| "dialog-message".into())
+                                .min_h_0()
+                                .scroll_y()
                                 .text_size(rems(13. / 16.))
                                 .text_color(ui::muted())
                                 .whitespace_normal()
@@ -246,6 +253,8 @@ impl SessionView {
                     })
                     .child(
                         h_flex()
+                            .debug_selector(|| "dialog-confirm-buttons".into())
+                            .flex_shrink_0()
                             .gap_2()
                             .child(
                                 ActionButton::new("confirm-yes")
@@ -564,5 +573,50 @@ mod tests {
         assert_eq!(checkbox_option("[x] Rust"), Some((true, "Rust")));
         assert_eq!(checkbox_option("[ ] Go"), Some((false, "Go")));
         assert_eq!(checkbox_option("Done"), None);
+    }
+
+    /// A confirmation with a long message (a plan to start on) scrolls
+    /// the message: Yes and No stay in the window.
+    #[gpui::test]
+    fn a_long_confirmation_keeps_its_buttons_in_view(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            crate::features::session::SessionView::new(
+                std::env::temp_dir(),
+                None,
+                window,
+                cx,
+                false,
+            )
+        });
+        let plan: Vec<String> = (1..=300).map(|n| format!("{n}. Do step {n}.")).collect();
+        view.update(cx, |view, cx| {
+            view.extension
+                .dialogs
+                .push_back(crate::features::session::state::Dialog {
+                    id: "cc-p1".into(),
+                    method: pi_rpc::UiMethod::Confirm {
+                        title: "Leave plan mode and start on this plan?".into(),
+                        message: plan.join(
+                            "
+",
+                        ),
+                    },
+                });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let window = cx.update(|window, _| window.viewport_size());
+        let buttons = cx
+            .debug_bounds("dialog-confirm-buttons")
+            .expect("the buttons are drawn");
+        assert!(
+            buttons.bottom() <= window.height,
+            "buttons at {buttons:?}, window {window:?}"
+        );
+        assert!(cx.debug_bounds("dialog-message").is_some());
     }
 }
