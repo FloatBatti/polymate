@@ -2006,7 +2006,9 @@ function Get-GentleAiOutput {
       $script:GentleAiRun.Warning = T "Gentle AI's installer {0} failed (exit {1}: {2}): CLAUDE.md gets only batrix's rules, and Gentle AI's review, skills and agents are not installed" @((Format-Home $bin), $result.Code, "$last".Trim())
       return $null
     }
-    $script:GentleAiRun.Hooks = Read-GentleAiHooks $dir (Get-GentleAiCopyPath $bin)
+    # The hooks call install's copy when it is there, else the installer itself (Install-GentleAiCopy).
+    $copy = Get-GentleAiCopyPath $bin
+    $script:GentleAiRun.Hooks = Read-GentleAiHooks $dir $(if (Test-Path -LiteralPath $copy -PathType Leaf) { $copy } else { $bin })
     $script:GentleAiRun.Bin = $bin
     $script:GentleAiRun.Dir = $dir
     return $dir
@@ -2086,12 +2088,14 @@ function Get-GentleAiHooks {
 }
 
 # Where install keeps a copy of the gentle-ai that ran $Bin, for Gentle AI's hooks to call:
-# <Claude Code folder>/batrix/bin/gentle-ai, with $Bin's extension (.exe, .cmd, .ps1 and so on;
-# Windows runs a program by it). Gentle Shell replaces its
+# <Claude Code folder>/batrix/bin/gentle-ai, with $Bin's extension, lowercased, when it is only
+# letters and digits (.exe, .cmd, .ps1 and so on; Windows runs a program by it), else none (a
+# release name such as gentle-ai_1.2.3_linux_amd64). Gentle Shell replaces its
 # package's .gentle-ai/v<version>/ folder when it updates, and hooks that named the program
 # there would fail until the next install.
 function Get-GentleAiCopyPath([string] $Bin) {
-  $name = 'gentle-ai' + [IO.Path]::GetExtension($Bin).ToLowerInvariant()
+  $extension = [IO.Path]::GetExtension($Bin)
+  $name = 'gentle-ai' + $(if ($extension -match '^\.[A-Za-z0-9]+$') { $extension.ToLowerInvariant() } else { '' })
   return [IO.Path]::GetFullPath((Join-Path $ClaudeDir 'batrix' 'bin' $name))
 }
 
@@ -2099,14 +2103,18 @@ function Get-GentleAiCopyPath([string] $Bin) {
 # or SHA-256 differ from the installer's, executable on Linux and macOS, and written whole: to a
 # temporary file beside it, then renamed over it, so a hook never runs half a copy. A copy that
 # cannot be written (Windows keeps a running program locked) is named: the hooks keep an older
-# copy, or, with none there, call the installer itself until a later install writes one.
+# copy, or, with none there, call the installer itself until a later install writes one. The
+# hooks name the copy whenever it is there or written, and on -DryRun, as a real install would.
 function Install-GentleAiCopy {
   if (-not (Get-GentleAiOutput)) { return }
   $bin = $script:GentleAiRun.Bin
   $copy = Get-GentleAiCopyPath $bin
-  if ((Test-Path -LiteralPath $copy -PathType Leaf) -and (Get-Item -LiteralPath $copy).Length -eq (Get-Item -LiteralPath $bin).Length -and (Get-Hash $copy) -eq (Get-Hash $bin)) { return }
+  if ((Test-Path -LiteralPath $copy -PathType Leaf) -and (Get-Item -LiteralPath $copy).Length -eq (Get-Item -LiteralPath $bin).Length -and (Get-Hash $copy) -eq (Get-Hash $bin)) {
+    $script:GentleAiRun.Hooks = Read-GentleAiHooks $script:GentleAiRun.Dir $copy
+    return
+  }
   Step (T 'copy {0} to {1}' @((Format-Home $bin), (Format-Home $copy)))
-  if ($DryRun) { return }
+  if ($DryRun) { $script:GentleAiRun.Hooks = Read-GentleAiHooks $script:GentleAiRun.Dir $copy; return }
   $temp = $null
   try {
     New-Item -ItemType Directory -Path (Split-Path -Parent $copy) -Force | Out-Null
@@ -2114,9 +2122,11 @@ function Install-GentleAiCopy {
     Copy-Item -LiteralPath $bin -Destination $temp
     if (-not $IsWindows) { [IO.File]::SetUnixFileMode($temp, [IO.File]::GetUnixFileMode($bin) -bor [IO.UnixFileMode] 'UserRead, UserWrite, UserExecute') }
     [IO.File]::Move($temp, $copy, $true)
+    $script:GentleAiRun.Hooks = Read-GentleAiHooks $script:GentleAiRun.Dir $copy
   }
   catch {
     if (Test-Path -LiteralPath $copy -PathType Leaf) {
+      $script:GentleAiRun.Hooks = Read-GentleAiHooks $script:GentleAiRun.Dir $copy
       Warn (T 'could not copy {0} to {1} ({2}): Gentle AI''s hooks keep the copy that is there' @((Format-Home $bin), (Format-Home $copy), $_.Exception.Message))
       return
     }
@@ -2167,8 +2177,30 @@ function Read-GentleAiHooks([string] $Dir, [string] $Bin) {
 }
 
 # A hook command that runs Gentle AI's program: by a quoted path ending in gentle-ai, with or
-# without an extension (install's copy, Get-GentleAiCopyPath, among them), or as a bare gentle-ai.
-$GentleAiCommand = '^\s*(?:"(?<path>(?:[^"]*[\\/])?gentle-ai(?:\.[A-Za-z0-9]+)?)"|gentle-ai(?:\.exe)?)(?=\s|$)'
+# without an extension, in any case (install's copy, Get-GentleAiCopyPath, among them), or as a
+# bare gentle-ai.
+$GentleAiCommand = '^\s*(?:"(?<path>(?:[^"]*[\\/])?(?i:gentle-ai)(?:\.[A-Za-z0-9]+)?)"|gentle-ai(?:\.exe)?)(?=\s|$)'
+
+# The full path of the program a hook command runs when it is one of Gentle AI's that name this
+# machine's path to it: a quoted full path ending in gentle-ai ($GentleAiCommand), or the quoted
+# installer Find-GentleAi names now, whatever its name (the hooks call it while install's copy
+# cannot be written). $null for any other command, a bare gentle-ai among them (the user's own).
+function Get-GentleAiHookProgram([string] $Command) {
+  $match = [regex]::Match($Command, $GentleAiCommand)
+  if ($match.Success -and $match.Groups['path'].Success -and [IO.Path]::IsPathRooted($match.Groups['path'].Value)) { return $match.Groups['path'].Value }
+  $quoted = [regex]::Match($Command, '^\s*"(?<path>[^"]+)"(?=\s|$)')
+  if (-not $quoted.Success -or -not [IO.Path]::IsPathRooted($quoted.Groups['path'].Value)) { return $null }
+  $bin = Find-GentleAi
+  if (-not $bin) { return $null }
+  try {
+    $bin = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($bin))
+    $path = [IO.Path]::GetFullPath($quoted.Groups['path'].Value)
+  }
+  catch { return $null }
+  $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+  if ([string]::Equals($path, $bin, $comparison)) { return $quoted.Groups['path'].Value }
+  return $null
+}
 
 # The hook commands of a settings value's hooks (event -> groups -> hooks), whatever their shape.
 function Get-HookCommands($Hooks) {
@@ -2185,19 +2217,16 @@ function Get-HookCommands($Hooks) {
 function Get-GentleAiHookPrograms($Hooks) {
   $out = [System.Collections.Generic.List[string]]::new()
   foreach ($command in (Get-HookCommands $Hooks)) {
-    $match = [regex]::Match($command, $GentleAiCommand)
-    if (-not $match.Success -or -not $match.Groups['path'].Success) { continue }
-    $path = $match.Groups['path'].Value
-    if ([IO.Path]::IsPathRooted($path) -and -not $out.Contains($path)) { $out.Add($path) }
+    $path = Get-GentleAiHookProgram $command
+    if ($path -and -not $out.Contains($path)) { $out.Add($path) }
   }
   return , $out.ToArray()
 }
 
 # Whether a hook command runs Gentle AI's program by a full path on this machine
-# ($GentleAiCommand), as install writes Gentle AI's hooks.
+# (Get-GentleAiHookProgram), as install writes Gentle AI's hooks.
 function Test-GentleAiPathCommand([string] $Command) {
-  $match = [regex]::Match($Command, $GentleAiCommand)
-  return $match.Success -and $match.Groups['path'].Success -and [IO.Path]::IsPathRooted($match.Groups['path'].Value)
+  return [bool] (Get-GentleAiHookProgram $Command)
 }
 
 # $Hooks without the hooks that run Gentle AI's program by this machine's full path to it
@@ -3402,6 +3431,11 @@ function Test-All {
       foreach ($program in (Get-GentleAiHookPrograms $machine['hooks'])) {
         if (-not (Test-Path -LiteralPath $program -PathType Leaf)) { Drift-Note (T "Gentle AI's hooks run {0}, which is not there (the next install from batrix-ai fixes it)" @(Format-Home $program)) }
       }
+    }
+    # Without install's copy, Gentle AI's hooks call the installer itself (Get-GentleAiOutput).
+    if ((Get-GentleAiOutput) -and $script:GentleAiRun.Bin) {
+      $copy = Get-GentleAiCopyPath $script:GentleAiRun.Bin
+      if (-not (Test-Path -LiteralPath $copy -PathType Leaf)) { Drift-Note (T "Gentle AI's hooks run its installer {0} because its copy {1} is not there (the next install writes it)" @((Format-Home $script:GentleAiRun.Bin), (Format-Home $copy))) }
     }
   }
 
