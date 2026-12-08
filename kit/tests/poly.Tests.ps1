@@ -2601,10 +2601,27 @@ Describe "Gentle AI's installer: its Claude Code edition, with poly's own on top
     $export.ExitCode | Should -Be 0 -Because $export.Text
     $repoMd = Get-Content -Raw (Join-Path $ex.Repo 'claude/CLAUDE.md')
     $repoMd | Should -Not -Match 'gentle-ai:'
-    $repoMd | Should -Match '^# polymate'
+    $repoMd | Should -CMatch '^# Polymate'
     $again = Invoke-Poly $ex @('install', '-SkipPlugins') -Environment $exVars
     $again.ExitCode | Should -Be 0 -Because $again.Text
     ([regex]::Matches((Get-Content -Raw (Join-Path $ex.Home 'CLAUDE.md')), '<!-- gentle-ai:persona -->')).Count | Should -Be 1
+  }
+
+  It "keeps Gentle AI's unmarked text above poly's heading out of the repository on export" {
+    $ex = New-PolySandbox (Join-Path $TestDrive 'gentle-ai-export-unmarked')
+    $exVars = @{ POLYMATE_GENTLE_AI = $installer; POLYMATE_TEST_GENTLE_AI_UNMARKED = '1' }
+    (Invoke-Poly $ex @('install', '-SkipPlugins') -Environment $exVars).ExitCode | Should -Be 0
+    $homeMd = Join-Path $ex.Home 'CLAUDE.md'
+    $text = [IO.File]::ReadAllText($homeMd)
+    $text | Should -Match "Gentle AI's unmarked preface\."
+    # A rule added to poly's own part, so export takes the section back.
+    [IO.File]::WriteAllText($homeMd, $text.Replace('<!-- poly:end -->', "A rule of mine for the repository.`n<!-- poly:end -->"))
+    $export = Invoke-Poly $ex @('export') -Environment $exVars
+    $export.ExitCode | Should -Be 0 -Because $export.Text
+    $repoMd = Get-Content -Raw (Join-Path $ex.Repo 'claude/CLAUDE.md')
+    $repoMd | Should -Match 'A rule of mine for the repository\.'
+    $repoMd | Should -Not -Match 'unmarked preface|gentle-ai:|# Gentle AI'
+    $repoMd | Should -CMatch '^# Polymate'
   }
 
   It "puts Gentle AI's rules in poly's section of CLAUDE.md, then poly's own" {
@@ -2925,15 +2942,53 @@ Describe 'after the rename from batrix' {
     $doctor.ExitCode | Should -Be 0 -Because $doctor.Text
   }
 
-  It 'removes the batrix command an older install wrote, and leaves one that is not its own' {
+  It 'removes the batrix command an older install wrote once its batrix.ps1 is gone, and leaves one that is not its own' {
     $sb = New-PolySandbox (Join-Path $TestDrive 'renamed-command')
     $former = Join-Path $sb.Bin $(if ($IsWindows) { 'batrix.cmd' } else { 'batrix' })
     [IO.File]::WriteAllText($former, "@echo off`r`npwsh -NoProfile -File `"C:\old\kit\batrix.ps1`" %*`r`n")
     $run = Invoke-Poly $sb @('install', '-SkipPlugins')
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $former | Should -Not -Exist
+    # One that names this kit's own former script goes even while that file is still there.
+    $own = Join-Path $sb.Repo 'batrix.ps1'
+    [IO.File]::WriteAllText($own, '')
+    [IO.File]::WriteAllText($former, "#!/bin/sh`nexec pwsh -NoProfile -File '$($own.Replace("'", "'\''"))' `"`$@`"`n")
+    (Invoke-Poly $sb @('install', '-SkipPlugins')).ExitCode | Should -Be 0
+    $former | Should -Not -Exist
+    Remove-Item -LiteralPath $own
     [IO.File]::WriteAllText($former, "#!/bin/sh`necho someone else's batrix`n")
     (Invoke-Poly $sb @('install', '-SkipPlugins')).ExitCode | Should -Be 0
     $former | Should -Exist
+  }
+
+  It 'keeps a batrix command that runs a batrix.ps1 still there elsewhere' {
+    $sb = New-PolySandbox (Join-Path $TestDrive 'renamed-command-elsewhere')
+    $former = Join-Path $sb.Bin $(if ($IsWindows) { 'batrix.cmd' } else { 'batrix' })
+    # A percent sign cmd.exe doubles and a quote sh escapes, both read back.
+    $elsewhere = Join-Path $TestDrive "renamed-command-elsewhere/other 50% kit's/batrix.ps1"
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $elsewhere) | Out-Null
+    [IO.File]::WriteAllText($elsewhere, "Write-Output 'another batrix'`n")
+    [IO.File]::WriteAllText($former, "@echo off`r`npwsh -NoProfile -File `"$($elsewhere.Replace('%', '%%'))`" %*`r`n")
+    $run = Invoke-Poly $sb @('install', '-SkipPlugins')
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $former | Should -Exist
+    $quoted = $elsewhere.Replace("'", "'\''")
+    [IO.File]::WriteAllText($former, "#!/bin/sh`nexec pwsh -NoProfile -File '$quoted' `"`$@`"`n")
+    (Invoke-Poly $sb @('install', '-SkipPlugins')).ExitCode | Should -Be 0
+    $former | Should -Exist
+    Remove-Item -LiteralPath $elsewhere
+    (Invoke-Poly $sb @('install', '-SkipPlugins')).ExitCode | Should -Be 0
+    $former | Should -Not -Exist
+  }
+
+  It 'gives export the content of a CLAUDE.md an older install wrote whole, with its float: marks as poly:' {
+    $sb = New-PolySandbox (Join-Path $TestDrive 'renamed-old-kind')
+    (Invoke-Poly $sb @('install', '-SkipPlugins')).ExitCode | Should -Be 0
+    [IO.File]::WriteAllText((Join-Path $sb.Home 'CLAUDE.md'), "# batrix-ai`n`nold rules`n`n<!-- float:verbosity -->`nsay little`n<!-- /float:verbosity -->`n")
+    $export = Invoke-Poly $sb @('export')
+    $export.ExitCode | Should -Be 0 -Because $export.Text
+    $repoMd = Get-Content -Raw (Join-Path $sb.Repo 'claude/CLAUDE.md')
+    $repoMd | Should -Not -Match 'float:'
+    $repoMd | Should -Match '(?s)<!-- poly:verbosity -->.*<!-- /poly:verbosity -->'
   }
 }

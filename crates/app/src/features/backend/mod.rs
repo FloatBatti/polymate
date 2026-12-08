@@ -269,9 +269,35 @@ pub fn in_folder(cwd: &Path, argv: &[&str]) -> Option<Command> {
 }
 
 /// Where the app keeps what it installs in `choice` (Java, Maestro):
-/// `~/.local/share/polymate` there.
+/// `~/.local/share/polymate` there. The first time in a run, the folder of
+/// the app's former name moves there when it is missing, so what was
+/// installed before the rename is found instead of installed again.
 pub fn toolchain(choice: &Backend) -> Option<String> {
-    Some(format!("{}/.local/share/polymate", remote_home(choice)?))
+    static ADOPTED: LazyLock<Mutex<HashSet<Backend>>> = LazyLock::new(Mutex::default);
+    let home = remote_home(choice)?;
+    // Held through the move, so no caller looks for the toolchain halfway.
+    let mut adopted = ADOPTED.lock().unwrap_or_else(PoisonError::into_inner);
+    if adopted.insert(choice.clone()) {
+        let _ = run_in(choice, &adopt_former_toolchain(&home));
+    }
+    Some(format!("{home}/.local/share/polymate"))
+}
+
+/// The folder names of the toolchain before the app was renamed polymate,
+/// newest first.
+const FORMER_TOOLCHAINS: [&str; 2] = ["batrix-ai", "float-ai-ui"];
+
+/// The command that moves the newest former toolchain folder under `home`
+/// to `~/.local/share/polymate`, unless that one already exists.
+fn adopt_former_toolchain(home: &str) -> Vec<String> {
+    let script = r#"new=$1; shift; [ -e "$new" ] && exit 0; for old; do if [ -d "$old" ]; then mv "$old" "$new"; exit; fi; done"#;
+    let share = format!("{home}/.local/share");
+    ["sh", "-c", script, "sh"]
+        .into_iter()
+        .map(str::to_string)
+        .chain([format!("{share}/polymate")])
+        .chain(FORMER_TOOLCHAINS.map(|name| format!("{share}/{name}")))
+        .collect()
 }
 
 /// `choice`'s machine as `std::env::consts::ARCH` names it (`x86_64`,
@@ -709,6 +735,47 @@ mod tests {
     use super::*;
     use std::sync::Barrier;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn the_former_toolchain_moves_only_when_the_new_one_is_missing() {
+        let argv = adopt_former_toolchain("/home/me");
+        assert_eq!(argv[..2], ["sh", "-c"]);
+        assert_eq!(
+            argv[3..],
+            [
+                "sh",
+                "/home/me/.local/share/polymate",
+                "/home/me/.local/share/batrix-ai",
+                "/home/me/.local/share/float-ai-ui",
+            ]
+        );
+        assert!(argv[2].contains(r#"[ -e "$new" ] && exit 0"#));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_former_toolchain_script_moves_the_newest_former_folder() {
+        let scratch = crate::TestDir::new();
+        let home = scratch.0.to_string_lossy().to_string();
+        let share = scratch.0.join(".local/share");
+        let run = || {
+            let argv = adopt_former_toolchain(&home);
+            let status = Command::new(&argv[0]).args(&argv[1..]).status().unwrap();
+            assert!(status.success());
+        };
+        for name in FORMER_TOOLCHAINS {
+            std::fs::create_dir_all(share.join(name)).unwrap();
+            std::fs::write(share.join(name).join("from"), name).unwrap();
+        }
+        run();
+        let from = std::fs::read_to_string(share.join("polymate/from")).unwrap();
+        assert_eq!(from, "batrix-ai");
+        assert!(share.join("float-ai-ui").is_dir());
+        // Once the new folder exists nothing moves into it.
+        run();
+        assert!(share.join("float-ai-ui").is_dir());
+        assert!(!share.join("polymate/float-ai-ui").exists());
+    }
 
     #[test]
     fn a_known_answer_does_not_wait_for_another_backends_probe() {

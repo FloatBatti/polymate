@@ -773,13 +773,18 @@ $SectionEnd = '<!-- poly:end -->'
 $SectionNote = '<!-- poly manages this section and replaces it on install. Write your own rules outside it. -->'
 $BrokenSection = "CLAUDE.md: poly's section marks are broken (it needs one $SectionStart line, then one $SectionEnd line): fix them by hand, then run install again"
 
+# $Text with the marks an install before the rename wrote, which said float:, as poly's:
+# they are poly's, and install rewrites them.
+function Convert-FormerMarks([string] $Text) {
+  return $Text.Replace('<!-- float:', '<!-- poly:').Replace('<!-- /float:', '<!-- /poly:')
+}
+
 # How a CLAUDE.md's text holds poly's section. Kind is 'section' (one start mark before one
 # end mark: Inner is between them, Before and After are the user's text around them), 'old'
 # (no marks but the response-length block, as an older poly wrote the whole file: all of it
 # is poly's), 'own' (the user's own file) or 'broken' (marks that do not pair up).
 function Split-ClaudeMd([string] $Text) {
-  # Before the rename the marks said float: they are poly's, and install rewrites them.
-  $Text = $Text.Replace('<!-- float:', '<!-- poly:').Replace('<!-- /float:', '<!-- /poly:')
+  $Text = Convert-FormerMarks $Text
   $starts = [regex]::Matches($Text, [regex]::Escape($SectionStart)).Count
   $ends = [regex]::Matches($Text, [regex]::Escape($SectionEnd)).Count
   if ($starts -eq 0 -and $ends -eq 0) {
@@ -944,10 +949,11 @@ function Test-ClaudeMdBroken {
 }
 
 # $Content (poly's section) without Gentle AI's part, which install puts above poly's own
-# rules: everything before the "# polymate" heading ("# batrix-ai" before the rename), or,
-# without that heading, its marked sections (<!-- gentle-ai:name --> to <!-- /gentle-ai:name -->).
+# rules: everything before the "# Polymate" heading ("# batrix-ai" before the rename, in any
+# case), or, without that heading, its marked sections (<!-- gentle-ai:name --> to
+# <!-- /gentle-ai:name -->).
 function Remove-GentleAiRules([string] $Content) {
-  $heading = [regex]::Match($Content, '(?m)^# (polymate|batrix-ai)[ \t]*\r?$')
+  $heading = [regex]::Match($Content, '(?mi)^# (polymate|batrix-ai)[ \t]*\r?$')
   if ($heading.Success) { return $Content.Substring($heading.Index) }
   return ([regex]::Replace($Content, '(?s)<!-- gentle-ai:([\w-]+) -->.*?<!-- /gentle-ai:\1 -->\s*', '')).TrimStart()
 }
@@ -955,7 +961,7 @@ function Remove-GentleAiRules([string] $Content) {
 # The content of poly's section in $Text, as claude/CLAUDE.md holds it; $null without one.
 function Get-SectionContent([string] $Text) {
   $parts = Split-ClaudeMd $Text
-  if ($parts.Kind -eq 'old') { return $Text }
+  if ($parts.Kind -eq 'old') { return Convert-FormerMarks $Text }
   if ($parts.Kind -ne 'section') { return $null }
   $inner = $parts.Inner -replace '^\r?\n', ''
   # The note an install before the rename wrote names batrix instead.
@@ -4844,15 +4850,34 @@ function Get-LinkTarget {
   return [pscustomobject]@{ Bin = $bin; File = $file; Text = $text }
 }
 
+# The batrix.ps1 that a batrix command Install-Link wrote runs: the path after -File, quoted
+# for cmd.exe or for sh. $null for any other file.
+function Get-FormerLinkScript([string] $Text) {
+  $match = [regex]::Match($Text, @'
+pwsh -NoProfile -File (?:"([^"\r\n]+)"|'((?:[^'\r\n]|'\\'')+)')
+'@)
+  if (-not $match.Success) { return $null }
+  $path = if ($match.Groups[1].Success) { $match.Groups[1].Value.Replace('%%', '%') }
+    else { $match.Groups[2].Value.Replace("'\''", "'") }
+  # Either separator: a command written on Windows names a Windows path wherever it is read.
+  if (($path -split '[\\/]')[-1] -ne 'batrix.ps1') { return $null }
+  return $path
+}
+
 # Before the rename the command was batrix, written next to where poly goes (on Windows in
-# its own batrix/bin folder). It ran batrix.ps1, which is gone: remove it when this kit wrote it.
+# its own batrix/bin folder). It ran batrix.ps1: remove it when that script is gone or is this
+# kit's own former one, and keep one that runs a batrix.ps1 still there elsewhere.
 function Remove-FormerLink {
   $bin = if ($env:POLYMATE_BIN) { $env:POLYMATE_BIN }
     elseif ($IsWindows) { Join-Path $env:LOCALAPPDATA 'batrix/bin' }
     else { Join-Path $HomeDir '.local/bin' }
   $file = Join-Path $bin $(if ($IsWindows) { 'batrix.cmd' } else { 'batrix' })
   if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return }
-  if ([IO.File]::ReadAllText($file) -notmatch 'pwsh -NoProfile -File .*batrix\.ps1') { return }
+  $script = Get-FormerLinkScript ([IO.File]::ReadAllText($file))
+  if (-not $script) { return }
+  $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+  $own = try { [string]::Equals([IO.Path]::GetFullPath($script), [IO.Path]::GetFullPath((Join-Path $Root 'batrix.ps1')), $comparison) } catch { $false }
+  if (-not $own -and (Test-Path -LiteralPath $script -PathType Leaf)) { return }
   Step (T 'remove the former command {0}' @($file))
   if ($DryRun) { return }
   Remove-Item -LiteralPath $file -Force

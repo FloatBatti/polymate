@@ -159,6 +159,11 @@ pub const LAUNCH_ENV: [&str; 4] = [
     "POLYMATE_INSTANCE",
 ];
 
+/// The name `POLYMATE_INSTANCE` had before the app was renamed Polymate:
+/// a launch that names it is read as `POLYMATE_INSTANCE`, so a session saved
+/// then keeps the app's settings. It is not in [`LAUNCH_ENV`].
+const FORMER_INSTANCE_ENV: &str = "BATRIX_AI_INSTANCE";
+
 /// The generative UI's event prompt (`gentle_core::genui::EVENT_COMMAND`,
 /// which this crate can't depend on: the app's tests check the two match).
 pub const UI_EVENT_COMMAND: &str = "/gentle-ui:event";
@@ -217,7 +222,12 @@ impl Launch {
             .iter()
             .map(|pair| match pair.as_array().map(Vec::as_slice) {
                 Some([key, value]) => {
-                    let key = text(key, "variable")?;
+                    let mut key = text(key, "variable")?;
+                    // Sessions saved before the app was renamed Polymate
+                    // carry its instance record under the former name.
+                    if key == FORMER_INSTANCE_ENV {
+                        key = "POLYMATE_INSTANCE".to_string();
+                    }
                     if !LAUNCH_ENV.contains(&key.as_str()) {
                         return Err(format!("{key} is not a variable an agent may be given"));
                     }
@@ -2037,6 +2047,25 @@ mod tests {
         // An outcome nobody tagged (the app's own window) reaches everyone.
         let untagged = outcome(json!({"id": "d1", "version": 2, "ok": true}));
         assert_eq!(ui_outcome_record(untagged.clone(), 14), Some(untagged));
+    }
+
+    #[test]
+    fn a_launch_saved_before_the_rename_carries_the_instance_record() {
+        let launch = Launch::parse(&json!({
+            "env": [["GENTLE_UI_MODE", "full"], ["BATRIX_AI_INSTANCE", "/data/instance.json"]],
+        }))
+        .unwrap();
+        assert_eq!(
+            launch.env,
+            vec![
+                ("GENTLE_UI_MODE".to_string(), "full".to_string()),
+                (
+                    "POLYMATE_INSTANCE".to_string(),
+                    "/data/instance.json".to_string()
+                ),
+            ]
+        );
+        assert!(!LAUNCH_ENV.contains(&FORMER_INSTANCE_ENV));
     }
 
     #[test]

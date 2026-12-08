@@ -437,14 +437,16 @@ mod tests {
         let other = scratch.0.join("gsd");
         write_shim(&other, &scratch.0.join("missing Desktop")).unwrap();
         assert_desktop();
-        // A shim from before the rename is ours too.
-        executable(
-            &other,
-            super::shim_body(&scratch.0.join("missing Desktop"))
-                .replace(super::MARKER, super::FORMER_MARKER)
-                .as_str(),
-        );
-        assert_desktop();
+        // A shim from before either rename is ours too.
+        for former in super::FORMER_MARKERS {
+            executable(
+                &other,
+                super::shim_body(&scratch.0.join("missing Desktop"))
+                    .replace(super::MARKER, former)
+                    .as_str(),
+            );
+            assert_desktop();
+        }
         executable(
             &other,
             "#!/bin/sh\nprintf '<%s>\\n' \"$@\"\nprintf 'foreign\\n' >&2\nexit 23\n",

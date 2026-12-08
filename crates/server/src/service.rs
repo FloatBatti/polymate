@@ -30,6 +30,12 @@ const LABEL: &str = "dev.floatbatti.polymate.server";
 const RUN_VALUE: &str = "polymate Server";
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
+/// What `batrix-ai-server install` registered before the server was renamed
+/// polymate-server: [`UNIT`], [`LABEL`] and [`RUN_VALUE`] then.
+const FORMER_UNIT: &str = "batrix-ai-server.service";
+const FORMER_LABEL: &str = "dev.floatbatti.batrix-ai.server";
+const FORMER_RUN_VALUE: &str = "batrix-ai Server";
+
 /// How long the server may take to answer a client here.
 const ANSWER_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -253,6 +259,11 @@ pub fn join(socket: local::LocalStream) -> Result<Connection> {
 /// would keep the endpoint.
 pub fn install(paths: &Paths, options: &Options) -> Result<()> {
     let exe = dunce_exe()?;
+    // Otherwise the server would start twice at sign-in, once by its former
+    // name.
+    if let Err(error) = retire_former() {
+        eprintln!("could not remove the batrix-ai-server registration: {error:#}");
+    }
     if local::connect(paths).is_ok() {
         stop(paths)?;
     }
@@ -287,14 +298,189 @@ pub fn uninstall(paths: &Paths) -> Result<()> {
     } else {
         None
     };
-    match removed {
-        Some(what) => println!("removed {what}"),
-        None => println!("no service installed"),
+    let former = retire_former()?.map(|former| former.what);
+    for what in removed.iter().chain(&former) {
+        println!("removed {what}");
+    }
+    if removed.is_none() && former.is_none() {
+        println!("no service installed");
     }
     if local::connect(paths).is_ok() {
         stop(paths)?;
     }
     Ok(())
+}
+
+/// When `batrix-ai-server install` registered the server to start with the
+/// machine or the session, register this one instead, with the options that
+/// one ran with, so the person keeps it starting there; the former one is
+/// removed. Called as the server starts serving: the new registration
+/// applies from the next sign-in or boot, and this server goes on. A failure
+/// is said on stderr and never stops the server. A server given its own
+/// state folder (`POLYMATE_SERVER_DIR`: a test, a second copy) leaves the
+/// account's registrations alone, as it leaves the former state folder.
+pub fn adopt_former(paths: &Paths) {
+    if std::env::var_os("POLYMATE_SERVER_DIR").is_some_and(|dir| !dir.is_empty()) {
+        return;
+    }
+    let adopted = (|| -> Result<Option<String>> {
+        let Some(former) = find_former()? else {
+            return Ok(None);
+        };
+        register(paths, &dunce_exe()?, &former.options)?;
+        retire_former()?;
+        Ok(Some(former.what))
+    })();
+    match adopted {
+        Ok(Some(what)) => eprintln!("replaced {what} with this server's registration"),
+        Ok(None) => {}
+        Err(error) => eprintln!("could not replace the batrix-ai-server registration: {error:#}"),
+    }
+}
+
+/// A registration `batrix-ai-server install` made: where it is, and the
+/// options it ran the server with (the defaults when they can't be read
+/// back).
+#[derive(Debug, PartialEq)]
+struct Former {
+    what: String,
+    options: Options,
+}
+
+/// The registration `batrix-ai-server install` made, if it is still there.
+fn find_former() -> Result<Option<Former>> {
+    if cfg!(target_os = "linux") {
+        let unit = config_dir()?.join("systemd/user").join(FORMER_UNIT);
+        if !unit.exists() {
+            return Ok(None);
+        }
+        let args = std::fs::read_to_string(&unit)
+            .ok()
+            .and_then(|text| unit_args(&text));
+        Ok(Some(Former {
+            what: unit.display().to_string(),
+            options: former_options(args),
+        }))
+    } else if cfg!(target_os = "macos") {
+        let plist = former_launch_agent()?;
+        if !plist.exists() {
+            return Ok(None);
+        }
+        let args = std::fs::read_to_string(&plist)
+            .ok()
+            .and_then(|text| plist_args(&text));
+        Ok(Some(Former {
+            what: plist.display().to_string(),
+            options: former_options(args),
+        }))
+    } else if cfg!(windows) {
+        let output = Command::new("reg")
+            .args(["query", RUN_KEY, "/v", FORMER_RUN_VALUE])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .context("could not run reg")?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let args = run_value_args(&String::from_utf8_lossy(&output.stdout));
+        Ok(Some(Former {
+            what: format!(r"{RUN_KEY}\{FORMER_RUN_VALUE}"),
+            options: former_options(args),
+        }))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Remove the registration `batrix-ai-server install` made, as `uninstall`
+/// removes this one, stopping what it runs (the former binary, never this
+/// one); `None` when there was none.
+fn retire_former() -> Result<Option<Former>> {
+    let Some(former) = find_former()? else {
+        return Ok(None);
+    };
+    if cfg!(target_os = "linux") {
+        let _ = systemctl(&["disable", "--now", FORMER_UNIT]);
+        std::fs::remove_file(&former.what)?;
+        let _ = systemctl(&["daemon-reload"]);
+    } else if cfg!(target_os = "macos") {
+        let domain = launchd_domain()?;
+        let _ = run(
+            "launchctl",
+            &["bootout", &format!("{domain}/{FORMER_LABEL}")],
+        );
+        std::fs::remove_file(&former.what)?;
+    } else if cfg!(windows) {
+        run("reg", &["delete", RUN_KEY, "/v", FORMER_RUN_VALUE, "/f"])?;
+    }
+    Ok(Some(former))
+}
+
+/// The options a former registration's arguments give; the defaults when
+/// they could not be read or are not options this server knows.
+fn former_options(args: Option<Vec<String>>) -> Options {
+    args.and_then(|args| Options::parse(&args).ok())
+        .unwrap_or_default()
+}
+
+/// The arguments after `verb` in `line`, a command line that starts with the
+/// quoted program, as [`unit_text`] and [`run_line`] write it.
+fn args_after(line: &str, verb: &str) -> Option<Vec<String>> {
+    let (_, rest) = line.trim().strip_prefix('"')?.split_once('"')?;
+    let mut words = rest.split_whitespace();
+    (words.next()? == verb).then(|| words.map(String::from).collect())
+}
+
+/// The server's arguments in a unit [`unit_text`] wrote.
+fn unit_args(text: &str) -> Option<Vec<String>> {
+    let line = text
+        .lines()
+        .find_map(|line| line.strip_prefix("ExecStart="))?;
+    args_after(line, "run")
+}
+
+/// The server's arguments in a launch agent [`plist_text`] wrote.
+fn plist_args(text: &str) -> Option<Vec<String>> {
+    let (_, rest) = text.split_once("<key>ProgramArguments</key>")?;
+    let (array, _) = rest.split_once("</array>")?;
+    let strings: Vec<String> = array
+        .split("<string>")
+        .skip(1)
+        .filter_map(|item| item.split_once("</string>"))
+        .map(|(item, _)| {
+            item.replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&")
+        })
+        .collect();
+    match strings.as_slice() {
+        [_, verb, args @ ..] if verb == "run" => Some(args.to_vec()),
+        _ => None,
+    }
+}
+
+/// The server's arguments in what `reg query` prints for a `Run` value
+/// [`run_line`] wrote.
+fn run_value_args(output: &str) -> Option<Vec<String>> {
+    let line = output
+        .lines()
+        .find_map(|line| line.split_once("REG_SZ").map(|(_, value)| value))?;
+    args_after(line, "start")
+}
+
+/// Register the server to start with the machine or the session, without
+/// starting it now.
+fn register(paths: &Paths, exe: &Path, options: &Options) -> Result<()> {
+    if cfg!(target_os = "linux") {
+        register_systemd(paths, exe, options).map(|_| ())
+    } else if cfg!(target_os = "macos") {
+        register_launchd(paths, exe, options).map(|_| ())
+    } else if cfg!(windows) {
+        register_run_key(exe, options)
+    } else {
+        Ok(())
+    }
 }
 
 /// This program, as the service should run it.
@@ -315,7 +501,8 @@ fn strip_verbatim(path: &Path) -> PathBuf {
     }
 }
 
-fn install_systemd(paths: &Paths, exe: &Path, options: &Options) -> Result<()> {
+/// Write and enable the unit, which runs the server from the next boot.
+fn register_systemd(paths: &Paths, exe: &Path, options: &Options) -> Result<PathBuf> {
     systemctl(&["--version"]).context("systemd's systemctl is not available")?;
     let dir = config_dir()?.join("systemd/user");
     std::fs::create_dir_all(&dir)?;
@@ -323,9 +510,14 @@ fn install_systemd(paths: &Paths, exe: &Path, options: &Options) -> Result<()> {
     std::fs::write(&unit, unit_text(exe, &options.args(), &paths.log))
         .with_context(|| format!("could not write {}", unit.display()))?;
     systemctl(&["daemon-reload"])?;
+    systemctl(&["enable", UNIT])?;
+    Ok(unit)
+}
+
+fn install_systemd(paths: &Paths, exe: &Path, options: &Options) -> Result<()> {
+    let unit = register_systemd(paths, exe, options)?;
     // `enable --now` leaves a running server as it was: restart it, so a new
     // binary or new options apply, as launchd's bootout and bootstrap do.
-    systemctl(&["enable", UNIT])?;
     systemctl(&["restart", UNIT])?;
     println!(
         "installed {}; the server runs now and at boot",
@@ -405,6 +597,10 @@ fn launch_agent() -> Result<PathBuf> {
         .join(format!("{LABEL}.plist")))
 }
 
+fn former_launch_agent() -> Result<PathBuf> {
+    Ok(launch_agent()?.with_file_name(format!("{FORMER_LABEL}.plist")))
+}
+
 /// `gui/<uid>`, the launchd domain of this account's login session.
 fn launchd_domain() -> Result<String> {
     let output = Command::new("id").arg("-u").output()?;
@@ -415,7 +611,8 @@ fn launchd_domain() -> Result<String> {
     Ok(format!("gui/{uid}"))
 }
 
-fn install_launchd(paths: &Paths, exe: &Path, options: &Options) -> Result<()> {
+/// Write the launch agent, which launchd loads at the next login.
+fn register_launchd(paths: &Paths, exe: &Path, options: &Options) -> Result<PathBuf> {
     let plist = launch_agent()?;
     if let Some(dir) = plist.parent() {
         std::fs::create_dir_all(dir)?;
@@ -424,6 +621,11 @@ fn install_launchd(paths: &Paths, exe: &Path, options: &Options) -> Result<()> {
     args.extend(options.args());
     std::fs::write(&plist, plist_text(&args, &paths.log))
         .with_context(|| format!("could not write {}", plist.display()))?;
+    Ok(plist)
+}
+
+fn install_launchd(paths: &Paths, exe: &Path, options: &Options) -> Result<()> {
+    let plist = register_launchd(paths, exe, options)?;
     let domain = launchd_domain()?;
     // A previous install is replaced.
     let _ = run("launchctl", &["bootout", &format!("{domain}/{LABEL}")]);
@@ -491,14 +693,19 @@ fn plist_text(args: &[String], log: &Path) -> String {
     )
 }
 
-fn install_run_key(paths: &Paths, exe: &Path, options: &Options) -> Result<()> {
+/// Write the `Run` value, which starts the server at the next sign-in.
+fn register_run_key(exe: &Path, options: &Options) -> Result<()> {
     let line = run_line(exe, &options.args());
     run(
         "reg",
         &[
             "add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", &line, "/f",
         ],
-    )?;
+    )
+}
+
+fn install_run_key(paths: &Paths, exe: &Path, options: &Options) -> Result<()> {
+    register_run_key(exe, options)?;
     // A running server keeps its old binary and options: replace it, as
     // systemd's restart and launchd's bootout and bootstrap do.
     stop(paths)?;
@@ -587,6 +794,58 @@ mod tests {
         assert!(text.contains("<string>--tailnet=47471</string>"));
         assert!(text.contains("<string>/Users/me/Library/A &amp; B/server.log</string>"));
         assert!(text.contains("<key>SuccessfulExit</key>"));
+    }
+
+    #[test]
+    fn the_former_registration_names_are_those_batrix_ai_server_used() {
+        assert_eq!(FORMER_UNIT, "batrix-ai-server.service");
+        assert_eq!(FORMER_LABEL, "dev.floatbatti.batrix-ai.server");
+        assert_eq!(FORMER_RUN_VALUE, "batrix-ai Server");
+        let agent = former_launch_agent().unwrap();
+        assert_eq!(
+            agent.file_name().unwrap(),
+            "dev.floatbatti.batrix-ai.server.plist"
+        );
+        assert_eq!(agent.parent(), launch_agent().unwrap().parent());
+    }
+
+    /// What `batrix-ai-server install` wrote reads back as the options it
+    /// ran with, so the new registration keeps them.
+    #[test]
+    fn a_former_registration_gives_back_its_options() {
+        let exe = Path::new("/home/me/.local/bin/batrix-ai-server");
+        let log = Path::new("/home/me/.local/state/batrix-ai-server/server.log");
+        let unit = unit_text(exe, &options().args(), log);
+        assert_eq!(former_options(unit_args(&unit)), options());
+        assert_eq!(
+            former_options(unit_args(&unit_text(exe, &[], log))),
+            Options::default()
+        );
+
+        let args = ["/Users/me/A & B/batrix-ai-server".to_string(), "run".into()]
+            .into_iter()
+            .chain(options().args())
+            .collect::<Vec<_>>();
+        let plist = plist_text(&args, log);
+        assert_eq!(former_options(plist_args(&plist)), options());
+
+        let line = run_line(
+            Path::new(r"C:\Users\Ana Li\batrix-ai-server.exe"),
+            &options().args(),
+        );
+        let query = format!(
+            "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    batrix-ai Server    REG_SZ    {line}\r\n\r\n"
+        );
+        assert_eq!(former_options(run_value_args(&query)), options());
+
+        // Unreadable or unknown arguments give the defaults.
+        assert_eq!(former_options(None), Options::default());
+        assert_eq!(
+            former_options(Some(vec!["--fly".into()])),
+            Options::default()
+        );
+        assert_eq!(unit_args("ExecStart=/bin/true"), None);
+        assert_eq!(run_value_args("ERROR: not found"), None);
     }
 
     #[test]

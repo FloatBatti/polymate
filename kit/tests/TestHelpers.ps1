@@ -197,7 +197,9 @@ function Put([string] $Relative, [string] $Text) {
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $file) | Out-Null
   [IO.File]::WriteAllText($file, $Text)
 }
-Put 'CLAUDE.md' "<!-- gentle-ai:persona -->`r`n## Rules`r`n`r`nGentle AI's $persona rules.`r`n<!-- /gentle-ai:persona -->`r`n`r`n<!-- gentle-ai:orchestrator -->`r`n# Native Compact Review Orchestration`r`n`r`nRun gentle-ai review assess.`r`n<!-- /gentle-ai:orchestrator -->`r`n"
+# POLYMATE_TEST_GENTLE_AI_UNMARKED adds text outside its marked sections, as a newer installer may.
+$unmarked = if ($env:POLYMATE_TEST_GENTLE_AI_UNMARKED) { "# Gentle AI`r`n`r`nGentle AI's unmarked preface.`r`n`r`n" } else { '' }
+Put 'CLAUDE.md' "$unmarked<!-- gentle-ai:persona -->`r`n## Rules`r`n`r`nGentle AI's $persona rules.`r`n<!-- /gentle-ai:persona -->`r`n`r`n<!-- gentle-ai:orchestrator -->`r`n# Native Compact Review Orchestration`r`n`r`nRun gentle-ai review assess.`r`n<!-- /gentle-ai:orchestrator -->`r`n"
 Put 'skills/judgment-day/SKILL.md' "---`nname: judgment-day`ndescription: Judgment day.`n---`n`nGentle AI's Claude Code judgment-day.`n"
 Put 'skills/go-testing/SKILL.md' "---`nname: go-testing`ndescription: Go tests.`n---`n`nGentle AI's go-testing.`n"
 Put 'skills/skill-registry/SKILL.md' "---`nname: skill-registry`ndescription: Skill registry.`n---`n`nGentle AI's skill-registry.`n"

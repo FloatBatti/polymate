@@ -119,7 +119,11 @@ fn main() -> ExitCode {
 fn run(command: &str) -> anyhow::Result<()> {
     let paths = paths::Paths::resolve()?;
     match command {
-        "run" => host::serve(&paths, &options()?),
+        "run" => {
+            let options = options()?;
+            service::adopt_former(&paths);
+            host::serve(&paths, &options)
+        }
         "start" => service::start(&paths, &options()?).map(|started| {
             let endpoint = paths.endpoint.display();
             if started {

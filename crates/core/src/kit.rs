@@ -166,9 +166,9 @@ pub struct Options {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Updates {
-    /// Commits the kit is behind its remote (the kit's `poly` key, kept
-    /// so choices and caches written before the rename still read).
-    #[serde(rename = "poly")]
+    /// Commits the kit is behind its remote: the kit's `poly` key, or
+    /// `floatAi`, which a kit from before the rename still answers with.
+    #[serde(rename = "poly", alias = "floatAi")]
     pub kit: Option<u32>,
     /// Tools with a newer version.
     pub tools: Option<Vec<String>>,
@@ -433,6 +433,12 @@ mod tests {
         assert!(state.updates.kit_behind());
         assert_eq!(state.updates.tools(), ["codegraph"]);
         assert!(state.updates.skills().is_empty());
+    }
+
+    #[test]
+    fn a_kit_from_before_the_rename_still_says_it_is_behind() {
+        let state = parse_state(r#"{"updates": {"floatAi": 3}}"#).unwrap();
+        assert_eq!(state.updates.kit, Some(3));
     }
 
     /// Each skill says where it is installed: the Claude Code folder, and
