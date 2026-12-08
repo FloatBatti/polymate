@@ -2097,7 +2097,8 @@ function Get-GentleAiCopyPath([string] $Bin) {
 
 # Install's copy of the gentle-ai that ran (Get-GentleAiCopyPath), written only when its size
 # or SHA-256 differ from the installer's, executable on Linux and macOS. A copy that cannot be
-# written (Windows keeps a running program locked) is named; the hooks keep the old one.
+# written (Windows keeps a running program locked) is named: the hooks keep an older copy, or,
+# with none there, call the installer itself until a later install writes one.
 function Install-GentleAiCopy {
   if (-not (Get-GentleAiOutput)) { return }
   $bin = $script:GentleAiRun.Bin
@@ -2110,12 +2111,21 @@ function Install-GentleAiCopy {
     Copy-Item -LiteralPath $bin -Destination $copy -Force
     if (-not $IsWindows) { [IO.File]::SetUnixFileMode($copy, [IO.File]::GetUnixFileMode($bin) -bor [IO.UnixFileMode] 'UserRead, UserWrite, UserExecute') }
   }
-  catch { Warn (T 'could not copy {0} to {1} ({2}): Gentle AI''s hooks keep the copy that is there' @((Format-Home $bin), (Format-Home $copy), $_.Exception.Message)) }
+  catch {
+    if (Test-Path -LiteralPath $copy -PathType Leaf) {
+      Warn (T 'could not copy {0} to {1} ({2}): Gentle AI''s hooks keep the copy that is there' @((Format-Home $bin), (Format-Home $copy), $_.Exception.Message))
+      return
+    }
+    # No copy to call: the hooks name the installer that ran.
+    $script:GentleAiRun.Hooks = Read-GentleAiHooks $script:GentleAiRun.Dir $bin
+    Warn (T 'could not copy {0} to {1} ({2}): Gentle AI''s hooks run {0} until a copy can be written' @((Format-Home $bin), (Format-Home $copy), $_.Exception.Message))
+  }
 }
 
 # The hooks in the settings.json Gentle AI's installer wrote in $Dir, without its telemetry
 # ones, each that runs gentle-ai calling $Bin (install's copy of the installer that ran,
-# Get-GentleAiCopyPath) by its quoted full path: the app puts gentle-ai on its Claude Code tabs'
+# Get-GentleAiCopyPath, or the installer itself when that copy cannot be written) by its quoted
+# full path: the app puts gentle-ai on its Claude Code tabs'
 # PATH, but a session started elsewhere has none. Throws when the file is not what Claude Code
 # reads (Get-GentleAiOutput says so).
 function Read-GentleAiHooks([string] $Dir, [string] $Bin) {

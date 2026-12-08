@@ -2288,6 +2288,22 @@ Describe "Gentle AI's installer: its Claude Code edition, with batrix's own on t
     Join-Path $dry.Home 'batrix/bin/gentle-ai.ps1' | Should -Not -Exist
   }
 
+  It "calls the installer itself in the hooks when its first copy cannot be written" {
+    $blocked = New-BatrixSandbox (Join-Path $TestDrive 'gentle-ai-blocked-copy')
+    # A file where the copy's folder goes: the copy cannot be written.
+    New-Item -ItemType Directory -Path (Join-Path $blocked.Home 'batrix') -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $blocked.Home 'batrix/bin') -Value 'not a folder'
+    $run = Invoke-Batrix $blocked @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_AI = $installer }
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $run.Text | Should -Match "could not copy .*: Gentle AI's hooks run \S*gentle-ai\.ps1 until a copy can be written"
+    $run.Text | Should -Not -Match 'keep the copy that is there'
+    $hooks = (Read-TestJson (Join-Path $blocked.Home 'settings.json'))['hooks']
+    $gentle = @($hooks.Values | ForEach-Object { $_ } | ForEach-Object { $_['hooks'] } | ForEach-Object { [string] $_['command'] } | Where-Object { $_ -match 'gentle-ai' })
+    $gentle.Count | Should -BeGreaterThan 0
+    $quoted = '"' + [IO.Path]::GetFullPath($installer) + '" '
+    foreach ($command in $gentle) { $command.StartsWith($quoted) | Should -BeTrue -Because $command }
+  }
+
   It "keeps Gentle AI's hooks and this machine's paths out of the repository's settings on export" {
     $ex = New-BatrixSandbox (Join-Path $TestDrive 'gentle-ai-export-hooks')
     (Invoke-Batrix $ex @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_AI = $installer }).ExitCode | Should -Be 0

@@ -291,6 +291,7 @@
     "could not check out {0} at {1}": "no se pudo hacer checkout de {0} en {1}",
     "could not clone {0}": "no se pudo clonar {0}",
     "could not copy {0} to {1} ({2}): Gentle AI's hooks keep the copy that is there": "no se pudo copiar {0} a {1} ({2}): los hooks de Gentle AI siguen usando la copia que ya está",
+    "could not copy {0} to {1} ({2}): Gentle AI's hooks run {0} until a copy can be written": "no se pudo copiar {0} a {1} ({2}): los hooks de Gentle AI ejecutan {0} hasta que se pueda escribir una copia",
     "could not create {0}": "no se pudo crear {0}",
     "could not fetch {0} at {1}": "no se pudo traer {0} en {1}",
     "could not move skill {0} to the backups: {1}": "no se pudo mover la skill {0} a las copias de seguridad: {1}",
