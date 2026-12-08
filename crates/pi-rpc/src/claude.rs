@@ -48,8 +48,11 @@ pub fn args(resume: Option<&str>) -> Vec<String> {
         "--verbose",
         "--include-partial-messages",
         "--replay-user-messages",
-        "--permission-prompts",
-        "host",
+        // Permission prompts reach the app as `can_use_tool` control
+        // requests; `--permission-prompts host` alone denies them, as if
+        // nobody could be asked.
+        "--permission-prompt-tool",
+        "stdio",
     ]
     .map(String::from)
     .into();
@@ -1013,6 +1016,10 @@ mod tests {
         }
         assert_eq!(args[args.len() - 2..], ["--resume", "abc"]);
         assert!(!super::args(None).contains(&"--resume".to_string()));
+        // Permission prompts come to the app over stdio (`can_use_tool`):
+        // without it Claude Code denies them, as nobody could be asked.
+        let tool = args.iter().position(|a| a == "--permission-prompt-tool");
+        assert_eq!(tool.map(|at| args[at + 1].as_str()), Some("stdio"));
         // Bypass permissions can be picked, where Claude Code allows it;
         // nothing on the command line starts the session in it.
         assert_eq!(
