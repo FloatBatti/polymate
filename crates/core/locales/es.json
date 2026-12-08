@@ -987,6 +987,8 @@
   "session.view.folder_missing_next": "Arranca aquí cuando la carpeta vuelva (el worktree restaurado, el disco conectado).",
   "session.view.folder_missing_next_pending": "Su conversación queda con esta carpeta y sigue aquí cuando la carpeta vuelva (el worktree restaurado, el disco conectado). Una conversación nueva en el espacio de trabajo arranca vacía.",
   "session.view.hero_sign_in_action": "Inicia sesión en un proveedor",
+  "session.view.hero_open_claude": "Abrir pestaña de Claude",
+  "session.view.hero_open_claude_tip": "Claude corre en pestañas de Claude Code, con tu propia suscripción.",
   "session.view.hero_sign_in_action_claude": "Abrir los perfiles de Claude",
   "session.view.hero_sign_in_body": "Todavía no hay modelos disponibles. Inicia sesión con una suscripción o agrega una clave de API.",
   "session.view.hero_sign_in_body_claude": "Aún no hay modelos disponibles. Inicia sesión en tu cuenta de Claude desde el perfil de Claude de este espacio de trabajo.",

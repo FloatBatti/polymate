@@ -987,6 +987,8 @@
   "session.view.folder_missing_next": "It starts here once the folder is back (the worktree restored, the drive plugged in).",
   "session.view.folder_missing_next_pending": "Its conversation stays with this folder and resumes here once the folder is back (the worktree restored, the drive plugged in). A new conversation in the workspace starts empty.",
   "session.view.hero_sign_in_action": "Sign in to a provider",
+  "session.view.hero_open_claude": "Open a Claude tab",
+  "session.view.hero_open_claude_tip": "Claude runs on Claude Code tabs, with your own subscription.",
   "session.view.hero_sign_in_action_claude": "Open Claude profiles",
   "session.view.hero_sign_in_body": "No models are available yet. Sign in with a subscription or add an API key.",
   "session.view.hero_sign_in_body_claude": "No models are available yet. Sign in to your Claude account from this workspace's Claude profile.",
