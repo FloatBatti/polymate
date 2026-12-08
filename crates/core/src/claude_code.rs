@@ -12,6 +12,7 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
+pub mod conversations;
 mod helpers;
 
 /// The provider name the app shows for Claude Code's models.
