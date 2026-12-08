@@ -862,6 +862,20 @@ impl Workspace {
                         ),
                     }
                 }
+                // A Claude Code conversation resumes in a new Claude Code tab
+                // in its folder.
+                SessionsEvent::OpenClaude { path, cwd } => {
+                    this.close_overlay(window, cx);
+                    this.open_tab_on(
+                        pi_rpc::Engine::Claude,
+                        PaneKind::Agent,
+                        cwd.clone(),
+                        None,
+                        Some(path.clone()),
+                        window,
+                        cx,
+                    );
+                }
                 SessionsEvent::Renamed { files, name } => this.show_renamed(files, name, cx),
             },
         );

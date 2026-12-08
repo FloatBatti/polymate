@@ -17,8 +17,9 @@ use gpui_kit::*;
 use crate::shared::ui::ScrollArea as _;
 use crate::shared::{language, ui};
 
+use super::claude::ImportState;
 use super::view::Row;
-use super::{Scope, SessionsEvent, SessionsView};
+use super::{Listing, Scope, SessionsEvent, SessionsView};
 
 /// Most rows rendered at once; the search box narrows the rest.
 const MAX_ROWS: usize = 200;
@@ -91,6 +92,29 @@ impl SessionsView {
                     elsewhere,
                 }
             }
+            Row::Claude(conversation) => {
+                let elsewhere =
+                    !conversation.cwd.as_os_str().is_empty() && conversation.cwd != self.cwd;
+                let mut subtitle = Vec::new();
+                if elsewhere || self.scope == Scope::All {
+                    let (prefix, leaf) = ui::split_path(&conversation.cwd);
+                    subtitle.push(format!("{prefix}{leaf}"));
+                }
+                if conversation.name.is_some()
+                    && let Some(first) = &conversation.first_prompt
+                {
+                    subtitle.push(first_message_line(first));
+                }
+                RowText {
+                    title: conversation.title(),
+                    titled: true,
+                    subtitle,
+                    meta: vec![relative_time(now, conversation.modified_ms, &|key| {
+                        language::text(cx, key)
+                    })],
+                    elsewhere,
+                }
+            }
             Row::Shell(entry) => {
                 let elsewhere = entry.project != project_name(&self.cwd);
                 let mut subtitle = Vec::new();
@@ -145,6 +169,8 @@ impl SessionsView {
         let title = SharedString::from(text.title);
         let renaming = self.renaming_input(row);
         let renaming_row = renaming.is_some();
+        // Claude Code's conversations are renamed in Claude Code itself.
+        let managed = !matches!(row, Row::Claude(_));
         // One owned copy for every handler: they outlive the list.
         let target = Rc::new(row.target());
         let (rename_target, delete_target) = (target.clone(), target.clone());
@@ -286,41 +312,43 @@ impl SessionsView {
                     .flex_none()
                     .gap_0p5()
                     .invisible()
-                    .when(!renaming_row, |d| {
+                    .when(!renaming_row && managed, |d| {
                         d.group_hover("session-row", |s| s.visible())
                     })
-                    .child(
-                        ActionButton::new(("session-rename", ix))
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Pencil))
-                            .tooltip(tooltips[0].clone())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.start_rename(
-                                    &rename_target,
-                                    rename_title.to_string(),
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        ActionButton::new(("session-delete", ix))
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Trash))
-                            .tooltip(tooltips[1].clone())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.ask_delete(
-                                    &delete_target,
-                                    delete_title.to_string(),
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    ),
+                    .when(managed, |d| {
+                        d.child(
+                            ActionButton::new(("session-rename", ix))
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::Pencil))
+                                .tooltip(tooltips[0].clone())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.start_rename(
+                                        &rename_target,
+                                        rename_title.to_string(),
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .child(
+                            ActionButton::new(("session-delete", ix))
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::Trash))
+                                .tooltip(tooltips[1].clone())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.ask_delete(
+                                        &delete_target,
+                                        delete_title.to_string(),
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                    }),
             );
         ui::appear(("session-row-in", ix), div().child(row))
     }
@@ -335,8 +363,9 @@ impl SessionsView {
                 .child(div().text_sm().text_color(ui::muted()).child(text))
                 .into_any_element()
         };
+        let claude = self.listing == Listing::Claude;
         if self.count() == 0 {
-            if self.loading {
+            if self.is_loading() {
                 return h_flex()
                     .py_8()
                     .justify_center()
@@ -347,9 +376,11 @@ impl SessionsView {
                     .child(language::text(cx, "sessions.loading"))
                     .into_any_element();
             }
-            return empty(match self.scope {
-                Scope::Project => language::text(cx, "sessions.empty.project"),
-                Scope::All => language::text(cx, "sessions.empty.all"),
+            return empty(match (claude, self.scope) {
+                (false, Scope::Project) => language::text(cx, "sessions.empty.project"),
+                (false, Scope::All) => language::text(cx, "sessions.empty.all"),
+                (true, Scope::Project) => language::text(cx, "sessions.claude.empty.project"),
+                (true, Scope::All) => language::text(cx, "sessions.claude.empty.all"),
             });
         }
         let visible = self.visible(cx);
@@ -423,6 +454,107 @@ impl SessionsView {
     }
 }
 
+impl SessionsView {
+    /// The line that offers to bring the user's own Claude Code
+    /// conversations into the profile, says how far it got, or what it did.
+    fn render_import(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.listing != Listing::Claude {
+            return None;
+        }
+        let count =
+            |key: &'static str, n: usize| language::text(cx, key).replace("{}", &n.to_string());
+        let (busy, text, button) = match &self.claude.import {
+            ImportState::Hidden => return None,
+            ImportState::Checking => (
+                true,
+                language::text(cx, "sessions.claude.import.checking"),
+                None,
+            ),
+            ImportState::Ready { copy: 0, keep } => {
+                let mut text = language::text(cx, "sessions.claude.import.up_to_date");
+                if *keep > 0 {
+                    text = format!("{text} {}", count("sessions.claude.import.kept", *keep));
+                }
+                (false, text, None)
+            }
+            ImportState::Ready { copy, keep } => {
+                let mut text = count(
+                    if *copy == 1 {
+                        "sessions.claude.import.ready.one"
+                    } else {
+                        "sessions.claude.import.ready.other"
+                    },
+                    *copy,
+                );
+                if *keep > 0 {
+                    text = format!("{text} {}", count("sessions.claude.import.kept", *keep));
+                }
+                (
+                    false,
+                    text,
+                    Some(language::text(cx, "sessions.claude.import.button")),
+                )
+            }
+            ImportState::Running { done, total } => (
+                true,
+                language::text(cx, "sessions.claude.import.running")
+                    .replacen("{}", &done.to_string(), 1)
+                    .replacen("{}", &total.to_string(), 1),
+                None,
+            ),
+            ImportState::Done(outcome) => {
+                let mut text = count("sessions.claude.import.done", outcome.copied);
+                if outcome.failed > 0 {
+                    text = format!(
+                        "{text} {}",
+                        count("sessions.claude.import.failed", outcome.failed)
+                    );
+                }
+                if let Some(error) = &outcome.error {
+                    text = format!("{text} ({error})");
+                }
+                (false, text, None)
+            }
+        };
+        Some(
+            h_flex()
+                .debug_selector(|| "sessions-claude-import".into())
+                .gap_2()
+                .min_w_0()
+                .px_3()
+                .py_2()
+                .rounded_lg()
+                .bg(ui::well())
+                .border_1()
+                .border_color(ui::border())
+                .text_xs()
+                .text_color(ui::muted())
+                .child(if busy {
+                    Spinner::new()
+                        .small()
+                        .color(ui::accent())
+                        .into_any_element()
+                } else {
+                    Icon::new(IconName::Download)
+                        .small()
+                        .text_color(ui::muted())
+                        .into_any_element()
+                })
+                .child(div().flex_1().min_w_0().child(text))
+                .when_some(button, |d, label| {
+                    d.child(
+                        ActionButton::new("sessions-claude-import")
+                            .small()
+                            .primary()
+                            .label(label)
+                            .on_click(cx.listener(|this, _, _, cx| this.start_import(cx))),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+}
+
 impl Render for SessionsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let all = self.scope == Scope::All;
@@ -455,6 +587,23 @@ impl Render for SessionsView {
                     .child(Icon::new(IconName::Search).small().text_color(ui::faint()))
                     .child(Input::new(&self.filter).appearance(false).small()),
             )
+            .child(ui::segmented(
+                "sessions-listing",
+                &["Gentle Shell", "Claude Code"],
+                Some(if self.listing == Listing::Claude {
+                    1
+                } else {
+                    0
+                }),
+                cx.listener(|this, index: &usize, _, cx| {
+                    let listing = if *index == 1 {
+                        Listing::Claude
+                    } else {
+                        Listing::Gentle
+                    };
+                    this.set_listing(listing, cx)
+                }),
+            ))
             .child(ui::segmented_icons(
                 "sessions-scope",
                 &scope_labels.map(|(_, icon, label)| (icon, label)),
@@ -474,7 +623,7 @@ impl Render for SessionsView {
                     .ghost()
                     .icon(Icon::new(IconName::RefreshCw))
                     .tooltip(reload)
-                    .loading(self.loading && count > 0)
+                    .loading(self.is_loading() && count > 0)
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
             );
         let (prefix, leaf) = ui::split_path(&self.cwd);
@@ -538,6 +687,7 @@ impl Render for SessionsView {
                         .pb_3()
                         .gap_2()
                         .child(toolbar)
+                        .children(self.render_import(cx))
                         .when_some(self.error.clone(), |d, error| {
                             d.child(
                                 h_flex()

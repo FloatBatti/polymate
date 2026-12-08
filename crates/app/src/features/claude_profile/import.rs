@@ -1,0 +1,151 @@
+//! Bringing the user's own Claude Code conversations into a profile.
+//!
+//! The `claude` command and Claude Desktop's Code tab keep conversations in
+//! the user's Claude Code folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`); a
+//! profile keeps its own. An import copies them over, one way: it never
+//! writes to or deletes from the user's folder, refreshes a copy only while
+//! nothing was said in it here, and can run again at any time
+//! (`gentle_core::claude_code::conversations`).
+
+use std::path::{Path, PathBuf};
+
+use gentle_core::claude_code::conversations::{self, Item, Record, Step};
+
+use super::{CONFIG_ENV, Profile};
+
+/// Where the user's own Claude Code keeps its conversations: its
+/// `CLAUDE_CONFIG_DIR` when this app was started with one, else
+/// `~/.claude` (the home as Claude Code reads it: `HOME`, `USERPROFILE`).
+pub fn source_config() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os(CONFIG_ENV).filter(|dir| !dir.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+        .map(|home| home.join(".claude"))
+}
+
+/// What earlier imports into `profile` copied, beside its Claude Code
+/// folder so Claude Code never reads it.
+fn record_path(profile: &Profile) -> PathBuf {
+    profile.root.join("claude-import.json")
+}
+
+/// What an import into `profile` would do. Blocking: call off the UI thread.
+pub fn plan(from: &Path, profile: &Profile) -> Vec<Item> {
+    conversations::plan(
+        from,
+        &profile.claude_dir(),
+        &Record::load(&record_path(profile)),
+    )
+}
+
+/// How many of `items` an import would copy, and how many it keeps as they
+/// are because they were continued here.
+pub fn pending(items: &[Item]) -> (usize, usize) {
+    let count = |steps: &[Step]| items.iter().filter(|i| steps.contains(&i.step)).count();
+    (count(&[Step::New, Step::Update]), count(&[Step::Keep]))
+}
+
+/// What an import did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Outcome {
+    pub copied: usize,
+    /// Continued here, so kept as they are.
+    pub kept: usize,
+    /// Could not be copied (the first error's text, and how many).
+    pub failed: usize,
+    pub error: Option<String>,
+}
+
+/// Copy `items` into `profile`, calling `progress(done, total)` after each
+/// one it copies, and keep the record of what was copied. Blocking: call off
+/// the UI thread.
+pub fn run(profile: &Profile, items: &[Item], mut progress: impl FnMut(usize, usize)) -> Outcome {
+    let path = record_path(profile);
+    let mut record = Record::load(&path);
+    let total = pending(items).0;
+    let mut outcome = Outcome {
+        kept: pending(items).1,
+        ..Outcome::default()
+    };
+    for item in items {
+        match conversations::import(item, &mut record) {
+            Ok(true) => {
+                outcome.copied += 1;
+                progress(outcome.copied + outcome.failed, total);
+            }
+            Ok(false) => {}
+            Err(error) => {
+                outcome.failed += 1;
+                outcome
+                    .error
+                    .get_or_insert_with(|| format!("{}: {error}", item.id));
+                progress(outcome.copied + outcome.failed, total);
+            }
+        }
+    }
+    if outcome.copied > 0
+        && let Err(error) = record.save(&path)
+    {
+        outcome.error.get_or_insert_with(|| error.to_string());
+    }
+    outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::{Duration, SystemTime};
+
+    use super::{Outcome, pending, plan, run};
+    use crate::features::claude_profile::Profile;
+
+    const ID: &str = "4101518f-899d-4c0a-a6f8-ebf23c162a12";
+
+    #[test]
+    fn an_import_fills_the_profile_and_a_second_one_has_nothing_to_do() {
+        let root = std::env::temp_dir().join(format!("poly-claude-import-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let from = root.join("home/.claude");
+        let source = from.join("projects/C--work").join(format!("{ID}.jsonl"));
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(
+            &source,
+            "{\"type\":\"user\",\"cwd\":\"C:\\\\work\",\"message\":{\"content\":\"Hello\"}}\n",
+        )
+        .unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+        let profile = Profile::at(&root.join("profiles"), "work").unwrap();
+
+        let items = plan(&from, &profile);
+        assert_eq!(pending(&items), (1, 0));
+        let mut seen = Vec::new();
+        let outcome = run(&profile, &items, |done, total| seen.push((done, total)));
+        assert_eq!(
+            outcome,
+            Outcome {
+                copied: 1,
+                ..Outcome::default()
+            }
+        );
+        assert_eq!(seen, [(1, 1)]);
+        let copy = profile
+            .claude_dir()
+            .join("projects/C--work")
+            .join(format!("{ID}.jsonl"));
+        assert_eq!(fs::read(&copy).unwrap(), fs::read(&source).unwrap());
+        // The record sits beside Claude Code's folder, not in it.
+        assert!(root.join("profiles/work/claude-import.json").is_file());
+
+        assert_eq!(pending(&plan(&from, &profile)), (0, 0));
+        let _ = fs::remove_dir_all(&root);
+    }
+}
