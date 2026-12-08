@@ -657,6 +657,16 @@ Describe 'the machine interface: api state, api save and JSON events' {
     $state.Contains('updates') | Should -BeTrue
   }
 
+  It 'answers when the repository has no claude/skills folder, as a fresh clone has' {
+    $bare = New-PolySandbox (Join-Path $TestDrive 'api-no-skills')
+    Remove-Item -LiteralPath (Join-Path $bare.Repo 'claude/skills') -Recurse -Force
+    $run = Invoke-Poly $bare @('api', 'state')
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $state = $run.Text | ConvertFrom-Json -AsHashtable
+    @($state['options']['skills'] | ForEach-Object { $_['name'] }) | Should -Contain 'demo'
+    @($state['options']['skills'] | Where-Object { $_['kind'] -eq 'repository' } | ForEach-Object { $_['name'] }) | Should -Not -Contain 'own-one'
+  }
+
   It 'saves choices given as JSON, and api state reads them back' {
     $choices = (Invoke-Poly $sb @('api', 'state')).Text | ConvertFrom-Json -AsHashtable
     $wanted = $choices['choices']
