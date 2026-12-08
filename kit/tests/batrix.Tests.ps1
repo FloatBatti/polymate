@@ -2239,6 +2239,8 @@ Describe "Gentle AI's installer: its Claude Code edition, with batrix's own on t
     $claudeMd = Get-Content -Raw (Join-Path $sb.Home 'CLAUDE.md')
     $settings = Read-TestJson (Join-Path $sb.Home 'settings.json')
     $doctor = Invoke-Batrix $sb @('doctor') -Environment $vars
+    # The copy of the installer install keeps in the profile, for the hooks to call.
+    $copy = [IO.Path]::GetFullPath((Join-Path $sb.Home 'batrix/bin/gentle-ai.ps1'))
   }
 
   It 'installs without errors' {
@@ -2261,10 +2263,48 @@ Describe "Gentle AI's installer: its Claude Code edition, with batrix's own on t
     Test-Path -LiteralPath $stageHome | Should -BeFalse -Because 'the staging folder is removed when batrix ends'
   }
 
-  It 'calls the gentle-ai it ran by its absolute path in the hooks it takes' {
+  It "calls a copy of the gentle-ai it ran, kept in the profile, in the hooks it takes" {
     $gentle = @($settings['hooks'].Values | ForEach-Object { $_ } | ForEach-Object { $_['hooks'] } | ForEach-Object { [string] $_['command'] } | Where-Object { $_ -match 'gentle-ai' })
     $gentle.Count | Should -BeGreaterThan 0
-    foreach ($command in $gentle) { $command.StartsWith("`"$installer`" ") | Should -BeTrue -Because $command }
+    foreach ($command in $gentle) { $command.StartsWith("`"$copy`" ") | Should -BeTrue -Because $command }
+    $copy | Should -Exist
+    (Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash | Should -Be (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+  }
+
+  It 'does not write the copy again when install runs with the same installer' {
+    $old = [datetime]::new(2001, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+    [IO.File]::SetLastWriteTimeUtc($copy, $old)
+    $again = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars
+    $again.ExitCode | Should -Be 0 -Because $again.Text
+    [IO.File]::GetLastWriteTimeUtc($copy) | Should -Be $old
+    $again.Text | Should -Not -Match 'batrix[\\/]bin[\\/]gentle-ai'
+  }
+
+  It 'says what it would copy on -DryRun, and copies nothing' {
+    $dry = New-BatrixSandbox (Join-Path $TestDrive 'gentle-ai-dry')
+    $run = Invoke-Batrix $dry @('install', '-SkipPlugins', '-DryRun') -Environment @{ BATRIX_GENTLE_AI = $installer }
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $run.Text | Should -Match 'copy \S*gentle-ai\.ps1 to \S*batrix[\\/]bin[\\/]gentle-ai\.ps1'
+    Join-Path $dry.Home 'batrix/bin/gentle-ai.ps1' | Should -Not -Exist
+  }
+
+  It "keeps Gentle AI's hooks and this machine's paths out of the repository's settings on export" {
+    $ex = New-BatrixSandbox (Join-Path $TestDrive 'gentle-ai-export-hooks')
+    (Invoke-Batrix $ex @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_AI = $installer }).ExitCode | Should -Be 0
+    $local = Join-Path $ex.Home 'float.local.json'
+    if (Test-Path -LiteralPath $local) { (Read-TestJson $local).Contains('mcp') | Should -BeFalse }
+    $export = Invoke-Batrix $ex @('export')
+    $export.ExitCode | Should -Be 0 -Because $export.Text
+    $text = Get-Content -Raw (Join-Path $ex.Repo 'manifest/settings.json')
+    $text | Should -Not -Match 'gentle-ai'
+    $text | Should -Not -Match 'batrix[\\/]+bin'
+    $homeDir = Split-Path -Parent $ex.Home
+    $text.Contains($homeDir) | Should -BeFalse
+    $text.Contains($homeDir.Replace('\', '\\')) | Should -BeFalse
+    $text.Contains($homeDir.Replace('\', '/')) | Should -BeFalse
+    $hooks = (Read-TestJson (Join-Path $ex.Repo 'manifest/settings.json'))['hooks']
+    $commands = @($hooks.Values | ForEach-Object { $_ } | ForEach-Object { $_['hooks'] } | ForEach-Object { [string] $_['command'] })
+    @($commands | Where-Object { $_ -match 'codegraph' }).Count | Should -BeGreaterThan 0 -Because "batrix's own hooks stay"
   }
 
   It "turns off Gentle AI's telemetry and self-update in the profile's env" {
@@ -2327,9 +2367,9 @@ Describe "Gentle AI's installer: its Claude Code edition, with batrix's own on t
   It "keeps batrix's output style and settings, and adds the installer's hooks but the telemetry ones" {
     Get-Content -Raw (Join-Path $sb.Home 'output-styles/gentleman.md') | Should -Not -Match "Gentle AI's output style"
     $commands = @($settings['hooks'].Values | ForEach-Object { $_ } | ForEach-Object { $_['hooks'] } | ForEach-Object { $_['command'] })
-    $commands | Should -Contain "`"$installer`" review stop-hook --agent claude-code"
+    $commands | Should -Contain "`"$copy`" review stop-hook --agent claude-code"
     $prompt = @($settings['hooks']['UserPromptSubmit'] | ForEach-Object { $_['hooks'] } | ForEach-Object { $_['command'] })
-    $prompt | Should -Contain "`"$installer`" skill-registry refresh --quiet"
+    $prompt | Should -Contain "`"$copy`" skill-registry refresh --quiet"
     @($prompt | Where-Object { $_ -match 'codegraph' }).Count | Should -BeGreaterThan 0 -Because "batrix's own prompt hook comes first and stays"
     @($commands | Where-Object { $_ -match 'telemetry' }) | Should -HaveCount 0
     $settings['hooks'].Contains('SubagentStop') | Should -BeFalse
@@ -2370,6 +2410,14 @@ Describe "Gentle AI's installer: its Claude Code edition, with batrix's own on t
 
   It 'finds nothing to change on doctor right after' {
     $doctor.ExitCode | Should -Be 0 -Because $doctor.Text
+  }
+
+  # Last: it deletes the copy.
+  It "says on doctor that a Gentle AI hook's program is gone when its copy is deleted" {
+    Remove-Item -LiteralPath $copy -Force
+    $gone = Invoke-Batrix $sb @('doctor', '-Offline') -Environment $vars
+    $gone.ExitCode | Should -Be 1 -Because $gone.Text
+    @([regex]::Matches($gone.Text, "Gentle AI's hooks run \S*batrix[\\/]bin[\\/]gentle-ai\.ps1, which is not there")) | Should -HaveCount 1
   }
 }
 
@@ -2552,6 +2600,19 @@ Describe 'commands of your own' {
     (Invoke-Batrix $sb @('doctor', '-Offline')).Text | Should -Not -Match 'commands/own\.md'
     (Invoke-Batrix $sb @('export')).ExitCode | Should -Be 0
     Join-Path $sb.Repo 'claude/commands/own.md' | Should -Not -Exist
+    Join-Path $sb.Repo 'claude/commands/rdd.md' | Should -Exist
+  }
+
+  It "keeps a repository command batrix does not ship on export, without calling it gone" {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'repo-command')
+    $deploy = Join-Path $sb.Repo 'claude/commands/deploy.md'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $deploy) | Out-Null
+    Set-Content -LiteralPath $deploy -Value 'The repository deploy command.'
+    (Invoke-Batrix $sb @('install', '-SkipPlugins')).ExitCode | Should -Be 0
+    $export = Invoke-Batrix $sb @('export')
+    $export.ExitCode | Should -Be 0 -Because $export.Text
+    $export.Text | Should -Not -Match 'commands/deploy\.md'
+    Get-Content -Raw $deploy | Should -Match 'The repository deploy command\.'
     Join-Path $sb.Repo 'claude/commands/rdd.md' | Should -Exist
   }
 }
