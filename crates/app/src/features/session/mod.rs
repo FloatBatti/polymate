@@ -22,6 +22,7 @@ mod attachments;
 pub(crate) mod builtins;
 pub mod chat_width;
 pub mod claude_compaction;
+mod composer_tools;
 mod events;
 mod fork;
 pub mod input_style;
@@ -299,6 +300,8 @@ pub struct SessionView {
     /// so each one is asked once.
     title_asked: Option<u64>,
     _title_task: Task<()>,
+    /// The composer's Refine, while it runs or can be undone.
+    refine: composer_tools::Refine,
     active_shell: Option<usize>,
     banner: crate::shared::banner::BannerConfig,
     banner_reveal: f32,
@@ -582,6 +585,7 @@ impl SessionView {
             restored_title: None,
             title_asked: None,
             _title_task: Task::ready(()),
+            refine: composer_tools::Refine::Idle,
             active_shell: None,
             credentials_reload: None,
             banner: crate::shared::banner::read_config(&pi_rpc::resolve_homes().config),

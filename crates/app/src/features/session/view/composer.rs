@@ -657,6 +657,14 @@ impl SessionView {
             .tooltip(language::text(cx, "session.composer.attach_tooltip"))
             .disabled(!ready)
             .on_click(cx.listener(|this, _, window, cx| this.pick_attachments(window, cx)));
+        // Attach, Refine and Handoff: the tools beside the draft.
+        let tools = h_flex()
+            .flex_none()
+            .gap_0p5()
+            .items_center()
+            .child(attach)
+            .child(self.render_refine(cx))
+            .child(self.render_handoff(cx));
         // The model, effort and plan chips every style keeps together.
         let controls = h_flex()
             .min_w_0()
@@ -763,7 +771,7 @@ impl SessionView {
                             .child(text)
                             .child(
                                 row()
-                                    .child(attach)
+                                    .child(tools)
                                     .child(controls)
                                     .child(spacer())
                                     .children(ring)
@@ -794,7 +802,7 @@ impl SessionView {
                                 .mx_1()
                                 .bg(ui::border()),
                         )
-                        .child(attach)
+                        .child(tools)
                         .child(spacer())
                         .children(ring)
                         .children(usage)
@@ -836,7 +844,7 @@ impl SessionView {
                                 .child("❀"),
                         )
                         .child(segment(div()).min_w_0().flex_shrink(1.).child(controls))
-                        .child(segment(div()).px_1().child(attach))
+                        .child(segment(div()).px_1().child(tools))
                         .child(spacer())
                         .children(ring)
                         .children(usage.map(|usage| {
@@ -899,7 +907,7 @@ impl SessionView {
                         // Attach and send sit centered on the last line of
                         // text: each in a box as tall as one line with the
                         // text area's padding.
-                        .child(on_text_line(attach))
+                        .child(on_text_line(tools))
                         .child(
                             v_flex()
                                 .flex_1()
@@ -939,7 +947,7 @@ impl SessionView {
                     .child(
                         row()
                             .px_0p5()
-                            .child(attach)
+                            .child(tools)
                             .child(spacer())
                             .children(ring)
                             .children(usage)
@@ -1155,6 +1163,57 @@ fn on_text_line(element: impl IntoElement) -> Div {
             .items_center()
             .child(element),
     )
+}
+
+impl SessionView {
+    /// Refine: rewrite the draft into a well-structured prompt; while it
+    /// runs, a spinner; once done, Undo (in the accent) brings the draft
+    /// back.
+    fn render_refine(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::features::session::composer_tools::RefineButton;
+        let state = self.refine_button(cx);
+        let (icon, tip, color) = match state {
+            RefineButton::Undo => (
+                IconName::Undo2,
+                "session.composer.refine_undo",
+                ui::accent(),
+            ),
+            RefineButton::Running => (
+                IconName::WandSparkles,
+                "session.composer.refining",
+                ui::accent(),
+            ),
+            RefineButton::Refine { .. } => (
+                IconName::WandSparkles,
+                "session.composer.refine",
+                ui::muted(),
+            ),
+        };
+        Button::new("composer-refine")
+            .debug_selector(|| "composer-refine".into())
+            .ghost()
+            .xsmall()
+            .text_color(color)
+            .icon(Icon::new(icon))
+            .loading(state == RefineButton::Running)
+            .tooltip(language::text(cx, tip))
+            .disabled(matches!(state, RefineButton::Refine { enabled: false }))
+            .on_click(cx.listener(|this, _, window, cx| this.press_refine(window, cx)))
+    }
+
+    /// Handoff: the agent writes `handoff.md` for a fresh conversation,
+    /// asked out of the chat.
+    fn render_handoff(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        Button::new("composer-handoff")
+            .debug_selector(|| "composer-handoff".into())
+            .ghost()
+            .xsmall()
+            .text_color(ui::muted())
+            .icon(Icon::new(IconName::NotebookPen))
+            .tooltip(language::text(cx, "session.composer.handoff"))
+            .disabled(!self.handoff_ready())
+            .on_click(cx.listener(|this, _, _, cx| this.send_handoff(cx)))
+    }
 }
 
 /// The × in an attachment's top-right corner.
