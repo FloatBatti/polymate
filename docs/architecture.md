@@ -213,7 +213,7 @@ settings/
 ├── services/       # blocking work off the UI thread: snapshot load, upgrades
 ├── layout.rs       # row, section, or_dash
 ├── snapshot.rs     # reading the configuration and launcher probes
-├── claude.rs       # Claude Code session and bridge plan
+├── claude.rs       # Claude Code sign-in per Claude profile
 ├── background.rs   # background subagents policy and Gentle AI section
 ├── upgrade.rs      # gentle-shell upgrade, its result and the card
 ├── packages.rs     # install and remove packages

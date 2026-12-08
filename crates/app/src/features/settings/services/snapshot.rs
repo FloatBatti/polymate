@@ -1,8 +1,8 @@
 //! Read and enrich one configuration snapshot, in phases.
 //!
 //! Runs only on the background executor. The files come first, so
-//! Configuration shows at once; then the launcher probe; the Claude Code and
-//! update checks run only for the pages that show them. Each phase keeps the
+//! Configuration shows at once; then the launcher probe; the update checks
+//! run only for the page that shows them. Each phase keeps the
 //! order and rules of the prior single `load`.
 
 use std::path::Path;

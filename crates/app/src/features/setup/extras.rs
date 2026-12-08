@@ -540,7 +540,7 @@ pub fn upgrade_engram(log: &Log, words: &Words) -> Result<String, String> {
     engram_version().ok_or_else(|| words.engram_updated_but_no_run.clone())
 }
 
-// ── Provider and Claude Code ───────────────────────────────────────────────
+// ── Provider ───────────────────────────────────────────────────────────────
 
 fn json_keys(path: &Path, field: Option<&str>) -> Vec<String> {
     let Some(value) = std::fs::read_to_string(path)
@@ -832,7 +832,7 @@ mod tests {
     }
 
     #[test]
-    fn an_installed_claude_bridge_with_a_claude_code_login_is_no_provider() {
+    fn an_installed_claude_bridge_is_no_provider() {
         if ENV_KEYS
             .iter()
             .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
