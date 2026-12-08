@@ -1,4 +1,4 @@
-//! The startup banner: batrix-ai's emblem (a point floating between code
+//! The startup banner: polymate's emblem (a point floating between code
 //! braces, braille art) and its pixel wordmark, drawn as real pixels instead of
 //! terminal glyphs. The emblem keeps the name `ROSE` from the code this fork
 //! started from; palettes and `banner.json` semantics follow gentle-pi
@@ -246,7 +246,7 @@ impl Palette {
             Self::Pink => (c(255, 118, 195), c(255, 118, 195), c(120, 45, 80)),
             Self::Cyan => (c(95, 210, 255), c(105, 220, 255), c(25, 80, 100)),
             Self::Yellow => (c(255, 210, 95), c(255, 215, 105), c(105, 75, 25)),
-            // Phosphor green, batrix-ai's look (Matrix).
+            // Phosphor green, polymate's look (Matrix).
             Self::Green => (c(0, 255, 65), c(0, 255, 65), c(10, 74, 30)),
         }
     }

@@ -6,7 +6,7 @@
 //!   account is logged out.
 //! - macOS: a launchd agent in `~/Library/LaunchAgents`, at login, kept
 //!   alive.
-//! - Windows: `batrix-ai-server start` in the account's `Run` key, at
+//! - Windows: `polymate-server start` in the account's `Run` key, at
 //!   sign-in. No administrator is needed for any of them.
 
 use std::path::{Path, PathBuf};
@@ -23,11 +23,11 @@ use crate::local;
 use crate::paths::{self, Paths};
 
 /// The systemd user unit (Linux).
-const UNIT: &str = "batrix-ai-server.service";
+const UNIT: &str = "polymate-server.service";
 /// The launchd agent's label (macOS).
-const LABEL: &str = "dev.floatbatti.batrix-ai.server";
+const LABEL: &str = "dev.floatbatti.polymate.server";
 /// The `Run` value (Windows).
-const RUN_VALUE: &str = "batrix-ai Server";
+const RUN_VALUE: &str = "polymate Server";
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// How long the server may take to answer a client here.
@@ -181,7 +181,7 @@ pub fn status(paths: &Paths) -> Result<()> {
 /// every list a person sees.
 pub fn list(paths: &Paths, json: bool) -> Result<()> {
     let connection = connect(paths).map_err(|error| {
-        anyhow!("no server runs here ({error:#}); `batrix-ai-server start` starts one")
+        anyhow!("no server runs here ({error:#}); `polymate-server start` starts one")
     })?;
     connection.send(&json!({"type": "list"}))?;
     let listed = loop {
@@ -384,7 +384,7 @@ fn unit_text(exe: &Path, args: &[String], log: &Path) -> String {
     let log = log.display();
     format!(
         "[Unit]\n\
-         Description=batrix-ai server (agent sessions for batrix-ai)\n\
+         Description=polymate server (agent sessions for polymate)\n\
          \n\
          [Service]\n\
          ExecStart={command}\n\
@@ -555,13 +555,13 @@ mod tests {
 
     #[test]
     fn the_unit_runs_the_installed_binary_with_its_options_logs_and_restarts_it() {
-        let exe = Path::new("/home/me/.local/bin/batrix-ai-server");
-        let log = Path::new("/home/me/.local/state/batrix-ai-server/server.log");
+        let exe = Path::new("/home/me/.local/bin/polymate-server");
+        let log = Path::new("/home/me/.local/state/polymate-server/server.log");
         let text = unit_text(exe, &[], log);
-        assert!(text.contains("ExecStart=\"/home/me/.local/bin/batrix-ai-server\" run\n"));
+        assert!(text.contains("ExecStart=\"/home/me/.local/bin/polymate-server\" run\n"));
         assert!(
             text.contains(
-                "StandardOutput=append:/home/me/.local/state/batrix-ai-server/server.log\n"
+                "StandardOutput=append:/home/me/.local/state/polymate-server/server.log\n"
             )
         );
         assert!(text.contains("StandardError=append:"));
@@ -576,14 +576,14 @@ mod tests {
     #[test]
     fn the_launch_agent_runs_the_server_with_its_options_and_logs() {
         let args = [
-            "/Users/me/.local/bin/batrix-ai-server".to_string(),
+            "/Users/me/.local/bin/polymate-server".to_string(),
             "run".into(),
         ]
         .into_iter()
         .chain(options().args())
         .collect::<Vec<_>>();
         let text = plist_text(&args, Path::new("/Users/me/Library/A & B/server.log"));
-        assert!(text.contains("<string>dev.floatbatti.batrix-ai.server</string>"));
+        assert!(text.contains("<string>dev.floatbatti.polymate.server</string>"));
         assert!(text.contains("<string>--tailnet=47471</string>"));
         assert!(text.contains("<string>/Users/me/Library/A &amp; B/server.log</string>"));
         assert!(text.contains("<key>SuccessfulExit</key>"));
@@ -592,11 +592,11 @@ mod tests {
     #[test]
     fn the_run_key_starts_the_server_detached() {
         let exe = Path::new(
-            r"C:\Users\Ana Li\AppData\Local\Programs\batrix-ai-server\batrix-ai-server.exe",
+            r"C:\Users\Ana Li\AppData\Local\Programs\polymate-server\polymate-server.exe",
         );
         assert_eq!(
             run_line(exe, &["--tailnet=47471".into()]),
-            r#""C:\Users\Ana Li\AppData\Local\Programs\batrix-ai-server\batrix-ai-server.exe" start --tailnet=47471"#
+            r#""C:\Users\Ana Li\AppData\Local\Programs\polymate-server\polymate-server.exe" start --tailnet=47471"#
         );
         assert_eq!(
             strip_verbatim(Path::new(r"\\?\C:\Tools\gss.exe")),

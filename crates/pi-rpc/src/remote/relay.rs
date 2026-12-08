@@ -27,7 +27,7 @@
 //!   question `id`. The first answer wins, from any client.
 //! - `{"type":"open","id":"…","cwd":"…"}`: start a session in the host's
 //!   folder `cwd`; the host answers `opened` with the device's `id`. The
-//!   host (`batrix-ai-server`) starts an agent there. A client on its
+//!   host (`polymate-server`) starts an agent there. A client on its
 //!   own machine (its local endpoint) may add
 //!   `"launch":{"env":[["GENTLE_UI_MODE","full"]],"systemPrompt":"…","extensions":["…"],"path":["…"]}`
 //!   ([`Launch`]: variables from [`LAUNCH_ENV`] only, never others; the
@@ -156,7 +156,7 @@ pub const LAUNCH_ENV: [&str; 4] = [
     "GENTLE_UI_MODE",
     "GENTLE_DESIGN_OPEN_BROWSER",
     "GENTLE_CANVAS_FILE",
-    "BATRIX_AI_INSTANCE",
+    "POLYMATE_INSTANCE",
 ];
 
 /// The generative UI's event prompt (`gentle_core::genui::EVENT_COMMAND`,

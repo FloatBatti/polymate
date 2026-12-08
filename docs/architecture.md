@@ -31,7 +31,7 @@ flowchart TD
 | `crates/app` | Binary, composition, feature state, GPUI views, and the effects (files, processes, sound) of the logic that lives in `core`. |
 | `crates/core` (`gentle-core`) | Pure logic with no GPUI or IO: transcript and subagent activity models, tool summaries, permission mode, jobs and ODD phase, `/` command routing, `notifications.json` policy, usage and statistics models, the profile and model routing model, `list_nav` (keyboard selection in lists and popovers) and `vim_keys` (the opt-in vim-style navigation setting). |
 | `crates/pi-rpc` | Backend resolution and launch, JSONL transport, authentication and protocol types, and the remote relay's transport and messages (TLS between paired machines, plain over a local socket or SSH). |
-| `crates/server` (`batrix-ai-server`) | The headless server: agent sessions that keep running with no window or client, served over the relay on an owner-only local socket and reached from other machines with `ssh HOST batrix-ai-server stdio`, over Tailscale, or by devices paired with its pairing host (`pairing.rs`, set from this machine's app; it keeps listening after the app quits). Its own binary because the app links GPUI, which a machine without a desktop can't run. Depends on `pi-rpc` only. |
+| `crates/server` (`polymate-server`) | The headless server: agent sessions that keep running with no window or client, served over the relay on an owner-only local socket and reached from other machines with `ssh HOST polymate-server stdio`, over Tailscale, or by devices paired with its pairing host (`pairing.rs`, set from this machine's app; it keeps listening after the app quits). Its own binary because the app links GPUI, which a machine without a desktop can't run. Depends on `pi-rpc` only. |
 | `packaging` | Packaging and distribution integration per operating system. |
 
 `crates/pi-rpc` is a stable boundary: it knows nothing about GPUI, windows, tabs or visual components. `crates/app` depends on it, never the other way around.
@@ -96,7 +96,7 @@ crates/
 │                                # ui, overlay (live indicators' layer), floating, themes, backdrop (theme scenes), assets, banner, surge, pane, gentle_state, qr
 ├── core/                        # shared pure logic (gentle-core)
 ├── pi-rpc/
-└── server/                      # batrix-ai-server: host (sessions, clients, relay), bridge (stdio), service (start, stop, systemd)
+└── server/                      # polymate-server: host (sessions, clients, relay), bridge (stdio), service (start, stop, systemd)
 ```
 
 Paths follow the folder: `crate::features::session`, `crate::shared::ui`, `crate::platform::instance`. Each feature is a `features/<name>/` folder: `mod.rs` keeps its public types and API, and child modules add `impl` blocks and mark what they share as `pub(super)`. A new feature goes in `features/` as a folder even if it starts as a single file; something moves to `shared/` only when more than one feature uses it and it has no product logic.

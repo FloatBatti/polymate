@@ -29,7 +29,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # batrix-ai is a private fork: only the Windows build is warmed,
+          # polymate is a private fork: only the Windows build is warmed,
           # to spend fewer Actions minutes.
           - os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -80,4 +80,4 @@ jobs:
           if [[ "$RUNNER_OS" == macOS ]]; then export MACOSX_DEPLOYMENT_TARGET=11.0; fi
           config=()
           if [[ "$RUNNER_OS" == Windows ]]; then config=(--config packaging/windows/cargo-config.toml); fi
-          cargo "${config[@]}" build --profile dist --locked -p batrix-ai --target "${{ matrix.target }}"
+          cargo "${config[@]}" build --profile dist --locked -p polymate --target "${{ matrix.target }}"

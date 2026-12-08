@@ -1,7 +1,7 @@
-//! `batrix-ai-server rpc <session>`: one of this machine's sessions in
+//! `polymate-server rpc <session>`: one of this machine's sessions in
 //! Pi's own RPC protocol (the JSONL of `gentle-shell --mode rpc`) on stdin
 //! and stdout, for a terminal or a script, over SSH too
-//! (`ssh HOST batrix-ai-server rpc <session>`). It is one more
+//! (`ssh HOST polymate-server rpc <session>`). It is one more
 //! attachment of the session, like a Desktop tab: it never starts an agent
 //! and never opens the session's file.
 //!
@@ -222,7 +222,7 @@ impl Bridge {
                     None => {
                         // An answer refused, or a detach after the session
                         // let go: no Pi record says so.
-                        eprintln!("batrix-ai-server: {reason}");
+                        eprintln!("polymate-server: {reason}");
                         Relayed::Nothing
                     }
                 }

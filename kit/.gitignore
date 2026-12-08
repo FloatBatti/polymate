@@ -1,5 +1,5 @@
 *.tmp
 **/.claude-plugin/types/
-float.local.json
+poly.local.json
 odd/
-batrix.cache.json
+poly.cache.json

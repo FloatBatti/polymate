@@ -30,7 +30,7 @@ pub fn set_typing(choice: TypingKisses, cx: &mut App) {
     if let Some(path) = themes::store_path()
         && let Err(err) = themes::write_key(&path, typing_kisses::KEY, choice.to_json())
     {
-        eprintln!("batrix-ai: could not save the typing kisses: {err}");
+        eprintln!("polymate: could not save the typing kisses: {err}");
     }
 }
 

@@ -18,20 +18,49 @@ mod helpers;
 pub const PROVIDER: &str = "anthropic";
 
 /// The app's `gentle_ui` tool as Claude Code names it: served to each tab as
-/// `ui` by the app's MCP server `batrix`. The transcript shows it under Pi's
+/// `ui` by the app's MCP server `polymate`. The transcript shows it under Pi's
 /// name, `gentle_ui`, so both engines draw the same panels.
-pub const GENUI_TOOL: &str = "mcp__batrix__ui";
+pub const GENUI_TOOL: &str = "mcp__polymate__ui";
 
 /// Gentle Shell's `gentle_design` and `gentle_design_comments`, served by
 /// the same server as `design` and `design_comments` when Gentle Shell is
 /// installed; the transcript shows them under Pi's names too.
-pub const DESIGN_TOOL: &str = "mcp__batrix__design";
-pub const DESIGN_COMMENTS_TOOL: &str = "mcp__batrix__design_comments";
+pub const DESIGN_TOOL: &str = "mcp__polymate__design";
+pub const DESIGN_COMMENTS_TOOL: &str = "mcp__polymate__design_comments";
 
 /// Whether `name` is a tool of the app's MCP server, whose results carry
-/// what the app shows in `_meta.batrix.details`.
+/// what the app shows in `_meta.polymate.details`.
 fn served(name: &str) -> bool {
     matches!(name, GENUI_TOOL | DESIGN_TOOL | DESIGN_COMMENTS_TOOL)
+}
+
+/// The app's MCP server was `batrix` before the app was renamed polymate:
+/// transcripts saved then name its tools and their `_meta` under it.
+const FORMER_SERVER: &str = "batrix";
+
+/// `name` as the app names it today: a tool of the former server becomes
+/// the same tool of `polymate`.
+fn current_name(name: &str) -> &str {
+    match name
+        .strip_prefix("mcp__")
+        .and_then(|rest| rest.strip_prefix(FORMER_SERVER))
+    {
+        Some("__ui") => GENUI_TOOL,
+        Some("__design") => DESIGN_TOOL,
+        Some("__design_comments") => DESIGN_COMMENTS_TOOL,
+        _ => name,
+    }
+}
+
+/// What a served tool's `result` carries for the app, under today's server
+/// name or the former one.
+fn served_details(result: &Value) -> Value {
+    let meta = &result["_meta"];
+    if meta["polymate"]["details"].is_null() {
+        meta[FORMER_SERVER]["details"].clone()
+    } else {
+        meta["polymate"]["details"].clone()
+    }
 }
 
 /// Claude Code's stdin line for the app's `prompt` command
@@ -584,7 +613,7 @@ impl Translator {
             if self.calls.contains_key(call_id) {
                 continue;
             }
-            let name = block["name"].as_str().unwrap_or_default();
+            let name = current_name(block["name"].as_str().unwrap_or_default());
             if name == GENUI_TOOL {
                 self.open_genui = Some(call_id.to_string());
             }
@@ -640,7 +669,7 @@ impl Translator {
                     if self.open_genui.as_deref() == Some(call_id) {
                         self.open_genui = None;
                     }
-                    record["tool_use_result"]["_meta"]["batrix"]["details"].clone()
+                    served_details(&record["tool_use_result"])
                 }
                 _ => Value::Null,
             };
@@ -737,11 +766,11 @@ pub fn transcript_messages(text: &str) -> Vec<Value> {
                             edit_diff(input).map_or(Value::Null, |diff| json!({"diff": diff}))
                         }
                         Some((name, _)) if served(name) => {
-                            let saved = &record["toolUseResult"]["_meta"]["batrix"]["details"];
+                            let saved = served_details(&record["toolUseResult"]);
                             if saved.is_null() {
-                                record["tool_use_result"]["_meta"]["batrix"]["details"].clone()
+                                served_details(&record["tool_use_result"])
                             } else {
-                                saved.clone()
+                                saved
                             }
                         }
                         _ => Value::Null,
@@ -780,7 +809,7 @@ fn transcript_blocks(content: &Value, calls: &mut HashMap<String, (String, Value
                 .map(|thinking| json!({"type": "thinking", "thinking": thinking})),
             Some("tool_use") => {
                 let id = block["id"].as_str()?;
-                let name = block["name"].as_str().unwrap_or_default();
+                let name = current_name(block["name"].as_str().unwrap_or_default());
                 calls.insert(id.to_string(), (name.to_string(), block["input"].clone()));
                 let (pi_name, arguments) = tool_call(name, &block["input"]);
                 Some(json!({
@@ -1211,7 +1240,7 @@ mod tests {
         let end = t.record(&json!({"type": "user", "parent_tool_use_id": null,
             "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call-1",
                 "content": [{"type": "text", "text": "Board \"Sprint\" (sprint, v1) is shown"}]}]},
-            "tool_use_result": {"content": "Board", "_meta": {"batrix": {"details": surface}}}}));
+            "tool_use_result": {"content": "Board", "_meta": {"polymate": {"details": surface}}}}));
         assert_eq!(end[0]["result"]["details"], surface);
         assert_eq!(t.open_genui_call(), None);
 
@@ -1364,7 +1393,7 @@ mod tests {
         let end = t.record(&json!({"type": "user", "parent_tool_use_id": null,
             "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "d-1",
                 "content": [{"type": "text", "text": "Design canvas: http://127.0.0.1:5000/t/d/login/"}]}]},
-            "tool_use_result": {"content": "Design canvas", "_meta": {"batrix": {"details": canvas}}}}));
+            "tool_use_result": {"content": "Design canvas", "_meta": {"polymate": {"details": canvas}}}}));
         assert_eq!(end[0]["toolName"], "gentle_design");
         assert_eq!(end[0]["result"]["details"], canvas);
         // Every tool's end names it, as Pi's do.
@@ -1380,7 +1409,7 @@ mod tests {
             json!({"type": "assistant", "message": {"id": "m1", "content": [
                 {"type": "tool_use", "id": "d1", "name": DESIGN_TOOL, "input": {"action": "open"}}]}}),
             json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "d1", "content": [{"type": "text", "text": "open"}]}]},
-                "toolUseResult": {"_meta": {"batrix": {"details": canvas}}}}),
+                "toolUseResult": {"_meta": {"polymate": {"details": canvas}}}}),
         ]);
         let messages = transcript_messages(&text);
         assert_eq!(messages[0]["content"][0]["name"], "gentle_design");
@@ -1395,13 +1424,35 @@ mod tests {
                 {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "ls"}},
             ]}}),
             json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "g1", "content": [{"type": "text", "text": "shown"}]}]},
-                "toolUseResult": {"_meta": {"batrix": {"details": {"surface": 1}}}}}),
+                "toolUseResult": {"_meta": {"polymate": {"details": {"surface": 1}}}}}),
         ]);
         let messages = transcript_messages(&text);
         assert_eq!(messages[0]["content"][0]["name"], crate::genui::TOOL);
         assert_eq!(messages[0]["content"][1]["name"], "bash");
         assert_eq!(messages[1]["details"], json!({"surface": 1}));
         assert_eq!(messages.len(), 2, "the Bash call has no result");
+    }
+
+    #[test]
+    fn a_session_saved_before_the_rename_keeps_its_panels_and_designs() {
+        let text = saved(&[
+            json!({"type": "assistant", "message": {"id": "m1", "content": [
+                {"type": "tool_use", "id": "g1", "name": "mcp__batrix__ui", "input": {"title": "T"}},
+                {"type": "tool_use", "id": "d1", "name": "mcp__batrix__design_comments", "input": {"action": "list"}},
+            ]}}),
+            json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "g1", "content": [{"type": "text", "text": "shown"}]}]},
+                "toolUseResult": {"_meta": {"batrix": {"details": {"surface": 1}}}}}),
+            json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "d1", "content": [{"type": "text", "text": "none"}]}]},
+                "toolUseResult": {"_meta": {"batrix": {"details": {"comments": []}}}}}),
+        ]);
+        let messages = transcript_messages(&text);
+        assert_eq!(messages[0]["content"][0]["name"], crate::genui::TOOL);
+        assert_eq!(messages[0]["content"][1]["name"], "gentle_design_comments");
+        assert_eq!(messages[1]["details"], json!({"surface": 1}));
+        assert_eq!(messages[2]["details"], json!({"comments": []}));
+        // Another server's tool keeps its own name.
+        assert_eq!(current_name("mcp__batrixx__ui"), "mcp__batrixx__ui");
+        assert_eq!(current_name("mcp__other__ui"), "mcp__other__ui");
     }
 
     #[test]

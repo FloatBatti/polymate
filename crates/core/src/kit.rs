@@ -1,6 +1,6 @@
-//! batrix, the Claude Code setup tool, as the app sees it: what
-//! `batrix api state` answers, the choices `batrix api save` takes, the
-//! JSON events its actions print under `BATRIX_EVENTS=json`, and the command
+//! poly, the Claude Code setup tool, as the app sees it: what
+//! `poly api state` answers, the choices `poly api save` takes, the
+//! JSON events its actions print under `POLYMATE_EVENTS=json`, and the command
 //! line of each action. Running it is the app's (`features::kit`).
 
 use std::collections::BTreeMap;
@@ -11,12 +11,12 @@ use serde_json::{Map, Value, json};
 /// The model preset whose models the person picks one by one.
 pub const CUSTOM_PRESET: &str = "custom";
 
-/// `batrix api state`: the current choices, every option and the saved
+/// `poly api state`: the current choices, every option and the saved
 /// update check.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct State {
-    /// batrix's branch and commit, as "main @ 778a520"; empty outside a
+    /// poly's branch and commit, as "main @ 778a520"; empty outside a
     /// git checkout.
     pub version: String,
     pub scope: Scope,
@@ -62,7 +62,7 @@ pub struct AgentModel {
     pub effort: String,
 }
 
-/// One value of a single choice, as batrix words it in its language.
+/// One value of a single choice, as poly words it in its language.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Choice {
@@ -84,7 +84,7 @@ pub struct PluginOption {
 #[serde(default)]
 pub struct SkillOption {
     pub name: String,
-    /// `repository` (kept in batrix) or `catalog` (from its own repository).
+    /// `repository` (kept in poly) or `catalog` (from its own repository).
     pub kind: String,
     pub description: String,
     pub repo: Option<String>,
@@ -93,13 +93,13 @@ pub struct SkillOption {
 }
 
 impl SkillOption {
-    /// One that comes with batrix (`repository`), not a catalog extra.
-    pub fn comes_with_batrix(&self) -> bool {
+    /// One that comes with poly (`repository`), not a catalog extra.
+    pub fn comes_with_poly(&self) -> bool {
         self.kind == "repository"
     }
 }
 
-/// Where a skill is installed, each `None` where batrix does not put it
+/// Where a skill is installed, each `None` where poly does not put it
 /// (Gentle Shell not found, a project scope, a skill for Claude Code only).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -118,7 +118,7 @@ pub enum Installed {
     Ok,
     /// There, but not what install puts there now.
     Outdated,
-    /// A folder of that name batrix did not install.
+    /// A folder of that name poly did not install.
     Untracked,
     /// Not there.
     Missing,
@@ -139,7 +139,7 @@ pub struct ModelPreset {
     pub agents: BTreeMap<String, AgentModel>,
 }
 
-/// batrix writes `null` where a preset has no models (the custom one).
+/// poly writes `null` where a preset has no models (the custom one).
 fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -166,9 +166,9 @@ pub struct Options {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Updates {
-    /// Commits the kit is behind its remote (the kit's `floatAi` key, kept
+    /// Commits the kit is behind its remote (the kit's `poly` key, kept
     /// so choices and caches written before the rename still read).
-    #[serde(rename = "floatAi")]
+    #[serde(rename = "poly")]
     pub kit: Option<u32>,
     /// Tools with a newer version.
     pub tools: Option<Vec<String>>,
@@ -190,12 +190,12 @@ impl Updates {
     }
 }
 
-/// Reads `batrix api state`'s output (PowerShell may start it with a BOM).
+/// Reads `poly api state`'s output (PowerShell may start it with a BOM).
 pub fn parse_state(text: &str) -> Result<State, String> {
     serde_json::from_str(text.trim_start_matches('\u{feff}').trim()).map_err(|e| e.to_string())
 }
 
-/// What `batrix api save` answers: the file it wrote, or why it refused.
+/// What `poly api save` answers: the file it wrote, or why it refused.
 pub fn parse_save(text: &str) -> Result<String, String> {
     let value: Value = serde_json::from_str(text.trim_start_matches('\u{feff}').trim())
         .map_err(|_| text.trim().to_string())?;
@@ -213,7 +213,7 @@ pub fn parse_save(text: &str) -> Result<String, String> {
 }
 
 impl Choices {
-    /// The JSON `batrix api save` takes: every choice the person can
+    /// The JSON `poly api save` takes: every choice the person can
     /// change, the models only for the custom preset (any other preset
     /// names its own).
     pub fn to_save(&self) -> Value {
@@ -269,7 +269,7 @@ impl Choices {
     }
 }
 
-/// One line of an action's output under `BATRIX_EVENTS=json`.
+/// One line of an action's output under `POLYMATE_EVENTS=json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventKind {
     Section,
@@ -284,7 +284,7 @@ pub enum EventKind {
     Update,
     Done,
     Error,
-    /// A line that is not a JSON event (a program batrix does not wrap yet).
+    /// A line that is not a JSON event (a program poly does not wrap yet).
     Raw,
 }
 
@@ -333,14 +333,14 @@ pub fn parse_event(line: &str) -> Option<Event> {
     })
 }
 
-/// What the batrix screen can run.
+/// What the poly screen can run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Brings the machine (or the project) to the saved choices.
     Install,
     /// Reports what differs, changing nothing.
     Doctor,
-    /// Pulls the newest batrix and installs it.
+    /// Pulls the newest poly and installs it.
     Upgrade,
     /// Updates these tools.
     UpdateTools(Vec<String>),
@@ -351,7 +351,7 @@ pub enum Action {
 }
 
 impl Action {
-    /// batrix's arguments for it; `project` adds `-Project` where the
+    /// poly's arguments for it; `project` adds `-Project` where the
     /// command takes one.
     pub fn args(&self, project: Option<&str>) -> Vec<String> {
         let mut args: Vec<String> = match self {
@@ -419,7 +419,7 @@ mod tests {
           {\"value\": \"custom\", \"detail\": \"choose each\", \"agents\": null}],
         \"models\": [\"opus\", \"sonnet\", \"haiku\"], \"efforts\": [\"\", \"low\", \"high\"]
       },
-      \"updates\": {\"floatAi\": 2, \"tools\": [\"codegraph\"], \"skills\": null}
+      \"updates\": {\"poly\": 2, \"tools\": [\"codegraph\"], \"skills\": null}
     }";
 
     #[test]
@@ -454,8 +454,8 @@ mod tests {
         )
         .unwrap();
         let skills = &state.options.skills;
-        assert!(skills[0].comes_with_batrix());
-        assert!(!skills[1].comes_with_batrix());
+        assert!(skills[0].comes_with_poly());
+        assert!(!skills[1].comes_with_poly());
         let installed = |i: usize| skills[i].installed.clone().unwrap();
         assert_eq!(installed(0).claude, Some(Installed::Outdated));
         assert_eq!(installed(0).gentle, Some(Installed::Builtin));
@@ -469,7 +469,7 @@ mod tests {
 
     #[test]
     fn state_rejects_text_that_is_not_json() {
-        assert!(parse_state("batrix: unknown command").is_err());
+        assert!(parse_state("poly: unknown command").is_err());
     }
 
     #[test]
@@ -498,8 +498,8 @@ mod tests {
     #[test]
     fn save_answers_read_as_path_or_error() {
         assert_eq!(
-            parse_save("{\"saved\":true,\"path\":\"C:/f/float.local.json\"}"),
-            Ok("C:/f/float.local.json".to_string())
+            parse_save("{\"saved\":true,\"path\":\"C:/f/poly.local.json\"}"),
+            Ok("C:/f/poly.local.json".to_string())
         );
         assert_eq!(
             parse_save("{\"error\":\"unknown persona: pirate\"}"),

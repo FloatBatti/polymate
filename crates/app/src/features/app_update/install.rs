@@ -144,7 +144,7 @@ pub(super) fn replace_file(target: &Path, new: &Path) -> io::Result<()> {
     result
 }
 
-/// `batrix-ai.exe` → `batrix-ai.exe.old`.
+/// `polymate.exe` → `polymate.exe.old`.
 pub(super) fn old_exe(exe: &Path) -> PathBuf {
     let mut name = exe.file_name().unwrap_or_default().to_os_string();
     name.push(".old");
@@ -166,12 +166,12 @@ pub(super) fn replace_running_exe(target: &Path, new: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The `batrix-ai-server` the installers put beside the app's `exe`.
+/// The `polymate-server` the installers put beside the app's `exe`.
 pub(super) fn server_beside(exe: &Path) -> PathBuf {
     exe.with_file_name(if cfg!(windows) {
-        "batrix-ai-server.exe"
+        "polymate-server.exe"
     } else {
-        "batrix-ai-server"
+        "polymate-server"
     })
 }
 
@@ -234,7 +234,7 @@ fn replace(target: &Target, payload: &Path, words: &Words) -> Result<(), Problem
             // The app is updated either way: an older server is replaced
             // when it connects (`pi_rpc::remote::local`), from this file.
             if let Err(error) = replace_server(exe, payload) {
-                eprintln!("the update kept the previous batrix-ai-server: {error}");
+                eprintln!("the update kept the previous polymate-server: {error}");
             }
             Ok(())
         }
@@ -298,16 +298,16 @@ mod tests {
     #[test]
     fn finds_bundles_and_targets() {
         let words = Words::english();
-        let exe = Path::new("/Applications/batrix-ai.app/Contents/MacOS/batrix-ai");
+        let exe = Path::new("/Applications/polymate.app/Contents/MacOS/polymate");
         assert_eq!(
             bundle_of(exe).as_deref(),
-            Some(Path::new("/Applications/batrix-ai.app"))
+            Some(Path::new("/Applications/polymate.app"))
         );
         assert_eq!(
             install_target(exe, "macos", &words),
-            Ok(Target::Bundle("/Applications/batrix-ai.app".into()))
+            Ok(Target::Bundle("/Applications/polymate.app".into()))
         );
-        let dev = Path::new("/src/batrix-ai/target/debug/batrix-ai");
+        let dev = Path::new("/src/polymate/target/debug/polymate");
         assert_eq!(bundle_of(dev), None);
         let problem = install_target(dev, "macos", &words).unwrap_err();
         assert!(problem.message.contains("build directory"));
@@ -315,9 +315,9 @@ mod tests {
         assert!(install_target(dev, "linux", &words).is_err());
         // The packaging profile, plain and cross-compiled, is a build dir too.
         for build in [
-            "/src/g/target/dist/batrix-ai",
-            "/src/g/target/x86_64-unknown-linux-gnu/dist/batrix-ai",
-            "/src/g/target/x86_64-pc-windows-msvc/release/batrix-ai.exe",
+            "/src/g/target/dist/polymate",
+            "/src/g/target/x86_64-unknown-linux-gnu/dist/polymate",
+            "/src/g/target/x86_64-pc-windows-msvc/release/polymate.exe",
         ] {
             assert!(
                 install_target(Path::new(build), "linux", &words).is_err(),
@@ -326,10 +326,10 @@ mod tests {
         }
         assert!(bundle_of(Path::new("/x/App/Contents/MacOS/bin")).is_none());
         let translocated = Path::new(
-            "/private/var/folders/x/AppTranslocation/ABC/d/batrix-ai.app/Contents/MacOS/batrix-ai",
+            "/private/var/folders/x/AppTranslocation/ABC/d/polymate.app/Contents/MacOS/polymate",
         );
         assert!(install_target(translocated, "macos", &words).is_err());
-        let installed = Path::new("/opt/gentle/batrix-ai");
+        let installed = Path::new("/opt/gentle/polymate");
         assert_eq!(
             install_target(installed, "linux", &words),
             Ok(Target::Exe(installed.into()))
@@ -339,8 +339,8 @@ mod tests {
     #[test]
     fn swaps_bundles() {
         let dir = temp_dir("swap");
-        let old = fake_bundle(&dir, "batrix-ai.app", "old");
-        let new = fake_bundle(&dir.join("download"), "batrix-ai.app", "new");
+        let old = fake_bundle(&dir, "polymate.app", "old");
+        let new = fake_bundle(&dir.join("download"), "polymate.app", "new");
         let staged = stage_beside(&new, &old).unwrap();
         assert_eq!(staged.parent(), old.parent());
         swap_dir(&old, &staged).unwrap();
@@ -355,14 +355,14 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         left.sort();
-        assert_eq!(left, ["batrix-ai.app", "download"]);
+        assert_eq!(left, ["download", "polymate.app"]);
         fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn failed_swap_keeps_the_original() {
         let dir = temp_dir("swap-fail");
-        let old = fake_bundle(&dir, "batrix-ai.app", "old");
+        let old = fake_bundle(&dir, "polymate.app", "old");
         assert!(swap_dir(&old, &dir.join("missing.app")).is_err());
         assert_eq!(
             fs::read_to_string(old.join("Contents/MacOS").join(BINARY)).unwrap(),
@@ -421,14 +421,14 @@ mod tests {
     #[test]
     fn replaces_running_exe_via_old() {
         let dir = temp_dir("exe");
-        let target = dir.join("batrix-ai.exe");
+        let target = dir.join("polymate.exe");
         fs::write(&target, "old").unwrap();
         let new = dir.join("download.exe");
         fs::write(&new, "new").unwrap();
         replace_running_exe(&target, &new).unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "new");
         assert_eq!(fs::read_to_string(old_exe(&target)).unwrap(), "old");
-        assert_eq!(old_exe(&target), dir.join("batrix-ai.exe.old"));
+        assert_eq!(old_exe(&target), dir.join("polymate.exe.old"));
         // A missing download leaves the original in place.
         fs::remove_file(old_exe(&target)).unwrap();
         assert!(replace_running_exe(&target, &dir.join("missing.exe")).is_err());

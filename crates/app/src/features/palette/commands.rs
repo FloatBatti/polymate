@@ -25,7 +25,7 @@ pub(super) fn screen_rows(tab_layout: TabLayout, claude: bool, cx: &App) -> Vec<
         meta: String::new(),
         detail,
         // The app's own name, the same in every language.
-        group: "batrix-ai".into(),
+        group: "Polymate".into(),
         action,
         pending: false,
         workspace: None,

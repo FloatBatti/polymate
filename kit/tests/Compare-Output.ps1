@@ -1,7 +1,7 @@
 #Requires -Version 7.5
 <#
 .SYNOPSIS
-  Runs batrix.ps1 commands at a base commit and in the working tree, each in its own
+  Runs poly.ps1 commands at a base commit and in the working tree, each in its own
   sandbox, and shows where their output differs.
 
 .DESCRIPTION
@@ -28,7 +28,7 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'TestHelpers.ps1')
 
-$work = Join-Path ([IO.Path]::GetTempPath()) "batrix-compare-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+$work = Join-Path ([IO.Path]::GetTempPath()) "poly-compare-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 
 # Output with what differs between two equal runs taken out: sandbox paths, backup times.
 function Format-Output([string] $Text, [string[]] $Roots) {
@@ -36,18 +36,18 @@ function Format-Output([string] $Text, [string[]] $Roots) {
     $full = [IO.Path]::GetFullPath($root)
     foreach ($form in @($full, $full.Replace('\', '/'), ($full -replace [regex]::Escape([Environment]::GetFolderPath('UserProfile')), '~'))) { $Text = $Text.Replace($form, '<SANDBOX>') }
   }
-  return ($Text -replace 'float-\d{8}-\d{6}', 'float-<TIME>') -split "`n"
+  return ($Text -replace 'poly-\d{8}-\d{6}', 'poly-<TIME>') -split "`n"
 }
 
 function Invoke-Side([string] $Name, [string] $Ref, [string] $Line, $SkillFrom) {
   $root = Join-Path $work "$Name-$([guid]::NewGuid().ToString('N').Substring(0, 6))"
-  $sb = New-BatrixSandbox $root $Ref $SkillFrom
+  $sb = New-PolySandbox $root $Ref $SkillFrom
   $arguments = @($Line -split '\s+' | Where-Object { $_ })
   if ($arguments[0] -eq 'menu') {
-    $run = Invoke-Batrix $sb -Environment @{ BATRIX_KEYS = 'Escape'; BATRIX_LINES = '30'; BATRIX_COLUMNS = '100' }
+    $run = Invoke-Poly $sb -Environment @{ POLYMATE_KEYS = 'Escape'; POLYMATE_LINES = '30'; POLYMATE_COLUMNS = '100' }
   } else {
-    if ($arguments[0] -ne 'install') { [void] (Invoke-Batrix $sb @('install', '-SkipPlugins')) }
-    $run = Invoke-Batrix $sb $arguments
+    if ($arguments[0] -ne 'install') { [void] (Invoke-Poly $sb @('install', '-SkipPlugins')) }
+    $run = Invoke-Poly $sb $arguments
   }
   return [pscustomobject]@{ Sandbox = $sb; Root = $root; Run = $run }
 }

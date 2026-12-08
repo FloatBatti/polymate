@@ -19,7 +19,7 @@ const GLASS: Glass = Glass {
 };
 
 const REGENERATE: &str =
-    "UPDATE_DESIGN_TOKENS=1 cargo test -p batrix-ai --bin batrix-ai design_tokens";
+    "UPDATE_DESIGN_TOKENS=1 cargo test -p polymate --bin polymate design_tokens";
 
 const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/design-tokens.svg");
 

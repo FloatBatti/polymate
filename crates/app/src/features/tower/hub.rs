@@ -122,7 +122,7 @@ mod tests {
 
     fn scratch(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("batrix-tower-hub-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("poly-tower-hub-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir.join("sessions")
     }
@@ -130,10 +130,10 @@ mod tests {
     #[test]
     fn writes_replaces_and_removes_a_floor() {
         let dir = scratch("write");
-        write(&dir, "batrix-1-2", r#"{"v":1}"#).unwrap();
-        write(&dir, "batrix-1-2", r#"{"v":2}"#).unwrap();
+        write(&dir, "poly-1-2", r#"{"v":1}"#).unwrap();
+        write(&dir, "poly-1-2", r#"{"v":2}"#).unwrap();
         assert_eq!(
-            fs::read_to_string(dir.join("batrix-1-2.json")).unwrap(),
+            fs::read_to_string(dir.join("poly-1-2.json")).unwrap(),
             r#"{"v":2}"#
         );
         let leftovers: Vec<_> = fs::read_dir(&dir)
@@ -142,8 +142,8 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty());
-        remove(&dir, "batrix-1-2");
-        assert!(!dir.join("batrix-1-2.json").exists());
+        remove(&dir, "poly-1-2");
+        assert!(!dir.join("poly-1-2.json").exists());
         let _ = fs::remove_dir_all(dir.parent().unwrap());
     }
 
@@ -158,14 +158,14 @@ mod tests {
     #[test]
     fn reads_each_action_once_oldest_first() {
         let dir = scratch("inbox");
-        let inbox = dir.parent().unwrap().join("inbox").join("batrix-1-2");
+        let inbox = dir.parent().unwrap().join("inbox").join("poly-1-2");
         fs::create_dir_all(&inbox).unwrap();
         fs::write(inbox.join("002.json"), "second").unwrap();
         fs::write(inbox.join("001.json"), "first").unwrap();
         fs::write(inbox.join(".003.tmp"), "partial").unwrap();
         fs::write(inbox.join("004.json"), "x".repeat(ACTION_MAX_BYTES + 1)).unwrap();
-        assert_eq!(take_actions(&dir, "batrix-1-2"), ["first", "second"]);
-        assert!(take_actions(&dir, "batrix-1-2").is_empty());
+        assert_eq!(take_actions(&dir, "poly-1-2"), ["first", "second"]);
+        assert!(take_actions(&dir, "poly-1-2").is_empty());
         assert!(!inbox.join("004.json").exists());
         assert!(inbox.join(".003.tmp").exists());
         assert!(take_actions(&dir, "../x").is_empty());

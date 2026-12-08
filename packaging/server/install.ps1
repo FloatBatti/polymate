@@ -1,25 +1,25 @@
-# Installs batrix-ai-server, the headless Gentle Shell server, on Windows
+# Installs polymate-server, the headless Gentle Shell server, on Windows
 # 10 or 11 from the project's GitHub releases, checking its SHA-256 against
 # the release's SHA256SUMS. No administrator needed.
 #
-#   irm https://raw.githubusercontent.com/FloatBatti/batrix-ai/main/packaging/server/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/FloatBatti/polymate/main/packaging/server/install.ps1 | iex
 #
 # With options, run it as a script block:
 #
 #   & ([scriptblock]::Create((irm …/install.ps1))) -Service -ServiceArgs '--tailnet'
 #
 #   -Version X.Y.Z   install that release (default: the latest)
-#   -InstallDir DIR  default: %LOCALAPPDATA%\Programs\batrix-ai-server,
+#   -InstallDir DIR  default: %LOCALAPPDATA%\Programs\polymate-server,
 #                    added to your user PATH
-#   -Service         then run `batrix-ai-server install`, which starts it
+#   -Service         then run `polymate-server install`, which starts it
 #                    now and when you sign in; -ServiceArgs go to it
 #   -DryRun          print what would happen, change nothing
 #
-# Environment: BATRIX_AI_SERVER_REPO (owner/repo of the releases) and
-# BATRIX_AI_SERVER_BASE_URL (where the release files are, for a mirror).
+# Environment: POLYMATE_SERVER_REPO (owner/repo of the releases) and
+# POLYMATE_SERVER_BASE_URL (where the release files are, for a mirror).
 param(
     [string]$Version = '',
-    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\batrix-ai-server'),
+    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\polymate-server'),
     [switch]$Service,
     [string[]]$ServiceArgs = @(),
     [switch]$DryRun
@@ -30,7 +30,7 @@ $ProgressPreference = 'SilentlyContinue'
 # Windows PowerShell 5.1 may default to TLS 1.0, which GitHub refuses.
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-$repo = if ($env:BATRIX_AI_SERVER_REPO) { $env:BATRIX_AI_SERVER_REPO } else { 'FloatBatti/batrix-ai' }
+$repo = if ($env:POLYMATE_SERVER_REPO) { $env:POLYMATE_SERVER_REPO } else { 'FloatBatti/polymate' }
 
 switch ($env:PROCESSOR_ARCHITECTURE) {
     'AMD64' { $arch = 'x86_64' }
@@ -44,9 +44,9 @@ if (-not $Version) {
     $Version = $latest.tag_name -replace '^v', ''
 }
 $Version = $Version -replace '^v', ''
-$base = if ($env:BATRIX_AI_SERVER_BASE_URL) { $env:BATRIX_AI_SERVER_BASE_URL } else { "https://github.com/$repo/releases/download/v$Version" }
-$asset = "batrix-ai-server-$Version-windows-$arch.zip"
-Write-Output "batrix-ai-server $Version for windows/$arch into $InstallDir"
+$base = if ($env:POLYMATE_SERVER_BASE_URL) { $env:POLYMATE_SERVER_BASE_URL } else { "https://github.com/$repo/releases/download/v$Version" }
+$asset = "polymate-server-$Version-windows-$arch.zip"
+Write-Output "polymate-server $Version for windows/$arch into $InstallDir"
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Force $tmp | Out-Null
@@ -60,10 +60,10 @@ try {
     $actual = (Get-FileHash -Algorithm SHA256 (Join-Path $tmp $asset)).Hash.ToLower()
     if ($actual -ne $expected.ToLower()) { throw "Checksum mismatch for $asset (expected $expected, got $actual)" }
     Expand-Archive -Force (Join-Path $tmp $asset) (Join-Path $tmp 'out')
-    $exe = Join-Path $tmp 'out\batrix-ai-server.exe'
-    if (-not (Test-Path $exe)) { throw 'The archive holds no batrix-ai-server.exe' }
+    $exe = Join-Path $tmp 'out\polymate-server.exe'
+    if (-not (Test-Path $exe)) { throw 'The archive holds no polymate-server.exe' }
 
-    $target = Join-Path $InstallDir 'batrix-ai-server.exe'
+    $target = Join-Path $InstallDir 'polymate-server.exe'
     if ($DryRun) {
         Write-Output "+ copy $exe -> $target"
     } else {
@@ -96,7 +96,7 @@ try {
         Write-Output "      Install it and sign in to a provider on this machine first."
     }
     if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
-        Write-Output "note: OpenSSH Server is not installed; batrix-ai reaches this machine over SSH or Tailscale."
+        Write-Output "note: OpenSSH Server is not installed; polymate reaches this machine over SSH or Tailscale."
         Write-Output "      As administrator: Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0; Start-Service sshd"
     }
 
@@ -108,8 +108,8 @@ try {
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
     } elseif (-not $DryRun) {
-        Write-Output "Next: 'batrix-ai-server install' starts it now and when you sign in; or connect from"
-        Write-Output "batrix-ai with ssh://$env:USERNAME@$env:COMPUTERNAME, which starts it on demand."
+        Write-Output "Next: 'polymate-server install' starts it now and when you sign in; or connect from"
+        Write-Output "polymate with ssh://$env:USERNAME@$env:COMPUTERNAME, which starts it on demand."
     }
 } finally {
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp

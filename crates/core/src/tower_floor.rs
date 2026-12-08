@@ -455,7 +455,7 @@ mod tests {
 
     fn floor() -> Floor {
         Floor {
-            session_id: "batrix-7-3".into(),
+            session_id: "poly-7-3".into(),
             name: "Fix the login".into(),
             cwd: "C:\\work\\shop".into(),
             model: Some("claude-opus-4-1".into()),
@@ -508,7 +508,7 @@ mod tests {
     fn writes_gentle_shells_snapshot_fields() {
         let s = snapshot(&floor());
         assert_eq!(s["version"], 1);
-        assert_eq!(s["sessionId"], "batrix-7-3");
+        assert_eq!(s["sessionId"], "poly-7-3");
         assert_eq!(s["name"], "Fix the login");
         assert_eq!(s["project"]["name"], "shop");
         assert_eq!(s["project"]["cwd"], "C:\\work\\shop");
@@ -625,7 +625,7 @@ mod tests {
 
     #[test]
     fn only_safe_ids_name_files() {
-        assert!(safe_id("batrix-123-45"));
+        assert!(safe_id("poly-123-45"));
         assert!(!safe_id(".hidden"));
         assert!(!safe_id("../up"));
         assert!(!safe_id(""));
@@ -634,31 +634,31 @@ mod tests {
 
     #[test]
     fn reads_the_actions_a_tab_takes() {
-        let id = "batrix-7-3";
+        let id = "poly-7-3";
         assert_eq!(
             parse_action(
-                r#"{"type":"message","sessionId":"batrix-7-3","text":"  hola  "}"#,
+                r#"{"type":"message","sessionId":"poly-7-3","text":"  hola  "}"#,
                 id
             ),
             Some(Action::Message("hola".into()))
         );
         assert_eq!(
             parse_action(
-                r#"{"type":"cancel-helper","sessionId":"batrix-7-3","helperId":"task-abc1"}"#,
+                r#"{"type":"cancel-helper","sessionId":"poly-7-3","helperId":"task-abc1"}"#,
                 id
             ),
             Some(Action::CancelHelper("task-abc1".into()))
         );
         assert_eq!(
             parse_action(
-                r#"{"type":"permission","sessionId":"batrix-7-3","mode":"yolo"}"#,
+                r#"{"type":"permission","sessionId":"poly-7-3","mode":"yolo"}"#,
                 id
             ),
             Some(Action::Unsupported("permission"))
         );
         assert_eq!(
             parse_action(
-                r#"{"type":"review","sessionId":"batrix-7-3","enabled":true}"#,
+                r#"{"type":"review","sessionId":"poly-7-3","enabled":true}"#,
                 id
             ),
             Some(Action::Unsupported("review"))
@@ -667,20 +667,20 @@ mod tests {
 
     #[test]
     fn refuses_what_gentle_shell_refuses() {
-        let id = "batrix-7-3";
+        let id = "poly-7-3";
         for raw in [
             r#"{"type":"message","sessionId":"other","text":"hi"}"#,
-            r#"{"type":"message","sessionId":"batrix-7-3","text":"   "}"#,
-            r#"{"type":"message","sessionId":"batrix-7-3","text":"hi","extra":1}"#,
-            r#"{"type":"cancel-helper","sessionId":"batrix-7-3","helperId":"../x"}"#,
+            r#"{"type":"message","sessionId":"poly-7-3","text":"   "}"#,
+            r#"{"type":"message","sessionId":"poly-7-3","text":"hi","extra":1}"#,
+            r#"{"type":"cancel-helper","sessionId":"poly-7-3","helperId":"../x"}"#,
             r#"{"type":"new-floor","project":"C:\\x"}"#,
-            r#"{"type":"unknown","sessionId":"batrix-7-3"}"#,
+            r#"{"type":"unknown","sessionId":"poly-7-3"}"#,
             "not json",
         ] {
             assert_eq!(parse_action(raw, id), None, "{raw}");
         }
         let long = format!(
-            r#"{{"type":"message","sessionId":"batrix-7-3","text":"{}"}}"#,
+            r#"{{"type":"message","sessionId":"poly-7-3","text":"{}"}}"#,
             "a".repeat(MESSAGE_MAX_CHARS + 1)
         );
         assert_eq!(parse_action(&long, id), None);
