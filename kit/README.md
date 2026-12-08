@@ -12,7 +12,7 @@ It is plain files and one PowerShell script, for Claude Code only. With Gentle S
 
 ## What you get
 
-- **A workflow in `CLAUDE.md`.** Gentle AI's rules, as its installer writes them for Claude Code, then batrix's own. ODD sizes each task, tracks large ones in a feature document, works test first and ends every change with a Risk line. When a change touches something risky (data, security, contracts others use, concurrency, delivery), Gentle AI's receipt-driven review checks it before you ship.
+- **A workflow in `CLAUDE.md`.** Gentle AI's rules, as its installer writes them for Claude Code (with Gentle Shell installed), then batrix's own. With them, ODD sizes each task, tracks large ones in a feature document, works test first and ends every change with a Risk line. When a change touches something risky (data, security, contracts others use, concurrency, delivery), Gentle AI's receipt-driven review checks it before you ship.
 - **Subagents with the model you choose.** Gentle Shell's explorer, worker and verifier for ODD, Gentle AI's review lenses and refuter, and the Judgment Day judges and fixer. Pick a preset (balanced, performance, economy) or a model and effort per agent from the menu.
 - **Your skills and plugins, reproducible.** Skills written here are kept in the repository. Third-party skills install from their own repositories at a pinned commit, so they only change when you update them. Plugins and marketplaces are listed in a manifest.
 - **Backups and a dry run.** Nothing is overwritten without a copy first, and every change can be previewed. batrix keeps its 10 newest backups and the first one, from its first run: the files that run changed, as they were before.

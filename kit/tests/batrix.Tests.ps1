@@ -2270,7 +2270,10 @@ Describe "Gentle AI's installer: its Claude Code edition, with batrix's own on t
     Get-Content -Raw (Join-Path $sb.Home 'skills/judgment-day/SKILL.md') | Should -Match "Gentle AI's Claude Code judgment-day\."
     Get-Content -Raw (Join-Path $sb.Home 'skills/go-testing/SKILL.md') | Should -Match "Gentle AI's go-testing\."
     Get-Content -Raw (Join-Path $sb.Home 'skills/_shared/skill-resolver.md') | Should -Match "Gentle AI's skill resolver\."
-    Get-Content -Raw (Join-Path $sb.Home 'agents/review-risk.md') | Should -Match "Gentle AI's risk lens\."
+    foreach ($lens in 'review-risk', 'review-resilience', 'review-readability', 'review-reliability', 'review-refuter') {
+      Get-Content -Raw (Join-Path $sb.Home "agents/$lens.md") | Should -Match "Gentle AI's $lens\."
+    }
+    $install.Text | Should -Not -Match ([regex]::Escape([string] [char] 0x26A0)) -Because 'nothing is missing'
     $judge = Get-Content -Raw (Join-Path $sb.Home 'agents/jd-judge-a.md')
     $judge | Should -Match "Gentle AI's judge A for Claude Code\."
     $judge | Should -Match '(?m)^tools: Read, Glob, Grep$'
@@ -2286,10 +2289,40 @@ Describe "Gentle AI's installer: its Claude Code edition, with batrix's own on t
     Get-Content -Raw (Join-Path $sb.Home 'output-styles/gentleman.md') | Should -Not -Match "Gentle AI's output style"
     $commands = @($settings['hooks'].Values | ForEach-Object { $_ } | ForEach-Object { $_['hooks'] } | ForEach-Object { $_['command'] })
     $commands | Should -Contain 'gentle-ai review stop-hook --agent claude-code'
+    $prompt = @($settings['hooks']['UserPromptSubmit'] | ForEach-Object { $_['hooks'] } | ForEach-Object { $_['command'] })
+    $prompt | Should -Contain 'gentle-ai skill-registry refresh --quiet'
+    @($prompt | Where-Object { $_ -match 'codegraph' }).Count | Should -BeGreaterThan 0 -Because "batrix's own prompt hook comes first and stays"
     @($commands | Where-Object { $_ -match 'telemetry' }) | Should -HaveCount 0
     $settings['hooks'].Contains('SubagentStop') | Should -BeFalse
     @($settings['hooks']['Stop']) | Should -HaveCount 1
     @($commands | Where-Object { $_ -match 'codegraph' }).Count | Should -BeGreaterThan 0 -Because "batrix's own hooks stay"
+  }
+
+  It "keeps this machine's permission mode and output style over the installer's" {
+    $repo = Read-TestJson (Join-Path $sb.Repo 'manifest/settings.json')
+    "$($settings['permissions']['defaultMode'])" | Should -Be "$($repo['permissions']['defaultMode'])"
+    $settings['outputStyle'] | Should -Be 'Gentleman'
+  }
+
+  It 'adds nothing twice when install runs again' {
+    $again = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment $vars
+    $again.ExitCode | Should -Be 0 -Because $again.Text
+    $twice = Read-TestJson (Join-Path $sb.Home 'settings.json')
+    @($twice['hooks']['Stop']) | Should -HaveCount 1
+    @($twice['hooks']['SessionStart']) | Should -HaveCount 1
+    ([regex]::Matches((Get-Content -Raw (Join-Path $sb.Home 'CLAUDE.md')), '<!-- gentle-ai:persona -->')).Count | Should -Be 1
+  }
+
+  It 'runs no installer for a project, and gives it neither its rules nor /rdd' {
+    $project = Join-Path $TestDrive 'gentle-ai/project'
+    New-Item -ItemType Directory -Force -Path $project | Out-Null
+    $projectLog = Join-Path $TestDrive 'gentle-ai/project.log'
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins', '-Project', $project) -Environment @{ BATRIX_GENTLE_AI = $installer; BATRIX_TEST_GENTLE_AI_LOG = $projectLog }
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    Test-Path -LiteralPath $projectLog | Should -BeFalse
+    $run.Text | Should -Not -Match "Gentle AI's installer"
+    Join-Path $project '.claude/commands/rdd.md' | Should -Not -Exist
+    Get-Content -Raw (Join-Path $project '.claude/CLAUDE.md') | Should -Not -Match 'gentle-ai:persona'
   }
 
   It 'installs the /rdd command' {
@@ -2323,6 +2356,16 @@ Describe "Gentle AI's installer missing or failing" {
     $run.ExitCode | Should -Be 0 -Because $run.Text
     $run.Text | Should -Match "Gentle AI's installer .*gentle-ai\.ps1 failed \(exit 3: install failed: boom\)"
     Get-Content -Raw (Join-Path $sb.Home 'CLAUDE.md') | Should -Not -Match 'gentle-ai:persona'
+  }
+
+  It 'names an agent the installer was expected to write and did not' {
+    $sb = New-BatrixSandbox (Join-Path $TestDrive 'partial-installer')
+    $installer = Join-Path $TestDrive 'partial-installer/installer/gentle-ai.ps1'
+    New-GentleAiInstaller $installer
+    $run = Invoke-Batrix $sb @('install', '-SkipPlugins') -Environment @{ BATRIX_GENTLE_AI = $installer; BATRIX_TEST_GENTLE_AI_SKIP = 'review-refuter' }
+    $run.ExitCode | Should -Be 0 -Because $run.Text
+    $run.Text | Should -Match 'Gentle Shell has no agents/review-refuter\.md that Claude Code can use'
+    Join-Path $sb.Home 'agents/review-risk.md' | Should -Exist
   }
 
   It 'finds the newest installer the package carries' {

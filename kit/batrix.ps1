@@ -2224,8 +2224,9 @@ function Get-GentleItems([switch] $AgentsOnly) {
       if (-not (Test-Chosen 'skills' $name)) { continue }
       $target = Join-Path $ClaudeDir "skills/$name"
       $files = Get-GentleSkillFiles $name
-      # One only Gentle AI's installer brings is not looked for elsewhere (Show-GentleAiWarning says why it is missing).
-      if ($null -eq $files -and (Test-InstallerOnly $name 'skills')) { continue }
+      # One only Gentle AI's installer brings is not looked for elsewhere: when the installer did
+      # not run, Show-GentleAiWarning says why it is missing; when it ran without it, it is named.
+      if ($null -eq $files -and (Test-InstallerOnly $name 'skills') -and -not (Get-GentleAiOutput)) { continue }
       $diff = if ($null -ne $files) { Get-FolderDiff $target $files } else { $null }
       $items.Add([pscustomobject]@{ Kind = 'skill'; Name = $name; Label = "skills/$name"; Target = $target; Files = $files; Diff = $diff; Text = $null; Source = $null; Lacks = @(); Ok = $null -ne $diff -and $diff.Changed.Count -eq 0 })
     }
@@ -2249,7 +2250,7 @@ function Get-GentleItems([switch] $AgentsOnly) {
       $target = Join-Path $ClaudeDir "agents/$name.md"
       $agent = Get-GentleAgent $name
       $text = $agent.Text
-      if ($null -eq $text -and (Test-InstallerOnly $name 'agents')) { continue }
+      if ($null -eq $text -and (Test-InstallerOnly $name 'agents') -and -not (Get-GentleAiOutput)) { continue }
       $items.Add([pscustomobject]@{ Kind = 'agent'; Name = $name; Label = "agents/$name.md"; Target = $target; Files = $null; Diff = $null; Text = $text; Source = $null; Lacks = $agent.Lacks; Ok = $null -ne $text -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Read-Text $target) -ceq $text })
     }
   }

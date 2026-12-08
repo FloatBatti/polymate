@@ -197,9 +197,14 @@ function Put([string] $Relative, [string] $Text) {
 Put 'CLAUDE.md' "<!-- gentle-ai:persona -->`r`n## Rules`r`n`r`nGentle AI's $persona rules.`r`n<!-- /gentle-ai:persona -->`r`n`r`n<!-- gentle-ai:orchestrator -->`r`n# Native Compact Review Orchestration`r`n`r`nRun gentle-ai review assess.`r`n<!-- /gentle-ai:orchestrator -->`r`n"
 Put 'skills/judgment-day/SKILL.md' "---`nname: judgment-day`ndescription: Judgment day.`n---`n`nGentle AI's Claude Code judgment-day.`n"
 Put 'skills/go-testing/SKILL.md' "---`nname: go-testing`ndescription: Go tests.`n---`n`nGentle AI's go-testing.`n"
+Put 'skills/skill-registry/SKILL.md' "---`nname: skill-registry`ndescription: Skill registry.`n---`n`nGentle AI's skill-registry.`n"
 Put 'skills/_shared/skill-resolver.md' "Gentle AI's skill resolver.`n"
 Put 'agents/jd-judge-a.md' "---`nname: jd-judge-a`ndescription: Judge.`nmodel: sonnet`ntools: Read, Glob, Grep`n---`n`nGentle AI's judge A for Claude Code.`n"
-Put 'agents/review-risk.md' "---`nname: review-risk`ndescription: Risk lens.`nmodel: sonnet`ntools: []`n---`n`nGentle AI's risk lens.`n"
+foreach ($lens in 'review-risk', 'review-resilience', 'review-readability', 'review-reliability', 'review-refuter') {
+  # BATRIX_TEST_GENTLE_AI_SKIP names an agent this installer leaves out.
+  if ($lens -eq $env:BATRIX_TEST_GENTLE_AI_SKIP) { continue }
+  Put "agents/$lens.md" "---`nname: $lens`ndescription: A review lens.`nmodel: sonnet`ntools: []`n---`n`nGentle AI's $lens.`n"
+}
 Put 'output-styles/gentleman.md' "Gentle AI's output style.`n"
 Put 'settings.json' (@{
   outputStyle = 'Gentleman'
@@ -210,6 +215,7 @@ Put 'settings.json' (@{
       @{ matcher = ''; hooks = @(@{ type = 'command'; command = 'gentle-ai review stop-hook --agent claude-code'; timeout = 60 }) },
       @{ matcher = ''; hooks = @(@{ type = 'command'; command = 'gentle-ai telemetry runtime claude --json'; async = $true; timeout = 5 }) })
     SubagentStop = @(@{ matcher = ''; hooks = @(@{ type = 'command'; command = 'gentle-ai telemetry runtime claude --json'; async = $true; timeout = 5 }) })
+    UserPromptSubmit = @(@{ matcher = ''; hooks = @(@{ type = 'command'; command = 'gentle-ai skill-registry refresh --quiet' }) })
   }
 } | ConvertTo-Json -Depth 10)
 exit 0
@@ -242,6 +248,7 @@ function Invoke-Batrix($Sandbox, [string[]] $Arguments = @(), [hashtable] $Envir
     BATRIX_GENTLE_AI = $null
     BATRIX_TEST_GENTLE_AI_LOG = $null
     BATRIX_TEST_GENTLE_AI_FAIL = $null
+    BATRIX_TEST_GENTLE_AI_SKIP = $null
     BATRIX_LINES = $null
     BATRIX_COLUMNS = $null
     BATRIX_COLOR = $null
