@@ -33,6 +33,10 @@ pub struct UiRequest {
     #[serde(flatten)]
     pub method: UiMethod,
 }
+/// The answer (`UiAnswer::Value`) to a confirm dialog that offers to allow
+/// from now on ([`UiMethod::Confirm`]'s `always`).
+pub const ALWAYS: &str = "always";
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "method")]
 pub enum UiMethod {
@@ -49,6 +53,11 @@ pub enum UiMethod {
         title: String,
         #[serde(default)]
         message: String,
+        /// What answering [`ALWAYS`] remembers, when the dialog offers it:
+        /// only a Claude Code tab's permission prompt does, never a record
+        /// read from an agent.
+        #[serde(skip)]
+        always: Option<String>,
     },
     #[serde(rename = "input")]
     Input {
@@ -202,5 +211,13 @@ mod tests {
             panic!()
         };
         assert!(matches!(req.method, UiMethod::Unknown));
+
+        // Only a Claude Code tab's own prompt offers to allow from now on:
+        // an agent's record cannot.
+        let confirm = br#"{"type":"extension_ui_request","id":"u5","method":"confirm","title":"Go?","always":"everything"}"#;
+        let Record::Ui(req) = parse_record(confirm).unwrap() else {
+            panic!()
+        };
+        assert!(matches!(req.method, UiMethod::Confirm { always: None, .. }));
     }
 }

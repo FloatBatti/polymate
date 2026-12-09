@@ -76,9 +76,10 @@ impl SessionView {
                     },
                 }
             }
-            UiMethod::Confirm { .. } => match key {
+            UiMethod::Confirm { always, .. } => match key {
                 "enter" | "y" => Some(UiAnswer::Confirmed(true)),
                 "n" => Some(UiAnswer::Confirmed(false)),
+                "a" if always.is_some() => Some(UiAnswer::Value(pi_rpc::ALWAYS.into())),
                 _ => return,
             },
             _ => return,
@@ -215,7 +216,9 @@ impl SessionView {
                     .when(primary_used, |this| this.child(actions))
                     .into_any_element()
             }
-            UiMethod::Confirm { message, .. } => {
+            UiMethod::Confirm {
+                message, always, ..
+            } => {
                 hints = vec![
                     (
                         "↵",
@@ -233,6 +236,16 @@ impl SessionView {
                         Some(KeyAction::Answer(UiAnswer::Cancelled)),
                     ),
                 ];
+                if always.is_some() {
+                    hints.insert(
+                        1,
+                        (
+                            "a",
+                            language::text(cx, "session.dialogs.hint_always"),
+                            Some(KeyAction::Answer(UiAnswer::Value(pi_rpc::ALWAYS.into()))),
+                        ),
+                    );
+                }
                 // A long message (a plan to start on) scrolls; the buttons
                 // stay in view.
                 v_flex()
@@ -251,6 +264,20 @@ impl SessionView {
                                 .child(message.clone()),
                         )
                     })
+                    .when_some(always.clone(), |this, always| {
+                        this.child(
+                            div()
+                                .debug_selector(|| "dialog-always".into())
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(ui::faint())
+                                .whitespace_normal()
+                                .child(
+                                    language::text(cx, "session.dialogs.always_remembers")
+                                        .replace("{}", &always),
+                                ),
+                        )
+                    })
                     .child(
                         h_flex()
                             .debug_selector(|| "dialog-confirm-buttons".into())
@@ -266,6 +293,21 @@ impl SessionView {
                                         this.answer_dialog(UiAnswer::Confirmed(true), window, cx)
                                     })),
                             )
+                            .when(always.is_some(), |row| {
+                                row.child(
+                                    ActionButton::new("confirm-always")
+                                        .small()
+                                        .icon(Icon::new(IconName::CheckCheck))
+                                        .label(language::text(cx, "session.dialogs.always"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.answer_dialog(
+                                                UiAnswer::Value(pi_rpc::ALWAYS.into()),
+                                                window,
+                                                cx,
+                                            )
+                                        })),
+                                )
+                            })
                             .child(
                                 ActionButton::new("confirm-no")
                                     .small()

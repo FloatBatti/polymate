@@ -122,6 +122,16 @@ pub fn conversation_id(file: &Path) -> Option<String> {
     is_conversation_id(id).then(|| id.to_string())
 }
 
+/// Claude Code's folder for a launch with `env` ([`CONFIG_ENV`]), else the
+/// one the app passes on, else its default (`~/.claude`).
+pub fn config_dir(env: &[(String, String)]) -> PathBuf {
+    env.iter()
+        .find(|(key, _)| key == CONFIG_ENV)
+        .map(|(_, dir)| PathBuf::from(dir))
+        .or_else(|| std::env::var_os(CONFIG_ENV).map(PathBuf::from))
+        .unwrap_or_else(|| crate::home::home_dir().join(".claude"))
+}
+
 /// The conversation a launch with these `args` resumes.
 pub(crate) fn resume_of(args: &[String]) -> Option<String> {
     let at = args.iter().position(|arg| arg == "--resume")?;
@@ -1242,6 +1252,7 @@ impl Engine {
                 UiMethod::Confirm {
                     title: "Leave plan mode and start on this plan?".into(),
                     message: cut(input["plan"].as_str().unwrap_or_default(), 4000),
+                    always: None,
                 },
             ),
             _ => (
@@ -1249,6 +1260,7 @@ impl Engine {
                 UiMethod::Confirm {
                     title: format!("Allow {tool}?"),
                     message: subject(&input),
+                    always: remembered(&request["permission_suggestions"]),
                 },
             ),
         };
@@ -1257,6 +1269,7 @@ impl Engine {
             input,
             kind,
             step: 0,
+            suggestions: request["permission_suggestions"].clone(),
         };
         self.prompts.lock().unwrap().insert(id.clone(), prompt);
         Some(Incoming::Ui(UiRequest {
@@ -1298,6 +1311,53 @@ impl Engine {
     }
 }
 
+/// What allowing from now on remembers, in words, for Claude Code's
+/// `permission_suggestions`: `None` when it offers nothing, or anything but
+/// allow rules, accepting edits and more folders, which the dialog does not
+/// offer.
+fn remembered(suggestions: &Value) -> Option<String> {
+    let suggestions = suggestions.as_array().filter(|list| !list.is_empty())?;
+    let mut said = Vec::new();
+    for suggestion in suggestions {
+        let what = match suggestion["type"].as_str()? {
+            "addRules" if suggestion["behavior"] == "allow" => suggestion["rules"]
+                .as_array()
+                .filter(|rules| !rules.is_empty())?
+                .iter()
+                .map(|rule| {
+                    let tool = rule["toolName"].as_str()?;
+                    Some(match rule["ruleContent"].as_str() {
+                        Some(content) => format!("{tool}({content})"),
+                        None => tool.to_string(),
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?
+                .join(", "),
+            "setMode" if suggestion["mode"] == "acceptEdits" => "accept edits".to_string(),
+            "addDirectories" => format!(
+                "access to {}",
+                suggestion["directories"]
+                    .as_array()
+                    .filter(|dirs| !dirs.is_empty())?
+                    .iter()
+                    .map(|dir| dir.as_str())
+                    .collect::<Option<Vec<_>>>()?
+                    .join(", ")
+            ),
+            _ => return None,
+        };
+        let place = match suggestion["destination"].as_str()? {
+            "session" => "for this conversation",
+            "localSettings" => "in this project, for you (.claude/settings.local.json)",
+            "projectSettings" => "in this project, for everyone (.claude/settings.json)",
+            "userSettings" => "in every project (your Claude profile's settings.json)",
+            _ => return None,
+        };
+        said.push(format!("{what} {place}"));
+    }
+    Some(said.join("; "))
+}
+
 /// Gentle Shell's `queue_update` for what waits behind the running turn.
 fn queue_update(queued: &[String]) -> Value {
     json!({"type": "queue_update", "steering": [], "followUp": queued})
@@ -1328,6 +1388,13 @@ fn step(prompts: &mut HashMap<String, Prompt>, id: &str, answer: &UiAnswer) -> O
     } = &mut prompt.kind
     else {
         let decision = match (&prompt.kind, given) {
+            (Ask::Permission, Some(value))
+                if value == crate::record::ALWAYS && remembered(&prompt.suggestions).is_some() =>
+            {
+                let mut decision = allow(prompt.input.clone());
+                decision["updatedPermissions"] = prompt.suggestions.clone();
+                decision
+            }
             (_, Some(_)) => allow(prompt.input.clone()),
             (Ask::Plan, None) => deny("The person wants to keep planning: refine the plan."),
             _ => deny("The person declined this tool call."),
@@ -1389,6 +1456,10 @@ struct Prompt {
     kind: Ask,
     /// How many dialogs came before this one for the same request.
     step: usize,
+    /// What Claude Code offers to remember with an allow
+    /// (`permission_suggestions`): sent back as `updatedPermissions` when
+    /// the person allows from now on.
+    suggestions: Value,
 }
 
 /// What a [`Prompt`] asks.
@@ -2852,9 +2923,15 @@ go on"
         let [Incoming::Ui(request)] = shown.as_slice() else {
             panic!("{shown:?}");
         };
-        let UiMethod::Confirm { title, message } = &request.method else {
+        let UiMethod::Confirm {
+            title,
+            message,
+            always,
+        } = &request.method
+        else {
             panic!();
         };
+        assert_eq!(*always, None, "nothing suggested, nothing to remember");
         assert_eq!(
             (title.as_str(), message.as_str()),
             ("Allow Bash?", "rm -rf build")
@@ -3102,14 +3179,85 @@ go on"
         assert_eq!(dismissed["response"]["response"]["behavior"], "deny");
     }
 
+    /// A permission prompt Claude Code suggests a rule for offers to allow
+    /// from now on: that answer sends the suggestion back to be saved; a
+    /// plain yes saves nothing; a suggestion the dialog cannot word (a deny
+    /// rule, another kind) offers nothing.
+    #[test]
+    fn allowing_from_now_on_sends_back_what_claude_code_suggested() {
+        let engine = Engine::default();
+        let suggestions = json!([
+            {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "npm test:*"}],
+             "behavior": "allow", "destination": "localSettings"},
+            {"type": "addDirectories", "directories": ["/tmp/out"], "destination": "session"},
+        ]);
+        let ask = |id: &str, suggestions: &Value| {
+            let shown = engine.line(&json!({
+                "type": "control_request",
+                "request_id": id,
+                "request": {"subtype": "can_use_tool", "tool_name": "Bash",
+                    "input": {"command": "npm test"}, "permission_suggestions": suggestions},
+            }));
+            let [Incoming::Ui(request)] = shown.as_slice() else {
+                panic!("{shown:?}");
+            };
+            request.clone()
+        };
+        let shown = ask("r1", &suggestions);
+        let UiMethod::Confirm { always, .. } = &shown.method else {
+            panic!();
+        };
+        assert_eq!(
+            always.as_deref(),
+            Some(
+                "Bash(npm test:*) in this project, for you (.claude/settings.local.json); access to /tmp/out for this conversation"
+            )
+        );
+        let answer = UiAnswer::Value(crate::record::ALWAYS.into());
+        let always = written(engine.decided(&shown.id, &answer));
+        assert_eq!(always["response"]["response"]["behavior"], "allow");
+        assert_eq!(
+            always["response"]["response"]["updatedPermissions"],
+            suggestions
+        );
+
+        let once = ask("r2", &suggestions);
+        let once = written(engine.decided(&once.id, &UiAnswer::Confirmed(true)));
+        assert_eq!(
+            once["response"]["response"]["updatedPermissions"],
+            Value::Null
+        );
+
+        for odd in [
+            json!([{"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "deny", "destination": "session"}]),
+            json!([{"type": "removeRules", "rules": [], "behavior": "allow", "destination": "session"}]),
+            json!([{"type": "setMode", "mode": "bypassPermissions", "destination": "session"}]),
+            json!([]),
+        ] {
+            let shown = ask("r3", &odd);
+            assert!(
+                matches!(&shown.method, UiMethod::Confirm { always: None, .. }),
+                "{odd}"
+            );
+            let sent = written(engine.decided(&shown.id, &answer));
+            assert_eq!(
+                sent["response"]["response"]["updatedPermissions"],
+                Value::Null,
+                "{odd}"
+            );
+        }
+    }
+
     /// ExitPlanMode shows the plan; yes starts on it, no keeps planning.
     #[test]
     fn exit_plan_mode_shows_the_plan_to_start_on() {
         let engine = Engine::default();
         let plan = json!({"plan": "1. Add the theme file."});
         let shown = can_use_tool(&engine, "p1", "ExitPlanMode", plan.clone());
-        assert!(matches!(&shown.method, UiMethod::Confirm { title, message }
-            if title.starts_with("Leave plan mode") && message == "1. Add the theme file."));
+        assert!(
+            matches!(&shown.method, UiMethod::Confirm { title, message, .. }
+            if title.starts_with("Leave plan mode") && message == "1. Add the theme file.")
+        );
         let start = written(engine.decided(&shown.id, &UiAnswer::Confirmed(true)));
         assert_eq!(start["response"]["response"]["updatedInput"], plan);
         let again = can_use_tool(&engine, "p2", "ExitPlanMode", plan);

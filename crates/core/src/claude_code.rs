@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 pub mod branch;
 pub mod conversations;
 mod helpers;
+pub mod rules;
 pub mod skills;
 
 /// The provider name the app shows for Claude Code's models.

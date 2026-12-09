@@ -1185,6 +1185,7 @@ mod tests {
                     method: UiMethod::Confirm {
                         title: "Allow Bash?".into(),
                         message: "ls".into(),
+                        always: None,
                     },
                 });
             }

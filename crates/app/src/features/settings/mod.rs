@@ -465,6 +465,29 @@ impl SettingsView {
         session.claude().then(|| session.mcp_servers().to_vec())
     }
 
+    /// The settings files a Claude Code tab's Claude Code reads its
+    /// remembered rules from, each with its rules, when Configuration was
+    /// opened from one (see `gentle_core::claude_code::rules`).
+    pub(super) fn claude_rules(&self, cx: &App) -> Option<Vec<(PathBuf, Vec<String>)>> {
+        let session = self.session.as_ref()?.read(cx);
+        if !session.claude() {
+            return None;
+        }
+        let cwd = session.cwd();
+        let config = crate::features::claude_profile::for_folder(cwd)
+            .map(|profile| profile.claude_dir())
+            .unwrap_or_else(|| pi_rpc::claude::config_dir(&[]));
+        Some(
+            gentle_core::claude_code::rules::settings_files(cwd, &config)
+                .into_iter()
+                .map(|file| {
+                    let rules = gentle_core::claude_code::rules::allow_rules(&file);
+                    (file, rules)
+                })
+                .collect(),
+        )
+    }
+
     /// Profiles on a Claude Code tab opens Agents' Kit, where Claude Code's
     /// subagents get their models.
     pub fn show_kit(&mut self, cx: &mut Context<Self>) {
