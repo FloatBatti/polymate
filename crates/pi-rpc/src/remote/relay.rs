@@ -1438,7 +1438,9 @@ impl TailscaleState {
 /// tailnet issues it certificates (MagicDNS and HTTPS on), `served` whether
 /// `tailscale serve` forwards HTTPS to phone access; `error` why the last
 /// step failed, and `link` the page it names (Tailscale's own, to enable
-/// Serve, say).
+/// Serve, say). `occupied` is where `https://<name>/` forwards instead,
+/// when the user's own `tailscale serve` already uses it: serving phone
+/// access replaces that, so the card says so before it does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhoneSetup {
     pub tailscale: TailscaleState,
@@ -1447,6 +1449,7 @@ pub struct PhoneSetup {
     pub served: bool,
     pub error: Option<String>,
     pub link: Option<String>,
+    pub occupied: Option<String>,
 }
 
 impl PhoneSetup {
@@ -1459,6 +1462,7 @@ impl PhoneSetup {
             "served": self.served,
             "error": self.error,
             "link": self.link,
+            "occupied": self.occupied,
         })
     }
 
@@ -1481,6 +1485,7 @@ impl PhoneSetup {
             served: message["served"] == true,
             error: text("error"),
             link: text("link"),
+            occupied: text("occupied"),
         })
     }
 
@@ -2818,6 +2823,7 @@ mod tests {
             served: false,
             error: Some("Serve is not enabled on your tailnet".into()),
             link: Some("https://login.tailscale.com/f/serve?node=n1".into()),
+            occupied: Some("http://127.0.0.1:3000".into()),
         };
         assert_eq!(PhoneSetup::parse(&setup.to_json()), Some(setup.clone()));
         assert_eq!(
@@ -2828,6 +2834,7 @@ mod tests {
         let missing = PhoneSetup::parse(&missing).unwrap();
         assert_eq!(missing.tailscale, TailscaleState::Missing);
         assert_eq!(missing.url(), None);
+        assert_eq!(missing.occupied, None);
         assert_eq!(PhoneSetup::parse(&json!({"type": "web"})), None);
     }
 

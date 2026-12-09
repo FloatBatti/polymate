@@ -868,7 +868,8 @@ mod host_role {
 
     /// A phone setup asked as this machine's server goes, or refused by a
     /// server too old for it, isn't left checking (its buttons would stay
-    /// disabled): it is asked afresh once the server is back.
+    /// disabled): it is asked afresh once the server is back, and the
+    /// refusal shows on the phone card rather than under Paired devices.
     #[gpui_kit::test]
     fn a_phone_setup_is_not_left_checking(cx: &mut TestAppContext) {
         use super::super::super::{ask_phone_setup, heard_from_this_machine, this_machine_lost};
@@ -893,6 +894,15 @@ mod host_role {
         let refused = json!({"type": "error", "message": "unknown message type \"phone_setup\""});
         assert!(cx.update(|cx| heard_from_this_machine(&refused, cx)));
         assert!(!asking(cx));
+        // It shows on the phone card, not under Paired devices.
+        cx.update(|cx| {
+            let remote = super::super::super::get(cx).unwrap();
+            assert_eq!(remote.devices_error(), None);
+            assert_eq!(
+                remote.phone_error(),
+                Some("unknown message type \"phone_setup\"")
+            );
+        });
     }
 
     /// A Windows machine is offered with its warning, and made host as any

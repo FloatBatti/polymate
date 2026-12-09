@@ -14,7 +14,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -151,12 +151,13 @@ impl Tailscale {
     /// the deadline (`tailscale serve` waits while Serve isn't enabled on
     /// the tailnet, `tailscale up` while its sign-in isn't done, each after
     /// naming the page) is stopped, and what it printed by then is its
-    /// output.
+    /// output. Built with `pi_rpc::command`, so on Windows the detached
+    /// server's `tailscale.exe` opens no console window of its own.
     fn run(&self, args: &[&str]) -> Ran {
         use std::io::Read as _;
         use std::sync::mpsc;
 
-        let spawned = Command::new(&self.program)
+        let spawned = pi_rpc::command(&self.program)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -171,6 +172,9 @@ impl Tailscale {
                 };
             }
         };
+        // What a run killed at its deadline leaves running ends with the
+        // server at the latest (Windows; elsewhere a no-op).
+        pi_rpc::contain(&child);
         let (sender, printed) = mpsc::channel::<Vec<u8>>();
         let readers: Vec<Box<dyn std::io::Read + Send>> = [
             child
@@ -232,7 +236,8 @@ impl Tailscale {
     }
 
     fn json(&self, args: &[&str]) -> Result<Value> {
-        let mut command = Command::new(&self.program);
+        // No console window of its own on Windows, as in `run`.
+        let mut command = pi_rpc::command(&self.program);
         // Its complaints go to the server's log.
         command
             .args(args)
@@ -328,6 +333,7 @@ fn setup(
             served: false,
             error: None,
             link: None,
+            occupied: None,
         };
     };
     let running = status["BackendState"] == "Running";
@@ -341,15 +347,17 @@ fn setup(
             .as_array()
             .is_some_and(|domains| !domains.is_empty());
     let trimmed = |url: &str| url.trim_end_matches('/').to_string();
-    let served = running
-        && url.is_some_and(|url| {
-            served
-                .and_then(|served| served["Web"].as_object())
-                .into_iter()
-                .flat_map(|sites| sites.values())
-                .filter_map(|site| site["Handlers"]["/"]["Proxy"].as_str())
-                .any(|proxy| trimmed(proxy) == trimmed(url))
-        });
+    // Only `https://<name>/` (port 443) is the phone's address: a site on
+    // another port (`:8443`) is the user's own and neither serves phone
+    // access nor stands in its way.
+    let proxy = running
+        .then_some(name.as_deref())
+        .flatten()
+        .and_then(|name| served?["Web"][format!("{name}:443")]["Handlers"]["/"]["Proxy"].as_str());
+    let served = proxy.is_some_and(|proxy| url.is_some_and(|url| trimmed(proxy) == trimmed(url)));
+    // Something else answers there: `tailscale serve` for phone access
+    // would replace it.
+    let occupied = proxy.filter(|_| !served).map(str::to_string);
     let error = failed.map(|failed| failed.output.trim().to_string());
     let link = error.as_deref().and_then(first_link);
     PhoneSetup {
@@ -363,6 +371,7 @@ fn setup(
         served,
         error: error.filter(|error| !error.is_empty()),
         link,
+        occupied,
     }
 }
 
@@ -604,9 +613,20 @@ mod tests {
             None,
         );
         assert!(!no_https.https && !no_https.served);
+        assert_eq!(ready.occupied, None);
         let elsewhere = serde_json::json!({"Web": {"desk.tail1234.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3000"}}}}});
-        assert!(!super::setup(Some(&status(true)), Some(&elsewhere), Some(url), None).served);
+        let elsewhere = super::setup(Some(&status(true)), Some(&elsewhere), Some(url), None);
+        assert!(!elsewhere.served);
+        assert_eq!(elsewhere.occupied.as_deref(), Some("http://127.0.0.1:3000"));
         assert!(!super::setup(Some(&status(true)), Some(&served), None, None).served);
+        // Another port is not the phone's address: neither served nor in
+        // the way.
+        for proxy in ["http://127.0.0.1:47472/abc/", "http://127.0.0.1:3000"] {
+            let other_port = serde_json::json!({"Web": {"desk.tail1234.ts.net:8443": {"Handlers": {"/": {"Proxy": proxy}}}}});
+            let other_port = super::setup(Some(&status(true)), Some(&other_port), Some(url), None);
+            assert!(!other_port.served, "{proxy}");
+            assert_eq!(other_port.occupied, None, "{proxy}");
+        }
     }
 
     /// A failed `tailscale serve` keeps what it said, and the page it named

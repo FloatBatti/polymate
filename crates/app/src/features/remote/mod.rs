@@ -251,6 +251,14 @@ pub struct Remote {
     phone: Option<PhoneSetup>,
     /// A `phone_setup` asked and not answered yet.
     phone_asking: bool,
+    /// The card asked for the phone setup: once this machine's server is
+    /// back after it went, it is asked again, as the answer it was waiting
+    /// for won't come.
+    phone_wanted: bool,
+    /// Why this machine's server refused `phone_setup` (one too old for
+    /// it, or Tailscale it could not ask); kept apart from `devices_error`
+    /// so it shows on the phone card, not under Paired devices.
+    phone_error: Option<String>,
     /// How the server's notification channels stand (`notify`); `None`
     /// until it answers.
     notify: Option<wire::NotifyStatus>,
@@ -346,6 +354,8 @@ pub(crate) fn load(store: Option<PathBuf>, dir: Option<PathBuf>, this_machine: b
         web: None,
         phone: None,
         phone_asking: false,
+        phone_wanted: false,
+        phone_error: None,
         notify: None,
         notify_test: None,
         pairing: None,
@@ -439,6 +449,12 @@ impl Remote {
     /// Whether a `phone_setup` is asked and not answered yet.
     pub fn phone_asking(&self) -> bool {
         self.phone_asking
+    }
+
+    /// Why this machine's server refused the last `phone_setup`, as it
+    /// said; `None` once it answers one.
+    pub fn phone_error(&self) -> Option<&str> {
+        self.phone_error.as_deref()
     }
 
     /// How this machine's server's notification channels stand; `None`
@@ -564,9 +580,16 @@ pub struct PhoneSetup {
 /// Ask this machine's server what phone access still needs from its
 /// Tailscale, after running `run` first (`tailscale up`, `tailscale
 /// serve`). Its answer comes apart (Tailscale may take seconds). Not
-/// connected, nothing.
+/// connected, it is asked once the server connects. While one is asked,
+/// nothing more is: its answer is the one the card waits for, and a
+/// second `tailscale up` or `serve` would only race the first.
 pub fn ask_phone_setup(run: Option<wire::PhoneRun>, cx: &mut App) {
     if !cx.has_global::<Remote>() {
+        return;
+    }
+    let remote = cx.global_mut::<Remote>();
+    remote.phone_wanted = true;
+    if remote.phone_asking {
         return;
     }
     if machines::tell_this_machine(&wire::phone_setup(run), cx).is_ok() {
@@ -600,14 +623,17 @@ pub fn test_notify(channel: wire::NotifyChannel, cx: &mut App) {
 
 /// This machine's server connected: it gets the setting, which it saves
 /// and listens by, and is asked for its devices and its notification
-/// channels.
-pub(crate) fn this_machine_connected(connection: &pi_rpc::remote::Connection, cx: &App) {
+/// channels, and for the phone setup again once the card asked for it.
+pub(crate) fn this_machine_connected(connection: &pi_rpc::remote::Connection, cx: &mut App) {
     let Some(remote) = get(cx) else {
         return;
     };
     let _ = connection.send(&wire::host(Some(&remote.host_setting())));
     let _ = connection.send(&serde_json::json!({"type": "devices"}));
     let _ = connection.send(&wire::notify());
+    if remote.phone_wanted && connection.send(&wire::phone_setup(None)).is_ok() {
+        cx.global_mut::<Remote>().phone_asking = true;
+    }
 }
 
 /// This machine's server went: nothing listens that the app can tell.
@@ -621,9 +647,11 @@ pub(crate) fn this_machine_lost(cx: &mut App) {
     remote.web = None;
     remote.notify = None;
     remote.notify_test = None;
-    // Its answer won't come: asked afresh once it is back.
+    // Its answer won't come: asked afresh once it is back
+    // (`phone_wanted`, in `this_machine_connected`).
     remote.phone = None;
     remote.phone_asking = false;
+    remote.phone_error = None;
     if remote.pairing_id.take().is_some() {
         remote.pairing = None;
     }
@@ -666,6 +694,7 @@ pub(crate) fn heard_from_this_machine(message: &Value, cx: &mut App) -> bool {
         }
         Some("phone_setup") => {
             remote.phone_asking = false;
+            remote.phone_error = None;
             remote.phone = wire::PhoneSetup::parse(message).map(|status| {
                 let qr = status.url().and_then(|url| Qr::new(&url)).map(Rc::new);
                 PhoneSetup { status, qr }
@@ -699,10 +728,19 @@ pub(crate) fn heard_from_this_machine(message: &Value, cx: &mut App) -> bool {
                 .to_string()));
         }
         // What it refused of its host has neither a session nor an id.
-        // A server too old for `phone_setup` refuses it this way too.
+        // A server too old for `phone_setup` refuses it this way too, and
+        // so does one that could not ask Tailscale: that belongs on the
+        // phone card, not under Paired devices.
         Some("error") if message.get("session").is_none() && id.is_none() => {
-            remote.devices_error = message["message"].as_str().map(str::to_string);
-            remote.phone_asking = false;
+            let why = message["message"].as_str().map(str::to_string);
+            if why.as_deref().is_some_and(|why| {
+                why.contains("phone_setup") || why.starts_with("could not ask Tailscale")
+            }) {
+                remote.phone_asking = false;
+                remote.phone_error = why;
+            } else {
+                remote.devices_error = why;
+            }
         }
         _ => return false,
     }

@@ -135,14 +135,33 @@ impl SettingsView {
             .map(|setup| (setup.status.clone(), setup.qr.clone()));
         let web = state.web().cloned();
         let host = state.host() == Some(THIS_MACHINE);
+        // Another machine is the host: making this one the host makes it
+        // step down, so the step says so before the person does it.
+        let other_host = state.host().filter(|key| *key != THIS_MACHINE).map(|key| {
+            state
+                .machines()
+                .iter()
+                .find(|machine| machine.saved.fingerprint == key)
+                .map_or_else(|| key.to_string(), |machine| machine.saved.name.clone())
+        });
         let this_machine = state
             .machines()
             .iter()
             .find(|machine| machine.saved.is_this_machine())
             .map(|machine| machine.saved.fingerprint.clone());
+        let phone_error = state.phone_error().map(str::to_string);
         if state.tailnet_on().is_none() {
             return card.child(note(language::text(cx, "settings.remote.phone.offline")));
         }
+        // A server older than `phone_setup` answers it "unknown message
+        // type": what to do about it, rather than its words.
+        let phone_error = phone_error.map(|why| {
+            if why.starts_with("unknown message type") {
+                language::text(cx, "settings.remote.phone.server_old")
+            } else {
+                why
+            }
+        });
         let check = Button::new("remote-phone-check")
             .ghost()
             .small()
@@ -159,6 +178,7 @@ impl SettingsView {
             };
             return card
                 .child(note(language::text(cx, waiting)))
+                .children(phone_error.map(|why| div().pt_2().child(error_line(why))))
                 .child(h_flex().pt_2().child(check));
         };
         let facts = Facts {
@@ -174,16 +194,32 @@ impl SettingsView {
         let web_error = web.filter(|web| web.on).and_then(|web| web.error);
         let failed = status.error.clone();
         let link = status.link.clone();
+        // `https://<name>/` forwards elsewhere already: Serve replaces it.
+        let occupied = status.occupied.clone().map(|proxy| {
+            language::text(cx, "settings.remote.phone.serve.occupied")
+                .replace("{name}", status.name.as_deref().unwrap_or_default())
+                .replace("{}", &proxy)
+        });
         let mut steps = v_flex().pt_3().gap_3();
         for (index, step) in Step::ALL.into_iter().enumerate() {
             let done = facts.done(step);
             let current = next == Some(step);
-            let action = current.then(|| self.phone_action(step, this_machine.clone(), cx));
+            let action = current
+                .then(|| self.phone_action(step, this_machine.clone(), occupied.is_some(), cx));
             let extra = match step {
-                Step::Host if current && cfg!(windows) => Some(warning(language::text(
-                    cx,
-                    "settings.remote.machines.host_windows",
-                ))),
+                Step::Host if current => {
+                    let other = other_host.as_deref().map(|name| {
+                        warning(
+                            language::text(cx, "settings.remote.phone.host.other")
+                                .replace("{}", name),
+                        )
+                    });
+                    let windows = cfg!(windows).then(|| {
+                        warning(language::text(cx, "settings.remote.machines.host_windows"))
+                    });
+                    (other.is_some() || windows.is_some())
+                        .then(|| v_flex().gap_2().children(other).children(windows))
+                }
                 // Linux connects as root: the command to run by hand.
                 Step::SignIn if current => {
                     let failed = failed.clone().map(error_line);
@@ -193,7 +229,12 @@ impl SettingsView {
                         .then(|| v_flex().gap_2().children(failed).children(by_hand))
                 }
                 Step::PhoneAccess if current => web_error.clone().map(error_line),
-                Step::Serve if current => failed.clone().map(error_line),
+                Step::Serve if current => {
+                    let occupied = occupied.clone().map(warning);
+                    let failed = failed.clone().map(error_line);
+                    (occupied.is_some() || failed.is_some())
+                        .then(|| v_flex().gap_2().children(occupied).children(failed))
+                }
                 _ => None,
             };
             // The page Tailscale named (its sign-in, or enabling Serve).
@@ -224,14 +265,19 @@ impl SettingsView {
         let ready = next
             .is_none()
             .then(|| self.phone_ready(status.url().unwrap_or_default(), qr, cx));
-        card.children(ready).child(h_flex().pt_3().child(check))
+        card.children(ready)
+            .children(phone_error.map(|why| div().pt_3().child(error_line(why))))
+            .child(h_flex().pt_3().child(check))
     }
 
-    /// The one action that moves `step` on.
+    /// The one action that moves `step` on. With `occupied` (the phone's
+    /// address already forwards elsewhere), Serve is offered as Replace it,
+    /// and not as the obvious next click.
     fn phone_action(
         &self,
         step: Step,
         this_machine: Option<String>,
+        occupied: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let button =
@@ -298,16 +344,17 @@ impl SettingsView {
             .into_any_element(),
             Step::Serve => {
                 let asking = remote::get(cx).is_some_and(|state| state.phone_asking());
-                button(
-                    "remote-phone-serve",
-                    IconName::Lock,
-                    Step::Serve.keys()[2],
-                    cx,
-                )
-                .loading(asking)
-                .disabled(asking)
-                .on_click(|_, _, cx| remote::ask_phone_setup(Some(PhoneRun::Serve), cx))
-                .into_any_element()
+                let label = if occupied {
+                    "settings.remote.phone.serve.replace"
+                } else {
+                    Step::Serve.keys()[2]
+                };
+                button("remote-phone-serve", IconName::Lock, label, cx)
+                    .when(occupied, |button| button.secondary())
+                    .loading(asking)
+                    .disabled(asking)
+                    .on_click(|_, _, cx| remote::ask_phone_setup(Some(PhoneRun::Serve), cx))
+                    .into_any_element()
             }
         }
     }
