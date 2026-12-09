@@ -16,6 +16,7 @@
 //! `.claude.json`); `POLYMATE_STATE_DIR` is where the kit keeps the profile's
 //! choices, install record and update check.
 
+pub mod import;
 pub mod store;
 
 use std::path::{Path, PathBuf};

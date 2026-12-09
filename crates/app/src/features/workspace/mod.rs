@@ -52,6 +52,7 @@ use gentle_core::commands::Screen;
 mod actions;
 mod badge;
 mod browser_pane;
+mod claude_offer;
 mod closed;
 mod commands;
 mod floating_terminal;
@@ -675,6 +676,8 @@ pub struct Workspace {
     focus: gpui_kit::FocusHandle,
     /// Gentle Shell updated outside the app ([`shell_watch`]).
     shell_check: shell_watch::ShellCheck,
+    /// The one-time offer to bring the user's Claude Code conversations in.
+    _claude_offer: Task<()>,
     /// Tracks the right sidebar's whole container (docked and floating), so
     /// hiding it can hand focus back to the active pane whatever view inside
     /// it held the keyboard.
@@ -873,6 +876,7 @@ impl Workspace {
             devices,
             focus: cx.focus_handle(),
             shell_check: Default::default(),
+            _claude_offer: Task::ready(()),
             right_sidebar_focus: cx.focus_handle(),
             _surge_end: None,
             _title_poll: cx.spawn(async move |this, cx| {
@@ -887,6 +891,7 @@ impl Workspace {
             _lifecycle: lifecycle,
         };
         this.shell_check.watch = Some(Self::watch_shell(window, cx));
+        this._claude_offer = Self::offer_claude_import(this.root(), window, cx);
         // Restore every workspace's tab list as cheap unbuilt placeholders now,
         // so the sidebar, counts, search and menus see one model everywhere.
         for (index, (tabs, active)) in restored.into_iter().enumerate() {

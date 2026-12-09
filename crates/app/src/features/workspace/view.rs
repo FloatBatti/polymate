@@ -1350,6 +1350,7 @@ pub(super) mod tests {
                         _title_poll: gpui_kit::Task::ready(()),
                         _lifecycle: Vec::new(),
                         shell_check: Default::default(),
+                        _claude_offer: gpui_kit::Task::ready(()),
                         notices: cx.new(|_| Notices::default()),
                         renaming: None,
                         surge: None,
@@ -2179,6 +2180,7 @@ pub(super) mod tests {
                             focus: cx.focus_handle(),
                             right_sidebar_focus: cx.focus_handle(),
                             shell_check: Default::default(),
+                            _claude_offer: gpui_kit::Task::ready(()),
                             pane_mode: false,
                             pane_mode_focus: cx.focus_handle(),
                             leader: None,
@@ -2307,6 +2309,68 @@ pub(super) mod tests {
                 .expect("a new agent tab");
             assert_eq!(resumed.session_file.as_ref(), Some(&file));
             assert_eq!(resumed.cwd, root);
+        });
+    }
+
+    /// A Claude Code conversation picked in Sessions resumes in a new
+    /// Claude Code tab in its folder, whatever the tab in front runs.
+    #[gpui::test]
+    fn a_claude_conversation_from_sessions_resumes_in_a_claude_tab(cx: &mut TestAppContext) {
+        use crate::features::sessions::SessionsEvent;
+
+        let (workspace, mut cx) = workspace_window(cx);
+        let root = std::env::temp_dir();
+        let file = root
+            .join("projects")
+            .join("C--work")
+            .join("4101518f-899d-4c0a-a6f8-ebf23c162a12.jsonl");
+        cx.update(|window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            cx.set_global(PaneFactories {
+                terminal: Some(Rc::new(|_, _, cx| PaneItem {
+                    kind: PaneKind::Terminal,
+                    view: cx.new(|_| Invisible).into(),
+                    focus: cx.focus_handle(),
+                    title: Rc::new(|_| "Terminal".into()),
+                    unsaved: None,
+                })),
+                ..Default::default()
+            });
+            workspace.update(cx, |ws, cx| {
+                let pane = ws
+                    .new_factory_pane(PaneKind::Terminal, root.clone(), window, cx)
+                    .unwrap();
+                ws.push_pane_tab(pane, window, cx);
+                ws.open_sessions(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let sessions = workspace.read_with(&cx, |ws, _| match &ws.overlay {
+            Some((super::super::Overlay::Sessions(view), _)) => view.clone(),
+            _ => panic!("Sessions is open"),
+        });
+        cx.update(|_, cx| {
+            sessions.update(cx, |_, cx| {
+                cx.emit(SessionsEvent::OpenClaude {
+                    path: file.clone(),
+                    cwd: root.clone(),
+                })
+            });
+        });
+        cx.run_until_parked();
+        workspace.read_with(&cx, |ws, cx| {
+            assert!(ws.overlay.is_none(), "Sessions closed");
+            let resumed = ws
+                .panes
+                .values()
+                .find(|pane| pane.item.kind == PaneKind::Agent)
+                .expect("a new agent tab");
+            assert_eq!(resumed.session_file.as_ref(), Some(&file));
+            assert_eq!(resumed.cwd, root);
+            let tab = resumed.session.as_ref().expect("its agent");
+            assert!(tab.read(cx).claude(), "it runs on Claude Code");
         });
     }
 
