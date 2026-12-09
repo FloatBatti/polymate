@@ -7309,3 +7309,31 @@ fn a_fresh_start_on_claude_code_resumes_nothing(cx: &mut TestAppContext) {
         "Read handoff.md and continue the work from where it left off."
     );
 }
+
+/// S9: on a Claude Code tab the button under a message the person sent
+/// offers to rewind to before it, the conversation alone or with the
+/// files; a Gentle Shell tab has no such button.
+#[gpui::test]
+fn a_claude_message_offers_to_rewind_to_before_it(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_tab(cx);
+    view.update(cx, |view, cx| {
+        assert!(!view.can_rewind(), "not on Gentle Shell");
+        view.backend.started = false;
+        view.set_engine(pi_rpc::Engine::Claude);
+        view.backend.started = true;
+        assert!(view.can_rewind());
+        push_user(view, "first try");
+        view.sync_view(cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let bounds = cx.debug_bounds("user-text-0").expect("the message");
+    cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+    assert!(drawn(cx, "copy-message-0"));
+    click(cx, "rewind-message-0");
+    view.update(cx, |view, _| assert_eq!(view.rewind_ask, Some(0)));
+    click(cx, "rewind-message-0");
+    view.update(cx, |view, _| {
+        assert_eq!(view.rewind_ask, None, "a second click hides it")
+    });
+}

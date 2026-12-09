@@ -36,6 +36,7 @@ pub(crate) struct InertTestBackend(pub std::rc::Rc<std::cell::Cell<usize>>);
 impl Global for InertTestBackend {}
 
 mod reads;
+mod rewind;
 mod rpc;
 mod state;
 mod submit;
@@ -297,6 +298,8 @@ pub struct SessionView {
     mcp_servers: Vec<(String, String)>,
     session_file: Option<PathBuf>,
     fork_pending: bool,
+    /// The message whose rewind choice shows under it.
+    rewind_ask: Option<usize>,
     /// Which conversation the tab shows, counting each time another one
     /// replaces it on this backend (`/new`, `/clone`, switching to
     /// another session); a restart or resume on the same one keeps it.
@@ -606,6 +609,7 @@ impl SessionView {
             mcp_servers: Vec::new(),
             session_file: None,
             fork_pending: false,
+            rewind_ask: None,
             conversation: 0,
             title: None,
             restored_title: None,

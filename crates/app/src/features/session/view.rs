@@ -1340,6 +1340,9 @@ impl SessionView {
                     .group("user")
                     .child(bubble)
                     .child(self.render_message_actions(ix, cx))
+                    .when(self.rewind_ask == Some(ix), |column| {
+                        column.child(self.render_rewind_choice(ix, cx))
+                    })
                     .into_any_element()
             }
             Item::Assistant {
@@ -1755,6 +1758,24 @@ impl SessionView {
             .mt(px(2.))
             .invisible()
             .group_hover("user", |s| s.visible())
+            .when(self.can_rewind(), |row| {
+                row.child(
+                    div()
+                        .debug_selector(move || format!("rewind-message-{ix}"))
+                        .child(
+                            ActionButton::new(("rewind-message", ix))
+                                .ghost()
+                                .xsmall()
+                                .text_color(ui::faint())
+                                .icon(Icon::new(IconName::Undo))
+                                .tooltip(language::text(cx, "session.view.rewind_message"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let open = this.rewind_ask != Some(ix);
+                                    this.ask_rewind(open.then_some(ix), cx);
+                                })),
+                        ),
+                )
+            })
             .child(
                 div()
                     .debug_selector(move || format!("copy-message-{ix}"))

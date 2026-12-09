@@ -267,6 +267,57 @@ pub fn launch_spec(cwd: &Path, resume: Option<&str>, mode: Option<&str>) -> Resu
     })
 }
 
+/// Run `spec` ([`rewind_files_spec`]) with `env` on top, for at most a
+/// minute: `Err` with what Claude Code said when it could not put the
+/// files back.
+pub fn rewind_files(
+    spec: &LaunchSpec,
+    env: &[(String, String)],
+) -> std::result::Result<(), String> {
+    use std::io::Read as _;
+    use std::process::Stdio;
+    let mut command = crate::command(&spec.program);
+    command
+        .args(&spec.args)
+        .current_dir(&spec.cwd)
+        .env("PATH", crate::child_path())
+        .envs(spec.env.iter().map(|(key, value)| (key, value)))
+        .envs(env.iter().map(|(key, value)| (key, value)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    crate::job::contain(&child);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50))
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                return Err("Claude Code did not answer within a minute".into());
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let mut said = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = stderr.read_to_string(&mut said);
+    }
+    let said = said.trim();
+    let said = said.strip_prefix("Error: ").unwrap_or(said);
+    Err(if said.is_empty() {
+        format!("Claude Code exited with {status}")
+    } else {
+        said.to_string()
+    })
+}
+
 /// What the app's command turns into.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Plan {
@@ -1821,6 +1872,36 @@ mod tests {
             json!([{"entryId": "u1", "text": "first"}])
         );
         let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn putting_files_back_reports_what_claude_code_said_when_it_cannot() {
+        let spec = |script: &str| LaunchSpec {
+            program: if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }.into(),
+            args: vec![
+                if cfg!(windows) { "/C" } else { "-c" }.into(),
+                script.into(),
+            ],
+            cwd: std::env::temp_dir(),
+            env: Vec::new(),
+            launcher: PathBuf::new(),
+            bundled: None,
+        };
+        assert_eq!(rewind_files(&spec("exit 0"), &[]), Ok(()));
+        assert_eq!(
+            rewind_files(
+                &spec(
+                    "echo Error: Failed to rewind: No file checkpoint found for this message. 1>&2 && exit 1"
+                ),
+                &[]
+            ),
+            Err("Failed to rewind: No file checkpoint found for this message.".into())
+        );
+        assert!(
+            rewind_files(&spec("exit 3"), &[])
+                .unwrap_err()
+                .contains('3')
+        );
     }
 
     #[test]

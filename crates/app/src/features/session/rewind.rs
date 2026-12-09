@@ -1,0 +1,265 @@
+//! Rewinding a Claude Code tab to before one of the person's messages, from
+//! the button under it, as Claude Code's own rewind: the conversation goes
+//! on from the entry before that message, in a new conversation (the
+//! original stays among the saved ones), with the message back in the
+//! composer; and, if asked, the files Claude Code edited since are put back
+//! as they were (`claude --resume <id> --rewind-files <message>`).
+
+use gentle_core::transcript::Item;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon, h_flex};
+use gpui_kit::*;
+use serde_json::{Value, json};
+
+use super::SessionView;
+use crate::shared::button::ActionButton;
+use crate::shared::{language, ui};
+
+/// Where a rewind goes on from, once the backend found the message.
+struct Target {
+    session: String,
+    at: Option<String>,
+    entry: String,
+    text: String,
+}
+
+impl SessionView {
+    /// Whether the button under the person's messages rewinds: on Claude
+    /// Code tabs.
+    pub(super) fn can_rewind(&self) -> bool {
+        self.claude()
+    }
+
+    /// Show (or, with `None`, hide) the rewind choice under message `ix`.
+    pub(super) fn ask_rewind(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
+        self.rewind_ask = ix;
+        cx.notify();
+    }
+
+    /// Rewind to before message `ix`, putting the files back too if `files`.
+    pub(super) fn rewind(&mut self, ix: usize, files: bool, cx: &mut Context<Self>) {
+        self.rewind_ask = None;
+        let Some(Item::User { text, .. }) = self.transcript.items.get(ix) else {
+            return;
+        };
+        if !self.local_backend_up()
+            || self.fork_pending
+            || self.stoppable()
+            || self.usage.compacting
+            || self.needs_you()
+        {
+            self.note(language::text(cx, "session.rewind.wait_idle"), cx);
+            return;
+        }
+        if !self.composer.read(cx).value().trim().is_empty()
+            || !self.attachments.is_empty()
+            || !self.files.is_empty()
+            || !self.pasted.is_empty()
+        {
+            self.note(language::text(cx, "session.rewind.clear_draft"), cx);
+            return;
+        }
+        let users = |items: &[Item]| {
+            items
+                .iter()
+                .filter(|item| matches!(item, Item::User { .. }))
+                .count()
+        };
+        let ordinal = users(&self.transcript.items[..ix]);
+        let shown = users(&self.transcript.items);
+        let text = text.trim().to_owned();
+        let conversation = self.conversation;
+        self.fork_pending = true;
+        cx.notify();
+        self.request(
+            json!({"type": "get_fork_messages"}),
+            cx,
+            move |agent, result, cx| {
+                let entry = result
+                    .ok()
+                    .and_then(|data| message_entry(&data, ordinal, shown, &text));
+                let Some(entry) = entry.filter(|_| agent.conversation == conversation) else {
+                    agent.fork_pending = false;
+                    agent.note(language::text(cx, "session.rewind.not_found"), cx);
+                    return;
+                };
+                agent.request(
+                    json!({"type": "fork", "entryId": entry}),
+                    cx,
+                    move |agent, result, cx| {
+                        let target =
+                            result
+                                .map_err(|error| format!("{error:#}"))
+                                .and_then(|data| {
+                                    target(&data).ok_or_else(|| {
+                                        language::text(cx, "session.rewind.not_found")
+                                    })
+                                });
+                        match target {
+                            Err(error) if agent.conversation == conversation => {
+                                agent.fork_pending = false;
+                                agent.note(error, cx);
+                            }
+                            Err(_) => agent.fork_pending = false,
+                            Ok(target) if files => agent.rewind_files(target, conversation, cx),
+                            Ok(target) => agent.finish_rewind(target, conversation, cx),
+                        }
+                    },
+                );
+            },
+        );
+    }
+
+    /// Put the files back as they were at the target's message, then go on
+    /// from it; on failure nothing is rewound and the tab says why.
+    fn rewind_files(&mut self, target: Target, conversation: u64, cx: &mut Context<Self>) {
+        let cwd = self.cwd.clone();
+        let (session, entry) = (target.session.clone(), target.entry.clone());
+        let run = cx.background_executor().spawn(async move {
+            let spec = pi_rpc::claude::rewind_files_spec(&cwd, &session, &entry)
+                .map_err(|error| format!("{error:#}"))?;
+            let env = crate::features::claude_profile::for_folder_env(&cwd);
+            pi_rpc::claude::rewind_files(&spec, &env)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = run.await;
+            let _ = this.update(cx, move |agent, cx| match result {
+                Ok(()) => agent.finish_rewind(target, conversation, cx),
+                Err(error) => {
+                    agent.fork_pending = false;
+                    let said =
+                        language::text(cx, "session.rewind.files_failed").replace("{}", &error);
+                    agent.note(said, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn finish_rewind(&mut self, target: Target, conversation: u64, cx: &mut Context<Self>) {
+        self.fork_pending = false;
+        if self.conversation != conversation {
+            return;
+        }
+        self.conversation += 1;
+        let Target {
+            session, at, text, ..
+        } = target;
+        self.in_window(cx, move |agent, window, cx| {
+            agent.branch_claude(session, at, window, cx);
+            agent
+                .composer
+                .update(cx, |state, cx| state.set_value(text, window, cx));
+        });
+    }
+
+    /// The choice under message `ix`: rewind the conversation alone, or the
+    /// files with it.
+    pub(super) fn render_rewind_choice(&self, ix: usize, cx: &mut Context<Self>) -> Div {
+        h_flex()
+            .w_full()
+            .justify_end()
+            .flex_wrap()
+            .gap_1()
+            .mt(px(2.))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(ui::faint())
+                    .child(language::text(cx, "session.rewind.ask")),
+            )
+            .child(
+                ActionButton::new(("rewind-conversation", ix))
+                    .xsmall()
+                    .label(language::text(cx, "session.rewind.conversation"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.rewind(ix, false, cx))),
+            )
+            .child(
+                ActionButton::new(("rewind-files", ix))
+                    .xsmall()
+                    .label(language::text(cx, "session.rewind.with_files"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.rewind(ix, true, cx))),
+            )
+            .child(
+                ActionButton::new(("rewind-cancel", ix))
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::X))
+                    .tooltip(language::text(cx, "session.rewind.cancel"))
+                    .on_click(cx.listener(|this, _, _, cx| this.ask_rewind(None, cx))),
+            )
+    }
+}
+
+/// The entry of the message shown as the tab's `ordinal`-th of `shown`
+/// user messages, with `text`, among `get_fork_messages`' list: the one
+/// with that text nearest that place; by place alone when no text matches
+/// but the list holds as many messages as the tab shows (a skill's
+/// expanded echo reads otherwise). `None` when it cannot be told.
+fn message_entry(data: &Value, ordinal: usize, shown: usize, text: &str) -> Option<String> {
+    let messages = data["messages"].as_array()?;
+    let entry = |message: &Value| message["entryId"].as_str().map(str::to_owned);
+    messages
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| message["text"].as_str().map(str::trim) == Some(text))
+        .min_by_key(|(at, _)| at.abs_diff(ordinal))
+        .and_then(|(_, message)| entry(message))
+        .or_else(|| {
+            (messages.len() == shown)
+                .then(|| messages.get(ordinal).and_then(entry))
+                .flatten()
+        })
+}
+
+/// What the backend's `fork` answer says to go on from.
+fn target(data: &Value) -> Option<Target> {
+    let (session, at) = super::fork::claude_branch(data)?;
+    Some(Target {
+        session,
+        at,
+        entry: data["claude"]["entryId"].as_str()?.to_owned(),
+        text: data["text"].as_str().unwrap_or_default().to_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{message_entry, target};
+    use serde_json::json;
+
+    #[test]
+    fn the_message_is_found_by_its_text_nearest_its_place() {
+        let data = json!({"messages": [
+            {"entryId": "u1", "text": "hi"},
+            {"entryId": "u2", "text": "go on"},
+            {"entryId": "u3", "text": "hi"},
+        ]});
+        assert_eq!(message_entry(&data, 2, 3, "hi").as_deref(), Some("u3"));
+        assert_eq!(message_entry(&data, 0, 3, "hi").as_deref(), Some("u1"));
+        assert_eq!(message_entry(&data, 1, 3, "go on").as_deref(), Some("u2"));
+        assert_eq!(
+            message_entry(&data, 1, 3, "expanded skill").as_deref(),
+            Some("u2")
+        );
+        assert_eq!(message_entry(&data, 1, 4, "expanded skill"), None);
+        assert_eq!(message_entry(&json!({}), 0, 0, "hi"), None);
+    }
+
+    #[test]
+    fn a_fork_answer_names_the_conversation_entry_and_text() {
+        let found = target(&json!({"cancelled": false, "text": "go on",
+            "claude": {"session": "s1", "at": "a1", "entryId": "u2"}}))
+        .unwrap();
+        assert_eq!(
+            (
+                found.session.as_str(),
+                found.at.as_deref(),
+                found.entry.as_str(),
+                found.text.as_str()
+            ),
+            ("s1", Some("a1"), "u2", "go on")
+        );
+        assert!(target(&json!({"cancelled": false, "text": "hi"})).is_none());
+    }
+}
