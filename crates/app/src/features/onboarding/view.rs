@@ -347,7 +347,7 @@ impl OnboardingView {
     fn render_footer(&self, cx: &mut Context<Self>) -> Div {
         let busy = self.busy();
         let checks = self.checks.as_deref();
-        let ready = checks.is_some_and(required_ok);
+        let ready = self.ready();
         let plan = checks.map(install_plan).unwrap_or_default();
         h_flex()
             .px_6()
@@ -467,6 +467,11 @@ impl Render for OnboardingView {
                 .into_any_element(),
             Some(checks) => self.render_checks(checks, cx).into_any_element(),
         };
+        let body = v_flex()
+            .w_full()
+            .children(self.render_engine_choice(cx))
+            .child(body)
+            .into_any_element();
         let busy = self.busy();
         if self.mode == Mode::Embedded {
             return v_flex()

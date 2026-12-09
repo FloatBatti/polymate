@@ -104,7 +104,10 @@ impl WelcomeView {
         let ready = setup.ready();
         let checking = setup.checking();
         let can_install = setup.can_install();
-        let (label, enabled) = if ready {
+        let (label, enabled) = if setup.needs_engine() {
+            // Nothing is installed for an agent the user hasn't chosen.
+            (language::text(cx, "welcome.footer.continue"), false)
+        } else if ready {
             (language::text(cx, "welcome.footer.continue"), !busy)
         } else if busy {
             (language::text(cx, "welcome.footer.installing"), false)
@@ -122,7 +125,7 @@ impl WelcomeView {
             .primary()
             .large()
             .rounded(px(999.))
-            .when(!ready && can_install, |b| {
+            .when(!ready && can_install && !setup.needs_engine(), |b| {
                 b.icon(Icon::new(IconName::ArrowDown))
             })
             .label(label)

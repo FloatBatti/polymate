@@ -93,7 +93,8 @@ impl WelcomeView {
     /// The footer's main button: Continue once everything required is
     /// ready (the entrance plays, then the app), else Install everything.
     fn primary(&mut self, cx: &mut Context<Self>) {
-        if self.busy(cx) {
+        // Enter does nothing until an agent is chosen.
+        if self.busy(cx) || self.setup.read(cx).needs_engine() {
             return;
         }
         if self.ready(cx) {

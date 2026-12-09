@@ -13,6 +13,7 @@ use crate::features::setup::{self, Check, CheckId};
 use crate::shared::language;
 
 mod checks;
+mod engine;
 mod install;
 mod powered;
 mod sequence;
@@ -216,9 +217,10 @@ impl OnboardingView {
         self.checks.as_deref().is_some_and(usable)
     }
 
-    /// Everything required is ready, as of the last look.
+    /// The engine is chosen and everything it requires is ready, as of the
+    /// last look.
     pub fn ready(&self) -> bool {
-        self.checks.as_deref().is_some_and(required_ok)
+        !self.needs_engine() && self.checks.as_deref().is_some_and(required_ok)
     }
 
     /// No model provider is signed in yet, or with Claude Code as the engine
