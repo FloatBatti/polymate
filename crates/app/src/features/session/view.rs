@@ -1078,7 +1078,24 @@ impl SessionView {
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     cx.emit(super::SessionEvent::OpenProviders)
                                 })),
-                        ),
+                        )
+                        // Claude runs on Claude Code tabs, never among a
+                        // Gentle Shell tab's providers: offer one.
+                        .when(!self.claude(), |card| {
+                            card.child(
+                                ActionButton::new("hero-open-claude")
+                                    .small()
+                                    .icon(Icon::new(IconName::Bot))
+                                    .label(language::text(cx, "session.view.hero_open_claude"))
+                                    .tooltip(language::text(
+                                        cx,
+                                        "session.view.hero_open_claude_tip",
+                                    ))
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(super::SessionEvent::OpenClaudeTab)
+                                    })),
+                            )
+                        }),
                 ))
             })
     }

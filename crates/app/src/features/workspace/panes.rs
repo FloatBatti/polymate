@@ -331,6 +331,9 @@ impl Workspace {
                 self.open_agent_activity(id, session, helper.clone(), window, cx);
             }
             SessionEvent::OpenProviders => self.open_providers(window, cx),
+            SessionEvent::OpenClaudeTab => {
+                self.new_agent_tab_on(pi_rpc::Engine::Claude, window, cx);
+            }
             // A double Ctrl+C on the idle agent closes its pane as ⌘W does.
             SessionEvent::CloseRequested => self.close_pane(id, window, cx),
             SessionEvent::Reveal => self.reveal_pane(id, window, cx),
@@ -2289,6 +2292,33 @@ mod tests {
             ws.on_new_tab(&super::super::NewTab, window, cx);
             assert_eq!(engine(ws, cx), Some(pi_rpc::Engine::Gentle));
             assert_eq!(ws.next_engine, None);
+        });
+    }
+
+    /// A Gentle Shell tab with no models offers a Claude Code tab instead:
+    /// asked, the workspace opens one next to it, on Claude Code.
+    #[gpui::test]
+    fn a_tab_with_no_models_opens_a_claude_tab_next_to_it(cx: &mut TestAppContext) {
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            ws.new_agent_tab_on(pi_rpc::Engine::Gentle, window, cx);
+            let gentle = ws.active_session().unwrap();
+            let id = ws.tab().unwrap().focused().unwrap();
+            ws.on_session_event(
+                id,
+                &gentle,
+                &crate::features::session::SessionEvent::OpenClaudeTab,
+                window,
+                cx,
+            );
+            assert_eq!(ws.space().unwrap().tabs.len(), 2);
+            let active = ws.active_session().unwrap();
+            assert_ne!(active.entity_id(), gentle.entity_id());
+            assert_eq!(active.read(cx).engine(), pi_rpc::Engine::Claude);
+            assert_eq!(gentle.read(cx).engine(), pi_rpc::Engine::Gentle);
         });
     }
 
