@@ -166,7 +166,9 @@
 //!   [`FOLDER_LIMIT`].
 //! - `{"type":"snapshot","session":"…","messages":[…],"state":{…},"questions":[…]}`:
 //!   the backend's `get_messages` and `get_state` data and the open
-//!   questions (`extension_ui_request` records).
+//!   questions (`extension_ui_request` records). A conversation too big
+//!   for one message comes as its newest messages that fit, as does a
+//!   `get_messages` response.
 //! - `{"type":"event","session":"…","record":{…}}`
 //! - `{"type":"response","session":"…","id":"…","record":{…}}`: the
 //!   backend's response record, its `id` the device's.

@@ -386,7 +386,7 @@ Therefore: renaming an asset, changing the `SHA256SUMS` format or the binary nam
 - `main.rs`: `#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]`. A release build has no console (no visible `stderr`); a debug build does.
 - Every child process goes through `pi_rpc::command` (`CREATE_NO_WINDOW`) so it does not open console windows.
 - `crates/app/build.rs` embeds `packaging/icons/icon.ico` (resource 1, the one GPUI uses for the window) and the package version with `embed-resource`.
-- `installer.iss`: per user (`PrivilegesRequired=lowest`), in `{localappdata}\Programs\polymate`, `CloseApplications=yes`, `RestartApplications=yes`. Do not change `AppId`: Windows identifies updates and the uninstaller by it.
+- `installer.iss`: per user (`PrivilegesRequired=lowest`), in `{localappdata}\Programs\polymate`, `CloseApplications=yes`, `RestartApplications=yes`. The Restart Manager checks only the app's exes (`CloseApplicationsFilter`): `polymate-server.exe` has no window, so it can't close it. Setup stops the server in `StopServer`, once the app is closed and can't start it again. The uninstaller first closes the app (its window, then by force after 10 s) and then stops the server. Both end by force a server still running from that folder after `stop`. Do not change `AppId`: Windows identifies updates and the uninstaller by it.
 
 ### Linux
 
