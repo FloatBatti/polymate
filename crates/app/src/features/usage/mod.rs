@@ -9,7 +9,6 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::*;
@@ -35,7 +34,7 @@ mod view;
 
 use credentials::{CardFailure, CardState, ProviderCard, Words, discover, read_auth};
 use fetch::run_fetch;
-use stats::{MAX_SESSION_BYTES, StatsData, forget_sessions, load_sessions};
+use stats::{MAX_SESSION_BYTES, StatsData, claude_configs, load_sessions};
 
 /// The local UTC offset in seconds, for views outside this feature that
 /// render local times (the session's plan-limits chip).
@@ -303,8 +302,6 @@ pub struct UsageView {
     _session_sub: Option<Subscription>,
     _usage_task: Task<()>,
     _stats_task: Task<()>,
-    /// Set when the view drops, so a load still running frees what it read.
-    closed: Arc<AtomicBool>,
 }
 
 impl EventEmitter<UsageEvent> for UsageView {}
@@ -338,7 +335,6 @@ impl UsageView {
             _session_sub: None,
             _usage_task: Task::ready(()),
             _stats_task: Task::ready(()),
-            closed: Arc::default(),
         };
         if let Some(session) = &session {
             this._session_sub = Some(cx.observe(session, |this, _, cx| this.session_changed(cx)));
@@ -537,8 +533,9 @@ impl UsageView {
         }
     }
 
+    /// A Claude Code tab has no Gentle Shell to ask: the files, at once.
     fn stats_mode(&self, cx: &App) -> StatsMode {
-        let Some(session) = &self.session else {
+        let Some(session) = self.session.as_ref().filter(|s| !s.read(cx).claude()) else {
             return StatsMode::Files;
         };
         match session.read(cx).read_support(DesktopMethod::GetUsageStats) {
@@ -664,17 +661,15 @@ impl UsageView {
         self.stats = StatsState::Loading;
         cx.notify();
         let root = pi_rpc::resolve_homes().agent.join("sessions");
+        let profiles = crate::features::claude_profile::profiles_dir();
         let range = self.range;
-        let closed = self.closed.clone();
         self._stats_task = cx.spawn(async move |this, cx| {
             let (data, offset, summary) = cx
                 .background_executor()
                 .spawn(async move {
                     let offset = local_offset_secs();
-                    let data = load_sessions(&root, MAX_SESSION_BYTES);
-                    if closed.load(Ordering::SeqCst) {
-                        forget_sessions();
-                    }
+                    let claude = profiles.as_deref().map(claude_configs).unwrap_or_default();
+                    let data = load_sessions(&root, &claude, MAX_SESSION_BYTES);
                     let summary = aggregate_stats(&data.sessions, range, now_ms(), offset);
                     (Arc::new(data), offset, summary)
                 })
@@ -730,14 +725,6 @@ impl UsageView {
             Tab::Usage => self.reload_usage(cx),
             Tab::Stats => self.refresh_stats(cx),
         }
-    }
-}
-
-/// The parsed sessions are only worth keeping while Usage is open.
-impl Drop for UsageView {
-    fn drop(&mut self) {
-        self.closed.store(true, Ordering::SeqCst);
-        forget_sessions();
     }
 }
 

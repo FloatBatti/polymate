@@ -28,6 +28,26 @@
         "jd-fix-agent": {
           "model": "sonnet",
           "effort": "medium"
+        },
+        "review-risk": {
+          "model": "sonnet",
+          "effort": "medium"
+        },
+        "review-resilience": {
+          "model": "sonnet",
+          "effort": "medium"
+        },
+        "review-readability": {
+          "model": "sonnet",
+          "effort": "medium"
+        },
+        "review-reliability": {
+          "model": "sonnet",
+          "effort": "medium"
+        },
+        "review-refuter": {
+          "model": "opus",
+          "effort": "high"
         }
       }
     },
@@ -55,6 +75,26 @@
           "effort": "high"
         },
         "jd-fix-agent": {
+          "model": "opus",
+          "effort": "high"
+        },
+        "review-risk": {
+          "model": "opus",
+          "effort": "medium"
+        },
+        "review-resilience": {
+          "model": "opus",
+          "effort": "medium"
+        },
+        "review-readability": {
+          "model": "opus",
+          "effort": "medium"
+        },
+        "review-reliability": {
+          "model": "opus",
+          "effort": "medium"
+        },
+        "review-refuter": {
           "model": "opus",
           "effort": "high"
         }
@@ -86,6 +126,26 @@
         "jd-fix-agent": {
           "model": "sonnet",
           "effort": "low"
+        },
+        "review-risk": {
+          "model": "haiku",
+          "effort": ""
+        },
+        "review-resilience": {
+          "model": "haiku",
+          "effort": ""
+        },
+        "review-readability": {
+          "model": "haiku",
+          "effort": ""
+        },
+        "review-reliability": {
+          "model": "haiku",
+          "effort": ""
+        },
+        "review-refuter": {
+          "model": "sonnet",
+          "effort": "medium"
         }
       }
     }
@@ -120,6 +180,31 @@
       "label": "Fixer",
       "summary": "applies only the severe fixes both judges confirmed",
       "detail": "Applies only the severe fixes both judges confirmed, after you approve them, and nothing else. Small, focused edits."
+    },
+    "review-risk": {
+      "label": "Risk reviewer",
+      "summary": "looks for security and data risks in a change",
+      "detail": "Gentle AI's review lens for security, permissions, data exposure and risky dependencies. One of four lenses that read a risky change in parallel; a mid-size model is usually enough."
+    },
+    "review-resilience": {
+      "label": "Resilience reviewer",
+      "summary": "looks for failure handling problems in a change",
+      "detail": "Gentle AI's review lens for fallbacks, retries, timeouts, rollback and behavior under load. One of four lenses that read a risky change in parallel."
+    },
+    "review-readability": {
+      "label": "Readability reviewer",
+      "summary": "looks for naming, complexity and clarity problems",
+      "detail": "Gentle AI's review lens for naming, complexity, intention and review size. One of four lenses that read a risky change in parallel."
+    },
+    "review-reliability": {
+      "label": "Reliability reviewer",
+      "summary": "looks for missing tests and edge cases",
+      "detail": "Gentle AI's review lens for behavior-first tests, edge cases, determinism and regressions. One of four lenses that read a risky change in parallel."
+    },
+    "review-refuter": {
+      "label": "Review refuter",
+      "summary": "decides which review findings are real",
+      "detail": "Tries to disprove each finding the four lenses report, so only the real ones reach you. It has the last word on the review, so it gains the most from a strong model."
     }
   }
 }

@@ -13,7 +13,7 @@ use crate::shared::language;
 use crate::shared::ui;
 use crate::shared::ui::ScrollArea as _;
 
-use super::{Leave, ProfilesView};
+use super::{Leave, ProfilesEvent, ProfilesView};
 
 mod cells;
 mod confirm;
@@ -162,9 +162,50 @@ impl Render for ProfilesView {
                                 })),
                         ),
                 )
+                .when(self.opened_from_claude(cx), |d| {
+                    d.child(self.render_claude_notice(cx))
+                })
                 .child(div().flex().flex_col().flex_1().min_h_0().child(body))
                 .children(self.render_confirm(cx))
                 .when(ready, |d| d.child(self.render_footer(cx))),
         ))
+    }
+}
+
+impl ProfilesView {
+    /// On a Claude Code tab: these routes are Gentle Shell's, and Claude
+    /// Code's subagents take their models from the kit.
+    fn render_claude_notice(&self, cx: &mut Context<Self>) -> Div {
+        h_flex()
+            .mx_4()
+            .mt_3()
+            .px_3()
+            .py_2()
+            .gap_3()
+            .rounded_md()
+            .border_1()
+            .border_color(ui::border())
+            .bg(ui::surface())
+            .child(
+                Icon::new(IconName::Info)
+                    .small()
+                    .flex_shrink_0()
+                    .text_color(ui::accent()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(ui::fg())
+                    .child(language::text(cx, "profiles.claude_notice")),
+            )
+            .child(
+                ActionButton::new("profiles-open-kit")
+                    .secondary()
+                    .xsmall()
+                    .label(language::text(cx, "profiles.claude_open_kit"))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ProfilesEvent::OpenKit))),
+            )
     }
 }

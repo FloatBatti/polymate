@@ -33,6 +33,42 @@ pub struct UiRequest {
     #[serde(flatten)]
     pub method: UiMethod,
 }
+/// The answer (`UiAnswer::Value`) to a confirm dialog that offers to allow
+/// from now on ([`UiMethod::Confirm`]'s `always`).
+pub const ALWAYS: &str = "always";
+
+/// One thing allowing from now on remembers, for the app to put in words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Remembered {
+    pub what: Remember,
+    /// Where Claude Code keeps it.
+    pub place: RememberPlace,
+}
+
+/// What [`Remembered`] allows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Remember {
+    /// These rules, as Claude Code writes them (`Bash(npm test:*)`).
+    Rules(Vec<String>),
+    /// Editing files without asking.
+    AcceptEdits,
+    /// Working in these folders too.
+    Folders(Vec<String>),
+}
+
+/// Where Claude Code keeps a [`Remembered`] permission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RememberPlace {
+    /// This conversation only.
+    Session,
+    /// This project, for you: `.claude/settings.local.json`.
+    Local,
+    /// This project, for everyone: `.claude/settings.json`.
+    Project,
+    /// Every project: the Claude profile's `settings.json`.
+    User,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "method")]
 pub enum UiMethod {
@@ -49,6 +85,11 @@ pub enum UiMethod {
         title: String,
         #[serde(default)]
         message: String,
+        /// What answering [`ALWAYS`] remembers, when the dialog offers it:
+        /// only a Claude Code tab's permission prompt does, never a record
+        /// read from an agent.
+        #[serde(skip)]
+        always: Option<Vec<Remembered>>,
     },
     #[serde(rename = "input")]
     Input {
@@ -202,5 +243,13 @@ mod tests {
             panic!()
         };
         assert!(matches!(req.method, UiMethod::Unknown));
+
+        // Only a Claude Code tab's own prompt offers to allow from now on:
+        // an agent's record cannot.
+        let confirm = br#"{"type":"extension_ui_request","id":"u5","method":"confirm","title":"Go?","always":"everything"}"#;
+        let Record::Ui(req) = parse_record(confirm).unwrap() else {
+            panic!()
+        };
+        assert!(matches!(req.method, UiMethod::Confirm { always: None, .. }));
     }
 }

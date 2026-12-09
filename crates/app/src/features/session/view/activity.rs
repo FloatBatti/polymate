@@ -268,19 +268,8 @@ impl SessionView {
             // Drawer: the task list's ring, which raises the list from
             // behind the composer.
             .children(self.render_todo_ring(cx))
-            .when(self.activity.queued > 0, |this| {
-                let unit = language::text(
-                    cx,
-                    if self.activity.queued == 1 {
-                        "session.activity.queued.one"
-                    } else {
-                        "session.activity.queued.other"
-                    },
-                );
-                this.child(ui::chip(
-                    format!("{} {unit}", self.activity.queued),
-                    ui::warning(),
-                ))
+            .when(!self.activity.queued.is_empty(), |this| {
+                this.child(queued_chip(&self.activity.queued, cx))
             })
             // Tern-style: jobs and widgets live in chips here instead of a
             // side panel. The task list floats at the top of the
@@ -1426,5 +1415,62 @@ mod tests {
         assert_eq!(limit_label("seven_day"), "7d");
         assert_eq!(limit_label("five_hour"), "5h");
         assert_eq!(limit_label("seven_day_opus"), "7d opus");
+    }
+}
+
+/// The messages waiting behind the turn: one shows its start, several their
+/// count; the tooltip lists each in full, oldest first.
+fn queued_chip(queued: &[String], cx: &App) -> Stateful<Div> {
+    let label = match queued {
+        [only] => format!(
+            "{} · {}",
+            language::text(cx, "session.activity.queued.one"),
+            queued_preview(only)
+        ),
+        _ => format!(
+            "{} {}",
+            queued.len(),
+            language::text(cx, "session.activity.queued.other")
+        ),
+    };
+    let tip = queued
+        .iter()
+        .map(|text| format!("• {}", text.trim()))
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+    ui::chip(label, ui::warning())
+        .id("session-queued")
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+}
+
+/// A waiting message's first line, cut to fit a chip.
+fn queued_preview(text: &str) -> String {
+    const MAX: usize = 40;
+    let line = text.trim().lines().next().unwrap_or_default();
+    match line.char_indices().nth(MAX) {
+        Some((at, _)) => format!("{}…", &line[..at]),
+        None => line.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod queued_tests {
+    use super::queued_preview;
+
+    #[test]
+    fn a_waiting_message_shows_its_first_line_cut_to_fit() {
+        assert_eq!(
+            queued_preview(
+                "  fix the build
+then run tests"
+            ),
+            "fix the build"
+        );
+        let long = "a".repeat(50);
+        assert_eq!(queued_preview(&long), format!("{}…", "a".repeat(40)));
+        assert_eq!(queued_preview("añadí ñandú"), "añadí ñandú");
     }
 }

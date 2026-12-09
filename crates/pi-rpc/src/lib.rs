@@ -36,7 +36,10 @@ pub use launch::{
     set_extra_path, set_login_path_file, set_system_prompt, split_args, version_output,
     version_stderr,
 };
-pub use record::{Record, Response, UiMethod, UiRequest, parse_record};
+pub use record::{
+    ALWAYS, Record, Remember, RememberPlace, Remembered, Response, UiMethod, UiRequest,
+    parse_record,
+};
 
 use anyhow::{Context as _, Result, anyhow};
 use serde_json::{Value, json};
@@ -182,6 +185,9 @@ impl PiProcess {
         let engine = Arc::new(claude::Engine::default());
         if let Some(id) = claude::resume_of(&spec.args) {
             engine.resuming(id);
+        }
+        if let Some(at) = claude::branch_of(&spec.args) {
+            engine.branching(at);
         }
         engine.set_folder(spec.cwd.clone());
         // Where Claude Code saves its conversations: the folder the launch
@@ -402,6 +408,13 @@ impl PiProcess {
         self.claude.as_ref()?.named_session_id()
     }
 
+    /// The entry of [`Self::resume_id`] a Claude Code launch goes on from,
+    /// while it has not named its new conversation: a restart goes on from
+    /// it too.
+    pub fn branch_point(&self) -> Option<String> {
+        self.claude.as_ref()?.branch_point()
+    }
+
     /// When the backend's first stdout record arrived; `None` before it.
     pub fn first_record(&self) -> Option<Instant> {
         self.traffic.first.get().copied()
@@ -513,18 +526,23 @@ impl PiProcess {
             }
             claude::Plan::Saved => {
                 let engine = self.claude.clone();
+                let command = command.clone();
                 std::thread::Builder::new()
                     .name("claude-transcript".into())
                     .spawn(move || {
-                        let messages = engine
-                            .map(|engine| engine.saved_messages())
-                            .unwrap_or_default();
+                        let answer = engine
+                            .map(|engine| engine.saved(&command))
+                            .unwrap_or_else(|| Ok(json!({"messages": []})));
+                        let (success, data, error) = match answer {
+                            Ok(data) => (true, data, None),
+                            Err(error) => (false, Value::Null, Some(error)),
+                        };
                         let _ = tx.send_blocking(Response {
                             id: None,
                             command: kind.clone(),
-                            success: true,
-                            data: json!({"messages": messages}),
-                            error: None,
+                            success,
+                            data,
+                            error,
                         });
                     })?;
             }

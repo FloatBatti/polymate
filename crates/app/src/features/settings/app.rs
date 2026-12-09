@@ -288,14 +288,10 @@ pub(super) fn app_section(cx: &App) -> Div {
         language::text(cx, "settings.updates.app.version"),
         version(cx),
     ))
-    .when(!app_update::CHECKS_ON, |d| {
-        d.child(line(
-            Tone::Info,
-            language::text(cx, "settings.updates.app.checks_off"),
-        ))
-    })
-    .when(app_update::CHECKS_ON, |d| d.child(state))
-    .when(app_update::CHECKS_ON, |d| {
+    .child(state)
+    // A development build would take any stable release, an older one
+    // included, so it offers no check.
+    .when(!app_update::is_dev(app_update::CURRENT), |d| {
         d.child(
             actions().mt_2().child(
                 ActionButton::new("app-update-check")

@@ -2652,6 +2652,10 @@ Describe "Gentle AI's installer: its Claude Code edition, with poly's own on top
     $judge | Should -Match "Gentle AI's judge A for Claude Code\."
     $judge | Should -Match '(?m)^tools: Read, Glob, Grep$'
     $judge | Should -Match '(?m)^model: opus$' -Because "this machine's model choice still applies"
+    $lens = Get-Content -Raw (Join-Path $sb.Home 'agents/review-risk.md')
+    $lens | Should -Match '(?m)^model: sonnet$'
+    $lens | Should -Match '(?m)^effort: medium$' -Because "the preset chooses the review lenses' model too"
+    Get-Content -Raw (Join-Path $sb.Home 'agents/review-refuter.md') | Should -Match '(?m)^model: opus$'
   }
 
   It 'keeps taking from the package what the installer does not write' {

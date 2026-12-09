@@ -12,8 +12,10 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
+pub mod branch;
 pub mod conversations;
 mod helpers;
+pub mod rules;
 pub mod skills;
 
 /// The provider name the app shows for Claude Code's models.
@@ -168,6 +170,17 @@ fn pi_content(content: &Value) -> Value {
     }
 }
 
+/// A background command as Gentle Shell's job records it.
+fn shell_job(id: &str, label: &str, status: &str, output: Option<&str>) -> Value {
+    json!({"type": "job_update", "details": {"gentleJobs": {
+        "jobId": id,
+        "kind": "bash",
+        "label": label,
+        "status": status,
+        "outputPath": output,
+    }}})
+}
+
 /// The tags Claude Code echoes a slash command as, in place of the prompt.
 const COMMAND_TAGS: [&str; 3] = ["command-name", "command-message", "command-args"];
 
@@ -265,6 +278,11 @@ pub struct Session {
     pub effort: Option<String>,
     /// What the session has cost so far, as Claude Code estimates it (USD).
     pub cost: f64,
+    /// `(name, status)` of each MCP server the session started with, as the
+    /// `init` record lists them: the user's own and the connectors of their
+    /// claude.ai account (`claude.ai Gmail`). Status is Claude Code's:
+    /// `connected`, `failed`, `needs-auth`, `pending`.
+    pub mcp_servers: Vec<(String, String)>,
 }
 
 impl Session {
@@ -349,6 +367,19 @@ impl Session {
     }
 }
 
+/// The `init` record's `mcp_servers`: `{name, status}` each.
+fn mcp_servers(list: &Value) -> Vec<(String, String)> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|server| {
+            let name = server["name"].as_str().filter(|name| !name.is_empty())?;
+            let status = server["status"].as_str().unwrap_or("unknown");
+            Some((name.to_string(), status.to_string()))
+        })
+        .collect()
+}
+
 fn commands(list: &Value) -> Vec<(String, String)> {
     list.as_array()
         .into_iter()
@@ -406,6 +437,12 @@ pub struct Translator {
     open_genui: Option<String>,
     /// Subagents, for the Helpers chip and the Agents panel.
     helpers: helpers::Helpers,
+    /// Background shell commands (`Bash` with `run_in_background`) still
+    /// known by task id: their label, for the job they end as.
+    shell_tasks: HashMap<String, String>,
+    /// Where each background command writes its output, by task id, as the
+    /// `Bash` call's result says (`backgroundTaskId`, `outputPath`).
+    shell_output: HashMap<String, String>,
 }
 
 impl Translator {
@@ -501,6 +538,7 @@ impl Translator {
                 if session.commands.is_empty() {
                     session.commands = commands(&record["slash_commands"]);
                 }
+                session.mcp_servers = mcp_servers(&record["mcp_servers"]);
             }
             Some("api_retry") => out.push(json!({
                 "type": "auto_retry_start",
@@ -532,6 +570,7 @@ impl Translator {
                 }
             }
             Some("task_started" | "task_progress" | "task_updated" | "task_notification") => {
+                self.shell_task(record, out);
                 self.helpers.system(record)
             }
             // The context before and after: the notice says both, and the
@@ -544,6 +583,63 @@ impl Translator {
                 },
             })),
             _ => {}
+        }
+    }
+
+    /// A background shell command reaches the Jobs list as Gentle Shell's
+    /// jobs do (`details.gentleJobs`): running when it starts, then how it
+    /// ended. Subagents are helpers instead.
+    fn shell_task(&mut self, record: &Value, out: &mut Vec<Value>) {
+        let Some(id) = record["task_id"].as_str() else {
+            return;
+        };
+        let agent = record["task_type"] == "local_agent" || record["subagent_type"].is_string();
+        let status = match record["subtype"].as_str() {
+            Some("task_started") if !agent => {
+                let label = record["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                self.shell_tasks.insert(id.to_string(), label);
+                "running"
+            }
+            Some("task_notification") if self.shell_tasks.contains_key(id) => {
+                match record["status"].as_str() {
+                    Some("completed") => "completed",
+                    Some("failed") => "failed",
+                    Some("stopped" | "killed") => "stopped",
+                    _ => return,
+                }
+            }
+            _ => return,
+        };
+        let Some(label) = self.shell_tasks.get(id).cloned() else {
+            return;
+        };
+        let output = record["output_file"]
+            .as_str()
+            .or_else(|| self.shell_output.get(id).map(String::as_str))
+            .map(str::to_string);
+        if status != "running" {
+            self.shell_tasks.remove(id);
+            self.shell_output.remove(id);
+        }
+        out.push(shell_job(id, &label, status, output.as_deref()));
+    }
+
+    /// A `Bash` call's result that sent its command to the background names
+    /// where its output goes: the running job takes it, so its output can be
+    /// read while it runs.
+    fn shell_output(&mut self, result: &Value, out: &mut Vec<Value>) {
+        let (Some(id), Some(path)) = (
+            result["backgroundTaskId"].as_str(),
+            result["outputPath"].as_str(),
+        ) else {
+            return;
+        };
+        self.shell_output.insert(id.to_string(), path.to_string());
+        if let Some(label) = self.shell_tasks.get(id) {
+            out.push(shell_job(id, label, "running", Some(path)));
         }
     }
 
@@ -709,6 +805,7 @@ impl Translator {
             );
             return;
         }
+        self.shell_output(&record["tool_use_result"], out);
         for result in results {
             let call_id = result["tool_use_id"].as_str().unwrap_or_default();
             let details = match self.calls.get(call_id) {
@@ -1109,7 +1206,19 @@ mod tests {
             "type": "system", "subtype": "init", "session_id": "s1",
             "model": "claude-opus-5", "permissionMode": "default",
             "slash_commands": ["review", "compact"],
+            "mcp_servers": [
+                {"name": "engram", "status": "connected"},
+                {"name": "claude.ai Gmail", "status": "needs-auth"},
+                {"status": "failed"}
+            ],
         }));
+        assert_eq!(
+            t.session.mcp_servers,
+            vec![
+                ("engram".into(), "connected".into()),
+                ("claude.ai Gmail".into(), "needs-auth".into())
+            ]
+        );
         t.session.initialized(&json!({
             "models": [{"value": "claude-opus-5", "displayName": "Opus"}],
             "commands": [{"name": "review", "description": "Review"}],
@@ -1412,6 +1521,64 @@ mod tests {
             ] => assert_eq!(text, "There are 2 files."),
             other => panic!("tool then answer: {other:?}"),
         }
+    }
+
+    /// A background shell command is a job: running from its start, then
+    /// how it ended, with its output file when Claude Code names one.
+    #[test]
+    fn a_background_command_is_a_job_from_start_to_end() {
+        let mut t = Translator::default();
+        let jobs = |out: Vec<Value>| -> Vec<Value> {
+            out.into_iter()
+                .filter(|event| event["type"] == "job_update")
+                .map(|event| event["details"]["gentleJobs"].clone())
+                .collect()
+        };
+        let started = jobs(t.record(&json!({"type": "system", "subtype": "task_started",
+            "task_id": "b1", "tool_use_id": "t1", "task_type": "local_bash", "description": "npm run dev"})));
+        assert_eq!(
+            started,
+            [
+                json!({"jobId": "b1", "kind": "bash", "label": "npm run dev", "status": "running", "outputPath": null})
+            ]
+        );
+        // A subagent is no job.
+        let helper = jobs(
+            t.record(&json!({"type": "system", "subtype": "task_started",
+            "task_id": "s1", "task_type": "local_agent", "subagent_type": "worker"})),
+        );
+        assert!(helper.is_empty());
+        assert!(
+            jobs(
+                t.record(&json!({"type": "system", "subtype": "task_notification",
+            "task_id": "s1", "status": "completed"}))
+            )
+            .is_empty()
+        );
+        // The `Bash` call's result says where its output goes.
+        let told = jobs(t.record(&json!({"type": "user",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "Command running in background"}]},
+            "tool_use_result": {"backgroundTaskId": "b1", "outputPath": "/tmp/b1.output"}})));
+        assert_eq!(told[0]["status"], "running");
+        assert_eq!(told[0]["outputPath"], "/tmp/b1.output");
+        let ended = jobs(
+            t.record(&json!({"type": "system", "subtype": "task_notification",
+            "task_id": "b1", "status": "failed"})),
+        );
+        assert_eq!(ended[0]["status"], "failed");
+        assert_eq!(ended[0]["label"], "npm run dev");
+        assert_eq!(ended[0]["outputPath"], "/tmp/b1.output");
+        let job = crate::gentle_state::job_from_details(&json!({"gentleJobs": ended[0].clone()}))
+            .unwrap();
+        assert_eq!(job.outcome(), crate::gentle_state::JobOutcome::Failed);
+        // Ended once: a repeated notice adds nothing.
+        assert!(
+            jobs(
+                t.record(&json!({"type": "system", "subtype": "task_notification",
+            "task_id": "b1", "status": "failed"}))
+            )
+            .is_empty()
+        );
     }
 
     /// A stopped subagent reads as cancelled, a failed one keeps why, and a

@@ -337,6 +337,9 @@ pub struct JobOutputView {
     /// drawn for a few ticks (the card closed, the tab is hidden).
     seen: Rc<Cell<Option<Instant>>>,
     _poll: Task<()>,
+    /// On a Claude Code tab, the job whose output is open and its last
+    /// tail, read from the file Claude Code writes it to.
+    claude: Option<(String, Option<(String, bool)>)>,
 }
 
 impl Default for JobOutputView {
@@ -344,8 +347,25 @@ impl Default for JobOutputView {
         Self {
             seen: Rc::default(),
             _poll: Task::ready(()),
+            claude: None,
         }
     }
+}
+
+/// How much of a Claude Code job's output shows: its end.
+const CLAUDE_JOB_TAIL: u64 = 16 * 1024;
+
+/// The last [`CLAUDE_JOB_TAIL`] bytes of the output file at `path`, and
+/// whether earlier output was cut; `None` when it cannot be read.
+fn output_tail(path: &std::path::Path) -> Option<(String, bool)> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(CLAUDE_JOB_TAIL);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some((String::from_utf8_lossy(&bytes).into_owned(), start > 0))
 }
 
 /// What a job row shows of the job's output.
@@ -517,9 +537,31 @@ impl SessionView {
     pub(super) fn show_job(&mut self, id: &str, cx: &mut Context<Self>) {
         self.agents_panel.tab = AgentsTab::Jobs;
         self.open_agents(None, cx);
-        if !self.desktop.output().job().is_some_and(|job| job.id == id) {
+        if !self.job_output_open(id) {
             self.toggle_job_output(id, cx);
         }
+    }
+
+    /// Whether job `id`'s output is open.
+    fn job_output_open(&self, id: &str) -> bool {
+        if self.claude() {
+            return self
+                .job_output
+                .claude
+                .as_ref()
+                .is_some_and(|(open, _)| open == id);
+        }
+        self.desktop.output().job().is_some_and(|job| job.id == id)
+    }
+
+    /// Where a Claude Code tab's job `id` writes its output, once known.
+    fn claude_job_output(&self, id: &str) -> Option<std::path::PathBuf> {
+        self.activity
+            .jobs
+            .iter()
+            .find(|job| job.id == id)
+            .and_then(|job| job.output_path.as_deref())
+            .map(std::path::PathBuf::from)
     }
 
     /// How many jobs run, of how many: the composer's Jobs chip. Counting
@@ -534,6 +576,19 @@ impl SessionView {
 
     /// What job `id`'s row shows of its output.
     pub(super) fn job_tail(&self, id: &str) -> JobTail {
+        if self.claude() {
+            if self.claude_job_output(id).is_none() {
+                return JobTail::Unavailable;
+            }
+            return match &self.job_output.claude {
+                Some((open, tail)) if open == id => JobTail::Open {
+                    output: tail.clone(),
+                    failure: None,
+                    seen: self.job_output.seen.clone(),
+                },
+                _ => JobTail::Folded,
+            };
+        }
         let output = self.desktop.output();
         if !output.job_supported() || !self.desktop.jobs_ready() {
             return JobTail::Unavailable;
@@ -556,6 +611,10 @@ impl SessionView {
     /// While it shows and the job runs, it is read again every
     /// [`JOB_OUTPUT_POLL`].
     pub(super) fn toggle_job_output(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.claude() {
+            self.toggle_claude_job_output(id, cx);
+            return;
+        }
         if self.desktop.output().job().is_some_and(|job| job.id == id) {
             self.stop_job_output(cx);
             return;
@@ -601,13 +660,65 @@ impl SessionView {
     pub(super) fn open_job(&mut self, id: &str, cx: &mut Context<Self>) {
         self.agents_panel.tab = AgentsTab::Jobs;
         self.open_agents(None, cx);
-        if self.desktop.output().job().is_none_or(|job| job.id != id) {
+        if !self.job_output_open(id) {
             self.toggle_job_output(id, cx);
         }
     }
 
+    /// A Claude Code tab's job output: read from its file, again every
+    /// [`JOB_OUTPUT_POLL`] while it shows.
+    fn toggle_claude_job_output(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.job_output_open(id) {
+            self.stop_job_output(cx);
+            return;
+        }
+        let Some(path) = self.claude_job_output(id) else {
+            return;
+        };
+        self.job_output.claude = Some((id.to_string(), output_tail(&path)));
+        self.job_output.seen.set(Some(Instant::now()));
+        let id = id.to_string();
+        self.job_output._poll = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(JOB_OUTPUT_POLL).await;
+                let read = {
+                    let path = path.clone();
+                    cx.background_executor()
+                        .spawn(async move { output_tail(&path) })
+                        .await
+                };
+                let keep = this
+                    .update(cx, |this, cx| {
+                        let shown = this
+                            .job_output
+                            .seen
+                            .get()
+                            .is_some_and(|at| at.elapsed() < JOB_OUTPUT_POLL * 3);
+                        let open = this.job_output_open(&id);
+                        if !shown || !open {
+                            if open {
+                                this.job_output.claude = None;
+                            }
+                            return false;
+                        }
+                        this.job_output.claude = Some((id.clone(), read));
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        });
+        cx.notify();
+    }
+
     /// Close the job output on screen and stop its poll.
     pub(super) fn stop_job_output(&mut self, cx: &mut Context<Self>) {
+        if self.job_output.claude.take().is_some() {
+            cx.notify();
+        }
         if self.desktop.output().job().is_some() {
             self.desktop.output_mut().unwatch_job();
             cx.notify();
@@ -1314,7 +1425,7 @@ impl SessionView {
             },
             AgentsTab::Jobs if jobs.is_empty() => empty_state(IconName::Activity, no_jobs_text),
             AgentsTab::Jobs => {
-                let (cancel, view) = (self.desktop.cancel_job_supported(), cx.entity().downgrade());
+                let (cancel, view) = (self.can_stop_jobs(), cx.entity().downgrade());
                 v_flex()
                     .gap_0p5()
                     .children(jobs.iter().map(|job| {

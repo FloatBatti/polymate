@@ -1,4 +1,5 @@
-//! GitHub requests: the `releases/latest` lookup, `SHA256SUMS`, and the
+//! GitHub requests: the release lookup (`releases/latest`, or the
+//! `releases` list for a prerelease build), `SHA256SUMS`, and the
 //! archive download, hashed while it streams to disk.
 
 use std::fs;
@@ -6,10 +7,12 @@ use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::time::Duration;
 
-use super::release::{Release, hex, parse_release};
+use super::release::{Release, hex, is_prerelease, parse_newest, parse_release};
 use super::{Phase, Problem, Words, fail};
 
 const LATEST_API: &str = "https://api.github.com/repos/FloatBatti/polymate/releases/latest";
+/// The newest releases, prereleases included (GitHub lists them by date).
+const RELEASES_API: &str = "https://api.github.com/repos/FloatBatti/polymate/releases?per_page=30";
 const USER_AGENT: &str = concat!("polymate/", env!("CARGO_PKG_VERSION"));
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -46,9 +49,20 @@ fn get(
     }
 }
 
-pub(super) fn fetch_release(words: &Words) -> Result<Release, Problem> {
+/// The release this build should compare itself with: the latest stable
+/// one, or, for a prerelease build, the newest one of any kind.
+pub(super) fn fetch_release(current: &str, words: &Words) -> Result<Release, Problem> {
+    if is_prerelease(current) {
+        let body = fetch_api(RELEASES_API, words)?;
+        return parse_newest(&body).ok_or_else(|| Problem::new(words.no_release.clone()));
+    }
+    let body = fetch_api(LATEST_API, words)?;
+    parse_release(&body).ok_or_else(|| Problem::new(words.not_stable.clone()))
+}
+
+fn fetch_api(url: &str, words: &Words) -> Result<String, Problem> {
     let mut response = agent(false)
-        .get(LATEST_API)
+        .get(url)
         .header("User-Agent", USER_AGENT)
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
@@ -60,11 +74,10 @@ pub(super) fn fetch_release(words: &Words) -> Result<Release, Problem> {
         403 | 429 => return Err(Problem::new(words.rate_limit.clone())),
         status => return Err(Problem::new(format!("{} {status}.", words.http))),
     }
-    let body = response
+    response
         .body_mut()
         .read_to_string()
-        .map_err(|e| Problem::new(format!("{} {e}", words.read_answer)))?;
-    parse_release(&body).ok_or_else(|| Problem::new(words.not_stable.clone()))
+        .map_err(|e| Problem::new(format!("{} {e}", words.read_answer)))
 }
 
 /// Stream `url` into `dest`, hashing on the way; returns the sha256 hex.

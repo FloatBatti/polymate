@@ -120,6 +120,9 @@ pub(super) struct Backend {
     pub(super) status: BackendStatus,
     /// The backend was started at least once (tabs start when first shown).
     pub(super) started: bool,
+    /// How many times it was started: what began on one backend (a rewind)
+    /// does not go on after a restart.
+    pub(super) starts: u64,
     /// Its start waits for setup to stop installing.
     pub(super) after_setup: bool,
     pub(super) version: Option<String>,
@@ -134,6 +137,9 @@ pub(super) struct Backend {
     /// The Claude Code conversation the tab held when its backend restarted
     /// or exited: the next start resumes it (`--resume`).
     pub(super) claude_session: Option<String>,
+    /// The entry of [`Self::claude_session`] the next start goes on from
+    /// instead of its end, in a new conversation (`/fork`, a rewind).
+    pub(super) claude_branch: Option<String>,
     /// How far its last start got, for the diagnostics.
     pub(super) startup: crate::features::diagnostics::StartupClock,
     /// The resumed conversation, read from its session file while the
@@ -173,6 +179,7 @@ impl Backend {
         Self {
             status: BackendStatus::Starting,
             started: false,
+            starts: 0,
             after_setup: false,
             version: None,
             stderr: VecDeque::new(),
@@ -180,6 +187,7 @@ impl Backend {
             pending_session: None,
             restart_pending: false,
             claude_session: None,
+            claude_branch: None,
             startup: Default::default(),
             preload: Preload::Off,
         }
@@ -390,7 +398,8 @@ impl ExtensionUi {
 #[derive(Default)]
 pub(super) struct TurnActivity {
     pub(super) phase: Option<&'static str>,
-    pub(super) queued: usize,
+    /// The messages waiting behind the turn, oldest first.
+    pub(super) queued: Vec<String>,
     pub(super) jobs: Vec<gentle_core::gentle_state::Job>,
     /// `bash_background`/`monitor` commands by tool call, to label their jobs.
     pub(super) job_commands: HashMap<String, String>,

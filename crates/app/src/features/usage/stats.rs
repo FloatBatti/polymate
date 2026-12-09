@@ -1,5 +1,6 @@
-//! Local stats input: the session files under `sessions/` (streamed once,
-//! then cached by mtime and length) and the local UTC offset.
+//! Local stats input: Gentle Shell's session files under `sessions/` and
+//! Claude Code's transcripts in each Claude profile (streamed once, then
+//! cached by mtime and length for the app's life) and the local UTC offset.
 
 use std::collections::HashMap;
 use std::io::BufRead as _;
@@ -7,7 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use gentle_core::usage::stats::{SessionRecord, UNKNOWN, text_or, usage_record};
+use gentle_core::claude_code::conversations::{conversation_id, transcripts};
+use gentle_core::usage::stats::{
+    SessionRecord, UNKNOWN, claude_usage_record, text_or, usage_record,
+};
 use gentle_core::usage::time::parse_iso_ms;
 use pi_rpc::file_cache::{FileCache, Stamp};
 use serde_json::Value;
@@ -19,6 +23,8 @@ pub(super) const MAX_SESSION_BYTES: u64 = 64 * 1024 * 1024;
 pub struct StatsData {
     pub sessions: Vec<SessionRecord>,
     pub files: usize,
+    /// How many of `files` are Claude Code transcripts.
+    pub claude_files: usize,
     pub skipped_large: Vec<(PathBuf, u64)>,
     pub unreadable: usize,
 }
@@ -74,6 +80,67 @@ fn read_session_file(path: &Path, dir: &str) -> std::io::Result<Option<SessionRe
     Ok(record)
 }
 
+/// Streams one Claude Code transcript: only lines that mention
+/// `"assistant"`, one usage per message id (the last record wins). The
+/// conversation's id is the file's name and its folder the first `cwd`.
+fn read_claude_file(path: &Path, dir: &str) -> std::io::Result<Option<SessionRecord>> {
+    let Some(id) = conversation_id(path) else {
+        return Ok(None);
+    };
+    let mut reader = std::io::BufReader::new(std::fs::File::open(path)?);
+    let mut line = Vec::new();
+    let mut cwd = String::new();
+    let mut by_message: HashMap<String, usize> = HashMap::new();
+    let mut messages = Vec::new();
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            break;
+        }
+        let text = String::from_utf8_lossy(&line);
+        if !text.contains("\"assistant\"") {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let Some((message, usage)) = claude_usage_record(&entry) else {
+            continue;
+        };
+        if cwd.is_empty() {
+            cwd = text_or(entry.get("cwd"), "");
+        }
+        match by_message.get(&message) {
+            Some(&index) => messages[index] = usage,
+            None => {
+                by_message.insert(message, messages.len());
+                messages.push(usage);
+            }
+        }
+    }
+    Ok(Some(SessionRecord {
+        id,
+        cwd,
+        dir: dir.to_string(),
+        started_at: messages.iter().map(|m| m.timestamp).min(),
+        messages,
+    }))
+}
+
+/// The Claude Code folder of every Claude profile under `profiles`.
+pub fn claude_configs(profiles: &Path) -> Vec<PathBuf> {
+    let mut configs: Vec<PathBuf> = std::fs::read_dir(profiles)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|entry| entry.path().join("claude"))
+        .filter(|config| config.is_dir())
+        .collect();
+    configs.sort();
+    configs
+}
+
 fn last_usage_at(record: &SessionRecord) -> i64 {
     record
         .messages
@@ -83,25 +150,30 @@ fn last_usage_at(record: &SessionRecord) -> i64 {
         .unwrap_or(i64::MIN)
 }
 
-/// Parsed session files, so refreshing Stats only reads new or changed ones.
-/// Freed when the Usage screen closes ([`forget_sessions`]).
+/// Parsed session files, kept for the app's life so opening Stats again
+/// only reads new or changed ones.
 static SESSION_RECORDS: FileCache<Option<SessionRecord>> = FileCache::new(16_384);
 
-/// Top-level session files only (`sessions/<dir>/*.jsonl`; nested subagent
-/// runs live deeper and are excluded, like Pi's `listSessionFiles`). Copies
-/// of one session id keep the richer one.
-pub fn load_sessions(root: &Path, max_bytes: u64) -> StatsData {
-    load_sessions_in(&SESSION_RECORDS, root, max_bytes)
+/// Which reader a file takes.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Shell,
+    Claude,
 }
 
-/// Drop the parsed sessions: nothing reads them until Stats opens again.
-pub fn forget_sessions() {
-    SESSION_RECORDS.clear();
+/// Gentle Shell's top-level session files (`sessions/<dir>/*.jsonl`; nested
+/// subagent runs live deeper and are excluded, like Pi's
+/// `listSessionFiles`) and the conversations in each Claude Code folder of
+/// `claude` (its helpers' transcripts are left out the same way). Copies of
+/// one session id keep the richer one.
+pub fn load_sessions(root: &Path, claude: &[PathBuf], max_bytes: u64) -> StatsData {
+    load_sessions_in(&SESSION_RECORDS, root, claude, max_bytes)
 }
 
 fn load_sessions_in(
     cache: &FileCache<Option<SessionRecord>>,
     root: &Path,
+    claude: &[PathBuf],
     max_bytes: u64,
 ) -> StatsData {
     let mut files = Vec::new();
@@ -119,17 +191,31 @@ fn load_sessions_in(
             if child.file_type().is_ok_and(|t| t.is_file())
                 && path.extension().is_some_and(|e| e == "jsonl")
             {
-                files.push((path, dir.clone()));
+                files.push((Kind::Shell, path, dir.clone()));
             }
+        }
+    }
+    for config in claude {
+        for path in transcripts(config) {
+            let dir = path
+                .parent()
+                .and_then(Path::file_name)
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            files.push((Kind::Claude, path, dir));
         }
     }
     files.sort();
     let mut data = StatsData {
         files: files.len(),
+        claude_files: files
+            .iter()
+            .filter(|(kind, ..)| *kind == Kind::Claude)
+            .count(),
         ..StatsData::default()
     };
     let mut by_id: HashMap<String, usize> = HashMap::new();
-    for (path, dir) in files {
+    for (kind, path, dir) in files {
         let meta = match std::fs::metadata(&path) {
             Ok(meta) => meta,
             Err(_) => {
@@ -146,8 +232,11 @@ fn load_sessions_in(
         let read = match cache.get(&path, stamp) {
             Some(cached) => Ok(cached),
             // Read errors are not cached; the next load tries again.
-            None => read_session_file(&path, &dir)
-                .inspect(|record| cache.insert(&path, stamp, record.clone())),
+            None => match kind {
+                Kind::Shell => read_session_file(&path, &dir),
+                Kind::Claude => read_claude_file(&path, &dir),
+            }
+            .inspect(|record| cache.insert(&path, stamp, record.clone())),
         };
         let record = match read {
             Ok(Some(record)) => record,
@@ -379,7 +468,7 @@ mod tests {
             ],
         );
 
-        let data = load_sessions(&root, MAX_SESSION_BYTES);
+        let data = load_sessions(&root, &[], MAX_SESSION_BYTES);
         assert_eq!(data.files, 4, "only sessions/<dir>/*.jsonl");
         assert_eq!(data.sessions.len(), 2);
         assert!(data.skipped_large.is_empty());
@@ -415,7 +504,7 @@ mod tests {
         assert_eq!(week.sessions, 2);
         assert_eq!(week.daily, all.daily, "the chart ignores the range");
 
-        let capped = load_sessions(&root, 10);
+        let capped = load_sessions(&root, &[], 10);
         assert_eq!(capped.skipped_large.len(), 4);
         assert!(capped.sessions.is_empty());
 
@@ -455,22 +544,88 @@ mod tests {
 
         write(0.5);
         set_mtime(7_000_000);
-        let first = super::load_sessions_in(&cache, &root, MAX_SESSION_BYTES);
+        let first = super::load_sessions_in(&cache, &root, &[], MAX_SESSION_BYTES);
         assert_eq!(cost(&first), 0.5);
 
         // Same mtime and length: the cached record, not the new cost.
         write(0.7);
         set_mtime(7_000_000);
-        let cached = super::load_sessions_in(&cache, &root, MAX_SESSION_BYTES);
+        let cached = super::load_sessions_in(&cache, &root, &[], MAX_SESSION_BYTES);
         assert_eq!(cached.sessions, first.sessions);
 
         set_mtime(7_000_001);
-        let fresh = super::load_sessions_in(&cache, &root, MAX_SESSION_BYTES);
+        let fresh = super::load_sessions_in(&cache, &root, &[], MAX_SESSION_BYTES);
         assert_eq!(cost(&fresh), 0.7);
         assert_eq!(
             fresh.sessions,
-            load_sessions(&root, MAX_SESSION_BYTES).sessions
+            load_sessions(&root, &[], MAX_SESSION_BYTES).sessions
         );
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn claude_code_conversations_count_once_per_message_beside_gentle_shell_s() {
+        let root = std::env::temp_dir().join(format!(
+            "gentle-usage-claude-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let sessions = root.join("sessions");
+        let profiles = root.join("profiles");
+        let project = profiles.join("default/claude/projects/C--work");
+        std::fs::create_dir_all(sessions.join("--w--")).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(profiles.join("empty")).unwrap();
+        std::fs::write(
+            sessions.join("--w--/a.jsonl"),
+            [
+                json!({ "type": "session", "id": "s1", "cwd": "/w", "timestamp": iso(NOW) })
+                    .to_string(),
+                assistant(NOW, "openai", "gpt", 100, 50, 0.5),
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        let claude = |ms: i64, id: &str, output: u64| {
+            json!({
+                "type": "assistant", "timestamp": iso(ms), "cwd": "C:\\work",
+                "message": { "id": id, "model": "claude-opus-5-5",
+                             "usage": { "input_tokens": 10, "output_tokens": output } }
+            })
+            .to_string()
+        };
+        let conversation = "0b6c1a2e-1111-2222-3333-444455556666";
+        std::fs::write(
+            project.join(format!("{conversation}.jsonl")),
+            [
+                json!({ "type": "user", "cwd": "C:\\work", "message": { "role": "user", "content": "hi" } })
+                    .to_string(),
+                // One message written as two records repeats its usage.
+                claude(NOW - 2_000, "msg_1", 5),
+                claude(NOW - 1_000, "msg_1", 5),
+                claude(NOW, "msg_2", 20),
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        // A helper's transcript is not a conversation.
+        std::fs::write(project.join("agent-x.jsonl"), claude(NOW, "msg_9", 99)).unwrap();
+
+        let configs = super::claude_configs(&profiles);
+        assert_eq!(configs, vec![profiles.join("default").join("claude")]);
+        let data = load_sessions(&sessions, &configs, MAX_SESSION_BYTES);
+        assert_eq!((data.files, data.claude_files), (2, 1));
+        let summary = aggregate_stats(&data.sessions, StatsRange::All, NOW, 0);
+        assert_eq!(summary.sessions, 2);
+        assert_eq!(summary.messages, 3);
+        assert_eq!(summary.totals.total, 160 + 15 + 30);
+        let claude_project = summary
+            .projects
+            .iter()
+            .find(|p| p.project == "C:\\work")
+            .unwrap();
+        assert_eq!((claude_project.messages, claude_project.cost), (2, 0.0));
 
         std::fs::remove_dir_all(&root).unwrap();
     }

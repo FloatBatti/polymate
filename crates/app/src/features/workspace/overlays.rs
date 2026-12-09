@@ -1000,6 +1000,7 @@ impl Workspace {
             match event {
                 ProfilesEvent::Close => this.close_overlay(window, cx),
                 ProfilesEvent::Changed => {}
+                ProfilesEvent::OpenKit => this.open_kit(window, cx),
                 ProfilesEvent::RunCommand(text) => {
                     if let Some(tab) = tab {
                         let text = text.clone();
@@ -1047,6 +1048,14 @@ impl Workspace {
         self.open_settings(window, cx);
         if let Some((Overlay::Settings(view), _)) = &self.overlay {
             view.update(cx, |view, cx| view.show_profiles(cx));
+        }
+    }
+
+    /// Configuration on Agents' Kit page, from Profiles on a Claude Code tab.
+    fn open_kit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(window, cx);
+        if let Some((Overlay::Settings(view), _)) = &self.overlay {
+            view.update(cx, |view, cx| view.show_kit(cx));
         }
     }
 

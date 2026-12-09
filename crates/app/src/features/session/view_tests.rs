@@ -5930,6 +5930,7 @@ fn a_long_confirmation_scrolls_its_message_above_the_composer(cx: &mut TestAppCo
                         "
 ",
                     ),
+                    always: None,
                 },
             })],
             window,
@@ -7308,4 +7309,79 @@ fn a_fresh_start_on_claude_code_resumes_nothing(cx: &mut TestAppContext) {
         composer_text(&view, cx),
         "Read handoff.md and continue the work from where it left off."
     );
+}
+
+/// S9: on a Claude Code tab the button under a message the person sent
+/// offers to rewind to before it, the conversation alone or with the
+/// files; a Gentle Shell tab has no such button.
+#[gpui::test]
+fn a_claude_message_offers_to_rewind_to_before_it(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_tab(cx);
+    view.update(cx, |view, cx| {
+        assert!(!view.can_rewind(), "not on Gentle Shell");
+        view.backend.started = false;
+        view.set_engine(pi_rpc::Engine::Claude);
+        view.backend.started = true;
+        assert!(view.can_rewind());
+        push_user(view, "first try");
+        view.sync_view(cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let bounds = cx.debug_bounds("user-text-0").expect("the message");
+    cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+    assert!(drawn(cx, "copy-message-0"));
+    click(cx, "rewind-message-0");
+    view.update(cx, |view, _| assert_eq!(view.rewind_ask, Some(0)));
+    click(cx, "rewind-message-0");
+    view.update(cx, |view, _| {
+        assert_eq!(view.rewind_ask, None, "a second click hides it")
+    });
+}
+
+/// S11: a Claude Code permission prompt that can be remembered offers
+/// Always beside Yes, says what it remembers, and `a` answers it; one that
+/// cannot shows neither.
+#[gpui::test]
+fn a_permission_prompt_offers_to_allow_from_now_on(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_tab(cx);
+    let ask = |always: Option<&str>| {
+        pi_rpc::Incoming::Ui(UiRequest {
+            id: "cc-r1".into(),
+            timeout: None,
+            method: UiMethod::Confirm {
+                title: "Allow Bash?".into(),
+                message: "npm test".into(),
+                always: always.map(|rule| {
+                    vec![pi_rpc::Remembered {
+                        what: pi_rpc::Remember::Rules(vec![rule.into()]),
+                        place: pi_rpc::RememberPlace::Local,
+                    }]
+                }),
+            },
+        })
+    };
+    view.update_in(cx, |view, window, cx| {
+        view.handle_batch(vec![ask(None)], window, cx)
+    });
+    assert!(drawn(cx, "dialog-confirm-buttons"));
+    assert!(!drawn(cx, "dialog-always"));
+    view.update_in(cx, |view, window, cx| {
+        view.extension.dialogs.clear();
+        view.handle_batch(
+            vec![ask(Some("Bash(npm test:*) in this project"))],
+            window,
+            cx,
+        )
+    });
+    assert!(drawn(cx, "dialog-always"));
+    view.update_in(cx, |view, window, cx| {
+        window.focus(&view.focus_handle, cx);
+        cx.notify();
+    });
+    cx.simulate_keystrokes("a");
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        assert!(view.extension.dialogs.is_empty(), "answered")
+    });
 }

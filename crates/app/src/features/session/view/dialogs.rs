@@ -76,9 +76,10 @@ impl SessionView {
                     },
                 }
             }
-            UiMethod::Confirm { .. } => match key {
+            UiMethod::Confirm { always, .. } => match key {
                 "enter" | "y" => Some(UiAnswer::Confirmed(true)),
                 "n" => Some(UiAnswer::Confirmed(false)),
+                "a" if always.is_some() => Some(UiAnswer::Value(pi_rpc::ALWAYS.into())),
                 _ => return,
             },
             _ => return,
@@ -215,7 +216,9 @@ impl SessionView {
                     .when(primary_used, |this| this.child(actions))
                     .into_any_element()
             }
-            UiMethod::Confirm { message, .. } => {
+            UiMethod::Confirm {
+                message, always, ..
+            } => {
                 hints = vec![
                     (
                         "↵",
@@ -233,6 +236,16 @@ impl SessionView {
                         Some(KeyAction::Answer(UiAnswer::Cancelled)),
                     ),
                 ];
+                if always.is_some() {
+                    hints.insert(
+                        1,
+                        (
+                            "a",
+                            language::text(cx, "session.dialogs.hint_always"),
+                            Some(KeyAction::Answer(UiAnswer::Value(pi_rpc::ALWAYS.into()))),
+                        ),
+                    );
+                }
                 // A long message (a plan to start on) scrolls; the buttons
                 // stay in view.
                 v_flex()
@@ -251,6 +264,20 @@ impl SessionView {
                                 .child(message.clone()),
                         )
                     })
+                    .when_some(always.clone(), |this, always| {
+                        this.child(
+                            div()
+                                .debug_selector(|| "dialog-always".into())
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(ui::faint())
+                                .whitespace_normal()
+                                .child(
+                                    language::text(cx, "session.dialogs.always_remembers")
+                                        .replace("{}", &remembered_text(&always, cx)),
+                                ),
+                        )
+                    })
                     .child(
                         h_flex()
                             .debug_selector(|| "dialog-confirm-buttons".into())
@@ -266,6 +293,21 @@ impl SessionView {
                                         this.answer_dialog(UiAnswer::Confirmed(true), window, cx)
                                     })),
                             )
+                            .when(always.is_some(), |row| {
+                                row.child(
+                                    ActionButton::new("confirm-always")
+                                        .small()
+                                        .icon(Icon::new(IconName::CheckCheck))
+                                        .label(language::text(cx, "session.dialogs.always"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.answer_dialog(
+                                                UiAnswer::Value(pi_rpc::ALWAYS.into()),
+                                                window,
+                                                cx,
+                                            )
+                                        })),
+                                )
+                            })
                             .child(
                                 ActionButton::new("confirm-no")
                                     .small()
@@ -550,6 +592,34 @@ fn option_matches(option: &str, current: &str) -> bool {
             .get(..current.len())
             .is_some_and(|start| start.eq_ignore_ascii_case(current))
             && option[current.len()..].starts_with([' ', '—', '-', '('])
+}
+
+/// What allowing from now on remembers, in the app's language: each thing
+/// and where Claude Code keeps it.
+fn remembered_text(items: &[pi_rpc::Remembered], cx: &App) -> String {
+    use pi_rpc::{Remember, RememberPlace};
+    items
+        .iter()
+        .map(|item| {
+            let what = match &item.what {
+                Remember::Rules(rules) => rules.join(", "),
+                Remember::AcceptEdits => language::text(cx, "session.dialogs.always_accept_edits"),
+                Remember::Folders(folders) => language::text(cx, "session.dialogs.always_folders")
+                    .replace("{}", &folders.join(", ")),
+            };
+            let place = language::text(
+                cx,
+                match item.place {
+                    RememberPlace::Session => "session.dialogs.always_session",
+                    RememberPlace::Local => "session.dialogs.always_local",
+                    RememberPlace::Project => "session.dialogs.always_project",
+                    RememberPlace::User => "session.dialogs.always_user",
+                },
+            );
+            format!("{what} {place}")
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 #[cfg(test)]

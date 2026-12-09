@@ -72,7 +72,9 @@ impl SettingsView {
             SettingsPage::DevicesDevices => Some(devices::devices(self, cx)),
             SettingsPage::DevicesBrowser => Some(page_.child(self.browser_section(cx))),
             SettingsPage::IntegrationsMcp => {
-                snapshot.map(|s| page_.child(integrations::mcp(s, cx)))
+                let claude = self.claude_mcp_servers(cx);
+                let rules = self.claude_rules(cx);
+                snapshot.map(|s| page_.child(integrations::mcp(s, claude, rules, cx)))
             }
             SettingsPage::IntegrationsMaestro => Some(integrations::maestro(self, cx)),
             SettingsPage::IntegrationsMusic => Some(page_.child(self.music_section(cx))),

@@ -122,10 +122,61 @@ pub fn conversation_id(file: &Path) -> Option<String> {
     is_conversation_id(id).then(|| id.to_string())
 }
 
+/// Claude Code's folder for a launch with `env` ([`CONFIG_ENV`]), else the
+/// one the app passes on, else its default (`~/.claude`).
+pub fn config_dir(env: &[(String, String)]) -> PathBuf {
+    env.iter()
+        .find(|(key, _)| key == CONFIG_ENV)
+        .map(|(_, dir)| PathBuf::from(dir))
+        .or_else(|| std::env::var_os(CONFIG_ENV).map(PathBuf::from))
+        .unwrap_or_else(|| crate::home::home_dir().join(".claude"))
+}
+
 /// The conversation a launch with these `args` resumes.
 pub(crate) fn resume_of(args: &[String]) -> Option<String> {
     let at = args.iter().position(|arg| arg == "--resume")?;
     args.get(at + 1).cloned()
+}
+
+/// Keeps Claude Code's copies of the files it edits, so a rewind can put
+/// them back ([`rewind_files_spec`]): headless sessions keep none unless
+/// asked.
+pub const CHECKPOINTS_ENV: &str = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING";
+
+/// What a launch resuming a conversation adds to go on from entry `at`
+/// instead of its end: a new conversation holding `at` and the entries it
+/// follows, the one resumed left as it was.
+pub fn branch_args(at: &str) -> Vec<String> {
+    vec![
+        "--resume-session-at".into(),
+        at.into(),
+        "--fork-session".into(),
+    ]
+}
+
+/// The entry a launch with these `args` goes on from ([`branch_args`]).
+pub(crate) fn branch_of(args: &[String]) -> Option<String> {
+    let at = args.iter().position(|arg| arg == "--resume-session-at")?;
+    args.get(at + 1).cloned()
+}
+
+/// The run of `claude` that puts the files conversation `id` edited, in
+/// `cwd`, back as they were when the person sent `prompt` (its entry), and
+/// exits: an error on stderr and a failing exit when it cannot (no copies
+/// were kept, as before [`CHECKPOINTS_ENV`]).
+pub fn rewind_files_spec(cwd: &Path, id: &str, prompt: &str) -> Result<LaunchSpec> {
+    let program = program()
+        .ok_or_else(|| anyhow!("Claude Code is not installed: `claude` is not on PATH"))?;
+    Ok(LaunchSpec {
+        launcher: program.clone(),
+        program,
+        args: ["-p", "--resume", id, "--rewind-files", prompt]
+            .map(String::from)
+            .into(),
+        cwd: cwd.to_path_buf(),
+        env: vec![(CHECKPOINTS_ENV.into(), "1".into())],
+        bundled: None,
+    })
 }
 
 /// Where Claude Code's own installer puts `claude` under `home`, newest
@@ -221,9 +272,79 @@ pub fn launch_spec(cwd: &Path, resume: Option<&str>, mode: Option<&str>) -> Resu
         program,
         args,
         cwd: cwd.to_path_buf(),
-        env: Vec::new(),
+        env: vec![(CHECKPOINTS_ENV.into(), "1".into())],
         bundled: None,
     })
+}
+
+/// Why [`rewind_files`] did not put the files back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RewindFailure {
+    /// Claude Code said it could not, and changed nothing: what it said.
+    Refused(String),
+    /// It ran past the deadline and was stopped: some files may be back.
+    TimedOut,
+}
+
+/// Run `spec` ([`rewind_files_spec`]) with `env` on top, for at most a
+/// minute.
+pub fn rewind_files(
+    spec: &LaunchSpec,
+    env: &[(String, String)],
+) -> std::result::Result<(), RewindFailure> {
+    use std::io::Read as _;
+    use std::process::Stdio;
+    let refused = |said: String| RewindFailure::Refused(said);
+    let mut command = crate::command(&spec.program);
+    command
+        .args(&spec.args)
+        .current_dir(&spec.cwd)
+        .env("PATH", crate::child_path())
+        .envs(spec.env.iter().map(|(key, value)| (key, value)))
+        .envs(env.iter().map(|(key, value)| (key, value)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|error| refused(error.to_string()))?;
+    crate::job::contain(&child);
+    // Read as it comes, so a long error never fills the pipe and stalls it.
+    let stderr = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut said = String::new();
+            let _ = stderr.read_to_string(&mut said);
+            said
+        })
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50))
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(RewindFailure::TimedOut);
+            }
+            Err(error) => return Err(refused(error.to_string())),
+        }
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let said = stderr
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default();
+    let said = said.trim();
+    let said = said.strip_prefix("Error: ").unwrap_or(said);
+    Err(refused(if said.is_empty() {
+        format!("Claude Code exited with {status}")
+    } else {
+        said.to_string()
+    }))
 }
 
 /// What the app's command turns into.
@@ -243,9 +364,9 @@ pub(crate) enum Plan {
     /// A prompt out of the chat (the Handoff button), sent with
     /// [`Engine::hidden`].
     Hidden(String),
-    /// The saved conversation (`get_messages`): read and parsed off the
-    /// caller's thread, as a long transcript takes a while
-    /// ([`Engine::saved_messages`]).
+    /// Read from the saved conversation (`get_messages`, and `/fork`'s
+    /// `get_fork_messages` and `fork`): off the caller's thread, as a long
+    /// transcript takes a while ([`Engine::saved`]).
     Saved,
 }
 
@@ -299,10 +420,18 @@ pub(crate) struct Engine {
     /// Prompts sent with deferred panel text before them, and what the user
     /// typed: their echo shows the typed part alone.
     typed: Mutex<Vec<(String, String)>>,
+    /// What the user typed while a turn ran: Claude Code keeps it until it
+    /// takes it (its echo), and the tab shows it waiting, as Gentle Shell's
+    /// `queue_update` does.
+    queued: Mutex<Vec<String>>,
     /// The permission mode last sent to the picker.
     shown_mode: Mutex<Option<String>>,
     /// The conversation this process was launched to resume.
     resumed: Mutex<Option<String>>,
+    /// The entry of [`Self::resumed`] it goes on from ([`branch_args`]):
+    /// until Claude Code names the new conversation, its history is the
+    /// resumed one's cut there.
+    branch: Mutex<Option<String>>,
     /// Claude Code's folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`): its
     /// `projects` hold each conversation's transcript.
     config: std::sync::OnceLock<PathBuf>,
@@ -522,6 +651,30 @@ impl Engine {
 
     /// Whether `record` echoes a panel message the engine wrote; the echo
     /// is dropped (once) instead of showing as the user's prompt.
+    /// A prompt's echo (`--replay-user-messages`) while some typed during
+    /// a turn wait: Claude Code took the oldest, and the queue says so.
+    fn take_queued(&self, record: &Value) -> Option<Value> {
+        if record["type"] != "user"
+            || !record["parent_tool_use_id"].is_null()
+            || record["isMeta"] == true
+            || record["isSynthetic"] == true
+        {
+            return None;
+        }
+        let tool_result = record["message"]["content"]
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_result"));
+        if tool_result {
+            return None;
+        }
+        let mut queued = self.queued.lock().unwrap();
+        if queued.is_empty() {
+            return None;
+        }
+        queued.remove(0);
+        Some(queue_update(&queued))
+    }
+
     fn quiet_echo(&self, record: &Value) -> bool {
         let Some(text) = record["message"]["content"].as_str() else {
             return false;
@@ -641,7 +794,7 @@ impl Engine {
 
     pub(crate) fn plan(&self, command: &Value) -> Plan {
         let kind = command["type"].as_str().unwrap_or_default();
-        if kind == "get_messages" {
+        if matches!(kind, "get_messages" | "get_fork_messages" | "fork") {
             return Plan::Saved;
         }
         // The skills' files are looked up with the translator free: the
@@ -663,7 +816,12 @@ impl Engine {
         }
         // Found before the translator is held: the conversation's id is
         // the translator's.
-        let transcript = (kind == "get_state").then(|| self.transcript()).flatten();
+        // A launch going on from an entry has none until Claude Code names
+        // its new conversation: the file it resumed is the original's, which
+        // the tab must not take for its own (nor save, to resume all of it).
+        let transcript = (kind == "get_state" && self.branch_point().is_none())
+            .then(|| self.transcript())
+            .flatten();
         // Its latest title (`/rename`, Claude Desktop, or the one Claude Code
         // generated): what the tab is called, as with Gentle Shell's name.
         let name = transcript
@@ -691,8 +849,14 @@ impl Engine {
                         message.split_whitespace().next().unwrap_or(message)
                     ));
                 }
-                user_input(&self.with_deferred(command))
-                    .map_or_else(|| Plan::Fail("empty prompt".into()), Plan::Write)
+                let plan = user_input(&self.with_deferred(command))
+                    .map_or_else(|| Plan::Fail("empty prompt".into()), Plan::Write);
+                if matches!(plan, Plan::Write(_)) && translator.running() {
+                    let mut queued = self.queued.lock().unwrap();
+                    queued.push(message.to_string());
+                    self.emit(Incoming::Event(queue_update(&queued)));
+                }
+                plan
             }
             // The context panel's Compact: Claude Code's own `/compact`, whose
             // progress and result come back as its compaction records.
@@ -735,6 +899,9 @@ impl Engine {
                 "sessionFile": transcript,
                 "sessionId": session.id,
                 "autoCompactionEnabled": !self.compaction_off.load(Ordering::Relaxed),
+                "mcpServers": session.mcp_servers.iter()
+                    .map(|(name, status)| json!({"name": name, "status": status}))
+                    .collect::<Vec<_>>(),
             })),
             "get_available_models" => {
                 let models: Vec<Value> = session
@@ -843,6 +1010,20 @@ impl Engine {
         *self.resumed.lock().unwrap() = Some(id);
     }
 
+    /// The entry of the resumed conversation this launch goes on from.
+    pub(crate) fn branching(&self, at: String) {
+        *self.branch.lock().unwrap() = Some(at);
+    }
+
+    /// The entry this launch goes on from while Claude Code has not named
+    /// the new conversation yet: a restart before that goes on from it too.
+    pub(crate) fn branch_point(&self) -> Option<String> {
+        if self.named_session_id().is_some() {
+            return None;
+        }
+        self.branch.lock().unwrap().clone()
+    }
+
     /// Claude Code's folder, where it saves its conversations.
     pub(crate) fn set_config(&self, dir: PathBuf) {
         let _ = self.config.set(dir);
@@ -902,10 +1083,60 @@ impl Engine {
     /// What the saved transcript holds, as Pi messages: none while there is
     /// no transcript, or it cannot be read.
     pub(crate) fn saved_messages(&self) -> Vec<Value> {
-        self.transcript()
-            .and_then(|file| std::fs::read_to_string(file).ok())
+        self.saved_text()
             .map(|text| gentle_core::claude_code::transcript_messages(&text))
             .unwrap_or_default()
+    }
+
+    /// The saved transcript's text: cut at [`Self::branch_point`] while
+    /// there is one.
+    fn saved_text(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.transcript()?).ok()?;
+        Some(match self.branch_point() {
+            Some(at) => gentle_core::claude_code::branch::until(&text, &at),
+            None => text,
+        })
+    }
+
+    /// The answer to a command read from the saved transcript (see
+    /// [`Plan::Saved`]).
+    pub(crate) fn saved(&self, command: &Value) -> std::result::Result<Value, String> {
+        use gentle_core::claude_code::branch::prompts;
+        match command["type"].as_str().unwrap_or_default() {
+            // `/fork`'s list: every prompt sent, by its entry.
+            "get_fork_messages" => {
+                let prompts = self
+                    .saved_text()
+                    .map(|text| prompts(&text))
+                    .unwrap_or_default();
+                Ok(json!({"messages": prompts.iter()
+                    .map(|prompt| json!({"entryId": prompt.id, "text": prompt.text}))
+                    .collect::<Vec<_>>()}))
+            }
+            // Where a new launch goes on from, to send that prompt again:
+            // the entry before it, in the same conversation (none for the
+            // first prompt, which a new conversation sends again). The app
+            // starts that launch; this process is left as it is.
+            "fork" => {
+                let id = command["entryId"].as_str().unwrap_or_default();
+                let session = self
+                    .session_id()
+                    .ok_or("this conversation is not saved yet")?;
+                let prompt = self
+                    .saved_text()
+                    .map(|text| prompts(&text))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|prompt| prompt.id == id)
+                    .ok_or_else(|| format!("no prompt {id} in this conversation"))?;
+                Ok(json!({
+                    "cancelled": false,
+                    "text": prompt.text,
+                    "claude": {"session": session, "at": prompt.parent, "entryId": prompt.id},
+                }))
+            }
+            _ => Ok(json!({"messages": self.saved_messages()})),
+        }
     }
 
     /// The conversation to resume after a restart: the one Claude Code
@@ -932,6 +1163,7 @@ impl Engine {
             Some("control_cancel_request") => self.withdrawn(record).into_iter().collect(),
             Some("user") if self.quiet_echo(record) => Vec::new(),
             _ => {
+                let taken = self.take_queued(record);
                 let shown = self.as_typed(record);
                 let mut translator = self.translator.lock().unwrap();
                 let was_running = translator.running();
@@ -946,6 +1178,7 @@ impl Engine {
                 if running != was_running {
                     self.genui_state(!running);
                 }
+                out.extend(taken.map(Incoming::Event));
                 out.extend(self.mode_status());
                 let mut translator = self.translator.lock().unwrap();
                 // Subagents reach the Helpers chip and the Agents panel as
@@ -1043,6 +1276,7 @@ impl Engine {
                 UiMethod::Confirm {
                     title: "Leave plan mode and start on this plan?".into(),
                     message: cut(input["plan"].as_str().unwrap_or_default(), 4000),
+                    always: None,
                 },
             ),
             _ => (
@@ -1050,6 +1284,7 @@ impl Engine {
                 UiMethod::Confirm {
                     title: format!("Allow {tool}?"),
                     message: subject(&input),
+                    always: remembered(&request["permission_suggestions"]),
                 },
             ),
         };
@@ -1058,6 +1293,7 @@ impl Engine {
             input,
             kind,
             step: 0,
+            suggestions: request["permission_suggestions"].clone(),
         };
         self.prompts.lock().unwrap().insert(id.clone(), prompt);
         Some(Incoming::Ui(UiRequest {
@@ -1099,6 +1335,59 @@ impl Engine {
     }
 }
 
+/// What allowing from now on remembers, for Claude Code's
+/// `permission_suggestions`: `None` when it offers nothing, or anything but
+/// allow rules, accepting edits and more folders, which the dialog does not
+/// offer.
+fn remembered(suggestions: &Value) -> Option<Vec<crate::record::Remembered>> {
+    use crate::record::{Remember, RememberPlace, Remembered};
+    let strings = |list: &Value| -> Option<Vec<String>> {
+        list.as_array()
+            .filter(|list| !list.is_empty())?
+            .iter()
+            .map(|item| item.as_str().map(str::to_string))
+            .collect()
+    };
+    let suggestions = suggestions.as_array().filter(|list| !list.is_empty())?;
+    suggestions
+        .iter()
+        .map(|suggestion| {
+            let what = match suggestion["type"].as_str()? {
+                "addRules" if suggestion["behavior"] == "allow" => Remember::Rules(
+                    suggestion["rules"]
+                        .as_array()
+                        .filter(|rules| !rules.is_empty())?
+                        .iter()
+                        .map(|rule| {
+                            let tool = rule["toolName"].as_str()?;
+                            Some(match rule["ruleContent"].as_str() {
+                                Some(content) => format!("{tool}({content})"),
+                                None => tool.to_string(),
+                            })
+                        })
+                        .collect::<Option<Vec<_>>>()?,
+                ),
+                "setMode" if suggestion["mode"] == "acceptEdits" => Remember::AcceptEdits,
+                "addDirectories" => Remember::Folders(strings(&suggestion["directories"])?),
+                _ => return None,
+            };
+            let place = match suggestion["destination"].as_str()? {
+                "session" => RememberPlace::Session,
+                "localSettings" => RememberPlace::Local,
+                "projectSettings" => RememberPlace::Project,
+                "userSettings" => RememberPlace::User,
+                _ => return None,
+            };
+            Some(Remembered { what, place })
+        })
+        .collect()
+}
+
+/// Gentle Shell's `queue_update` for what waits behind the running turn.
+fn queue_update(queued: &[String]) -> Value {
+    json!({"type": "queue_update", "steering": [], "followUp": queued})
+}
+
 /// What answering dialog `id` leads to: the control response for Claude
 /// Code, or the next question's dialog; `None` for a dialog not in
 /// `prompts`.
@@ -1124,6 +1413,13 @@ fn step(prompts: &mut HashMap<String, Prompt>, id: &str, answer: &UiAnswer) -> O
     } = &mut prompt.kind
     else {
         let decision = match (&prompt.kind, given) {
+            (Ask::Permission, Some(value))
+                if value == crate::record::ALWAYS && remembered(&prompt.suggestions).is_some() =>
+            {
+                let mut decision = allow(prompt.input.clone());
+                decision["updatedPermissions"] = prompt.suggestions.clone();
+                decision
+            }
             (_, Some(_)) => allow(prompt.input.clone()),
             (Ask::Plan, None) => deny("The person wants to keep planning: refine the plan."),
             _ => deny("The person declined this tool call."),
@@ -1185,6 +1481,10 @@ struct Prompt {
     kind: Ask,
     /// How many dialogs came before this one for the same request.
     step: usize,
+    /// What Claude Code offers to remember with an allow
+    /// (`permission_suggestions`): sent back as `updatedPermissions` when
+    /// the person allows from now on.
+    suggestions: Value,
 }
 
 /// What a [`Prompt`] asks.
@@ -1577,9 +1877,160 @@ mod tests {
             Plan::Control(request) if request["subtype"] == "interrupt"
         ));
         assert!(matches!(
-            engine.plan(&json!({"type": "fork"})),
+            engine.plan(&json!({"type": "navigate_tree"})),
             Plan::Fail(_)
         ));
+        for kind in ["get_fork_messages", "fork"] {
+            assert_eq!(engine.plan(&json!({"type": kind})), Plan::Saved, "{kind}");
+        }
+    }
+
+    #[test]
+    fn fork_lists_the_prompts_and_goes_on_from_the_entry_before_the_chosen_one() {
+        let config =
+            std::env::temp_dir().join(format!("pi-rpc-claude-fork-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&config);
+        let folder = config.join("projects").join("C--work");
+        std::fs::create_dir_all(&folder).unwrap();
+        let id = "5c0f5b1e-1111-4c0a-a6f8-ebf23c162a12";
+        let lines = [
+            json!({"type": "user", "uuid": "u1", "parentUuid": null, "message": {"role": "user", "content": "first"}}),
+            json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1", "message": {"id": "m1", "content": [{"type": "text", "text": "one"}]}}),
+            json!({"type": "user", "uuid": "u2", "parentUuid": "a1", "message": {"role": "user", "content": "second"}}),
+            json!({"type": "assistant", "uuid": "a2", "parentUuid": "u2", "message": {"id": "m2", "content": [{"type": "text", "text": "two"}]}}),
+        ];
+        let text: String = lines
+            .iter()
+            .map(|line| {
+                format!(
+                    "{line}
+"
+                )
+            })
+            .collect();
+        std::fs::write(folder.join(format!("{id}.jsonl")), text).unwrap();
+
+        let engine = Engine::default();
+        engine.set_config(config.clone());
+        assert!(
+            engine
+                .saved(&json!({"type": "fork", "entryId": "u2"}))
+                .is_err(),
+            "nothing saved yet"
+        );
+        engine.resuming(id.into());
+        let listed = engine.saved(&json!({"type": "get_fork_messages"})).unwrap();
+        assert_eq!(
+            listed["messages"],
+            json!([{"entryId": "u1", "text": "first"}, {"entryId": "u2", "text": "second"}])
+        );
+        let fork = engine
+            .saved(&json!({"type": "fork", "entryId": "u2"}))
+            .unwrap();
+        assert_eq!(fork["cancelled"], false);
+        assert_eq!(fork["text"], "second");
+        assert_eq!(
+            fork["claude"],
+            json!({"session": id, "at": "a1", "entryId": "u2"})
+        );
+        let first = engine
+            .saved(&json!({"type": "fork", "entryId": "u1"}))
+            .unwrap();
+        assert_eq!(
+            first["claude"]["at"],
+            Value::Null,
+            "the first prompt follows nothing"
+        );
+        assert!(
+            engine
+                .saved(&json!({"type": "fork", "entryId": "a1"}))
+                .is_err()
+        );
+
+        // A launch going on from `a1` shows the conversation cut there until
+        // Claude Code names the new one, and a restart goes on from it too.
+        let branched = Engine::default();
+        branched.set_config(config.clone());
+        branched.resuming(id.into());
+        branched.branching("a1".into());
+        assert_eq!(branched.branch_point().as_deref(), Some("a1"));
+        let roles: Vec<String> = branched
+            .saved_messages()
+            .iter()
+            .filter_map(|m| m["role"].as_str().map(String::from))
+            .collect();
+        assert_eq!(roles, ["user", "assistant"]);
+        let listed = branched
+            .saved(&json!({"type": "get_fork_messages"}))
+            .unwrap();
+        assert_eq!(
+            listed["messages"],
+            json!([{"entryId": "u1", "text": "first"}])
+        );
+        let Plan::Reply(state) = branched.plan(&json!({"type": "get_state"})) else {
+            panic!("get_state is answered here");
+        };
+        assert_eq!(
+            state["sessionFile"],
+            Value::Null,
+            "the original is not the copy's"
+        );
+        let Plan::Reply(state) = engine.plan(&json!({"type": "get_state"})) else {
+            panic!("get_state is answered here");
+        };
+        assert!(state["sessionFile"].is_string());
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn putting_files_back_reports_what_claude_code_said_when_it_cannot() {
+        let spec = |script: &str| LaunchSpec {
+            program: if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }.into(),
+            args: vec![
+                if cfg!(windows) { "/C" } else { "-c" }.into(),
+                script.into(),
+            ],
+            cwd: std::env::temp_dir(),
+            env: Vec::new(),
+            launcher: PathBuf::new(),
+            bundled: None,
+        };
+        assert_eq!(rewind_files(&spec("exit 0"), &[]), Ok(()));
+        assert_eq!(
+            rewind_files(
+                &spec(
+                    "echo Error: Failed to rewind: No file checkpoint found for this message. 1>&2 && exit 1"
+                ),
+                &[]
+            ),
+            Err(RewindFailure::Refused(
+                "Failed to rewind: No file checkpoint found for this message.".into()
+            ))
+        );
+        assert!(matches!(
+            rewind_files(&spec("exit 3"), &[]),
+            Err(RewindFailure::Refused(said)) if said.contains('3')
+        ));
+    }
+
+    #[test]
+    fn a_launch_keeps_file_copies_and_can_go_on_from_an_entry() {
+        let mut args = args(Some("s1"));
+        args.extend(branch_args("a1"));
+        assert_eq!(
+            args[args.len() - 3..],
+            ["--resume-session-at", "a1", "--fork-session"]
+        );
+        assert_eq!(branch_of(&args).as_deref(), Some("a1"));
+        assert_eq!(resume_of(&args).as_deref(), Some("s1"));
+        assert_eq!(branch_of(&super::args(Some("s1"))), None);
+        if let Ok(spec) = launch_spec(Path::new("."), None, None) {
+            assert!(spec.env.contains(&(CHECKPOINTS_ENV.into(), "1".into())));
+        }
+        if let Ok(spec) = rewind_files_spec(Path::new("."), "s1", "u2") {
+            assert_eq!(spec.args, ["-p", "--resume", "s1", "--rewind-files", "u2"]);
+            assert!(spec.env.contains(&(CHECKPOINTS_ENV.into(), "1".into())));
+        }
     }
 
     #[test]
@@ -2233,6 +2684,78 @@ mod tests {
         assert_eq!(next(), json!({"type": "state", "idle": true}));
     }
 
+    /// The tab learns its MCP servers and claude.ai connectors, with their
+    /// status, from the session's `init`.
+    #[test]
+    fn the_state_lists_the_session_s_mcp_servers() {
+        let engine = Engine::default();
+        let Plan::Reply(state) = engine.plan(&json!({"type": "get_state"})) else {
+            panic!();
+        };
+        assert_eq!(state["mcpServers"], json!([]));
+        engine.line(
+            &json!({"type": "system", "subtype": "init", "session_id": "s1",
+            "mcp_servers": [{"name": "claude.ai Gmail", "status": "needs-auth"}]}),
+        );
+        let Plan::Reply(state) = engine.plan(&json!({"type": "get_state"})) else {
+            panic!();
+        };
+        assert_eq!(
+            state["mcpServers"],
+            json!([{"name": "claude.ai Gmail", "status": "needs-auth"}])
+        );
+    }
+
+    /// What the user types while a turn runs shows as queued until Claude
+    /// Code takes it.
+    #[test]
+    fn a_prompt_typed_during_a_turn_waits_in_the_queue_until_taken() {
+        let engine = Engine::default();
+        let (tx, rx) = async_channel::unbounded();
+        engine.set_incoming(tx);
+        let queue = || {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .filter_map(|incoming| match incoming {
+                    Incoming::Event(event) if event["type"] == "queue_update" => Some(event),
+                    _ => None,
+                })
+                .last()
+        };
+        let echo = |text: &str| {
+            json!({"type": "user", "parent_tool_use_id": null,
+                "message": {"role": "user", "content": text}})
+        };
+        let in_line = |incoming: Vec<Incoming>| {
+            incoming.into_iter().find_map(|incoming| match incoming {
+                Incoming::Event(event) if event["type"] == "queue_update" => Some(event),
+                _ => None,
+            })
+        };
+        // Idle: a prompt starts the turn, nothing waits.
+        let Plan::Write(_) = engine.plan(&json!({"type": "prompt", "message": "first"})) else {
+            panic!();
+        };
+        assert_eq!(queue(), None);
+        assert_eq!(in_line(engine.line(&echo("first"))), None);
+        // Running: two prompts wait, in order.
+        let Plan::Write(_) = engine.plan(&json!({"type": "prompt", "message": "second"})) else {
+            panic!();
+        };
+        let Plan::Write(_) = engine.plan(&json!({"type": "prompt", "message": "third"})) else {
+            panic!();
+        };
+        assert_eq!(queue().unwrap()["followUp"], json!(["second", "third"]));
+        // A tool result is not a prompt taken.
+        let result = json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}});
+        assert_eq!(in_line(engine.line(&result)), None);
+        // Claude Code takes them one by one.
+        let taken = in_line(engine.line(&echo("second"))).unwrap();
+        assert_eq!(taken["followUp"], json!(["third"]));
+        let taken = in_line(engine.line(&echo("third"))).unwrap();
+        assert_eq!(taken["followUp"], json!([]));
+    }
+
     /// A message that must not start a turn (a template inserted between
     /// turns) waits and goes before the user's next prompt.
     #[test]
@@ -2438,9 +2961,15 @@ go on"
         let [Incoming::Ui(request)] = shown.as_slice() else {
             panic!("{shown:?}");
         };
-        let UiMethod::Confirm { title, message } = &request.method else {
+        let UiMethod::Confirm {
+            title,
+            message,
+            always,
+        } = &request.method
+        else {
             panic!();
         };
+        assert_eq!(*always, None, "nothing suggested, nothing to remember");
         assert_eq!(
             (title.as_str(), message.as_str()),
             ("Allow Bash?", "rm -rf build")
@@ -2688,14 +3217,95 @@ go on"
         assert_eq!(dismissed["response"]["response"]["behavior"], "deny");
     }
 
+    /// A permission prompt Claude Code suggests a rule for offers to allow
+    /// from now on: that answer sends the suggestion back to be saved; a
+    /// plain yes saves nothing; a suggestion the dialog cannot word (a deny
+    /// rule, another kind) offers nothing.
+    #[test]
+    fn allowing_from_now_on_sends_back_what_claude_code_suggested() {
+        let engine = Engine::default();
+        let suggestions = json!([
+            {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "npm test:*"}],
+             "behavior": "allow", "destination": "localSettings"},
+            {"type": "addDirectories", "directories": ["/tmp/out"], "destination": "session"},
+        ]);
+        let ask = |id: &str, suggestions: &Value| {
+            let shown = engine.line(&json!({
+                "type": "control_request",
+                "request_id": id,
+                "request": {"subtype": "can_use_tool", "tool_name": "Bash",
+                    "input": {"command": "npm test"}, "permission_suggestions": suggestions},
+            }));
+            let [Incoming::Ui(request)] = shown.as_slice() else {
+                panic!("{shown:?}");
+            };
+            request.clone()
+        };
+        let shown = ask("r1", &suggestions);
+        let UiMethod::Confirm { always, .. } = &shown.method else {
+            panic!();
+        };
+        use crate::record::{Remember, RememberPlace, Remembered};
+        assert_eq!(
+            always.as_deref(),
+            Some(
+                &[
+                    Remembered {
+                        what: Remember::Rules(vec!["Bash(npm test:*)".into()]),
+                        place: RememberPlace::Local,
+                    },
+                    Remembered {
+                        what: Remember::Folders(vec!["/tmp/out".into()]),
+                        place: RememberPlace::Session,
+                    },
+                ][..]
+            )
+        );
+        let answer = UiAnswer::Value(crate::record::ALWAYS.into());
+        let always = written(engine.decided(&shown.id, &answer));
+        assert_eq!(always["response"]["response"]["behavior"], "allow");
+        assert_eq!(
+            always["response"]["response"]["updatedPermissions"],
+            suggestions
+        );
+
+        let once = ask("r2", &suggestions);
+        let once = written(engine.decided(&once.id, &UiAnswer::Confirmed(true)));
+        assert_eq!(
+            once["response"]["response"]["updatedPermissions"],
+            Value::Null
+        );
+
+        for odd in [
+            json!([{"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "deny", "destination": "session"}]),
+            json!([{"type": "removeRules", "rules": [], "behavior": "allow", "destination": "session"}]),
+            json!([{"type": "setMode", "mode": "bypassPermissions", "destination": "session"}]),
+            json!([]),
+        ] {
+            let shown = ask("r3", &odd);
+            assert!(
+                matches!(&shown.method, UiMethod::Confirm { always: None, .. }),
+                "{odd}"
+            );
+            let sent = written(engine.decided(&shown.id, &answer));
+            assert_eq!(
+                sent["response"]["response"]["updatedPermissions"],
+                Value::Null,
+                "{odd}"
+            );
+        }
+    }
+
     /// ExitPlanMode shows the plan; yes starts on it, no keeps planning.
     #[test]
     fn exit_plan_mode_shows_the_plan_to_start_on() {
         let engine = Engine::default();
         let plan = json!({"plan": "1. Add the theme file."});
         let shown = can_use_tool(&engine, "p1", "ExitPlanMode", plan.clone());
-        assert!(matches!(&shown.method, UiMethod::Confirm { title, message }
-            if title.starts_with("Leave plan mode") && message == "1. Add the theme file."));
+        assert!(
+            matches!(&shown.method, UiMethod::Confirm { title, message, .. }
+            if title.starts_with("Leave plan mode") && message == "1. Add the theme file.")
+        );
         let start = written(engine.decided(&shown.id, &UiAnswer::Confirmed(true)));
         assert_eq!(start["response"]["response"]["updatedInput"], plan);
         let again = can_use_tool(&engine, "p2", "ExitPlanMode", plan);

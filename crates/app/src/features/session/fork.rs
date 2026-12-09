@@ -224,10 +224,21 @@ impl ForkView {
                     match response {
                         Ok(data) => {
                             let text = data["text"].as_str().unwrap_or_default().to_owned();
-                            agent.reset_conversation();
-                            agent.session_file = None;
-                            agent.reset_desktop_channel();
-                            agent.refresh_state(cx);
+                            match claude_branch(&data) {
+                                // Claude Code goes on from there in a new
+                                // launch of its own.
+                                Some((session, at)) => {
+                                    agent.in_window(cx, move |agent, window, cx| {
+                                        agent.branch_claude(session, at, window, cx)
+                                    })
+                                }
+                                None => {
+                                    agent.reset_conversation();
+                                    agent.session_file = None;
+                                    agent.reset_desktop_channel();
+                                    agent.refresh_state(cx);
+                                }
+                            }
                             agent.in_window(cx, move |agent, window, cx| {
                                 if agent.conversation() == conversation + 1
                                     && agent.composer.read(cx).value().is_empty()
@@ -481,5 +492,39 @@ impl Render for ForkView {
                         ),
                 ),
         ))
+    }
+}
+
+/// Where a Claude Code tab goes on from, as its backend's `fork` answers:
+/// the conversation, and the entry before the chosen prompt (`None` for the
+/// first prompt). `None` for Gentle Shell's answer, which switched by
+/// itself.
+pub(super) fn claude_branch(data: &serde_json::Value) -> Option<(String, Option<String>)> {
+    let branch = &data["claude"];
+    let session = branch["session"].as_str()?.to_owned();
+    Some((session, branch["at"].as_str().map(str::to_owned)))
+}
+
+#[cfg(test)]
+mod branch_tests {
+    use super::claude_branch;
+    use serde_json::json;
+
+    #[test]
+    fn a_claude_fork_names_where_the_tab_goes_on_from() {
+        assert_eq!(
+            claude_branch(
+                &json!({"cancelled": false, "text": "hi", "claude": {"session": "s1", "at": "a1"}})
+            ),
+            Some(("s1".into(), Some("a1".into())))
+        );
+        assert_eq!(
+            claude_branch(&json!({"claude": {"session": "s1", "at": null}})),
+            Some(("s1".into(), None))
+        );
+        assert_eq!(
+            claude_branch(&json!({"cancelled": false, "text": "hi"})),
+            None
+        );
     }
 }
