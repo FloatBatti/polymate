@@ -39,6 +39,10 @@ SolidCompression=yes
 ; Close a running polymate before replacing it, and start it again after.
 CloseApplications=yes
 RestartApplications=yes
+; Not the server: it has no window, so the Restart Manager can't close it
+; and setup would stop on it. StopServer does, once the app is closed and
+; can no longer start it again.
+CloseApplicationsFilter=polymate.exe,float-ai-ui.exe,batrix-ai.exe,*.dll,*.chm
 ; `gsd` goes on the user PATH: tell running programs the environment changed.
 ChangesEnvironment=yes
 
@@ -83,9 +87,6 @@ Type: files; Name: "{autodesktop}\batrix-ai.lnk"
 Type: files; Name: "{app}\polymate.exe.old"
 Type: files; Name: "{app}\polymate-server.exe.old"
 
-[UninstallRun]
-Filename: "{app}\polymate-server.exe"; Parameters: "stop"; Flags: runhidden; RunOnceId: "StopServer"
-
 [Registry]
 ; Append {app}\bin to the user PATH once; the uninstaller takes it out again.
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}\bin"; Check: NeedsAddPath(ExpandConstant('{app}\bin'))
@@ -99,18 +100,57 @@ begin
   RegisterExtraCloseApplicationsResource(False, ExpandConstant('{app}\batrix-ai.exe'));
 end;
 
+// Run a PowerShell `Script`, hidden, and wait for it.
+procedure RunPowerShell(Script: string);
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' + Script + '"',
+    '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+// `Path` as a PowerShell single-quoted string.
+function Quoted(Path: string): string;
+begin
+  Result := Path;
+  StringChangeEx(Result, '''', '''''', True);
+  Result := '''' + Result + '''';
+end;
+
+// End every process running the exe at `Path`, at once.
+procedure KillExe(Path: string);
+begin
+  RunPowerShell('Get-Process | Where-Object { $_.Path -eq ' + Quoted(Path) +
+    ' } | Stop-Process -Force');
+end;
+
+// Ask the server at `Server` to stop; one that is still running after it
+// answered (or never did) is ended.
 procedure StopServerAt(Server: string);
 var
   Code: Integer;
 begin
-  if FileExists(Server) then
-    Exec(Server, 'stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if not FileExists(Server) then
+    exit;
+  Exec(Server, 'stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  KillExe(Server);
 end;
 
 // Stop the server before its exe is replaced.
 procedure StopServer;
 begin
   StopServerAt(ExpandConstant('{app}\polymate-server.exe'));
+end;
+
+// Close the app at `App` (its window is asked first, for 10 seconds), so it
+// can't start its server again; then stop the server.
+procedure StopPolymate(App: string);
+begin
+  RunPowerShell('Get-Process | Where-Object { $_.Path -eq ' + Quoted(App) +
+    ' } | ForEach-Object { [void]$_.CloseMainWindow(); ' +
+    'if (-not $_.WaitForExit(10000)) { $_.Kill() } }');
+  StopServer;
 end;
 
 // One under the former name stops before [InstallDelete] removes its exe.
@@ -141,6 +181,8 @@ var
 begin
   if CurUninstallStep <> usUninstall then
     exit;
+  // A running app would start the server again and keep its exe in use.
+  StopPolymate(ExpandConstant('{app}\polymate.exe'));
   if not RegQueryStringValue(HKCU, 'Environment', 'Path', Path) then
     exit;
   Entry := ExpandConstant('{app}\bin');
