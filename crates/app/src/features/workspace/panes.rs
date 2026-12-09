@@ -611,11 +611,13 @@ impl Workspace {
         match kind {
             // Register the pane before starting its backend. Activation
             // starts shown agents after the new tab has been inserted.
+            // An agent runs the engine it was asked on, else the one chosen
+            // for new tabs, whatever the active tab runs.
             PaneKind::Agent => {
                 let engine = self
                     .next_engine
                     .take()
-                    .unwrap_or_else(|| self.active_engine(cx));
+                    .unwrap_or_else(pi_rpc::Engine::for_new_tabs);
                 Some(self.new_agent_pane(target, prompt, resume, engine, false, window, cx))
             }
             PaneKind::Browser => None, // Only an existing stage can become a browser pane.
@@ -2283,10 +2285,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&files);
     }
 
-    /// The new-tab menu names the engine; a new tab from the keyboard takes
-    /// the active tab's, so work on Claude Code goes on in Claude Code.
+    /// The new-tab menu names the engine; a new tab from the keyboard or the
+    /// Agent button takes the one chosen for new tabs, not the active tab's.
     #[gpui::test]
-    fn a_new_agent_tab_takes_the_engine_named_or_the_active_tabs(cx: &mut TestAppContext) {
+    fn a_new_agent_tab_takes_the_engine_named_or_the_chosen_one(cx: &mut TestAppContext) {
         let space = Space::new("shop".into(), std::env::temp_dir());
         with_workspace(cx, vec![space], 0, |ws, window, cx| {
             cx.set_global(crate::features::session::InertTestBackend(
@@ -2295,15 +2297,21 @@ mod tests {
             let engine = |ws: &Workspace, cx: &mut Context<Workspace>| {
                 ws.active_session().map(|session| session.read(cx).engine())
             };
-            ws.new_agent_tab_on(pi_rpc::Engine::Claude, window, cx);
-            assert_eq!(engine(ws, cx), Some(pi_rpc::Engine::Claude));
+            let chosen = pi_rpc::Engine::for_new_tabs();
+            let other = match chosen {
+                pi_rpc::Engine::Claude => pi_rpc::Engine::Gentle,
+                pi_rpc::Engine::Gentle => pi_rpc::Engine::Claude,
+            };
+            ws.new_agent_tab_on(other, window, cx);
+            assert_eq!(engine(ws, cx), Some(other));
             ws.on_new_tab(&super::super::NewTab, window, cx);
-            assert_eq!(engine(ws, cx), Some(pi_rpc::Engine::Claude));
+            assert_eq!(engine(ws, cx), Some(chosen));
             assert_eq!(ws.space().unwrap().tabs.len(), 2);
-            ws.new_agent_tab_on(pi_rpc::Engine::Gentle, window, cx);
-            assert_eq!(engine(ws, cx), Some(pi_rpc::Engine::Gentle));
+            ws.new_agent_tab_on(chosen, window, cx);
+            assert_eq!(engine(ws, cx), Some(chosen));
+            ws.new_agent_tab_on(other, window, cx);
             ws.on_new_tab(&super::super::NewTab, window, cx);
-            assert_eq!(engine(ws, cx), Some(pi_rpc::Engine::Gentle));
+            assert_eq!(engine(ws, cx), Some(chosen));
             assert_eq!(ws.next_engine, None);
         });
     }
