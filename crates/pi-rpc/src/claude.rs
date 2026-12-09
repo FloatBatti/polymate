@@ -380,11 +380,11 @@ type Waiting = (String, Value, Option<async_channel::Sender<Response>>);
 /// (`get_settings`). They may answer in either order.
 pub(crate) const STARTUP: [&str; 2] = ["initialize", "get_settings"];
 
-/// The app's reads answered from what the `STARTUP` answers told.
 /// The commands answered from Claude Code's saved transcript
 /// ([`Plan::Saved`]).
 pub(crate) const SAVED_READS: [&str; 3] = ["get_messages", "get_fork_messages", "fork"];
 
+/// The app's reads answered from what the `STARTUP` answers told.
 const STARTUP_READS: [&str; 4] = [
     "get_available_models",
     "get_commands",

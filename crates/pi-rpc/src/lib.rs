@@ -95,12 +95,48 @@ struct Taps {
     open: Vec<(String, Option<Instant>, Value)>,
     /// The backend's stdout closed: nothing more comes.
     ended: bool,
+    /// While a relayed read of Claude Code's transcript runs on its own
+    /// thread: what reaches the taps meanwhile, after the place its answer
+    /// holds (`None`), in order.
+    deferred: std::collections::VecDeque<(String, Option<Value>)>,
 }
 
 impl Taps {
     /// Give `record` to every sink; one that is full or whose reader is gone
     /// is closed and dropped.
     fn publish(&mut self, record: &Value) {
+        if !self.deferred.is_empty() {
+            self.deferred
+                .push_back((String::new(), Some(record.clone())));
+            return;
+        }
+        self.send(record);
+    }
+
+    /// Hold the place of relayed read `id`'s answer: what is published
+    /// from now on waits behind it ([`Self::answer`]).
+    fn reserve(&mut self, id: &str) {
+        self.deferred.push_back((id.to_string(), None));
+    }
+
+    /// Put `record` in the place [`Self::reserve`] held for `id`, then give
+    /// the taps whatever no earlier answer still holds back.
+    fn answer(&mut self, id: &str, record: Value) {
+        if let Some(slot) = self
+            .deferred
+            .iter_mut()
+            .find(|(held, slot)| held == id && slot.is_none())
+        {
+            slot.1 = Some(record);
+        }
+        while let Some((_, Some(_))) = self.deferred.front() {
+            if let Some((_, Some(record))) = self.deferred.pop_front() {
+                self.send(&record);
+            }
+        }
+    }
+
+    fn send(&mut self, record: &Value) {
         self.sinks.retain(|sink| {
             let kept = sink.try_send(record.clone()).is_ok();
             if !kept {
@@ -653,26 +689,35 @@ impl PiProcess {
             }
             record
         };
-        // A read of the saved conversation is answered here, under the
-        // taps' lock, as Pi answers in the order it writes: nothing the
-        // engine emits slips between what the read saw and its answer, so a
-        // client attaching takes the conversation, then every record after
-        // it.
+        // A read of the saved conversation takes the place of its answer
+        // now, as Pi answers in the order it writes: what the engine emits
+        // while the transcript is read on its own thread reaches the taps
+        // after that answer, so a client attaching takes the conversation,
+        // then every record after it, and nobody waits for the read.
         if claude::SAVED_READS.contains(&command["type"].as_str().unwrap_or_default()) {
-            let mut taps = self.taps.lock().unwrap();
-            let (success, data, error) = match engine.saved(command) {
-                Ok(data) => (true, data, None),
-                Err(error) => (false, Value::Null, Some(error)),
-            };
-            let record = record(Response {
-                id: None,
-                command: String::new(),
-                success,
-                data,
-                error,
-            });
-            let ours = record["id"].as_str().unwrap_or_default().to_string();
-            taps.publish(&record);
+            let ours = command["id"].as_str().unwrap_or_default().to_string();
+            self.taps.lock().unwrap().reserve(&ours);
+            let (taps, engine, command) = (self.taps.clone(), self.claude.clone(), command.clone());
+            let held = ours.clone();
+            std::thread::Builder::new()
+                .name("claude-relay".into())
+                .spawn(move || {
+                    let answer = engine
+                        .map(|engine| engine.saved(&command))
+                        .unwrap_or_else(|| Ok(json!({"messages": []})));
+                    let (success, data, error) = match answer {
+                        Ok(data) => (true, data, None),
+                        Err(error) => (false, Value::Null, Some(error)),
+                    };
+                    let record = record(Response {
+                        id: None,
+                        command: String::new(),
+                        success,
+                        data,
+                        error,
+                    });
+                    taps.lock().unwrap().answer(&held, record);
+                })?;
             return Ok(ours);
         }
         let answer = self.send_claude(engine, command)?;
@@ -1096,6 +1141,37 @@ mod tests {
             json!({"type": "extension_ui_response", "id": "p1", "cancelled": true})
         );
         assert!(taps.open.is_empty());
+    }
+
+    /// What is published while a relayed read's answer is pending waits
+    /// behind it, and answers out of order still reach the taps in the
+    /// order their reads were asked.
+    #[test]
+    fn records_wait_behind_a_pending_read_in_order() {
+        let mut taps = Taps::default();
+        let (sink, tapped) = async_channel::bounded(16);
+        taps.sinks.push(sink);
+        taps.publish(&json!({"n": 0}));
+        taps.reserve("r1");
+        taps.publish(&json!({"n": 1}));
+        taps.reserve("r2");
+        taps.publish(&json!({"n": 2}));
+        taps.answer("r2", json!({"id": "r2"}));
+        assert_eq!(tapped.len(), 1, "everything waits behind r1");
+        taps.answer("r1", json!({"id": "r1"}));
+        let records: Vec<Value> = std::iter::from_fn(|| tapped.try_recv().ok()).collect();
+        assert_eq!(
+            records,
+            [
+                json!({"n": 0}),
+                json!({"id": "r1"}),
+                json!({"n": 1}),
+                json!({"id": "r2"}),
+                json!({"n": 2}),
+            ]
+        );
+        taps.publish(&json!({"n": 3}));
+        assert_eq!(tapped.try_recv().unwrap(), json!({"n": 3}));
     }
 
     /// A tap that comes while a Claude Code dialog is open gets it first; an

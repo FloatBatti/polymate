@@ -475,14 +475,19 @@ impl SessionView {
         // A rewind's choice is for the message shown before the start.
         self.rewind_ask = None;
         self.backend.status = BackendStatus::Starting;
-        // A Claude Code tab restored with the window resumes the conversation
-        // its saved transcript names.
-        if self.claude() && self.backend.claude_session.is_none() {
-            self.backend.claude_session = self
+        // A Claude Code tab resumes the conversation its saved transcript
+        // names: restored with the window, or one Claude Code named since the
+        // launch the tab kept (a fork or rewind in the server), from its end.
+        if self.claude()
+            && let Some(named) = self
                 .backend
                 .pending_session
                 .as_deref()
-                .and_then(pi_rpc::claude::conversation_id);
+                .and_then(pi_rpc::claude::conversation_id)
+            && self.backend.claude_session.as_deref() != Some(named.as_str())
+        {
+            self.backend.claude_session = Some(named);
+            self.backend.claude_branch = None;
         }
         #[cfg(test)]
         if let Some(inert) = cx.try_global::<super::InertTestBackend>() {
