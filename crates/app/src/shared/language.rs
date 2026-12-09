@@ -66,6 +66,13 @@ pub fn set_language(language: &str, cx: &mut App) {
     save(crate::shared::themes::store_path().as_deref(), &language);
 }
 
+/// Draw in `language` without saving it: for view tests, which must not
+/// write the user's settings.
+#[cfg(test)]
+pub(crate) fn use_for_test(language: &str, cx: &mut App) {
+    cx.set_global(InterfaceLanguage(locale::normalize(language)));
+}
+
 /// The language the app starts in: the one `path`'s settings saved, else the
 /// `system`'s when the app has it, else English. Nothing is saved, so the
 /// system's keeps being followed until the user picks one.
