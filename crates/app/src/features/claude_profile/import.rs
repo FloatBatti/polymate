@@ -102,6 +102,10 @@ pub fn describe(outcome: &Outcome, cx: &gpui_kit::App) -> String {
 /// one it copies, and keep the record of what was copied. Blocking: call off
 /// the UI thread.
 pub fn run(profile: &Profile, items: &[Item], mut progress: impl FnMut(usize, usize)) -> Outcome {
+    // One import at a time (Sessions, Claude profiles and the offer can each
+    // start one): each loads and saves the record whole.
+    static RUNNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     let path = record_path(profile);
     let mut record = Record::load(&path);
     let total = pending(items).0;

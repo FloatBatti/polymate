@@ -329,3 +329,38 @@ fn the_record_survives_a_save_and_a_missing_one_is_empty() {
     fs::write(&path, "not json").unwrap();
     assert_eq!(Record::load(&path), Record::default());
 }
+
+#[test]
+fn a_long_line_still_being_written_is_left_out_of_the_copy() {
+    let dir = TempDir::new("import-long-partial");
+    let (from, into) = (dir.0.join("home-claude"), dir.0.join("profile-claude"));
+    let whole = lines(&[prompt("C:\\work", "Hello")]);
+    let partial = format!(
+        "{whole}{{\"type\":\"user\",\"message\":\"{}",
+        "x".repeat(100 * 1024)
+    );
+    write(&from, "C--work", ID_A, &partial, Duration::ZERO);
+    let mut record = Record::default();
+    let items = plan(&from, &into, &record);
+    import(&items[0], &mut record).unwrap();
+    assert_eq!(fs::read_to_string(&items[0].target).unwrap(), whole);
+}
+
+#[test]
+fn a_source_whose_last_line_never_ends_reads_as_copied_on_the_next_run() {
+    let dir = TempDir::new("import-unended");
+    let (from, into) = (dir.0.join("home-claude"), dir.0.join("profile-claude"));
+    let whole = lines(&[prompt("C:\\work", "Hello")]);
+    write(
+        &from,
+        "C--work",
+        ID_A,
+        &format!("{whole}{{\"type\":\"assist"),
+        Duration::from_secs(60),
+    );
+    let mut record = Record::default();
+    for item in plan(&from, &into, &record) {
+        import(&item, &mut record).unwrap();
+    }
+    assert_eq!(plan(&from, &into, &record)[0].step, Step::Same);
+}

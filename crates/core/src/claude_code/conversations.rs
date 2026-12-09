@@ -455,7 +455,10 @@ pub fn import(item: &Item, record: &mut Record) -> io::Result<bool> {
     record.conversations.insert(
         item.id.clone(),
         Copied {
-            source_len: copied_len,
+            // The source as it was, not as copied: a last line still being
+            // written is left out of the copy, and an unchanged source must
+            // still read as copied on the next run.
+            source_len: meta.len(),
             source_modified_ms: millis(source_modified),
             len,
             modified_ms,
@@ -471,18 +474,19 @@ fn whole_lines_len(path: &Path, len: u64) -> io::Result<u64> {
         return Ok(0);
     }
     let mut file = File::open(path)?;
-    let window = len.min(64 * 1024);
-    let tail = read_at(&mut file, len - window, window)?;
-    if tail.last() == Some(&b'\n') {
-        return Ok(len);
+    // Back a window at a time until a newline: a line still being written
+    // can be far longer than one window (a pasted image, a large result).
+    let mut end = len;
+    while end > 0 {
+        let start = end.saturating_sub(64 * 1024);
+        let window = read_at(&mut file, start, end - start)?;
+        if let Some(at) = window.iter().rposition(|&b| b == b'\n') {
+            return Ok(start + at as u64 + 1);
+        }
+        end = start;
     }
-    Ok(match tail.iter().rposition(|&b| b == b'\n') {
-        Some(at) => len - window + at as u64 + 1,
-        None if window == len => len,
-        // A last line longer than the window: keep it whole rather than
-        // read further.
-        None => len,
-    })
+    // One line and no newline at all: nothing to cut it back to.
+    Ok(len)
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@
 //! Agents › Claude profiles keep the same import at hand.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
@@ -20,6 +21,9 @@ use crate::shared::{language, themes};
 /// The settings key that records the offer was made.
 const OFFERED: &str = "claudeImportOffered";
 
+/// Whether a window of this app already looked for conversations to offer.
+static LOOKED: AtomicBool = AtomicBool::new(false);
+
 /// How long after the window opens the offer waits, so it does not land
 /// among the first screen's own notices.
 const AFTER: Duration = Duration::from_secs(4);
@@ -29,6 +33,10 @@ const AFTER: Duration = Duration::from_secs(4);
 /// call off the UI thread.
 pub(super) fn offer_count(settings: &Path, from: &Path, profile: &Profile) -> Option<usize> {
     if themes::read_key(settings, OFFERED).is_some() {
+        return None;
+    }
+    // Every window of this app looks; only the first one offers.
+    if !cfg!(test) && LOOKED.swap(true, Ordering::SeqCst) {
         return None;
     }
     let (copy, _) = import::pending(&import::plan(from, profile));
