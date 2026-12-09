@@ -68,6 +68,9 @@ const TITLE_CHARS: usize = 48;
 /// Requests a tab makes of its window.
 pub enum SessionEvent {
     OpenProviders,
+    /// A new agent tab on Claude Code next to this one: what a Gentle Shell
+    /// tab with no models offers, since Claude runs there.
+    OpenClaudeTab,
     /// An extension's `notify`, for the window's notification center.
     /// Warnings and errors are also toasted by the tab itself.
     Notice {
