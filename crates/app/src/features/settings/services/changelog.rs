@@ -92,6 +92,8 @@ pub(in crate::features::settings) struct Texts {
     /// Replaces the notes the app does not keep, with the rest at the source.
     pub shortened: String,
     pub fetch_failed: String,
+    /// GitHub refused the request (403 or 429): its rate limit.
+    pub rate_limited: String,
     pub read_failed: String,
     pub too_big: String,
 }
@@ -105,6 +107,7 @@ impl Texts {
             prerelease: text("settings.updates.notes.prerelease"),
             shortened: text("settings.updates.notes.shortened"),
             fetch_failed: text("settings.updates.notes.fetch_failed"),
+            rate_limited: text("app_update.error.rate_limit"),
             read_failed: text("settings.updates.notes.read_failed"),
             too_big: text("settings.updates.notes.too_big"),
         }
@@ -178,6 +181,7 @@ pub(in crate::features::settings) fn fetch(
 ) -> Result<Vec<Note>, String> {
     let agent: ureq::Agent = crate::shared::http::config()
         .timeout_global(Some(Duration::from_secs(15)))
+        .http_status_as_error(false)
         .build()
         .into();
     let url = project.api_url();
@@ -189,6 +193,9 @@ pub(in crate::features::settings) fn fetch(
         )
         .call()
         .map_err(|e| format!("{} {e}", texts.fetch_failed))?;
+    if let Some(problem) = refused(response.status().as_u16(), texts) {
+        return Err(problem);
+    }
     let mut body = String::new();
     let count = response
         .body_mut()
@@ -206,9 +213,37 @@ pub(in crate::features::settings) fn fetch(
     }
 }
 
+/// What a fetch answered with `status` says, when it brought no notes:
+/// GitHub's rate limit (403 or 429, as the update check reads them), or the
+/// status itself. `None` for a success.
+fn refused(status: u16, texts: &Texts) -> Option<String> {
+    match status {
+        200..=299 => None,
+        403 | 429 => Some(texts.rate_limited.clone()),
+        status => Some(format!("{} http status: {status}", texts.fetch_failed)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_fetch_names_github_s_rate_limit() {
+        let texts = Texts {
+            fetch_failed: "Couldn't fetch release notes:".into(),
+            rate_limited: "GitHub's rate limit was hit; try again in a while.".into(),
+            ..Texts::default()
+        };
+        assert_eq!(refused(200, &texts), None);
+        for status in [403, 429] {
+            assert_eq!(refused(status, &texts), Some(texts.rate_limited.clone()));
+        }
+        assert_eq!(
+            refused(500, &texts).as_deref(),
+            Some("Couldn't fetch release notes: http status: 500")
+        );
+    }
 
     #[test]
     fn releases_preserve_version_and_date_but_hide_drafts() {

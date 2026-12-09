@@ -121,8 +121,9 @@ impl Workspace {
             position,
             move |menu, window, cx| {
                 let mut menu = menu.min_w(rems(160. / 16.).to_pixels(window.rem_size()));
-                // An agent on Gentle Shell, one on Claude Code (the user's own
-                // Claude subscription), a terminal.
+                // What the tab strip's new-tab menu offers, in its order: an
+                // agent on Gentle Shell, one on Claude Code (the user's own
+                // Claude subscription), a terminal, a canvas, and Gentle Tower.
                 for (kind, key, engine) in [
                     (
                         PaneKind::Agent,
@@ -135,6 +136,7 @@ impl Workspace {
                         Some(pi_rpc::Engine::Claude),
                     ),
                     (PaneKind::Terminal, "workspace.menu.new_terminal", None),
+                    (PaneKind::Canvas, "workspace.menu.new_canvas", None),
                 ] {
                     let weak = weak.clone();
                     let name = name.clone();
@@ -165,7 +167,18 @@ impl Workspace {
                             }),
                     );
                 }
-                menu
+                // Gentle Tower shows every session, not one workspace's.
+                let weak = weak.clone();
+                menu.item(
+                    PopupMenuItem::new(language::text(cx, "workspace.menu.tower"))
+                        .icon(Icon::new(PaneKind::Tower.icon()))
+                        .on_click(move |_, window, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.close_menu(window, cx);
+                                this.open_tower(window, cx);
+                            });
+                        }),
+                )
             },
             window,
             cx,
