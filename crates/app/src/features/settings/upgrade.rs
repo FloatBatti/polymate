@@ -11,7 +11,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pi_rpc::desktop_rpc::{DesktopMethod, UpdateStatus};
 
-use super::claude::forget_claude_auth;
 use super::snapshot::Snapshot;
 use super::{SettingsEvent, SettingsView};
 use crate::features::session::{ReadFailure, ReadOutcome, ReadRequest, ReadSupport, ReadTicket};
@@ -405,7 +404,6 @@ impl SettingsView {
                 let target = target_version;
                 this.shell_update.upgrading = None;
                 this.stop_clock();
-                forget_claude_auth();
                 let outcome = upgrade_outcome(
                     upgrade.succeeded,
                     &target,

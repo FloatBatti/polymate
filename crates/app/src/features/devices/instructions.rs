@@ -133,8 +133,8 @@ pub fn claude_instructions() -> Option<PathBuf> {
 }
 
 /// Claude Code tabs' heading: where they run.
-const CLAUDE_APP: &str = "## batrix-ai app: themes
-You run in a Claude Code tab of the batrix-ai desktop app; \"this app\" means batrix-ai, not Claude Code. Its themes are files in its themes folder, not Claude Code settings or plugins.
+const CLAUDE_APP: &str = "## Polymate app: themes
+You run in a Claude Code tab of the Polymate desktop app; \"this app\" means Polymate, not Claude Code. Its themes are files in its themes folder, not Claude Code settings or plugins.
 ";
 
 /// Write the theme guide and the example themes into the app's themes
@@ -156,7 +156,7 @@ mod tests {
     fn claude_code_tabs_learn_where_this_app_s_themes_go() {
         let dir = std::path::Path::new("themes");
         let text = format!("{}{}", super::CLAUDE_APP, super::themes(dir));
-        assert!(text.contains("this app\" means batrix-ai, not Claude Code"));
+        assert!(text.contains("this app\" means Polymate, not Claude Code"));
         assert!(text.contains(&dir.join("GUIDE.md").display().to_string()));
         // Nothing of the commands only Gentle Shell's agents have.
         assert!(!text.contains("gentle-open") && !text.contains("gentle-device"));

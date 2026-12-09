@@ -276,7 +276,7 @@ fn refine_reply(engine: &Engine, asked: &str) -> Option<String> {
 fn claude_command(cwd: &Path, asked: &str) -> Option<std::process::Command> {
     let program = pi_rpc::claude::program()?;
     let request = std::env::temp_dir().join(format!(
-        "batrix-refine-{}-{}.txt",
+        "polymate-refine-{}-{}.txt",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
