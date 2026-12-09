@@ -40,7 +40,7 @@ use stats::{MAX_SESSION_BYTES, StatsData, forget_sessions, load_sessions};
 /// The local UTC offset in seconds, for views outside this feature that
 /// render local times (the session's plan-limits chip).
 pub(crate) use stats::local_offset_secs;
-pub(crate) use view::subscription::updated_ago;
+pub(crate) use view::subscription::updated_minutes;
 
 pub enum UsageEvent {
     Close,

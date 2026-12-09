@@ -12,8 +12,9 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
 use gentle_core::usage::subscription::{
-    LimitTone, ProviderUsage, UsageWindow, limit_tone, reset_clock_label, same_subscription,
-    scope_usage, window_display_label, windows_by_length,
+    LimitTone, ProviderUsage, ResetClock, UsageWindow, WindowKind, limit_tone, reset_clock,
+    reset_clock_label, same_subscription, scope_usage, window_display_label, window_kind,
+    windows_by_length,
 };
 use pi_rpc::desktop_rpc::{ProviderUsage as RpcProviderUsage, UsageStatus};
 
@@ -21,7 +22,7 @@ use super::activity::{ChipHeaderAction, ChipPopoverOptions, chip_popover};
 use super::live::RateLimit;
 use crate::features::session::SessionView;
 use crate::features::usage::{
-    local_offset_secs, now_ms, rpc_provider_title, rpc_provider_to_core, updated_ago,
+    local_offset_secs, now_ms, rpc_provider_title, rpc_provider_to_core, updated_minutes,
 };
 use crate::shared::language;
 use crate::shared::ui;
@@ -43,6 +44,9 @@ pub(super) struct PlanRow {
     /// "resets at 5:30 p.m." today, "resets Sun 6:00 a.m." later, "" unknown.
     pub(super) reset: String,
     pub(super) percent: i64,
+    /// What the window is and when it resets, for [`PlanWords`] to write.
+    pub(super) kind: WindowKind,
+    pub(super) resets: Option<ResetClock>,
 }
 
 /// What the plan-limits chip shows, as plain values so the decision is
@@ -79,22 +83,114 @@ pub(super) struct PlanProvider {
 /// data is good, or the state the app names itself.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum PlanStatus {
-    /// [`updated_ago`]'s text ("updated 2m ago"), which reads the clock.
-    Updated(String),
+    /// Updated this many minutes ago ("updated 2m ago").
+    Updated(i64),
     Updating,
     Stale,
     Failed,
     Unavailable,
 }
 
-/// The freshness line as the interface language draws it.
-fn status_text(status: &PlanStatus, cx: &App) -> String {
-    match status {
-        PlanStatus::Updated(ago) => ago.clone(),
-        PlanStatus::Updating => language::text(cx, "session.plan.updating"),
-        PlanStatus::Stale => language::text(cx, "session.plan.stale"),
-        PlanStatus::Failed => language::text(cx, "session.plan.failed"),
-        PlanStatus::Unavailable => language::text(cx, "session.plan.unavailable"),
+/// The chip's texts in the interface language: row labels, reset clocks
+/// and freshness lines.
+pub(super) struct PlanWords {
+    five_hours: String,
+    week: String,
+    model_week: String,
+    period: String,
+    resets_at: String,
+    resets_on: String,
+    weekdays: [String; 7],
+    updated_now: String,
+    updated_prefix: String,
+    updated_suffix: String,
+    updating: String,
+    stale: String,
+    failed: String,
+    unavailable: String,
+}
+
+impl PlanWords {
+    /// The words `text` gives for each key.
+    pub(super) fn read(text: impl Fn(&'static str) -> String) -> Self {
+        Self {
+            five_hours: text("session.plan.window.five_hours"),
+            week: text("session.plan.window.week"),
+            model_week: text("session.plan.window.model_week"),
+            period: text("session.plan.window.period"),
+            resets_at: text("session.plan.resets_at"),
+            resets_on: text("session.plan.resets_on"),
+            weekdays: [
+                text("session.plan.weekday.sun"),
+                text("session.plan.weekday.mon"),
+                text("session.plan.weekday.tue"),
+                text("session.plan.weekday.wed"),
+                text("session.plan.weekday.thu"),
+                text("session.plan.weekday.fri"),
+                text("session.plan.weekday.sat"),
+            ],
+            updated_now: text("usage.card.updated_now"),
+            updated_prefix: text("usage.card.updated_prefix"),
+            updated_suffix: text("usage.card.updated_suffix"),
+            updating: text("session.plan.updating"),
+            stale: text("session.plan.stale"),
+            failed: text("session.plan.failed"),
+            unavailable: text("session.plan.unavailable"),
+        }
+    }
+
+    fn of(cx: &App) -> Self {
+        Self::read(|key| language::text(cx, key))
+    }
+
+    /// The row's label: "5-hour limit", "Weekly · all models", …
+    pub(super) fn label(&self, row: &PlanRow) -> String {
+        match &row.kind {
+            WindowKind::Period => self.period.clone(),
+            WindowKind::FiveHours => self.five_hours.clone(),
+            WindowKind::Week => self.week.clone(),
+            WindowKind::ModelWeek(model) => format!("{} {model}", self.model_week),
+            WindowKind::Named(label) => label.clone(),
+        }
+    }
+
+    /// When the row's window resets: "resets at 5:30 p.m.", "resets Sun
+    /// 6:00 a.m.", or nothing.
+    pub(super) fn reset(&self, row: &PlanRow) -> String {
+        match &row.resets {
+            None => String::new(),
+            Some(ResetClock {
+                weekday: None,
+                clock,
+            }) => format!("{} {clock}", self.resets_at),
+            Some(ResetClock {
+                weekday: Some(day),
+                clock,
+            }) => format!("{} {} {clock}", self.resets_on, self.weekdays[*day]),
+        }
+    }
+
+    /// The freshness line.
+    pub(super) fn status(&self, status: &PlanStatus) -> String {
+        match status {
+            PlanStatus::Updated(minutes) if *minutes < 1 => self.updated_now.clone(),
+            PlanStatus::Updated(minutes) => {
+                format!("{} {minutes}{}", self.updated_prefix, self.updated_suffix)
+            }
+            PlanStatus::Updating => self.updating.clone(),
+            PlanStatus::Stale => self.stale.clone(),
+            PlanStatus::Failed => self.failed.clone(),
+            PlanStatus::Unavailable => self.unavailable.clone(),
+        }
+    }
+
+    /// `row` with its label and reset written in these words.
+    fn localize(&self, row: PlanRow) -> PlanRow {
+        PlanRow {
+            label: self.label(&row),
+            reset: self.reset(&row),
+            ..row
+        }
     }
 }
 
@@ -135,9 +231,11 @@ pub(super) fn plan_chip(
         label: window_display_label(window),
         reset: reset_clock_label(window.reset_at, now, offset_secs),
         percent: percent(window.used_percent),
+        kind: window_kind(window),
+        resets: reset_clock(window.reset_at, now, offset_secs),
     };
     let status_line = |index: usize| match reported[index].status {
-        UsageStatus::Ok => PlanStatus::Updated(updated_ago(usages[index].fetched_at, now)),
+        UsageStatus::Ok => PlanStatus::Updated(updated_minutes(usages[index].fetched_at, now)),
         UsageStatus::Pending => PlanStatus::Updating,
         UsageStatus::Stale => PlanStatus::Stale,
         UsageStatus::Failed => PlanStatus::Failed,
@@ -323,20 +421,29 @@ impl SessionView {
         } else {
             format!("{}%", chip.percent)
         };
-        let rows = chip.rows;
         // The card's body is drawn again on every frame, so its text is read
         // here, while the context is still in hand.
+        let words = PlanWords::of(cx);
+        let rows: Vec<PlanRow> = chip
+            .rows
+            .into_iter()
+            .map(|row| words.localize(row))
+            .collect();
         let fallback = chip.fallback_line.map(|key| language::text(cx, key));
-        let status_line = chip
-            .status_line
-            .as_ref()
-            .map(|status| status_text(status, cx));
+        let status_line = chip.status_line.as_ref().map(|status| words.status(status));
         let provider_status: Vec<String> = chip
             .providers
             .iter()
-            .map(|provider| status_text(&provider.status_line, cx))
+            .map(|provider| words.status(&provider.status_line))
             .collect();
-        let providers = chip.providers;
+        let providers: Vec<PlanProvider> = chip
+            .providers
+            .into_iter()
+            .map(|provider| PlanProvider {
+                row: words.localize(provider.row),
+                ..provider
+            })
+            .collect();
         let body = move || {
             let mut items: Vec<AnyElement> = rows
                 .iter()
@@ -475,6 +582,87 @@ mod tests {
     use crate::features::session::view::live::RateLimit;
 
     const NOW: i64 = 1_762_400_000_000;
+
+    /// The rows and the freshness line read in the interface language:
+    /// Spanish here, from the app's own catalog.
+    #[test]
+    fn the_chip_s_rows_read_in_the_interface_language() {
+        let catalog = gentle_core::locale::Catalog::builtin();
+        let words = super::PlanWords::read(|key| catalog.text("es", key).to_string());
+        // 1_762_668_000_000 is Sunday 06:00 UTC; NOW is a Thursday.
+        let rows = [
+            (
+                window_with(
+                    "5h",
+                    75.0,
+                    18_000.0,
+                    UsageResetAt::At(NOW as f64 + 3_600_000.0),
+                ),
+                "Límite de 5 horas",
+            ),
+            (
+                window_with(
+                    "week",
+                    45.0,
+                    604_800.0,
+                    UsageResetAt::At(1_762_668_000_000.0),
+                ),
+                "Semanal · todos los modelos",
+            ),
+            (
+                window_with("Weekly · opus", 100.0, 0.0, UsageResetAt::Null),
+                "Semanal · opus",
+            ),
+        ];
+        let providers = [RpcProviderUsage {
+            provider: "anthropic".into(),
+            status: UsageStatus::Ok,
+            fetched_at: Some(NOW as f64),
+            plan: None,
+            refresh: None,
+            limits: vec![RpcUsageLimit {
+                name: "Claude".into(),
+                limit_reached: false,
+                scope: None,
+                windows: rows.iter().map(|(window, _)| window.clone()).collect(),
+            }],
+        }];
+        let chip = plan_chip(
+            &providers,
+            false,
+            false,
+            &BTreeMap::new(),
+            &["anthropic".into()],
+            0,
+            NOW,
+        )
+        .unwrap();
+        let labels: Vec<String> = chip.rows.iter().map(|row| words.label(row)).collect();
+        let mut expected: Vec<&str> = rows.iter().map(|(_, label)| *label).collect();
+        expected.sort_by_key(|label| labels.iter().position(|l| l == label));
+        assert_eq!(labels, expected);
+        let resets: Vec<String> = chip.rows.iter().map(|row| words.reset(row)).collect();
+        assert!(
+            resets.contains(&"se reinicia a las 4:33 a.m.".to_string()),
+            "{resets:?}"
+        );
+        assert!(
+            resets.contains(&"se reinicia el dom 6:00 a.m.".to_string()),
+            "{resets:?}"
+        );
+        assert!(
+            resets.contains(&String::new()),
+            "an unknown reset says nothing"
+        );
+        assert_eq!(
+            words.status(chip.status_line.as_ref().unwrap()),
+            "actualizado hace instantes"
+        );
+        assert_eq!(
+            words.status(&super::PlanStatus::Updated(2)),
+            "actualizado hace 2 min"
+        );
+    }
 
     /// A Claude Code tab has no Desktop RPC: the windows Claude Code reports
     /// with each turn are what its plan-limits chip shows. A Gentle Shell
@@ -667,7 +855,7 @@ mod tests {
                     "Anthropic · Claude · max",
                     "5-hour limit",
                     24,
-                    PlanStatus::Updated("updated just now".into())
+                    PlanStatus::Updated(0)
                 ),
             ]
         );
@@ -727,10 +915,7 @@ mod tests {
             chip.rows[1].reset, "resets Sun 6:00 a.m.",
             "1_762_668_000_000 is Sunday 06:00 UTC"
         );
-        assert_eq!(
-            chip.status_line,
-            Some(PlanStatus::Updated("updated 2m ago".into()))
-        );
+        assert_eq!(chip.status_line, Some(PlanStatus::Updated(2)));
         assert_eq!(chip.fallback_line, None);
     }
 
