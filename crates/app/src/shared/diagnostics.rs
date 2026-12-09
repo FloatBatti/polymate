@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
-const ENV: &str = "BATRIX_AI_DIAGNOSTICS";
+const ENV: &str = "POLYMATE_DIAGNOSTICS";
 /// Records from launch, like the variable does.
 pub const FLAG: &str = "--diagnostics";
 

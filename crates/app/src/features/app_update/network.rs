@@ -9,8 +9,8 @@ use std::time::Duration;
 use super::release::{Release, hex, parse_release};
 use super::{Phase, Problem, Words, fail};
 
-const LATEST_API: &str = "https://api.github.com/repos/FloatBatti/batrix-ai/releases/latest";
-const USER_AGENT: &str = concat!("batrix-ai/", env!("CARGO_PKG_VERSION"));
+const LATEST_API: &str = "https://api.github.com/repos/FloatBatti/polymate/releases/latest";
+const USER_AGENT: &str = concat!("polymate/", env!("CARGO_PKG_VERSION"));
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn agent(download: bool) -> ureq::Agent {

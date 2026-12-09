@@ -27,7 +27,7 @@
 //!   question `id`. The first answer wins, from any client.
 //! - `{"type":"open","id":"…","cwd":"…"}`: start a session in the host's
 //!   folder `cwd`; the host answers `opened` with the device's `id`. The
-//!   host (`batrix-ai-server`) starts an agent there. A client on its
+//!   host (`polymate-server`) starts an agent there. A client on its
 //!   own machine (its local endpoint) may add
 //!   `"launch":{"env":[["GENTLE_UI_MODE","full"]],"systemPrompt":"…","extensions":["…"],"path":["…"]}`
 //!   ([`Launch`]: variables from [`LAUNCH_ENV`] only, never others; the
@@ -156,8 +156,40 @@ pub const LAUNCH_ENV: [&str; 4] = [
     "GENTLE_UI_MODE",
     "GENTLE_DESIGN_OPEN_BROWSER",
     "GENTLE_CANVAS_FILE",
-    "BATRIX_AI_INSTANCE",
+    "POLYMATE_INSTANCE",
 ];
+
+/// The name `POLYMATE_INSTANCE` had before the app was renamed Polymate:
+/// a launch that names it is read as `POLYMATE_INSTANCE`, so a session saved
+/// then keeps the app's settings. It is not in [`LAUNCH_ENV`].
+const FORMER_INSTANCE_ENV: &str = "BATRIX_AI_INSTANCE";
+
+/// The app's data folder names before it was renamed Polymate; the app
+/// moved that folder to `polymate`.
+const FORMER_DATA_FOLDERS: [&str; 2] = ["batrix-ai", "float-ai-ui"];
+
+/// `value`, the instance record a launch saved under [`FORMER_INSTANCE_ENV`],
+/// in the folder the app moved it to: `<data dir>/batrix-ai/instance.json`
+/// (or `float-ai-ui`) as `<data dir>/polymate/instance.json`, in the same
+/// separator style. A record anywhere else, or one still where it was (the
+/// app could not move its folder), is kept as it is.
+fn moved_instance_record(value: &str) -> String {
+    if std::path::Path::new(value).exists() {
+        return value.to_string();
+    }
+    let separator = |c: char| c == '/' || c == '\\';
+    let Some(file_at) = value.rfind(separator) else {
+        return value.to_string();
+    };
+    if &value[file_at + 1..] != "instance.json" {
+        return value.to_string();
+    }
+    let folder_at = value[..file_at].rfind(separator).map_or(0, |at| at + 1);
+    if !FORMER_DATA_FOLDERS.contains(&&value[folder_at..file_at]) {
+        return value.to_string();
+    }
+    format!("{}polymate{}", &value[..folder_at], &value[file_at..])
+}
 
 /// The generative UI's event prompt (`gentle_core::genui::EVENT_COMMAND`,
 /// which this crate can't depend on: the app's tests check the two match).
@@ -217,7 +249,13 @@ impl Launch {
             .iter()
             .map(|pair| match pair.as_array().map(Vec::as_slice) {
                 Some([key, value]) => {
-                    let key = text(key, "variable")?;
+                    let mut key = text(key, "variable")?;
+                    // Sessions saved before the app was renamed Polymate
+                    // carry its instance record under the former name.
+                    let former = key == FORMER_INSTANCE_ENV;
+                    if former {
+                        key = "POLYMATE_INSTANCE".to_string();
+                    }
                     if !LAUNCH_ENV.contains(&key.as_str()) {
                         return Err(format!("{key} is not a variable an agent may be given"));
                     }
@@ -227,6 +265,9 @@ impl Launch {
                         .ok_or(format!(
                             "a launch's value must be text of up to {PATH_LIMIT} bytes"
                         ))?;
+                    if former {
+                        return Ok((key, moved_instance_record(value)));
+                    }
                     Ok((key, value.to_string()))
                 }
                 _ => Err("a launch's env entries are [name, value]".to_string()),
@@ -2037,6 +2078,77 @@ mod tests {
         // An outcome nobody tagged (the app's own window) reaches everyone.
         let untagged = outcome(json!({"id": "d1", "version": 2, "ok": true}));
         assert_eq!(ui_outcome_record(untagged.clone(), 14), Some(untagged));
+    }
+
+    #[test]
+    fn a_launch_saved_before_the_rename_carries_the_instance_record() {
+        let launch = Launch::parse(&json!({
+            "env": [["GENTLE_UI_MODE", "full"], ["BATRIX_AI_INSTANCE", "/data/instance.json"]],
+        }))
+        .unwrap();
+        assert_eq!(
+            launch.env,
+            vec![
+                ("GENTLE_UI_MODE".to_string(), "full".to_string()),
+                (
+                    "POLYMATE_INSTANCE".to_string(),
+                    "/data/instance.json".to_string()
+                ),
+            ]
+        );
+        assert!(!LAUNCH_ENV.contains(&FORMER_INSTANCE_ENV));
+    }
+
+    #[test]
+    fn a_former_instance_record_points_at_the_moved_folder() {
+        let parsed = |key: &str, value: &str| {
+            Launch::parse(&json!({"env": [[key, value]]}))
+                .unwrap()
+                .env
+                .remove(0)
+        };
+        let instance = |value: &str| ("POLYMATE_INSTANCE".to_string(), value.to_string());
+        assert_eq!(
+            parsed(
+                "BATRIX_AI_INSTANCE",
+                r"C:\Users\me\AppData\Roaming\batrix-ai\instance.json"
+            ),
+            instance(r"C:\Users\me\AppData\Roaming\polymate\instance.json")
+        );
+        assert_eq!(
+            parsed(
+                "BATRIX_AI_INSTANCE",
+                "/home/me/.local/share/float-ai-ui/instance.json"
+            ),
+            instance("/home/me/.local/share/polymate/instance.json")
+        );
+        assert_eq!(
+            parsed("BATRIX_AI_INSTANCE", "batrix-ai/instance.json"),
+            instance("polymate/instance.json")
+        );
+        // A record still in the former folder (the app could not move it)
+        // is the one the app writes this run: kept.
+        let dir = std::env::temp_dir()
+            .join(format!("poly-record-{}", std::process::id()))
+            .join("batrix-ai");
+        std::fs::create_dir_all(&dir).unwrap();
+        let record = dir.join("instance.json");
+        std::fs::write(&record, "{}").unwrap();
+        let record = record.to_string_lossy().into_owned();
+        assert_eq!(parsed("BATRIX_AI_INSTANCE", &record), instance(&record));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        // Under any other folder, or another file, the value is kept.
+        for kept in [
+            "/data/instance.json",
+            "/data/batrix-ai-old/instance.json",
+            "/data/batrix-ai/other.json",
+            "/data/batrix-ai/sub/instance.json",
+        ] {
+            assert_eq!(parsed("BATRIX_AI_INSTANCE", kept), instance(kept));
+        }
+        // Only a launch saved under the former name is moved.
+        let current = "/home/me/.local/share/batrix-ai/instance.json";
+        assert_eq!(parsed("POLYMATE_INSTANCE", current), instance(current));
     }
 
     #[test]

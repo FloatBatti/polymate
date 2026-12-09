@@ -1,5 +1,5 @@
 //! The checks when Claude Code is the agent engine: Claude Code itself, a
-//! signed-in account and batrix, which sets Claude Code up (and Gentle
+//! signed-in account and poly, which sets Claude Code up (and Gentle
 //! Shell, whose checks show the Kit check too). None of them
 //! installs unattended: each hands the person its own installer or command.
 

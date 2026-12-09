@@ -1,25 +1,25 @@
-# batrix bootstrap installer.
+# poly bootstrap installer.
 #
 # Runs on Windows PowerShell 5.1 and PowerShell 7 (Windows, macOS, Linux), as a file or piped:
-#   irm https://raw.githubusercontent.com/FloatBatti/batrix-ai/main/kit/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/FloatBatti/polymate/main/kit/install.ps1 | iex
 #
-# It checks git, PowerShell 7.5+ (pwsh) and Claude Code, clones batrix-ai (or updates an
-# existing clone), puts the batrix command on PATH and opens the batrix menu.
+# It checks git, PowerShell 7.5+ (pwsh) and Claude Code, clones polymate (or updates an
+# existing clone), puts the poly command on PATH and opens the poly menu.
 #
 # Options (environment variables):
-#   BATRIX_HOME      Folder to clone into. Default: <home>/batrix
-#   BATRIX_REPO      Repository to clone. Default: https://github.com/FloatBatti/batrix-ai.git
-#   BATRIX_YES=1     Answer yes to every question (installing git or PowerShell with winget).
-#   BATRIX_SKIP_RUN=1  Only clone or update; do not run kit/batrix.ps1.
+#   POLYMATE_HOME      Folder to clone into. Default: <home>/poly
+#   POLYMATE_REPO      Repository to clone. Default: https://github.com/FloatBatti/polymate.git
+#   POLYMATE_YES=1     Answer yes to every question (installing git or PowerShell with winget).
+#   POLYMATE_SKIP_RUN=1  Only clone or update; do not run kit/poly.ps1.
 #
 # There is no param block on purpose: piped scripts cannot take parameters.
 
 # Run as a file: the script's exit code is returned. Piped through iex: never call exit,
 # which would close the user's PowerShell window; set $LASTEXITCODE instead.
 # The body runs in its own scope so nothing leaks into the user's session. Its output is not
-# captured, so git, winget and the batrix menu keep the real console.
-$BatrixFromFile = [bool]$MyInvocation.MyCommand.Path
-$BatrixExitCode = 0
+# captured, so git, winget and the poly menu keep the real console.
+$PolyFromFile = [bool]$MyInvocation.MyCommand.Path
+$PolyExitCode = 0
 
 & {
   $MinPwsh = [version]'7.5'
@@ -27,10 +27,10 @@ $BatrixExitCode = 0
   $IsMac = (-not $IsWin) -and (Test-Path '/System/Library/CoreServices')
   $HomeDir = [Environment]::GetFolderPath('UserProfile')
   if (-not $HomeDir) { $HomeDir = $HOME }
-  $Dir = if ($env:BATRIX_HOME) { $env:BATRIX_HOME } else { Join-Path $HomeDir 'batrix' }
-  $Repo = if ($env:BATRIX_REPO) { $env:BATRIX_REPO } else { 'https://github.com/FloatBatti/batrix-ai.git' }
-  $AutoYes = ($env:BATRIX_YES -eq '1')
-  $SkipRun = ($env:BATRIX_SKIP_RUN -eq '1')
+  $Dir = if ($env:POLYMATE_HOME) { $env:POLYMATE_HOME } else { Join-Path $HomeDir 'poly' }
+  $Repo = if ($env:POLYMATE_REPO) { $env:POLYMATE_REPO } else { 'https://github.com/FloatBatti/polymate.git' }
+  $AutoYes = ($env:POLYMATE_YES -eq '1')
+  $SkipRun = ($env:POLYMATE_SKIP_RUN -eq '1')
 
   function Write-Step([string] $Status, [string] $Text) {
     $color = switch ($Status) {
@@ -54,7 +54,7 @@ $BatrixExitCode = 0
   }
 
   function Confirm-Yes([string] $Question) {
-    if ($AutoYes) { Write-Hint "$Question yes (BATRIX_YES=1)"; return $true }
+    if ($AutoYes) { Write-Hint "$Question yes (POLYMATE_YES=1)"; return $true }
     # A host that cannot ask (non-interactive) counts as "no", never as the default "yes".
     try { $answer = Read-Host ('             ' + $Question) -ErrorAction Stop } catch { return $false }
     return (-not $answer) -or ($answer.Trim() -match '^(y|yes)$')
@@ -86,7 +86,7 @@ $BatrixExitCode = 0
   }
 
   Write-Host ''
-  Write-Host 'batrix installer' -ForegroundColor Cyan
+  Write-Host 'poly installer' -ForegroundColor Cyan
   Write-Host ''
 
   # 1. git
@@ -101,7 +101,7 @@ $BatrixExitCode = 0
       elseif ($IsMac) { Write-Hint 'Install it with: brew install git   (or: xcode-select --install)' }
       else { Write-Hint 'Install it with your package manager, for example: sudo apt install git' }
       Write-Hint 'Then run this installer again.'
-      $script:BatrixExitCode = 1; return
+      $script:PolyExitCode = 1; return
     }
   }
 
@@ -121,7 +121,7 @@ $BatrixExitCode = 0
       elseif ($IsMac) { Write-Hint 'Install it with: brew install --cask powershell' }
       else { Write-Hint 'Install it: https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-linux' }
       Write-Hint 'Then open a new terminal and run this installer again.'
-      $script:BatrixExitCode = 1; return
+      $script:PolyExitCode = 1; return
     }
   }
 
@@ -129,71 +129,71 @@ $BatrixExitCode = 0
   if (Test-Command 'claude') {
     Write-Step 'ok' 'Claude Code (claude)'
   } else {
-    Write-Step 'warning' 'Claude Code (claude) was not found; batrix sets it up, so install it too:'
+    Write-Step 'warning' 'Claude Code (claude) was not found; poly sets it up, so install it too:'
     Write-Hint 'https://code.claude.com/docs/en/setup'
   }
 
   # 4. Clone or update
-  $isClone = (Test-Path -LiteralPath (Join-Path $Dir '.git')) -and (Test-Path -LiteralPath (Join-Path $Dir 'kit/batrix.ps1'))
+  $isClone = (Test-Path -LiteralPath (Join-Path $Dir '.git')) -and (Test-Path -LiteralPath (Join-Path $Dir 'kit/poly.ps1'))
   if ($isClone) {
     Write-Step 'updating' "$Dir (git pull --ff-only)"
     & git -C $Dir pull --ff-only --quiet
     if ($LASTEXITCODE -eq 0) {
-      Write-Step 'ok' "batrix is up to date in $Dir"
+      Write-Step 'ok' "poly is up to date in $Dir"
     } else {
       Write-Step 'warning' 'Could not update (local changes or no network?); keeping the current copy.'
     }
   } else {
     $notEmpty = (Test-Path -LiteralPath $Dir) -and [bool](Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue | Select-Object -First 1)
     if ($notEmpty) {
-      Write-Step 'failed' "$Dir exists and is not a batrix-ai clone."
-      Write-Hint 'Move it away, or choose another folder with BATRIX_HOME, and run this installer again.'
-      $script:BatrixExitCode = 1; return
+      Write-Step 'failed' "$Dir exists and is not a polymate clone."
+      Write-Hint 'Move it away, or choose another folder with POLYMATE_HOME, and run this installer again.'
+      $script:PolyExitCode = 1; return
     }
     Write-Step 'cloning' "$Repo -> $Dir"
     & git clone --quiet $Repo $Dir
     if ($LASTEXITCODE -ne 0) {
       Write-Step 'failed' "git clone exited with code $LASTEXITCODE"
-      $script:BatrixExitCode = 1; return
+      $script:PolyExitCode = 1; return
     }
-    Write-Step 'ok' "batrix-ai cloned into $Dir"
+    Write-Step 'ok' "polymate cloned into $Dir"
   }
 
-  # 5. batrix command and menu
-  # The kit lives in the kit/ folder of the batrix-ai repository.
-  $script = Join-Path $Dir 'kit/batrix.ps1'
+  # 5. poly command and menu
+  # The kit lives in the kit/ folder of the polymate repository.
+  $script = Join-Path $Dir 'kit/poly.ps1'
   if ($SkipRun) {
-    Write-Step 'skipped' 'batrix.ps1 (BATRIX_SKIP_RUN=1)'
+    Write-Step 'skipped' 'poly.ps1 (POLYMATE_SKIP_RUN=1)'
     Write-Host ''
-    Write-Host "Done. Open the menu with: pwsh $script   (or batrix, once linked)" -ForegroundColor Cyan
-    $script:BatrixExitCode = 0; return
+    Write-Host "Done. Open the menu with: pwsh $script   (or poly, once linked)" -ForegroundColor Cyan
+    $script:PolyExitCode = 0; return
   }
 
   & pwsh -NoProfile -File $script link
   $linkCode = $LASTEXITCODE
   $onPath = $false
   if ($linkCode -eq 0) {
-    Write-Step 'ok' 'batrix command added to PATH'
+    Write-Step 'ok' 'poly command added to PATH'
     $onPath = $true
   } elseif ($linkCode -eq 3) {
-    Write-Step 'warning' 'batrix command written, but its folder is not on your PATH (see the line above).'
+    Write-Step 'warning' 'poly command written, but its folder is not on your PATH (see the line above).'
   } else {
-    Write-Step 'warning' "Could not add the batrix command (batrix.ps1 link exited with code $linkCode)."
+    Write-Step 'warning' "Could not add the poly command (poly.ps1 link exited with code $linkCode)."
   }
 
-  Write-Step 'opening' 'batrix menu'
+  Write-Step 'opening' 'poly menu'
   & pwsh -NoProfile -File $script
   $menuCode = $LASTEXITCODE
 
   Write-Host ''
   if ($onPath) {
-    Write-Host 'Done. Open the menu later with: batrix   (in a new terminal)' -ForegroundColor Cyan
+    Write-Host 'Done. Open the menu later with: poly   (in a new terminal)' -ForegroundColor Cyan
   } else {
     Write-Host "Done. Open the menu later with: pwsh $script   (or add its folder to your PATH)" -ForegroundColor Cyan
   }
-  $script:BatrixExitCode = $menuCode; return
+  $script:PolyExitCode = $menuCode; return
 }
 
-if ($BatrixFromFile) { exit $BatrixExitCode }
-$global:LASTEXITCODE = $BatrixExitCode
-Remove-Variable BatrixFromFile, BatrixExitCode -ErrorAction SilentlyContinue
+if ($PolyFromFile) { exit $PolyExitCode }
+$global:LASTEXITCODE = $PolyExitCode
+Remove-Variable PolyFromFile, PolyExitCode -ErrorAction SilentlyContinue

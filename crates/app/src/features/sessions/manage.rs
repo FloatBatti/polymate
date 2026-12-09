@@ -170,6 +170,8 @@ fn locate(target: Target, agent: &Path) -> Option<SessionSummary> {
     match target {
         Target::File(session) => Some(*session),
         Target::Shell(entry) => find_session(agent, &entry.id),
+        // Claude Code's conversations are not renamed or deleted here.
+        Target::Claude(_) => None,
     }
 }
 
@@ -207,6 +209,7 @@ impl SessionsView {
         let name = match target {
             Target::File(session) => session.name.clone(),
             Target::Shell(entry) => entry.name.clone(),
+            Target::Claude(_) => return,
         }
         .unwrap_or_default();
         let input = cx.new(|cx| {
@@ -260,6 +263,7 @@ impl SessionsView {
         let unchanged = match &renaming.target {
             Target::File(session) => session.name.as_deref() == Some(name.as_str()),
             Target::Shell(entry) => entry.name.as_deref() == Some(name.as_str()),
+            Target::Claude(_) => true,
         };
         if !unchanged {
             self.rename(renaming.target, name, cx);

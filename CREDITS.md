@@ -1,10 +1,14 @@
 # Credits
 
-Everyone who has authored a commit in this repository. Configuration › About shows this list in the app, built in.
+Polymate is built on [gentle-shell-gpui](https://github.com/Gentleman-Programming/gentle-shell-gpui), the desktop app of [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell). The people under **Gentle Shell desktop app** wrote that app, the code Polymate starts from; **Polymate** lists who maintains Polymate. Configuration › About shows both lists in the app, built in.
 
 Generated from the git history by `scripts/credits.sh` (bots left out; `.mailmap` merges a person's names and addresses and links them to their GitHub account). Don't edit it by hand: add a `.mailmap` line if needed, run the script from a full clone and commit the result.
 
-## Contributors
+## Polymate
+
+- Agustin Battisti (@FloatBatti)
+
+## Gentle Shell desktop app (gentle-shell-gpui)
 
 - Alan Buscaglia (@Alan-TheGentleman)
 - Carlos Gómez (@carlosgomez0915)

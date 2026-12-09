@@ -324,7 +324,7 @@ pub fn install(log: &Log, words: &Words) -> Result<(), String> {
 //
 // Where agents run in a WSL distro, a VM or a container, Maestro runs there
 // too: the app downloads and verifies the Linux Java runtime and CLI here,
-// copies them to `~/.local/share/batrix-ai` there, and registers the
+// copies them to `~/.local/share/polymate` there, and registers the
 // server with that backend's Gentle Shell. It reaches the devices that
 // environment sees (Chromium pages; an emulator its `adb` reaches).
 

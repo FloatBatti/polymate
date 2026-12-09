@@ -1,98 +1,106 @@
 #Requires -Version 7.5
 <#
 .SYNOPSIS
-  Install, export and check the batrix Claude Code workspace.
+  Install, export and check the poly Claude Code workspace.
 
 .DESCRIPTION
   (none)   Opens the interactive menu: set up this machine, change subagent models,
            check, export or list.
   setup    Chooses what to install (persona, components, permissions, plugins, skills,
-           models), saves the choices to float.local.json and installs them.
+           models), saves the choices to poly.local.json and installs them.
   models   Chooses the subagents' models: a preset, or a model and effort per agent.
   install  Makes this machine match the repository: copies the files under claude/
            into ~/.claude, merges manifest/settings.json into ~/.claude/settings.json,
            adds the MCP servers in manifest/mcp.json, clones the local marketplaces in
            manifest/clones.json, and installs every enabled plugin. Everything it is about
-           to overwrite is backed up first under ~/.claude/backups/float-<time>/; the 10
-           newest of those folders and the first one (batrix's first run) are kept. Only what float.local.json
+           to overwrite is backed up first under ~/.claude/backups/poly-<time>/; the 10
+           newest of those folders and the first one (poly's first run) are kept. Only what poly.local.json
            selects is installed; without it, everything. It records the plugins, MCP
-           servers and skills it installs (float.local.json, installed) and points out the
+           servers and skills it installs (poly.local.json, installed) and points out the
            ones the repository no longer lists; -Prune removes them. Skill folders it did
            not install (your own) are left to extras. In CLAUDE.md it only replaces
-           batrix's section, from <!-- float:start --> to <!-- float:end -->: your own
+           poly's section, from <!-- poly:start --> to <!-- poly:end -->: your own
            text around it stays as it is. In a terminal it draws one live screen (a bar,
            each section, the last lines) and ends with a summary box; the whole listing
-           goes to ~/.claude/batrix-install.log (only you can read it; MCP secrets are
+           goes to ~/.claude/poly-install.log (only you can read it; MCP secrets are
            masked there and on screen). Output that is not a terminal keeps the plain
-           listing. BATRIX_PLAIN=1 always keeps it.
+           listing. POLYMATE_PLAIN=1 always keeps it.
   export   Copies this machine's state back into the repository (the reverse of install);
-           from CLAUDE.md, only batrix's section.
+           from CLAUDE.md, only poly's section.
   doctor   Reports what differs between the repository and this machine. Changes nothing.
-  list     Lists everything batrix can install: plugins, skills (with their pinned
+  list     Lists everything poly can install: plugins, skills (with their pinned
            commit and whether a newer one exists), subagent models, MCP servers, tools.
   tools    Shows the version of each program the setup uses (claude, codegraph, engram, git,
            node) and whether a newer one exists. With names, updates those: tools codegraph.
   skills   Shows each selected skill from another repository: the commit installed and
            whether a newer one exists. With names, installs those at their newest commit
-           for this machine only (kept in float.local.json): skills archify.
+           for this machine only (kept in poly.local.json): skills archify.
   extras   Lists the plugins, MCP servers and skills (folders with a SKILL.md) here that
-           batrix does not manage. With names, removes those, with backups: extras
-           higgsfield skill:my-skill. A removed one is dropped from batrix's install record,
+           poly does not manage. With names, removes those, with backups: extras
+           higgsfield skill:my-skill. A removed one is dropped from poly's install record,
            so a later one of that name is yours and never pruned.
   optimize Asks Claude (claude -p, which uses your Claude account's usage) to say your own part of
-           CLAUDE.md in fewer words and to name the rules in it that contradict batrix's. Shows the
+           CLAUDE.md in fewer words and to name the rules in it that contradict poly's. Shows the
            changes and writes them only if you answer y, after a backup. Claude runs with no
            tools and no MCP servers, so it can only answer.
-  backups  Lists batrix's backup folders, newest first, with the full path of every .md file
+  backups  Lists poly's backup folders, newest first, with the full path of every .md file
            each holds (CLAUDE.md, output styles, agents, skills). The first one is always kept.
-  update   For batrix maintainers: moves catalog skills (manifest/skills.json) to their
+  update   For poly maintainers: moves catalog skills (manifest/skills.json) to their
            repository's latest commit and installs them. Review the new refs with git diff.
-  upgrade  Pulls the latest batrix (git pull --ff-only) and installs it with your choices.
+  upgrade  Pulls the latest poly (git pull --ff-only) and installs it with your choices.
   check-updates
-           Saves which of batrix, its tools and the selected skills have something newer
-           (batrix.cache.json, not committed). The menu runs it in the background when the
+           Saves which of poly, its tools and the selected skills have something newer
+           (poly.cache.json, not committed). The menu runs it in the background when the
            saved answer is older than 6 hours, and stars what has an update. -Offline asks
-           only the skills' repositories. BATRIX_NO_UPDATE_CHECK=1 keeps the menu from
+           only the skills' repositories. POLYMATE_NO_UPDATE_CHECK=1 keeps the menu from
            running it.
-  api      For programs that drive batrix, such as a desktop app. api state prints the
+  api      For programs that drive poly, such as a desktop app. api state prints the
            current choices, every option and the saved update check as JSON. api save
-           <file> (or JSON on stdin) validates and saves choices to float.local.json, and
-           prints {"saved":true} or {"error":...} (exit 1). With BATRIX_EVENTS=json, install,
+           <file> (or JSON on stdin) validates and saves choices to poly.local.json, and
+           prints {"saved":true} or {"error":...} (exit 1). With POLYMATE_EVENTS=json, install,
            doctor and the other actions print one JSON event per line ({"type","text"})
-           instead of colored text. BATRIX_STATE_DIR=<folder> keeps float.local.json and
-           batrix.cache.json there instead of in batrix's own folder (until it has its own
-           float.local.json, the one in batrix's folder is read, never written).
-           BATRIX_BUNDLED=1 marks a copy that ships with an app: it updates with the app,
+           instead of colored text. POLYMATE_STATE_DIR=<folder> keeps poly.local.json and
+           poly.cache.json there instead of in poly's own folder (until it has its own
+           poly.local.json, the one in poly's folder is read, never written).
+           POLYMATE_BUNDLED=1 marks a copy that ships with an app: it updates with the app,
            so upgrade and the update check leave its folder alone.
-  link     Adds a batrix command to your PATH, so the menu opens from any folder.
+  link     Adds a poly command to your PATH, so the menu opens from any folder.
 
   Gentle Shell, the app's other engine, runs the same skills and agents. With
-  BATRIX_GENTLE_PACKAGE=<gentle-pi package folder>, install copies Gentle Shell's own
+  POLYMATE_GENTLE_PACKAGE=<gentle-pi package folder>, install copies Gentle Shell's own
   version of the skills and Judgment Day agents in manifest/gentle.json into the Claude
   Code folder (an agent's tools take Claude Code's names, its model and effort are this
   machine's), with the docs they link. A file of yours inside one of those skill folders
-  stays; -Prune deletes it, after a backup. With BATRIX_GENTLE_DIR=<Gentle Shell's agent
+  stays; -Prune deletes it, after a backup. With POLYMATE_GENTLE_DIR=<Gentle Shell's agent
   folder>, install also puts the catalog skills in its skills folder and adds the MCP
   servers to its mcp.json (not engram, which Gentle Shell brings), leaving a server it
   already lists as it is (whole machine only, not -Project); skills <name> updates that
   copy too. It records what it puts there, and -Prune removes what the repository no
   longer lists, after a backup; a skill or server you set up there yourself stays.
-  Without the package, install and doctor name what is missing.
+  Without the package, install and doctor name what is missing. Gentle AI's installer,
+  gentle-ai, which the package carries under .gentle-ai/v<version>/ (or the file
+  POLYMATE_GENTLE_AI names), runs for its Claude Code edition in a staging folder with a
+  HOME of its own and no telemetry: its part of CLAUDE.md goes above poly's rules, its
+  skills and agents (manifest/gentle.json installer) and its hooks but the telemetry ones
+  are installed too (whole machine only, not -Project). Those hooks call that gentle-ai by
+  its full path, and settings.json's env gets DO_NOT_TRACK=1 and GENTLE_AI_NO_SELF_UPDATE=1.
+  The installer is stopped after 120 seconds; POLYMATE_GENTLE_AI_TIMEOUT=<seconds> sets another
+  limit.
 
   -Project <folder> works on one project instead of the whole machine: files go to
   <folder>/.claude, MCP servers to <folder>/.mcp.json, plugins are enabled for the
-  project only, and the choices are kept in <folder>/.claude/float.local.json.
+  project only, and the choices are kept in <folder>/.claude/poly.local.json.
 
   Skills in manifest/skills.json are not stored here: install fetches each from its
   repository at the pinned commit (ref) into ~/.claude/skills/<name>.
 
 .EXAMPLE
-  ./batrix.ps1
-  ./batrix.ps1 doctor
-  ./batrix.ps1 install -DryRun
-  ./batrix.ps1 install
-  ./batrix.ps1 export
-  ./batrix.ps1 setup -Project .
+  ./poly.ps1
+  ./poly.ps1 doctor
+  ./poly.ps1 install -DryRun
+  ./poly.ps1 install
+  ./poly.ps1 export
+  ./poly.ps1 setup -Project .
 #>
 [CmdletBinding()]
 param(
@@ -102,7 +110,7 @@ param(
   # Show what install would change, and change nothing.
   [switch] $DryRun,
   # On install, also delete files under the managed folders that the repository does not have,
-  # and remove the plugins, MCP servers and skills batrix installed that it no longer lists (backed up first).
+  # and remove the plugins, MCP servers and skills poly installed that it no longer lists (backed up first).
   [switch] $Prune,
   # On install, skip marketplaces and plugins.
   [switch] $SkipPlugins,
@@ -120,19 +128,19 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $Root = $PSScriptRoot
-# Where this machine's choices (float.local.json) and the update check (batrix.cache.json)
-# live: BATRIX_STATE_DIR when a program runs a copy of batrix it must not write to, else $Root.
-$StateDir = if ($env:BATRIX_STATE_DIR) { $env:BATRIX_STATE_DIR } else { $Root }
+# Where this machine's choices (poly.local.json) and the update check (poly.cache.json)
+# live: POLYMATE_STATE_DIR when a program runs a copy of poly it must not write to, else $Root.
+$StateDir = if ($env:POLYMATE_STATE_DIR) { $env:POLYMATE_STATE_DIR } else { $Root }
 if (-not (Test-Path -LiteralPath $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
 # A copy that ships with an app updates with it: never pull or fetch its folder.
-$Bundled = $env:BATRIX_BUNDLED -eq '1'
+$Bundled = $env:POLYMATE_BUNDLED -eq '1'
 $HomeDir = [Environment]::GetFolderPath('UserProfile')
 $ClaudeDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HomeDir '.claude' }
 $ClaudeJson = if ($env:CLAUDE_CONFIG_DIR) { Join-Path $env:CLAUDE_CONFIG_DIR '.claude.json' } else { Join-Path $HomeDir '.claude.json' }
 $RepoClaude = Join-Path $Root 'claude'
 $Secret = '{{SECRET}}'
 $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$BackupDir = Join-Path $ClaudeDir "backups/float-$Stamp"
+$BackupDir = Join-Path $ClaudeDir "backups/poly-$Stamp"
 # A folder with this run's name made by an earlier run in the same second is not this run's backup.
 $BackupDirBefore = Test-Path -LiteralPath $BackupDir
 # Plugins and local marketplaces always live in the user's folder, whatever the scope.
@@ -143,11 +151,11 @@ $script:ProjectDir = $null
 $script:Drift = 0
 
 # ------------------------------------------------------------------ look
-# True-color text when the console shows it. NO_COLOR turns color off; BATRIX_COLOR=1
+# True-color text when the console shows it. NO_COLOR turns color off; POLYMATE_COLOR=1
 # forces it on (for previews of redirected output).
 
 $Esc = [char] 27
-$script:Color = ($env:BATRIX_COLOR -eq '1') -or (-not [Console]::IsOutputRedirected -and -not $env:NO_COLOR)
+$script:Color = ($env:POLYMATE_COLOR -eq '1') -or (-not [Console]::IsOutputRedirected -and -not $env:NO_COLOR)
 $Palette = @{
   accent = @(192, 132, 252)   # violet
   accent2 = @(56, 214, 238)   # cyan
@@ -187,18 +195,18 @@ function Paint-Gradient([string] $Text) {
 
 function Get-VisibleLength([string] $Text) { return ($Text -replace "$Esc\[[0-9;]*m", '').Length }
 
-# The window's size: BATRIX_COLUMNS and BATRIX_LINES (for tests) win, then the real size.
+# The window's size: POLYMATE_COLUMNS and POLYMATE_LINES (for tests) win, then the real size.
 # 100 columns and 40 rows only when the size is unknown.
 function Get-ScreenWidth {
   $width = 0
-  if (-not [int]::TryParse([string] $env:BATRIX_COLUMNS, [ref] $width)) { try { $width = [Console]::WindowWidth } catch { $width = 0 } }
+  if (-not [int]::TryParse([string] $env:POLYMATE_COLUMNS, [ref] $width)) { try { $width = [Console]::WindowWidth } catch { $width = 0 } }
   if ($width -le 0) { $width = 100 }
   return [Math]::Min([Math]::Max($width, 20) - 2, 108)
 }
 
 function Get-ScreenHeight {
   $height = 0
-  if (-not [int]::TryParse([string] $env:BATRIX_LINES, [ref] $height)) { try { $height = [Console]::WindowHeight } catch { $height = 0 } }
+  if (-not [int]::TryParse([string] $env:POLYMATE_LINES, [ref] $height)) { try { $height = [Console]::WindowHeight } catch { $height = 0 } }
   if ($height -le 0) { $height = 40 }
   return [Math]::Max($height, 10)
 }
@@ -227,11 +235,11 @@ function Hide-Secrets([string] $Text) {
   return $Text
 }
 
-# BATRIX_EVENTS=json: every line of output is one JSON object, {"type": ..., "text": ...}, for
-# programs that run batrix (batrix-ai). Types: section, step, ok, warn, drift, note, say,
-# output (a program's own line) and done. A line that is not JSON comes from a program batrix
+# POLYMATE_EVENTS=json: every line of output is one JSON object, {"type": ..., "text": ...}, for
+# programs that run poly (polymate). Types: section, step, ok, warn, drift, note, say,
+# output (a program's own line) and done. A line that is not JSON comes from a program poly
 # runs without capturing it.
-$script:Events = $env:BATRIX_EVENTS -eq 'json'
+$script:Events = $env:POLYMATE_EVENTS -eq 'json'
 function Write-Event([string] $Type, [string] $Text) {
   [Console]::Out.WriteLine((ConvertTo-Json -InputObject ([ordered]@{ type = $Type; text = $Text }) -Compress))
 }
@@ -261,15 +269,15 @@ function Note([string] $Text) { $Text = Hide-Secrets (T $Text); if ($script:Even
 # In a terminal, install draws one screen that it keeps redrawing: a bar, each section with
 # its state, and the last lines of what it did; at the end, a box with what changed, every
 # warning, the backups and what to do next. Output that is not a terminal (a file, another
-# program, the tests) keeps the plain listing. BATRIX_LIVE=1 forces the screen, BATRIX_PLAIN=1
+# program, the tests) keeps the plain listing. POLYMATE_LIVE=1 forces the screen, POLYMATE_PLAIN=1
 # turns it off. The whole listing is also written to a log file.
 
 $script:Live = $null
 $Spinner = [char[]] @(0x280B, 0x2819, 0x2839, 0x2838, 0x283C, 0x2834, 0x2826, 0x2827, 0x2807, 0x280F)
 
 function Test-LiveWanted {
-  if ($script:Events -or $env:BATRIX_PLAIN -eq '1') { return $false }
-  if ($env:BATRIX_LIVE -eq '1') { return $true }
+  if ($script:Events -or $env:POLYMATE_PLAIN -eq '1') { return $false }
+  if ($env:POLYMATE_LIVE -eq '1') { return $true }
   return -not $script:Scripted -and -not [Console]::IsOutputRedirected
 }
 
@@ -286,7 +294,7 @@ function Start-Live([string] $Title, [string[]] $Sections) {
     # Redrawn on every line only on a real terminal; elsewhere once per section.
     Terminal = -not [Console]::IsOutputRedirected
     # In the user's own Claude folder, readable only by them: never a shared temp folder.
-    LogPath = Join-Path $GlobalClaudeDir 'batrix-install.log'
+    LogPath = Join-Path $GlobalClaudeDir 'poly-install.log'
   }
   Clear-Screen
   Show-Live
@@ -370,7 +378,7 @@ function Invoke-LiveNative([string] $File, [string[]] $Arguments, [string] $Stdi
     param($File, $Arguments, $Stdin, $Folder)
     if ($Folder) { Set-Location -LiteralPath $Folder }
     if ($null -ne $Stdin) { $Stdin | & $File @Arguments 2>&1 } else { & $File @Arguments 2>&1 }
-    "batrix-exit:$LASTEXITCODE"
+    "poly-exit:$LASTEXITCODE"
   }
   $where = if ($Folder) { $Folder } else { (Get-Location).Path }
   $lines = if (Get-Command Start-ThreadJob -ErrorAction SilentlyContinue) {
@@ -386,7 +394,7 @@ function Invoke-LiveNative([string] $File, [string[]] $Arguments, [string] $Stdi
   $code = 1
   foreach ($line in $lines) {
     $text = Hide-Secrets "$line"
-    if ($text -match '^batrix-exit:(-?\d+)$') { $code = [int] $Matches[1]; continue }
+    if ($text -match '^poly-exit:(-?\d+)$') { $code = [int] $Matches[1]; continue }
     if (-not $text.Trim()) { continue }
     if ($script:Events) { Write-Event 'output' $text } else { Add-LiveLog (Paint faint $text) "   $text" }
   }
@@ -568,36 +576,76 @@ function Compress-Tokens($Node) { return Convert-Strings $Node { param($s) Conve
 
 # ------------------------------------------------------------------ config
 
-$Config = Read-Json (Join-Path $Root 'batrix.json')
+$Config = Read-Json (Join-Path $Root 'poly.json')
 
 $Catalog = @((Read-Json (Join-Path $Root 'manifest/skills.json'))['skills'])
-$SourceMarker = '.float-source.json'
+$SourceMarker = '.poly-source.json'
+# The marker's name before the rename: skills installed then still count as poly's.
+$FormerSourceMarker = '.float-source.json'
+
+# The source marker in a skill's folder $Dir, under its current or its former name; empty without one.
+function Read-SourceMarker([string] $Dir) {
+  foreach ($name in @($SourceMarker, $FormerSourceMarker)) {
+    $path = Join-Path $Dir $name
+    if (Test-Path -LiteralPath $path -PathType Leaf) { return Read-Json $path }
+  }
+  return Read-Json (Join-Path $Dir $SourceMarker)
+}
 
 # Gentle Shell, the app's other engine: what install takes from it (manifest/gentle.json),
-# the gentle-pi package it takes it from (BATRIX_GENTLE_PACKAGE) and Gentle Shell's agent
-# folder (BATRIX_GENTLE_DIR), which gets the catalog skills and the MCP servers too.
+# the gentle-pi package it takes it from (POLYMATE_GENTLE_PACKAGE) and Gentle Shell's agent
+# folder (POLYMATE_GENTLE_DIR), which gets the catalog skills and the MCP servers too.
 $GentleManifest = Read-Json (Join-Path $Root 'manifest/gentle.json')
 $GentleSkills = @(if ($GentleManifest.Contains('skills')) { $GentleManifest['skills'] })
 $GentleAgents = @(if ($GentleManifest.Contains('agents')) { $GentleManifest['agents'] })
 $GentleDocs = @(if ($GentleManifest.Contains('docs')) { $GentleManifest['docs'] })
 $GentleTools = if ($GentleManifest.Contains('tools')) { $GentleManifest['tools'] } else { [ordered]@{} }
+$GentleSkillText = if ($GentleManifest.Contains('skillText')) { $GentleManifest['skillText'] } else { [ordered]@{} }
+$GentleAgentText = if ($GentleManifest.Contains('agentText')) { $GentleManifest['agentText'] } else { [ordered]@{} }
+$GentleClaudeTools = if ($GentleManifest.Contains('claudeTools')) { $GentleManifest['claudeTools'] } else { [ordered]@{} }
+$GentleEnv = if ($GentleManifest.Contains('env')) { $GentleManifest['env'] } else { [ordered]@{} }
+$GentleReplaces = if ($GentleManifest.Contains('replaces')) { $GentleManifest['replaces'] } else { [ordered]@{} }
 $GentleMcpSkip = @(if ($GentleManifest.Contains('mcpSkip')) { $GentleManifest['mcpSkip'] })
-$GentlePackage = if ($env:BATRIX_GENTLE_PACKAGE) { $env:BATRIX_GENTLE_PACKAGE } else { $null }
-$GentleDir = if ($env:BATRIX_GENTLE_DIR) { $env:BATRIX_GENTLE_DIR } else { $null }
+# Gentle AI's installer (gentle-ai) writes its own Claude Code edition; installer names the
+# components install asks it for and the skills and agents that come from it rather than from
+# the package. Those join the lists above, so they are managed as Gentle Shell's.
+$GentleInstaller = if ($GentleManifest.Contains('installer')) { $GentleManifest['installer'] } else { [ordered]@{} }
+$GentleInstallerSkills = @(if ($GentleInstaller.Contains('skills')) { $GentleInstaller['skills'] })
+$GentleInstallerAgents = @(if ($GentleInstaller.Contains('agents')) { $GentleInstaller['agents'] })
+$GentleSkills = @(@($GentleSkills) + @($GentleInstallerSkills | Where-Object { $GentleSkills -notcontains $_ }))
+$GentleAgents = @(@($GentleAgents) + @($GentleInstallerAgents | Where-Object { $GentleAgents -notcontains $_ }))
+$GentlePackage = if ($env:POLYMATE_GENTLE_PACKAGE) { $env:POLYMATE_GENTLE_PACKAGE } else { $null }
+$GentleDir = if ($env:POLYMATE_GENTLE_DIR) { $env:POLYMATE_GENTLE_DIR } else { $null }
 
 # ------------------------------------------------------------------ language
 # The menus speak English or Spanish. The language is this machine's, kept in the
-# repository's float.local.json whatever the scope; BATRIX_LANG overrides it.
+# repository's poly.local.json whatever the scope; POLYMATE_LANG overrides it.
 
-$GlobalLocalPath = Join-Path $StateDir 'float.local.json'
-# With BATRIX_STATE_DIR set, the choices kept in $Root before are where it starts from.
-$SeedLocalPath = Join-Path $Root 'float.local.json'
+$GlobalLocalPath = Join-Path $StateDir 'poly.local.json'
+# With POLYMATE_STATE_DIR set, the choices kept in $Root before are where it starts from.
+$SeedLocalPath = Join-Path $Root 'poly.local.json'
 
-# This machine's choices at $Path. The global ones come from $Root's float.local.json while
+# This machine's choices at $Path. The global ones come from $Root's poly.local.json while
 # the state folder has none yet; that file is only read, the next save goes to the state folder.
+# Before the rename the choices were kept in float.local.json next to it: read, never written.
 function Read-Local([string] $Path) {
-  if ($Path -eq $GlobalLocalPath -and $GlobalLocalPath -ne $SeedLocalPath -and -not (Test-Path -LiteralPath $Path)) { return Read-Json $SeedLocalPath }
-  return Read-Json $Path
+  $former = { param([string] $File) Join-Path (Split-Path -Parent $File) 'float.local.json' }
+  $candidates = @($Path, (& $former $Path))
+  if ($Path -eq $GlobalLocalPath -and $GlobalLocalPath -ne $SeedLocalPath) { $candidates += @($SeedLocalPath, (& $former $SeedLocalPath)) }
+  $found = @($candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }) + @($Path)
+  return Rename-ReplacedModels (Read-Json $found[0])
+}
+
+# $Local with a model chosen for one of poly's old agents (manifest/gentle.json replaces)
+# kept as the choice for Gentle Shell's agent that replaces it, unless that one has its own.
+function Rename-ReplacedModels($Local) {
+  if (-not $Local.Contains('models') -or $Local['models'] -isnot [System.Collections.IDictionary]) { return $Local }
+  $own = $Local['models']
+  $models = [ordered]@{}
+  foreach ($name in @($own.Keys)) { if (-not $GentleReplaces.Contains($name)) { $models[$name] = $own[$name] } }
+  foreach ($name in @($own.Keys)) { if ($GentleReplaces.Contains($name) -and -not $models.Contains($GentleReplaces[$name])) { $models[$GentleReplaces[$name]] = $own[$name] } }
+  $Local['models'] = $models
+  return $Local
 }
 
 function Get-SavedLanguage {
@@ -634,10 +682,10 @@ function T([string] $Text, [object[]] $Values) {
   return $out
 }
 
-Set-Language $(if ($env:BATRIX_LANG) { $env:BATRIX_LANG } elseif (Get-SavedLanguage) { Get-SavedLanguage } else { Get-DefaultLanguage })
+Set-Language $(if ($env:POLYMATE_LANG) { $env:POLYMATE_LANG } elseif (Get-SavedLanguage) { Get-SavedLanguage } else { Get-DefaultLanguage })
 
 # ------------------------------------------------------------------ selection
-# float.local.json holds this machine's choices, written by setup and never committed.
+# poly.local.json holds this machine's choices, written by setup and never committed.
 # Without it everything in the repository is selected. Unselected items are left
 # unmanaged: install does not touch them and doctor does not report them.
 
@@ -658,10 +706,10 @@ function Test-HomeFolder([string] $Dir) {
 function Set-Scope([string] $Dir) {
   if ($Dir) {
     $resolved = (Resolve-Path -LiteralPath $Dir).Path
-    if (Test-HomeFolder $resolved) { throw "$(Format-Home $resolved) is your home folder, not a project. Open batrix inside a project folder, or use the global setup." }
+    if (Test-HomeFolder $resolved) { throw "$(Format-Home $resolved) is your home folder, not a project. Open poly inside a project folder, or use the global setup." }
     $script:ProjectDir = $resolved.TrimEnd('\', '/')
     $script:ClaudeDir = Join-Path $script:ProjectDir '.claude'
-    $script:LocalPath = Join-Path $script:ClaudeDir 'float.local.json'
+    $script:LocalPath = Join-Path $script:ClaudeDir 'poly.local.json'
   } else {
     $script:ProjectDir = $null
     $script:ClaudeDir = $GlobalClaudeDir
@@ -709,31 +757,38 @@ function Get-Verbosity {
   return $choice
 }
 
-$VerbosityPattern = '(?s)<!-- float:verbosity -->\r?\n.*?<!-- /float:verbosity -->'
+$VerbosityPattern = '(?s)<!-- poly:verbosity -->\r?\n.*?<!-- /poly:verbosity -->'
 
 # $Text with the response-length block of CLAUDE.md set to $Name's variant.
 function Set-VerbosityBlock([string] $Text, [string] $Name) {
   $body = ($Config.verbosity.variants[$Name].text -join "`n")
-  $block = "<!-- float:verbosity -->`n$body`n<!-- /float:verbosity -->"
+  $block = "<!-- poly:verbosity -->`n$body`n<!-- /poly:verbosity -->"
   return [regex]::Replace($Text, $VerbosityPattern, { param($m) $block })
 }
 
-# batrix owns only the part of CLAUDE.md between these marks; the user's own text around
+# poly owns only the part of CLAUDE.md between these marks; the user's own text around
 # them is never changed. claude/CLAUDE.md holds the section's content, without the marks.
-$SectionStart = '<!-- float:start -->'
-$SectionEnd = '<!-- float:end -->'
-$SectionNote = '<!-- batrix manages this section and replaces it on install. Write your own rules outside it. -->'
-$BrokenSection = "CLAUDE.md: batrix's section marks are broken (it needs one $SectionStart line, then one $SectionEnd line): fix them by hand, then run install again"
+$SectionStart = '<!-- poly:start -->'
+$SectionEnd = '<!-- poly:end -->'
+$SectionNote = '<!-- poly manages this section and replaces it on install. Write your own rules outside it. -->'
+$BrokenSection = "CLAUDE.md: poly's section marks are broken (it needs one $SectionStart line, then one $SectionEnd line): fix them by hand, then run install again"
 
-# How a CLAUDE.md's text holds batrix's section. Kind is 'section' (one start mark before one
+# $Text with the marks an install before the rename wrote, which said float:, as poly's:
+# they are poly's, and install rewrites them.
+function Convert-FormerMarks([string] $Text) {
+  return $Text.Replace('<!-- float:', '<!-- poly:').Replace('<!-- /float:', '<!-- /poly:')
+}
+
+# How a CLAUDE.md's text holds poly's section. Kind is 'section' (one start mark before one
 # end mark: Inner is between them, Before and After are the user's text around them), 'old'
-# (no marks but the response-length block, as an older batrix wrote the whole file: all of it
-# is batrix's), 'own' (the user's own file) or 'broken' (marks that do not pair up).
+# (no marks but the response-length block, as an older poly wrote the whole file: all of it
+# is poly's), 'own' (the user's own file) or 'broken' (marks that do not pair up).
 function Split-ClaudeMd([string] $Text) {
+  $Text = Convert-FormerMarks $Text
   $starts = [regex]::Matches($Text, [regex]::Escape($SectionStart)).Count
   $ends = [regex]::Matches($Text, [regex]::Escape($SectionEnd)).Count
   if ($starts -eq 0 -and $ends -eq 0) {
-    if ($Text -match [regex]::Escape('<!-- float:verbosity -->')) { return @{ Kind = 'old' } }
+    if ($Text -match [regex]::Escape('<!-- poly:verbosity -->')) { return @{ Kind = 'old' } }
     return @{ Kind = 'own' }
   }
   $start = $Text.IndexOf($SectionStart, [StringComparison]::Ordinal)
@@ -747,17 +802,20 @@ function Split-ClaudeMd([string] $Text) {
   }
 }
 
-# batrix's section as this machine should have it, marks included.
-function Get-BatrixSection {
+# poly's section as this machine should have it, marks included: Gentle AI's rules, as its
+# installer writes them (Get-GentleAiClaudeMd), then poly's own (claude/CLAUDE.md).
+function Get-PolySection {
   $body = (Set-VerbosityBlock (Read-Text (Join-Path $RepoClaude 'CLAUDE.md')) (Get-Verbosity)).TrimEnd()
+  $gentle = Get-GentleAiClaudeMd
+  if ($gentle) { $body = "$gentle`n`n$body" }
   return "$SectionStart`n$SectionNote`n$body`n$SectionEnd"
 }
 
-# The CLAUDE.md this machine should have: batrix's section, with the user's text kept as it is.
+# The CLAUDE.md this machine should have: poly's section, with the user's text kept as it is.
 # A file with broken marks is left as it is.
 function Get-WantedClaudeMd {
   $target = Join-Path $ClaudeDir 'CLAUDE.md'
-  $section = Get-BatrixSection
+  $section = Get-PolySection
   if (-not (Test-Path -LiteralPath $target)) { return "$section`n" }
   $text = Read-Text $target
   $parts = Split-ClaudeMd $text
@@ -767,18 +825,18 @@ function Get-WantedClaudeMd {
     'broken' { return $text }
   }
   if ($text.Trim() -eq '') { return "$section`n" }
-  # The user's own CLAUDE.md, from before batrix: it stays below the section.
+  # The user's own CLAUDE.md, from before poly: it stays below the section.
   return "$section`n`n$text"
 }
 
 # optimize: asks Claude to say the user's own part of CLAUDE.md in fewer words and to name the
-# rules in it that contradict batrix's. It shows the changes and writes them only when the
-# user says yes, after a backup. batrix's section is never sent back changed.
+# rules in it that contradict poly's. It shows the changes and writes them only when the
+# user says yes, after a backup. poly's section is never sent back changed.
 $OptimizePrompt = @'
 You tidy the personal rules a developer keeps in Claude Code's CLAUDE.md file.
 
-1. Rewrite the text in <your_rules> so it says the same in fewer words: merge rules that repeat, drop filler, keep the meaning of every rule, keep its language and its Markdown. Add no rule. Copy nothing from <batrix_rules>.
-2. List each rule in <your_rules> that contradicts a rule in <batrix_rules>, as "<your rule> vs <batrix rule>: <why, in one sentence>".
+1. Rewrite the text in <your_rules> so it says the same in fewer words: merge rules that repeat, drop filler, keep the meaning of every rule, keep its language and its Markdown. Add no rule. Copy nothing from <poly_rules>.
+2. List each rule in <your_rules> that contradicts a rule in <poly_rules>, as "<your rule> vs <poly rule>: <why, in one sentence>".
 
 Answer with one JSON object and nothing else: {"text": "<the rewritten rules>", "conflicts": ["..."]}
 
@@ -786,9 +844,9 @@ Answer with one JSON object and nothing else: {"text": "<the rewritten rules>", 
 {0}
 </your_rules>
 
-<batrix_rules>
+<poly_rules>
 {1}
-</batrix_rules>
+</poly_rules>
 '@
 
 # The lines of $Old and $New in order, each tagged ' ' (in both), '-' (only in $Old) or '+' (only in
@@ -829,16 +887,16 @@ function Invoke-Optimize {
   $text = Read-Text $target
   $parts = Split-ClaudeMd $text
   if ($parts.Kind -eq 'broken') { Warn $BrokenSection; return 1 }
-  if ($parts.Kind -eq 'old') { Ok (T 'an older batrix wrote this CLAUDE.md whole: run install first, then write your own rules outside its section'); return 0 }
+  if ($parts.Kind -eq 'old') { Ok (T 'an older poly wrote this CLAUDE.md whole: run install first, then write your own rules outside its section'); return 0 }
   $own = switch ($parts.Kind) { 'section' { ($parts.Before.Trim() + "`n" + $parts.After.Trim()).Trim() } 'own' { $text.Trim() } default { '' } }
-  if ($own -eq '') { Ok (T "nothing of yours to optimize: CLAUDE.md holds only batrix's section"); return 0 }
+  if ($own -eq '') { Ok (T "nothing of yours to optimize: CLAUDE.md holds only poly's section"); return 0 }
   Warn (T "This asks Claude (claude -p) to rewrite your part of CLAUDE.md: it uses your Claude account's usage.")
   Step 'claude -p --model sonnet (no tools, no MCP servers)'
   if ($DryRun) { return 0 }
   if (-not (Test-Tool 'claude')) { Warn (T 'Claude Code (claude) is not installed: nothing was changed'); return 1 }
-  $batrixRules = Get-SectionContent (Get-BatrixSection)
+  $polyRules = Get-SectionContent (Get-PolySection)
   # One pass, so a {0} or {1} inside the user's text stays as it is.
-  $fill = @{ '{0}' = $own; '{1}' = $batrixRules }
+  $fill = @{ '{0}' = $own; '{1}' = $polyRules }
   $prompt = [regex]::Replace($OptimizePrompt, '\{[01]\}', { param($m) $fill[$m.Value] })
   # Only stdout holds the answer; claude's messages on stderr still reach the screen. Without
   # tools or MCP servers Claude can only answer: it cannot edit a file, whatever the permission mode.
@@ -850,22 +908,22 @@ function Invoke-Optimize {
     try { $proposal = $answer.Substring($open, $close - $open + 1) | ConvertFrom-Json -AsHashtable } catch { $proposal = $null }
   }
   if ($proposal -isnot [System.Collections.IDictionary] -or $proposal['text'] -isnot [string] -or $proposal['text'].Trim() -eq '') {
-    Warn (T "Claude's reply was not the answer batrix asked for: nothing was changed"); return 1
+    Warn (T "Claude's reply was not the answer poly asked for: nothing was changed"); return 1
   }
   $new = $proposal['text'].Trim()
-  # batrix's marks in your part would break its section, or make the file look batrix's own.
-  if ($new -match [regex]::Escape('<!-- float:') -or $new -match [regex]::Escape('<!-- /float:')) {
-    Warn (T "Claude's reply was not the answer batrix asked for: nothing was changed"); return 1
+  # poly's marks in your part would break its section, or make the file look poly's own.
+  if ($new -match '<!-- /?(poly|float):') {
+    Warn (T "Claude's reply was not the answer poly asked for: nothing was changed"); return 1
   }
   $conflicts = @($proposal['conflicts'] | Where-Object { $_ -is [string] -and $_.Trim() })
   if ($conflicts.Count -gt 0) {
-    Section (T "Your rules that contradict batrix's")
+    Section (T "Your rules that contradict poly's")
     foreach ($conflict in $conflicts) { Warn $conflict }
   }
   Section (T 'Proposed changes to your part')
   $diff = Get-LineDiff @($own -split '\r?\n') @($new -split '\r?\n')
   if (@($diff | Where-Object { $_.Kind -ne ' ' }).Count -eq 0) { Ok (T 'Claude suggests no changes'); return 0 }
-  if ($parts.Kind -eq 'section' -and $parts.Before.Trim() -ne '') { Say (Paint muted (T "Your text above batrix's section moves below it, where install puts your rules.")) }
+  if ($parts.Kind -eq 'section' -and $parts.Before.Trim() -ne '') { Say (Paint muted (T "Your text above poly's section moves below it, where install puts your rules.")) }
   foreach ($line in $diff) {
     switch ($line.Kind) {
       '-' { Say (Paint muted "  - $($line.Text)") }
@@ -873,12 +931,12 @@ function Invoke-Optimize {
       default { Say (Paint muted "    $($line.Text)") }
     }
   }
-  if ([Console]::IsInputRedirected -and -not $script:Scripted) { Say (T 'Run batrix optimize in a terminal to apply it.'); return 0 }
+  if ([Console]::IsInputRedirected -and -not $script:Scripted) { Say (T 'Run poly optimize in a terminal to apply it.'); return 0 }
   # A plain question below the proposal: a menu would draw over it.
   if (-not (Read-YesNo (T 'Replace your part of CLAUDE.md with this version?'))) { Say (T 'Nothing was changed.'); return 0 }
   Say (T 'Backups go to {0}' @(Format-Home $BackupDir))
   Backup $target
-  # Your part goes below batrix's section, where install puts it.
+  # Your part goes below poly's section, where install puts it.
   $out = if ($parts.Kind -eq 'section') { $SectionStart + $parts.Inner + $SectionEnd + "`n`n$new`n" } else { "$new`n" }
   Write-Text $target $out
   Ok (T 'your part of CLAUDE.md was replaced')
@@ -890,29 +948,45 @@ function Test-ClaudeMdBroken {
   return (Test-Path -LiteralPath $target) -and (Split-ClaudeMd (Read-Text $target)).Kind -eq 'broken'
 }
 
-# The content of batrix's section in $Text, as claude/CLAUDE.md holds it; $null without one.
+# $Content (poly's section) without Gentle AI's part, which install puts above poly's own
+# rules: everything before the "# Polymate" heading ("# batrix-ai" before the rename, in any
+# case), or, without that heading, its marked sections (<!-- gentle-ai:name --> to
+# <!-- /gentle-ai:name -->).
+function Remove-GentleAiRules([string] $Content) {
+  $heading = [regex]::Match($Content, '(?mi)^# (polymate|batrix-ai)[ \t]*\r?$')
+  if ($heading.Success) { return $Content.Substring($heading.Index) }
+  return ([regex]::Replace($Content, '(?s)<!-- gentle-ai:([\w-]+) -->.*?<!-- /gentle-ai:\1 -->\s*', '')).TrimStart()
+}
+
+# The content of poly's section in $Text, as claude/CLAUDE.md holds it; $null without one.
 function Get-SectionContent([string] $Text) {
   $parts = Split-ClaudeMd $Text
-  if ($parts.Kind -eq 'old') { return $Text }
+  if ($parts.Kind -eq 'old') { return Convert-FormerMarks $Text }
   if ($parts.Kind -ne 'section') { return $null }
   $inner = $parts.Inner -replace '^\r?\n', ''
-  $inner = $inner -replace ('^' + [regex]::Escape($SectionNote) + '\r?\n'), ''
+  # The note an install before the rename wrote names batrix instead.
+  foreach ($note in @($SectionNote, $SectionNote.Replace('poly manages', 'batrix manages'))) {
+    $inner = $inner -replace ('^' + [regex]::Escape($note) + '\r?\n'), ''
+  }
   return $inner.TrimEnd() + "`n"
 }
 
-# The skills that come with batrix rather than from a catalog repository: its own under
-# claude/skills, and the ones it takes from Gentle Shell (manifest/gentle.json).
+# The skills that come with poly rather than from a catalog repository: its own under
+# claude/skills, and the ones it takes from Gentle Shell (manifest/gentle.json). The
+# repository ships no claude/skills folder of its own: a missing one means none.
 function Get-RepoSkillNames {
-  $own = @(Get-ChildItem -LiteralPath (Join-Path $RepoClaude 'skills') -Directory |
-      Where-Object { $_.Name -ne '_shared' } | ForEach-Object Name)
+  $dir = Join-Path $RepoClaude 'skills'
+  $own = @(if (Test-Path -LiteralPath $dir -PathType Container) {
+      Get-ChildItem -LiteralPath $dir -Directory | Where-Object { $_.Name -ne '_shared' } | ForEach-Object Name
+    })
   return @($own + @($GentleSkills | Where-Object { $own -notcontains $_ }))
 }
 
 function Test-SkillWanted($Skill) { return (Test-Chosen 'skills' $Skill.name ([bool] $Skill.install)) }
 
 # A catalog skill as this machine installs it. "Update skills" keeps the commit it chose in
-# float.local.json (skillRefs: name -> ref, and base: the commit the repository pinned then).
-# That choice holds while the repository still pins base; once batrix pins another
+# poly.local.json (skillRefs: name -> ref, and base: the commit the repository pinned then).
+# That choice holds while the repository still pins base; once poly pins another
 # commit, the repository's wins.
 function Resolve-Skill($Skill) {
   $pins = Get-Choice 'skillRefs' $null
@@ -930,6 +1004,7 @@ function Test-Selected([string] $Relative) {
   switch ($parts[0]) {
     'CLAUDE.md' { return (Test-Chosen 'components' 'workflow') }
     'agents' { return (Test-Chosen 'components' 'workflow') }
+    'commands' { return (-not $script:ProjectDir -and (Test-Chosen 'components' 'workflow')) }
     # Claude Code reads themes from the user's folder only.
     'themes' { return (-not $script:ProjectDir -and (Test-Chosen 'components' 'themes')) }
     'output-styles' {
@@ -980,6 +1055,8 @@ function Get-WantedSettings {
     }
     $settings['hooks'] = $hooks
   }
+  $gentleHooks = Get-GentleAiHooks
+  if ($gentleHooks.Count -gt 0) { $settings['hooks'] = Join-Hooks $(if ($settings.Contains('hooks')) { Remove-GentleAiDuplicates $settings['hooks'] $gentleHooks } else { [ordered]@{} }) $gentleHooks }
   $plugins = [ordered]@{}
   if ($settings.Contains('enabledPlugins')) {
     foreach ($id in @($settings['enabledPlugins'].Keys)) {
@@ -1022,7 +1099,9 @@ function Test-DirectoryMarket($Market) {
 
 function Get-SettingsTargets {
   $wanted = Get-WantedSettings
-  if (-not $script:ProjectDir) { return , @([ordered]@{ File = 'settings.json'; Wanted = $wanted }) }
+  # Paths on this machine: in a project, they go to settings.local.json.
+  $gentleEnv = Get-ProfileEnv
+  if (-not $script:ProjectDir) { return , @([ordered]@{ File = 'settings.json'; Wanted = $wanted; Env = $gentleEnv }) }
   $shared = [ordered]@{}
   $local = [ordered]@{}
   if ($wanted.Contains('outputStyle')) { $local['outputStyle'] = $wanted['outputStyle'] }
@@ -1054,10 +1133,48 @@ function Get-SettingsTargets {
   $shared['extraKnownMarketplaces'] = $sharedMarkets
   if ($localPlugins.Count -gt 0) { $local['enabledPlugins'] = $localPlugins }
   if ($localMarkets.Count -gt 0) { $local['extraKnownMarketplaces'] = $localMarkets }
-  return , @([ordered]@{ File = 'settings.json'; Wanted = $shared }, [ordered]@{ File = 'settings.local.json'; Wanted = $local; OwnsMode = $true })
+  return , @([ordered]@{ File = 'settings.json'; Wanted = $shared }, [ordered]@{ File = 'settings.local.json'; Wanted = $local; OwnsMode = $true; Env = $gentleEnv })
 }
 
-# For the local target, permissions belong to Claude Code too (allow/deny entries): batrix
+# The variables Gentle Shell's agents need (manifest/gentle.json env), each set to its file
+# in the package, or $null to take it out (the workflow not chosen, or the package without
+# that file). $null when no package is given: what an install from the app set stays.
+function Get-GentleEnv {
+  if (-not (Test-GentlePackage)) { return $null }
+  $out = [ordered]@{}
+  $wanted = Test-Chosen 'components' 'workflow'
+  foreach ($name in @($GentleEnv.Keys)) {
+    $path = Join-Path $GentlePackage $GentleEnv[$name]
+    $out[$name] = if ($wanted -and (Test-Path -LiteralPath $path -PathType Leaf)) { [IO.Path]::GetFullPath($path) } else { $null }
+  }
+  return $out
+}
+
+# What Claude Code runs of Gentle AI (its hooks, its review, /rdd) sends no telemetry and does
+# not update itself, as the installer's own run (Get-GentleAiOutput).
+$GentleAiEnv = [ordered]@{ DO_NOT_TRACK = '1'; GENTLE_AI_NO_SELF_UPDATE = '1' }
+
+# The variables install manages in the profile's env: Gentle Shell's (Get-GentleEnv), and
+# $GentleAiEnv once Gentle AI's installer ran. $null when there are none to manage.
+function Get-ProfileEnv {
+  $out = Get-GentleEnv
+  if (-not (Get-GentleAiOutput)) { return $out }
+  if ($null -eq $out) { $out = [ordered]@{} }
+  foreach ($name in @($GentleAiEnv.Keys)) { $out[$name] = $GentleAiEnv[$name] }
+  return $out
+}
+
+# $Settings with the variables of $Env set or taken out of its env; the rest of env is yours.
+function Set-GentleEnv($Settings, $Env) {
+  if ($null -eq $Env) { return $Settings }
+  $out = Copy-Dict $Settings
+  $vars = if ($out.Contains('env') -and $out['env'] -is [System.Collections.IDictionary]) { Copy-Dict $out['env'] } else { [ordered]@{} }
+  foreach ($name in @($Env.Keys)) { if ($null -eq $Env[$name]) { $vars.Remove($name) } else { $vars[$name] = $Env[$name] } }
+  if ($vars.Count -gt 0) { $out['env'] = $vars } else { $out.Remove('env') }
+  return $out
+}
+
+# For the local target, permissions belong to Claude Code too (allow/deny entries): poly
 # only owns permissions.defaultMode, set for bypass and removed otherwise.
 function Merge-LocalSettings($Machine, $Wanted) {
   $rest = Copy-Dict $Wanted
@@ -1081,11 +1198,13 @@ function Test-Excluded([string] $Relative) {
   foreach ($skill in $Catalog) {
     if ($Relative.StartsWith("skills/$($skill.name)/")) { return $true }
   }
-  # Gentle Shell's skills and agents come from its package (Install-FromGentle).
+  # Gentle Shell's skills and agents come from its package (Install-FromGentle), and the
+  # skills' shared files from Gentle AI's installer.
+  if ($Relative.StartsWith('skills/_shared/')) { return $true }
   foreach ($name in $GentleSkills) {
     if ($Relative.StartsWith("skills/$name/")) { return $true }
   }
-  foreach ($name in $GentleAgents) {
+  foreach ($name in @($GentleAgents) + @($GentleReplaces.Keys)) {
     if ($Relative -eq "agents/$name.md") { return $true }
   }
   foreach ($prefix in $Config.exclude) {
@@ -1093,6 +1212,14 @@ function Test-Excluded([string] $Relative) {
   }
   foreach ($segment in $Relative.Split('/')) {
     if ($Config.excludeSegments -contains $segment) { return $true }
+  }
+  return $false
+}
+
+# Whether $Relative (with '/') is a claudeFiles entry or lies under one.
+function Test-InClaudeFiles([string] $Relative) {
+  foreach ($entry in $Config.claudeFiles) {
+    if ($Relative -eq $entry -or $Relative.StartsWith("$entry/")) { return $true }
   }
   return $false
 }
@@ -1113,9 +1240,9 @@ function Get-ManagedFiles([string] $Base) {
 }
 
 # The managed files on this machine that install may overwrite or delete and doctor checks.
-# A folder under skills/ whose name batrix does not manage (a skill made by hand, or one the
+# A folder under skills/ whose name poly does not manage (a skill made by hand, or one the
 # repository dropped) is left out: extras lists it, and install -Prune removes it only when
-# batrix's record says batrix installed it. Export still reads every file.
+# poly's record says poly installed it. Export still reads every file.
 function Get-MachineFiles {
   $managed = (Get-ManagedNames).skill
   $files = Get-ManagedFiles $ClaudeDir
@@ -1131,26 +1258,33 @@ function Get-MachineFiles {
 
 function Get-Hash([string] $Path) { return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
 
-# How many float-<stamp> backup folders to keep, besides the oldest one: batrix's first run,
+# How many poly-<stamp> backup folders to keep, besides the oldest one: poly's first run,
 # with the files that run changed as they were before it. Only a run that wrote a backup
 # removes the others; this run's folder and folders other tools keep under backups/ are never touched.
 $KeepBackups = 10
 
-# Lists batrix's backup folders, newest first, each with the full path of every .md file it
+# poly's backup folders in $Parent, newest first. Those named float-<stamp> were written
+# before the rename and count as poly's, so the first run's folder stays the oldest.
+function Get-BackupFolders([string] $Parent) {
+  $stamp = { $_.Name.Substring($_.Name.IndexOf('-') + 1) }
+  return @(Get-ChildItem -LiteralPath $Parent -Directory -Force | Where-Object { $_.Name -cmatch '^(poly|float)-\d{8}-\d{6}$' } | Sort-Object -Property @{ Expression = $stamp }, Name -Descending)
+}
+
+# Lists poly's backup folders, newest first, each with the full path of every .md file it
 # holds: the CLAUDE.md, output styles, agents and skills a run replaced.
 function Show-Backups {
   $parent = Split-Path -Parent $BackupDir
   Section (T 'Backups of .md files')
   $all = @(if (Test-Path -LiteralPath $parent) {
-      Get-ChildItem -LiteralPath $parent -Directory -Force | Where-Object { $_.Name -cmatch '^float-\d{8}-\d{6}$' } | Sort-Object Name -Descending
+      Get-BackupFolders $parent
     })
   if ($all.Count -eq 0) { Ok (T 'none yet in {0}' @($parent)); return }
   $first = $all[-1].Name
   foreach ($dir in $all) {
     $stamp = [datetime]::MinValue
     # A folder named like a backup but with an impossible date shows its name instead.
-    $when = if ([datetime]::TryParseExact($dir.Name.Substring(6), 'yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref] $stamp)) { $stamp.ToString('yyyy-MM-dd HH:mm:ss') } else { $dir.Name }
-    $note = if ($dir.Name -ceq $first) { '  ' + (T "(batrix's first run, always kept)") } else { '' }
+    $when = if ([datetime]::TryParseExact($dir.Name.Substring($dir.Name.IndexOf('-') + 1), 'yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref] $stamp)) { $stamp.ToString('yyyy-MM-dd HH:mm:ss') } else { $dir.Name }
+    $note = if ($dir.Name -ceq $first) { '  ' + (T "(poly's first run, always kept)") } else { '' }
     $files = @(Get-ChildItem -LiteralPath $dir.FullName -Recurse -File -Force | Where-Object { $_.Extension -eq '.md' } | Sort-Object FullName)
     if ($files.Count -eq 0) { Say ("  {0}{1}  {2}" -f $when, $note, (T 'no .md files')); continue }
     Say "  $when$note"
@@ -1162,7 +1296,7 @@ function Limit-Backups {
   if ($DryRun -or $BackupDirBefore -or -not (Test-Path -LiteralPath $BackupDir)) { return }
   $parent = Split-Path -Parent $BackupDir
   $current = Split-Path -Leaf $BackupDir
-  $all = @(Get-ChildItem -LiteralPath $parent -Directory -Force | Where-Object { $_.Name -cmatch '^float-\d{8}-\d{6}$' } | Sort-Object Name -Descending)
+  $all = @(Get-BackupFolders $parent)
   if ($all.Count -le $KeepBackups + 1) { return }
   $first = $all[-1].Name
   $old = @($all | Select-Object -Skip $KeepBackups | Where-Object { $_.Name -cne $current -and $_.Name -cne $first })
@@ -1172,7 +1306,7 @@ function Limit-Backups {
     try { Remove-Item -LiteralPath $dir.FullName -Recurse -Force; $removed++ }
     catch { Warn (T 'could not remove the old backup {0}: {1}' @($dir.Name, $_.Exception.Message)) }
   }
-  if ($removed -gt 0) { Say (T 'Kept the {0} newest batrix backups and the first one in {1}; removed {2} old backups.' @($KeepBackups, (Format-Home $parent), $removed)) }
+  if ($removed -gt 0) { Say (T 'Kept the {0} newest poly backups and the first one in {1}; removed {2} old backups.' @($KeepBackups, (Format-Home $parent), $removed)) }
 }
 
 # Where $Path's backup goes: its path under the home folder, inside this run's backups folder.
@@ -1276,6 +1410,8 @@ function Export-Settings($Machine, $Repo) {
     $out['permissions'] = $permissions
   }
   if ($script:Local.Contains('mcp') -and $Repo.Contains('hooks')) { $out['hooks'] = $Repo['hooks'] }
+  # Gentle AI's hooks come from its installer on every install, with this machine's path to it.
+  if ($out.Contains('hooks')) { $out['hooks'] = Remove-GentleAiHooks $out['hooks'] }
   return Compress-Tokens $out
 }
 
@@ -1361,7 +1497,7 @@ function Get-WantedModels {
     return $models
   }
   if (-not $manifest['presets'].Contains($preset)) {
-    Warn (T "unknown model preset '{0}' in float.local.json; using '{1}'" @($preset, $manifest['default']))
+    Warn (T "unknown model preset '{0}' in poly.local.json; using '{1}'" @($preset, $manifest['default']))
     $preset = $manifest['default']
   }
   return $manifest['presets'][$preset]['agents']
@@ -1450,7 +1586,7 @@ function Sync-Models {
   foreach ($name in @($wanted.Keys)) { Ok "$name $($wanted[$name].model) $(Get-Effort $wanted[$name])" }
 }
 
-# Models edited by hand in ~/.claude/agents become this machine's own choice in float.local.json.
+# Models edited by hand in ~/.claude/agents become this machine's own choice in poly.local.json.
 function Export-Models {
   $wanted = Get-WantedModels
   $own = [ordered]@{}
@@ -1469,7 +1605,7 @@ function Export-Models {
   $local['models'] = $own
   Write-Json $LocalPath $local
   $script:Local = $local
-  Ok 'subagent models edited on this machine saved as your own choice in float.local.json (repository defaults unchanged)'
+  Ok 'subagent models edited on this machine saved as your own choice in poly.local.json (repository defaults unchanged)'
 }
 
 # ------------------------------------------------------------------ install
@@ -1488,7 +1624,7 @@ function Install-Files([string] $Only = '') {
       # The copy Backup keeps: an identical earlier one in this run's backups, or the one it is about to make.
       $copies = Get-BackupCopies (Get-BackupPath $target)
       $copy = if ($null -ne $copies.Last -and (Get-Hash $copies.Last) -eq (Get-Hash $target)) { $copies.Last } else { $copies.Next }
-      Warn (T "CLAUDE.md was written whole by an older batrix: install replaces it with batrix's section. If you added rules to it, the backup at {0} keeps them; copy them below the section to keep them." @(Format-Home $copy))
+      Warn (T "CLAUDE.md was written whole by an older poly: install replaces it with poly's section. If you added rules to it, the backup at {0} keeps them; copy them below the section to keep them." @(Format-Home $copy))
     }
     if ($DryRun) { continue }
     Backup $target
@@ -1522,16 +1658,23 @@ function Install-Agents {
 
 function Install-Settings {
   Section 'Settings'
+  # Before the hooks that call it.
+  Install-GentleAiCopy
   foreach ($target in (Get-SettingsTargets)) {
     $path = Join-Path $ClaudeDir $target.File
     $machine = Read-Json $path
     $merged = if ($target.Contains('OwnsMode')) { Merge-LocalSettings $machine $target.Wanted } else { Merge-Settings $machine $target.Wanted }
+    if ($target.Contains('Env')) {
+      $merged = Set-GentleEnv $merged $target.Env
+      if ($null -ne $target.Env -and (Test-Chosen 'components' 'workflow')) { foreach ($name in @($target.Env.Keys)) { if ($null -eq $target.Env[$name]) { Warn (T 'Gentle Shell has no {0} that Claude Code can use' @($GentleEnv[$name])) } } }
+    }
     if (Same $machine $merged) { Ok $target.File; continue }
     Step (T 'update {0}' @($target.File))
     if ($DryRun) { continue }
     Backup $path
     Write-Json $path $merged
   }
+  Save-GentleAiHookPrograms
 }
 
 # The project's local files hold personal choices: make sure git ignores them, through the
@@ -1547,7 +1690,7 @@ function Protect-LocalFiles {
   $prefix = "$(& git -C $script:ProjectDir rev-parse --show-prefix 2>$null)".Trim()
   $existing = if (Test-Path -LiteralPath $exclude) { [IO.File]::ReadAllText($exclude) } else { '' }
   $lines = @($existing -split "`r?`n")
-  foreach ($relative in @('.claude/settings.local.json', '.claude/float.local.json')) {
+  foreach ($relative in @('.claude/settings.local.json', '.claude/poly.local.json')) {
     $pattern = "/$prefix$relative"
     # --no-index also answers for files git already tracks.
     & git -C $script:ProjectDir check-ignore -q --no-index $relative 2>$null
@@ -1683,9 +1826,11 @@ function Export-All {
     $target = Join-Path $RepoClaude $relative
     if ((Test-Path -LiteralPath $target) -and (Test-FileMatches $relative)) { continue }
     if ($relative -eq 'CLAUDE.md') {
-      # Only batrix's section goes back; the user's own text around it stays on this machine.
+      # Only poly's section goes back; the user's own text around it stays on this machine.
       $content = Get-SectionContent (Read-Text $source)
-      if ($null -eq $content) { Warn "CLAUDE.md here has no batrix section to take: the repository keeps its copy"; continue }
+      if ($null -eq $content) { Warn "CLAUDE.md here has no poly section to take: the repository keeps its copy"; continue }
+      # Gentle AI's rules come from its installer on every install: only poly's own go back.
+      $content = Remove-GentleAiRules $content
       Step (T 'take {0}' @($relative))
       # The machine's response length is a personal choice: the repository keeps the default.
       Write-Text $target (Set-VerbosityBlock $content $Config.verbosity.default)
@@ -1697,6 +1842,8 @@ function Export-All {
   }
   foreach ($relative in $repoFiles) {
     if ($machineFiles -contains $relative) { continue }
+    # A file outside every claudeFiles entry is not poly's to manage: it stays.
+    if (-not (Test-InClaudeFiles $relative)) { continue }
     # A file this machine did not select is not on it by choice: keep it in the repository.
     if (-not (Test-Excluded $relative) -and -not (Test-Selected $relative)) { continue }
     Step (T 'drop {0} (gone from this machine)' @($relative))
@@ -1730,7 +1877,7 @@ function Export-All {
 function Get-SkillState($Skill, [string] $Base = (Join-Path $ClaudeDir 'skills')) {
   $dir = Join-Path $Base $Skill.name
   if (-not (Test-Path -LiteralPath $dir)) { return 'missing' }
-  $marker = Read-Json (Join-Path $dir $SourceMarker)
+  $marker = Read-SourceMarker $dir
   if ($marker.Count -eq 0) { return 'untracked' }
   if ($marker['repo'] -ne $Skill.repo -or $marker['path'] -ne $Skill.path -or $marker['ref'] -ne $Skill.ref) { return 'outdated' }
   return 'ok'
@@ -1741,7 +1888,7 @@ $script:Checkouts = @{}
 function Get-Checkout([string] $Repo, [string] $Ref) {
   $key = "$Repo@$Ref"
   if ($script:Checkouts.ContainsKey($key)) { return $script:Checkouts[$key] }
-  $dir = Join-Path ([IO.Path]::GetTempPath()) "batrix-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+  $dir = Join-Path ([IO.Path]::GetTempPath()) "poly-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
   # Under the live screen, git's lines go to its log instead of over the screen.
   $git = { param([string[]] $Arguments) if ($script:Live -or $script:Events) { Invoke-LiveNative 'git' $Arguments } else { git @Arguments | Out-Host; $LASTEXITCODE } }
   if ((& $git -Arguments @('init', '-q', $dir)) -ne 0) { Warn (T 'could not create {0}' @($dir)); return $null }
@@ -1751,7 +1898,7 @@ function Get-Checkout([string] $Repo, [string] $Ref) {
   return $dir
 }
 
-# The marker tells tools where a skill came from and which batrix checkout
+# The marker tells tools where a skill came from and which poly checkout
 # installed it, so they can run its update.
 function Write-Marker([string] $Dir, $Skill) {
   Write-Json (Join-Path $Dir $SourceMarker) ([ordered]@{ repo = $Skill.repo; path = $Skill.path; ref = $Skill.ref; workspace = $Root.Replace('\', '/') })
@@ -1800,7 +1947,7 @@ function Install-Skills {
     if (-not (Test-SkillWanted $skill)) { continue }
     if ((Get-SkillState $skill) -eq 'ok') {
       $dir = Join-Path $ClaudeDir "skills/$($skill.name)"
-      $marker = Read-Json (Join-Path $dir $SourceMarker)
+      $marker = Read-SourceMarker $dir
       if ($marker['workspace'] -ne $Root.Replace('\', '/') -and -not $DryRun) { Write-Marker $dir $skill }
       Ok $skill.name
       continue
@@ -1812,11 +1959,455 @@ function Install-Skills {
 # ------------------------------------------------------------------ Gentle Shell
 # The app runs two engines, Claude Code and Gentle Shell, and both should run the same
 # skills and agents. Gentle Shell's own version of some skills and of the Judgment Day
-# agents (manifest/gentle.json) comes from its gentle-pi package (BATRIX_GENTLE_PACKAGE)
+# agents (manifest/gentle.json) comes from its gentle-pi package (POLYMATE_GENTLE_PACKAGE)
 # into the Claude Code folder; the catalog skills and the MCP servers go to Gentle Shell's
-# agent folder (BATRIX_GENTLE_DIR) too.
+# agent folder (POLYMATE_GENTLE_DIR) too.
 
 function Test-GentlePackage { return [bool] $GentlePackage -and (Test-Path -LiteralPath (Join-Path $GentlePackage 'package.json')) }
+
+# Gentle AI ships its own Claude Code edition: the rules of CLAUDE.md, skills, agents and
+# hooks, its receipt-driven review among them. Install runs its installer, gentle-ai, into a
+# staging folder with a HOME of its own, never into the Claude Code folder, and takes from
+# there Gentle AI's part of CLAUDE.md, the installer's skills and agents, and its hooks but
+# the telemetry ones; poly's own rules and files go on top. The run sends no telemetry
+# (DO_NOT_TRACK) and does not update itself. Only for the whole machine, not a project.
+
+# The gentle-ai installer: POLYMATE_GENTLE_AI, or the newest one in the gentle-pi package
+# (.gentle-ai/v<version>/); $null when there is none.
+function Find-GentleAi {
+  if ($env:POLYMATE_GENTLE_AI) { return $(if (Test-Path -LiteralPath $env:POLYMATE_GENTLE_AI -PathType Leaf) { $env:POLYMATE_GENTLE_AI }) }
+  if (-not (Test-GentlePackage)) { return $null }
+  $base = Join-Path $GentlePackage '.gentle-ai'
+  if (-not (Test-Path -LiteralPath $base -PathType Container)) { return $null }
+  $name = if ($IsWindows) { 'gentle-ai.exe' } else { 'gentle-ai' }
+  $found = @(Get-ChildItem -LiteralPath $base -Directory | ForEach-Object {
+      $number = [regex]::Match($_.Name, '^v(\d+(?:\.\d+){1,3})$').Groups[1].Value
+      $path = Join-Path $_.FullName $name
+      if ($number -and (Test-Path -LiteralPath $path -PathType Leaf)) { [pscustomobject]@{ Version = [version] $number; Path = $path } }
+    } | Sort-Object Version -Descending)
+  if ($found.Count -eq 0) { return $null }
+  return $found[0].Path
+}
+
+# The persona Gentle AI's installer gets for this machine's.
+function Get-GentleAiPersona { return $(if ((Get-Persona) -eq 'gentleman') { 'gentleman' } else { 'neutral' }) }
+
+# How long the installer may run before it is stopped: POLYMATE_GENTLE_AI_TIMEOUT seconds, else 120.
+$GentleAiTimeout = if ("$env:POLYMATE_GENTLE_AI_TIMEOUT" -match '^\d{1,6}$' -and [int] $env:POLYMATE_GENTLE_AI_TIMEOUT -gt 0) { [int] $env:POLYMATE_GENTLE_AI_TIMEOUT } else { 120 }
+
+# The Claude Code folder Gentle AI's installer wrote in its staging folder; $null when it is not
+# wanted here, not found, failed, did not finish in time, or its staging folder or output
+# could not be used (Warning says why). A run stands for what decided it (the scope, the
+# workflow choice, the installer and the persona): when one of those changes, as after the
+# menu's setup, the old staging folder goes and the installer runs again.
+$script:GentleAiRun = $null
+function Get-GentleAiOutput {
+  $wanted = -not $script:ProjectDir -and (Test-Chosen 'components' 'workflow')
+  $bin = if ($wanted) { Find-GentleAi } else { $null }
+  $persona = Get-GentleAiPersona
+  $key = "$wanted|$($script:ProjectDir)|$bin|$persona"
+  if ($null -ne $script:GentleAiRun -and $script:GentleAiRun.Key -ceq $key) { return $script:GentleAiRun.Dir }
+  Remove-GentleAiStage
+  $script:GentleAiRun = [pscustomobject]@{ Key = $key; Dir = $null; Stage = $null; Hooks = [ordered]@{}; Warning = $null; Bin = $null }
+  if (-not $wanted) { return $null }
+  if (-not $bin) {
+    $script:GentleAiRun.Warning = T "Gentle AI's installer (gentle-ai) was not found in Gentle Shell's package: CLAUDE.md gets only poly's rules, and Gentle AI's review, skills and agents are not installed"
+    return $null
+  }
+  $bin = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($bin)
+  try {
+    # A new folder for each run, under a name no one can guess before it is made.
+    $stage = Join-Path ([IO.Path]::GetTempPath()) "poly-gentle-ai-$(New-Guid)"
+    $script:GentleAiRun.Stage = $stage
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    $vars = [ordered]@{
+      HOME = $stage
+      USERPROFILE = $stage
+      CLAUDE_CONFIG_DIR = Join-Path $stage '.claude'
+      GENTLE_AI_HOME = Join-Path $stage 'state'
+      GENTLE_AI_PI_CONFIG_DIR = Join-Path $stage 'pi'
+      GENTLE_PI_CONFIG_HOME = Join-Path $stage 'pi'
+      DO_NOT_TRACK = '1'
+      GENTLE_AI_NO_SELF_UPDATE = '1'
+    }
+    $components = if ($GentleInstaller.Contains('components')) { [string] $GentleInstaller['components'] } else { 'persona,skills' }
+    $arguments = @('install', '--agent', 'claude-code', '--components', $components, '--persona', $persona)
+    $result = Invoke-GentleAi $bin $arguments $vars
+    if ($result.TimedOut) {
+      $script:GentleAiRun.Warning = T "Gentle AI's installer {0} did not finish in {1} s and was stopped: CLAUDE.md gets only poly's rules, and Gentle AI's review, skills and agents are not installed" @((Format-Home $bin), $GentleAiTimeout)
+      return $null
+    }
+    $dir = Join-Path $stage '.claude'
+    if ($result.Code -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $dir 'CLAUDE.md') -PathType Leaf)) {
+      $last = @($result.Output | Where-Object { $_.Trim() -ne '' } | Select-Object -Last 1)
+      $script:GentleAiRun.Warning = T "Gentle AI's installer {0} failed (exit {1}: {2}): CLAUDE.md gets only poly's rules, and Gentle AI's review, skills and agents are not installed" @((Format-Home $bin), $result.Code, "$last".Trim())
+      return $null
+    }
+    $script:GentleAiRun.Hooks = Read-GentleAiHooks $dir (Get-GentleAiHookTarget $bin)
+    $script:GentleAiRun.Bin = $bin
+    $script:GentleAiRun.Dir = $dir
+    return $dir
+  }
+  catch {
+    $script:GentleAiRun.Hooks = [ordered]@{}
+    $script:GentleAiRun.Warning = T "Gentle AI's installer {0} could not be used ({1}): CLAUDE.md gets only poly's rules, and Gentle AI's review, skills and agents are not installed" @((Format-Home $bin), $_.Exception.Message)
+    return $null
+  }
+}
+
+# Runs Gentle AI's installer $Bin with $Arguments and the variables $Vars on top of this
+# process's, its input empty, for at most $GentleAiTimeout seconds (then it is stopped, with
+# the programs it started). Code, Output (its lines) and TimedOut. A .ps1 runs under this
+# PowerShell. A program that cannot start gives Code -1 and the reason as Output.
+function Invoke-GentleAi([string] $Bin, [string[]] $Arguments, $Vars) {
+  $info = [Diagnostics.ProcessStartInfo]::new()
+  if ($Bin -match '\.ps1$') {
+    $info.FileName = [Environment]::ProcessPath
+    foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $Bin)) { $info.ArgumentList.Add($argument) }
+  } else { $info.FileName = $Bin }
+  foreach ($argument in $Arguments) { $info.ArgumentList.Add($argument) }
+  foreach ($key in @($Vars.Keys)) { $info.Environment[$key] = [string] $Vars[$key] }
+  $info.UseShellExecute = $false
+  $info.CreateNoWindow = $true
+  $info.RedirectStandardInput = $true
+  $info.RedirectStandardOutput = $true
+  $info.RedirectStandardError = $true
+  $info.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+  $info.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+  try { $process = [Diagnostics.Process]::Start($info) }
+  catch { return [pscustomobject]@{ Code = -1; Output = @($_.Exception.Message); TimedOut = $false } }
+  try {
+    $process.StandardInput.Close()
+    $stdout = $process.StandardOutput.ReadToEndAsync()
+    $stderr = $process.StandardError.ReadToEndAsync()
+    if (-not $process.WaitForExit($GentleAiTimeout * 1000)) {
+      try { $process.Kill($true) } catch { }
+      return [pscustomobject]@{ Code = -1; Output = @(); TimedOut = $true }
+    }
+    $process.WaitForExit()
+    $text = $stdout.GetAwaiter().GetResult() + "`n" + $stderr.GetAwaiter().GetResult()
+    return [pscustomobject]@{ Code = $process.ExitCode; Output = @($text -split '\r?\n'); TimedOut = $false }
+  }
+  finally { $process.Dispose() }
+}
+
+# Removes the staging folder of the last run, if any.
+function Remove-GentleAiStage {
+  if ($null -ne $script:GentleAiRun -and $script:GentleAiRun.Stage) { Remove-Item -LiteralPath $script:GentleAiRun.Stage -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+# Says why Gentle AI's part was left out, once a run tried its installer.
+function Show-GentleAiWarning {
+  [void] (Get-GentleAiOutput)
+  if ($script:GentleAiRun.Warning) { Warn $script:GentleAiRun.Warning }
+}
+
+# Whether the installer's run has something to say (Show-GentleAiWarning).
+function Test-GentleAiWarning {
+  [void] (Get-GentleAiOutput)
+  return [bool] $script:GentleAiRun.Warning
+}
+
+# Gentle AI's rules, as its installer wrote CLAUDE.md (line endings LF), or $null.
+function Get-GentleAiClaudeMd {
+  $dir = Get-GentleAiOutput
+  if (-not $dir) { return $null }
+  return ((Read-Text (Join-Path $dir 'CLAUDE.md')) -replace "\r\n", "`n").Trim()
+}
+
+# The hooks Gentle AI's installer wrote (event -> groups), without its telemetry ones; read
+# when it ran (Read-GentleAiHooks).
+function Get-GentleAiHooks {
+  if (-not (Get-GentleAiOutput)) { return [ordered]@{} }
+  return $script:GentleAiRun.Hooks
+}
+
+# Where install keeps a copy of the gentle-ai that ran $Bin, for Gentle AI's hooks to call:
+# <Claude Code folder>/poly/bin/gentle-ai, with $Bin's extension, lowercased, when it is only
+# letters and digits (.exe, .cmd, .ps1 and so on; Windows runs a program by it), else none (a
+# release name such as gentle-ai_1.2.3_linux_amd64). Gentle Shell replaces its
+# package's .gentle-ai/v<version>/ folder when it updates, and hooks that named the program
+# there would fail until the next install.
+function Get-GentleAiCopyPath([string] $Bin) {
+  $extension = [IO.Path]::GetExtension($Bin)
+  $name = 'gentle-ai' + $(if ($extension -match '^\.[A-Za-z0-9]+$') { $extension.ToLowerInvariant() } else { '' })
+  return [IO.Path]::GetFullPath((Join-Path $ClaudeDir 'poly' 'bin' $name))
+}
+
+# The program Gentle AI's hooks call for the installer $Bin: install's copy (Get-GentleAiCopyPath),
+# or $Bin itself while there is no copy and the last install recorded that its hooks call $Bin
+# (it could not write the copy; Get-GentleAiRecordedPrograms). A copy that went missing after
+# install wrote it stays the target: doctor names it, and the next install writes it again.
+function Get-GentleAiHookTarget([string] $Bin) {
+  $copy = Get-GentleAiCopyPath $Bin
+  if (Test-Path -LiteralPath $copy -PathType Leaf) { return $copy }
+  $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+  try { $full = [IO.Path]::GetFullPath($Bin) } catch { return $copy }
+  foreach ($program in @(Get-GentleAiRecordedPrograms)) {
+    try { if ([string]::Equals([IO.Path]::GetFullPath($program), $full, $comparison)) { return $Bin } } catch { }
+  }
+  return $copy
+}
+
+# Install's copy of the gentle-ai that ran (Get-GentleAiCopyPath), written only when its size
+# or SHA-256 differ from the installer's, executable on Linux and macOS, and written whole: to a
+# temporary file beside it, then renamed over it, so a hook never runs half a copy. A copy that
+# cannot be written (Windows keeps a running program locked) is named: the hooks keep an older
+# copy, or, with none there, call the installer itself until a later install writes one. The
+# hooks name the copy whenever it is there or written, and on -DryRun, as a real install would.
+function Install-GentleAiCopy {
+  if (-not (Get-GentleAiOutput)) { return }
+  $bin = $script:GentleAiRun.Bin
+  $copy = Get-GentleAiCopyPath $bin
+  if ((Test-Path -LiteralPath $copy -PathType Leaf) -and (Get-Item -LiteralPath $copy).Length -eq (Get-Item -LiteralPath $bin).Length -and (Get-Hash $copy) -eq (Get-Hash $bin)) {
+    $script:GentleAiRun.Hooks = Read-GentleAiHooks $script:GentleAiRun.Dir $copy
+    return
+  }
+  Step (T 'copy {0} to {1}' @((Format-Home $bin), (Format-Home $copy)))
+  if ($DryRun) { $script:GentleAiRun.Hooks = Read-GentleAiHooks $script:GentleAiRun.Dir $copy; return }
+  $temp = $null
+  try {
+    New-Item -ItemType Directory -Path (Split-Path -Parent $copy) -Force | Out-Null
+    $temp = Join-Path (Split-Path -Parent $copy) ('.gentle-ai-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    Copy-Item -LiteralPath $bin -Destination $temp
+    if ($IsWindows) {
+      # Read-only (copied from the installer, or set by hand) would block this and every later update.
+      [IO.File]::SetAttributes($temp, [IO.File]::GetAttributes($temp) -band -bnot [IO.FileAttributes]::ReadOnly)
+      if (Test-Path -LiteralPath $copy -PathType Leaf) { [IO.File]::SetAttributes($copy, [IO.File]::GetAttributes($copy) -band -bnot [IO.FileAttributes]::ReadOnly) }
+    }
+    if (-not $IsWindows) { [IO.File]::SetUnixFileMode($temp, [IO.File]::GetUnixFileMode($bin) -bor [IO.UnixFileMode] 'UserRead, UserWrite, UserExecute') }
+    [IO.File]::Move($temp, $copy, $true)
+    $script:GentleAiRun.Hooks = Read-GentleAiHooks $script:GentleAiRun.Dir $copy
+  }
+  catch {
+    if (Test-Path -LiteralPath $copy -PathType Leaf) {
+      $script:GentleAiRun.Hooks = Read-GentleAiHooks $script:GentleAiRun.Dir $copy
+      Warn (T 'could not copy {0} to {1} ({2}): Gentle AI''s hooks keep the copy that is there' @((Format-Home $bin), (Format-Home $copy), $_.Exception.Message))
+      return
+    }
+    # No copy to call: the hooks name the installer that ran.
+    $script:GentleAiRun.Hooks = Read-GentleAiHooks $script:GentleAiRun.Dir $bin
+    Warn (T 'could not copy {0} to {1} ({2}): Gentle AI''s hooks run {0} until a copy can be written' @((Format-Home $bin), (Format-Home $copy), $_.Exception.Message))
+  }
+  finally {
+    if ($temp -and (Test-Path -LiteralPath $temp)) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
+  }
+}
+
+# The hooks in the settings.json Gentle AI's installer wrote in $Dir, without its telemetry
+# ones, each that runs gentle-ai calling $Bin (install's copy of the installer that ran,
+# Get-GentleAiCopyPath, or the installer itself when that copy cannot be written) by its quoted
+# full path: the app puts gentle-ai on its Claude Code tabs'
+# PATH, but a session started elsewhere has none. Throws when the file is not what Claude Code
+# reads (Get-GentleAiOutput says so).
+function Read-GentleAiHooks([string] $Dir, [string] $Bin) {
+  $out = [ordered]@{}
+  $path = Join-Path $Dir 'settings.json'
+  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $out }
+  try { $settings = Read-Json $path } catch { throw "settings.json is not valid JSON: $($_.Exception.Message)" }
+  if ($settings -isnot [System.Collections.IDictionary] -or -not $settings.Contains('hooks')) { return $out }
+  if ($settings['hooks'] -isnot [System.Collections.IDictionary]) { throw 'settings.json: hooks is not an object' }
+  $quoted = '"' + $Bin + '"'
+  foreach ($event in @($settings['hooks'].Keys)) {
+    $groups = [System.Collections.Generic.List[object]]::new()
+    foreach ($group in @($settings['hooks'][$event])) {
+      if ($group -isnot [System.Collections.IDictionary]) { throw "settings.json: a $event hook group is not an object" }
+      # A group without hooks runs nothing: it is left out.
+      $kept = @(foreach ($hook in @(@($group['hooks']) | Where-Object { $null -ne $_ })) {
+          if ($hook -isnot [System.Collections.IDictionary]) { throw "settings.json: a $event hook is not an object" }
+          $command = [string] $hook['command']
+          if ($command -match '\bgentle-ai(\.exe)?"?\s+telemetry\b') { continue }
+          $copy = Copy-Dict $hook
+          if ($hook.Contains('command')) { $copy['command'] = [regex]::Replace($command, '^\s*(?:"[^"]*gentle-ai(?:\.exe)?"|[^\s"]*gentle-ai(?:\.exe)?)(?=\s|$)', { param($m) $quoted }) }
+          $copy
+        })
+      if ($kept.Count -eq 0) { continue }
+      $copy = Copy-Dict $group
+      $copy['hooks'] = $kept
+      $groups.Add($copy)
+    }
+    if ($groups.Count -gt 0) { $out[$event] = $groups.ToArray() }
+  }
+  return $out
+}
+
+# A hook command that runs Gentle AI's program: by a quoted path ending in gentle-ai, with or
+# without an extension, in any case (install's copy, Get-GentleAiCopyPath, among them), or as a
+# bare gentle-ai.
+$GentleAiCommand = '^\s*(?:"(?<path>(?:[^"]*[\\/])?(?i:gentle-ai)(?:\.[A-Za-z0-9]+)?)"|gentle-ai(?:\.exe)?)(?=\s|$)'
+
+# The full path of the program a hook command runs when it is one of Gentle AI's that name this
+# machine's path to it: a quoted full path ending in gentle-ai ($GentleAiCommand), or, whatever
+# its name (the hooks call the installer while install's copy cannot be written), the quoted
+# path of a program the last install recorded (Get-GentleAiRecordedPrograms) or of the installer
+# Find-GentleAi names now. $null for any other command, a bare gentle-ai among them (the user's own).
+function Get-GentleAiHookProgram([string] $Command) {
+  $match = [regex]::Match($Command, $GentleAiCommand)
+  if ($match.Success -and $match.Groups['path'].Success -and [IO.Path]::IsPathRooted($match.Groups['path'].Value)) { return $match.Groups['path'].Value }
+  $quoted = [regex]::Match($Command, '^\s*"(?<path>[^"]+)"(?=\s|$)')
+  if (-not $quoted.Success -or -not [IO.Path]::IsPathRooted($quoted.Groups['path'].Value)) { return $null }
+  try { $path = [IO.Path]::GetFullPath($quoted.Groups['path'].Value) } catch { return $null }
+  $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+  foreach ($program in @(Get-GentleAiRecordedPrograms)) {
+    try { $recorded = [IO.Path]::GetFullPath($program) } catch { continue }
+    if ([IO.Path]::IsPathRooted($program) -and [string]::Equals($path, $recorded, $comparison)) { return $quoted.Groups['path'].Value }
+  }
+  $bin = Find-GentleAi
+  if (-not $bin) { return $null }
+  try { $bin = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($bin)) }
+  catch { return $null }
+  if ([string]::Equals($path, $bin, $comparison)) { return $quoted.Groups['path'].Value }
+  return $null
+}
+
+# The full paths of the programs Gentle AI's hooks call, as the last whole-machine install
+# recorded them in this machine's poly.local.json (installed.gentleAiPrograms; Save-GentleAiHookPrograms):
+# export and doctor know those hooks by them, also when Find-GentleAi names another installer or none.
+function Get-GentleAiRecordedPrograms {
+  $local = if ($LocalPath -eq $GlobalLocalPath) { $script:Local } else { Read-Local $GlobalLocalPath }
+  if (-not $local.Contains('installed') -or $local['installed'] -isnot [System.Collections.IDictionary] -or -not $local['installed'].Contains('gentleAiPrograms')) { return @() }
+  return @($local['installed']['gentleAiPrograms'] | Where-Object { $_ -is [string] })
+}
+
+# Install's record of the programs Gentle AI's hooks it wrote call (install's copy, or the
+# installer itself while no copy can be written), replaced each whole-machine install: one whose
+# Gentle AI run gave no hooks clears it.
+function Save-GentleAiHookPrograms {
+  if ($DryRun -or $script:ProjectDir) { return }
+  $programs = @(Get-GentleAiHookPrograms (Get-GentleAiHooks))
+  if ($programs.Count -eq 0 -and -not (Test-InstalledRecord 'gentleAiPrograms')) { return }
+  Write-InstalledRecord 'gentleAiPrograms' $programs
+}
+
+# The hook commands of a settings value's hooks (event -> groups -> hooks), whatever their shape.
+function Get-HookCommands($Hooks) {
+  if ($Hooks -isnot [System.Collections.IDictionary]) { return @() }
+  return @(foreach ($event in @($Hooks.Keys)) {
+      foreach ($group in @($Hooks[$event])) {
+        if ($group -isnot [System.Collections.IDictionary]) { continue }
+        foreach ($hook in @($group['hooks'])) { if ($hook -is [System.Collections.IDictionary] -and $hook.Contains('command')) { [string] $hook['command'] } }
+      }
+    })
+}
+
+# The full paths of the programs Gentle AI's hooks in $Hooks run, each once.
+function Get-GentleAiHookPrograms($Hooks) {
+  $out = [System.Collections.Generic.List[string]]::new()
+  foreach ($command in (Get-HookCommands $Hooks)) {
+    $path = Get-GentleAiHookProgram $command
+    if ($path -and -not $out.Contains($path)) { $out.Add($path) }
+  }
+  return , $out.ToArray()
+}
+
+# Whether a hook command runs Gentle AI's program by a full path on this machine
+# (Get-GentleAiHookProgram), as install writes Gentle AI's hooks.
+function Test-GentleAiPathCommand([string] $Command) {
+  return [bool] (Get-GentleAiHookProgram $Command)
+}
+
+# $Hooks without the hooks that run Gentle AI's program by this machine's full path to it
+# (Test-GentleAiPathCommand), and without the groups and events left with none: what the
+# repository may keep of this machine's hooks. A hook that calls gentle-ai by name is the
+# user's own, and stays.
+function Remove-GentleAiHooks($Hooks) {
+  if ($Hooks -isnot [System.Collections.IDictionary]) { return $Hooks }
+  $out = [ordered]@{}
+  foreach ($event in @($Hooks.Keys)) {
+    $groups = [System.Collections.Generic.List[object]]::new()
+    foreach ($group in @($Hooks[$event])) {
+      if ($group -isnot [System.Collections.IDictionary] -or -not $group.Contains('hooks')) { $groups.Add($group); continue }
+      $all = @(@($group['hooks']) | Where-Object { $null -ne $_ })
+      $kept = @($all | Where-Object { -not ($_ -is [System.Collections.IDictionary] -and (Test-GentleAiPathCommand ([string] $_['command']))) })
+      if ($kept.Count -eq $all.Count) { $groups.Add($group); continue }
+      if ($kept.Count -eq 0) { continue }
+      $copy = Copy-Dict $group
+      $copy['hooks'] = $kept
+      $groups.Add($copy)
+    }
+    if ($groups.Count -gt 0) { $out[$event] = $groups.ToArray() }
+  }
+  return $out
+}
+
+# What a hook command runs after its program (quoted or not), trimmed.
+function Get-HookArguments([string] $Command) {
+  return [regex]::Match($Command, '^\s*(?:"[^"]*"|\S+)(?<rest>.*)$').Groups['rest'].Value.Trim()
+}
+
+# $Hooks without the hooks that call gentle-ai by name to run what one of Gentle AI's own hooks
+# in $Gentle (by its path) already runs for the same event, and without the groups and events
+# left with none: both would run, twice each time.
+function Remove-GentleAiDuplicates($Hooks, $Gentle) {
+  $out = [ordered]@{}
+  foreach ($event in @($Hooks.Keys)) {
+    $runs = @(if ($Gentle.Contains($event)) { Get-HookCommands ([ordered]@{ $event = $Gentle[$event] }) | ForEach-Object { Get-HookArguments $_ } })
+    if ($runs.Count -eq 0) { $out[$event] = $Hooks[$event]; continue }
+    $groups = [System.Collections.Generic.List[object]]::new()
+    foreach ($group in @($Hooks[$event])) {
+      if ($group -isnot [System.Collections.IDictionary] -or -not $group.Contains('hooks')) { $groups.Add($group); continue }
+      $all = @(@($group['hooks']) | Where-Object { $null -ne $_ })
+      $kept = @($all | Where-Object { -not ($_ -is [System.Collections.IDictionary] -and [string] $_['command'] -match '^\s*gentle-ai(?:\.exe)?(?=\s|$)' -and $runs -contains (Get-HookArguments ([string] $_['command']))) })
+      if ($kept.Count -eq $all.Count) { $groups.Add($group); continue }
+      if ($kept.Count -eq 0) { continue }
+      $copy = Copy-Dict $group
+      $copy['hooks'] = $kept
+      $groups.Add($copy)
+    }
+    if ($groups.Count -gt 0) { $out[$event] = $groups.ToArray() }
+  }
+  return $out
+}
+
+# $Hooks with the groups of $More added, each event's after its own; a group whose commands
+# $Hooks already runs for that event is left out.
+function Join-Hooks($Hooks, $More) {
+  $out = [ordered]@{}
+  foreach ($event in @($Hooks.Keys)) { $out[$event] = @($Hooks[$event]) }
+  foreach ($event in @($More.Keys)) {
+    $groups = [System.Collections.Generic.List[object]]::new()
+    if ($out.Contains($event)) { foreach ($group in $out[$event]) { $groups.Add($group) } }
+    $have = @($groups | ForEach-Object { @($_['hooks']) } | ForEach-Object { [string] $_['command'] })
+    foreach ($group in $More[$event]) {
+      if (@($group['hooks'] | Where-Object { $have -notcontains [string] $_['command'] }).Count -eq 0) { continue }
+      $groups.Add($group)
+    }
+    $out[$event] = $groups.ToArray()
+  }
+  return $out
+}
+
+# The folder Gentle AI's installer wrote for skill $Name, or $null.
+function Get-GentleAiSkillDir([string] $Name) {
+  $dir = Get-GentleAiOutput
+  if (-not $dir) { return $null }
+  $skill = Join-Path $dir "skills/$Name"
+  if ($Name -eq '_shared') { return $(if (Test-Path -LiteralPath $skill -PathType Container) { $skill }) }
+  return $(if (Test-Path -LiteralPath (Join-Path $skill 'SKILL.md') -PathType Leaf) { $skill })
+}
+
+# The files of a folder (relative path -> bytes), junk left out.
+function Get-FolderFiles([string] $Source) {
+  $files = [ordered]@{}
+  foreach ($file in Get-ChildItem -LiteralPath $Source -Recurse -File -Force | Sort-Object FullName) {
+    $relative = [IO.Path]::GetRelativePath($Source, $file.FullName).Replace('\', '/')
+    if (Test-JunkPath $relative) { continue }
+    $files[$relative] = [IO.File]::ReadAllBytes($file.FullName)
+  }
+  return $files
+}
+
+# Gentle AI's agent $Name as its installer wrote it, with this machine's model, or $null.
+function Get-GentleAiAgent([string] $Name) {
+  $dir = Get-GentleAiOutput
+  if (-not $dir) { return $null }
+  $path = Join-Path $dir "agents/$Name.md"
+  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+  $text = (Read-Text $path) -replace "\r\n", "`n"
+  $models = Get-WantedModels
+  if ($models.Contains($Name) -and (Test-ModelChoice $Name $models[$Name])) { $text = Format-AgentFrontmatter $text $models[$Name].model (Get-Effort $models[$Name]) }
+  return $text
+}
 
 # $Text with its frontmatter's name set to $Name: Gentle Shell calls its skills
 # gentle-ai-<name>, and in the Claude Code folder each keeps the name of its folder.
@@ -1835,10 +2426,22 @@ function Set-GentleSkillNames([string] $Text) {
   return $Text
 }
 
+# $Text with the replacements of $Map (Gentle Shell's text -> Claude Code's, from
+# manifest/gentle.json), the longest first so a sentence goes before the names in it.
+function Set-GentleText([string] $Text, $Map) {
+  foreach ($from in @($Map.Keys | Sort-Object { $_.Length } -Descending)) { $Text = $Text.Replace($from, [string] $Map[$from]) }
+  return $Text
+}
+
 # The files Gentle Shell's skill $Name should have in a skills folder (relative path ->
 # bytes), or $null when the package has no such skill. Its Markdown files name the copied
 # skills as the Claude Code folder does.
 function Get-GentleSkillFiles([string] $Name) {
+  # Gentle AI's installer writes its skills for Claude Code already: they are taken as they are.
+  $installed = Get-GentleAiSkillDir $Name
+  if ($installed) { return Get-FolderFiles $installed }
+  if ($GentleInstallerSkills -contains $Name -and $GentleManifest['skills'] -notcontains $Name) { return $null }
+  if (-not (Test-GentlePackage)) { return $null }
   $source = Join-Path $GentlePackage "skills/$Name"
   if (-not (Test-Path -LiteralPath (Join-Path $source 'SKILL.md') -PathType Leaf)) { return $null }
   $files = [ordered]@{}
@@ -1847,8 +2450,8 @@ function Get-GentleSkillFiles([string] $Name) {
     $relative = [IO.Path]::GetRelativePath($source, $file.FullName).Replace('\', '/')
     if (Test-JunkPath $relative) { continue }
     # Assigned inside each branch: an if used as a value would unroll the bytes, and an empty file would become $null.
-    if ($relative -eq 'SKILL.md') { $bytes = $utf8.GetBytes((Set-GentleSkillNames (Set-SkillName (Read-Text $file.FullName) $Name))) }
-    elseif ($relative.EndsWith('.md')) { $bytes = $utf8.GetBytes((Set-GentleSkillNames (Read-Text $file.FullName))) }
+    if ($relative -eq 'SKILL.md') { $bytes = $utf8.GetBytes((Set-GentleText (Set-GentleSkillNames (Set-SkillName (Read-Text $file.FullName) $Name)) $GentleSkillText)) }
+    elseif ($relative.EndsWith('.md')) { $bytes = $utf8.GetBytes((Set-GentleText (Set-GentleSkillNames (Read-Text $file.FullName)) $GentleSkillText)) }
     else { $bytes = [IO.File]::ReadAllBytes($file.FullName) }
     $files[$relative] = $bytes
   }
@@ -1904,20 +2507,34 @@ function Resolve-GentleExtras($Item) {
   }
 }
 
-# Gentle Shell's agent $Name as a Claude Code agent, or $null when the package has none
-# or none of its tools has a Claude Code name: its tools by Claude Code's names
-# (manifest/gentle.json; one with no such name is left out; an agent that lists no tools
-# keeps every tool, as in Gentle Shell), and the model and effort this machine chose for it
-# (manifest/models.json, setup). Line endings become LF, like batrix's own agents.
-function Get-GentleAgentText([string] $Name) {
+# Gentle Shell's agent $Name as a Claude Code agent: Text, or $null when the package has
+# none or none of its tools has a Claude Code name, and Lacks, the tools it lists that
+# Claude Code lacks but its text still names. Its tools take Claude Code's names
+# (manifest/gentle.json), in its frontmatter and where its text names one in backticks
+# (`read` -> `Read`), after the agentText replacements; a tool with no such name is left
+# out, and an agent that lists no tools keeps every tool, as in Gentle Shell; claudeTools
+# adds the tools of the MCP servers poly installs. It gets the
+# model and effort this machine chose for it (manifest/models.json, setup). Line endings
+# become LF.
+function Get-GentleAgent([string] $Name) {
+  $none = [pscustomobject]@{ Text = $null; Lacks = @() }
+  # Gentle AI's installer writes its agents for Claude Code already.
+  $installed = Get-GentleAiAgent $Name
+  if ($null -ne $installed) { return [pscustomobject]@{ Text = $installed; Lacks = @() } }
   $path = Join-Path $GentlePackage "assets/agents/$Name.md"
-  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $none }
   $text = (Read-Text $path) -replace "\r\n", "`n"
   $match = [regex]::Match($text, $FrontmatterPattern)
-  if (-not $match.Success) { return $null }
+  if (-not $match.Success) { return $none }
   $lines = [System.Collections.Generic.List[string]]::new()
   $tools = [System.Collections.Generic.List[string]]::new()
-  $add = { param([string] $Item) $Item = $Item.Trim().Trim('"', "'"); if ($GentleTools.Contains($Item) -and $tools -notcontains $GentleTools[$Item]) { $tools.Add($GentleTools[$Item]) } }
+  $dropped = [System.Collections.Generic.List[string]]::new()
+  $add = {
+    param([string] $Item)
+    $Item = $Item.Trim().Trim('"', "'")
+    if ($GentleTools.Contains($Item)) { if ($tools -notcontains $GentleTools[$Item]) { $tools.Add($GentleTools[$Item]) } }
+    elseif ($Item -match '^[A-Za-z_][\w-]*$') { $dropped.Add($Item) }
+  }
   $inTools = $false
   $listed = $false
   foreach ($line in $match.Groups[1].Value -split '\n') {
@@ -1932,12 +2549,36 @@ function Get-GentleAgentText([string] $Name) {
     if ($line -match '^(model|effort):') { continue }
     $lines.Add($line)
   }
-  if ($listed -and $tools.Count -eq 0) { return $null }
+  if ($listed -and $tools.Count -eq 0) { return $none }
+  if ($listed -and $GentleClaudeTools.Contains($Name)) { foreach ($tool in $GentleClaudeTools[$Name]) { if ($tools -notcontains $tool) { $tools.Add($tool) } } }
   if ($listed) { $lines.Add("tools: $($tools -join ', ')") }
-  $converted = "---`n" + ($lines -join "`n") + "`n---" + $text.Substring($match.Length)
+  $body = $text.Substring($match.Length)
+  $body = Set-GentleText $body $GentleAgentText
+  foreach ($tool in @($GentleTools.Keys)) { $body = $body.Replace("``$tool``", "``$($GentleTools[$tool])``") }
+  $lacks = @($dropped | Where-Object { $body.Contains("``$_``") })
+  $converted = "---`n" + ($lines -join "`n") + "`n---" + $body
   $models = Get-WantedModels
-  if (-not $models.Contains($Name) -or -not (Test-ModelChoice $Name $models[$Name])) { return $converted }
-  return Format-AgentFrontmatter $converted $models[$Name].model (Get-Effort $models[$Name])
+  if ($models.Contains($Name) -and (Test-ModelChoice $Name $models[$Name])) { $converted = Format-AgentFrontmatter $converted $models[$Name].model (Get-Effort $models[$Name]) }
+  return [pscustomobject]@{ Text = $converted; Lacks = $lacks }
+}
+
+# The warning for an agent whose text names $Tool, which Claude Code lacks.
+function Get-LacksWarning([string] $Label, [string] $Tool) { return T '{0} names {1}, a Gentle Shell tool Claude Code lacks: what it says of it does not apply there' @($Label, $Tool) }
+
+# poly's own agents that Gentle Shell's replace (manifest/gentle.json replaces) and are
+# still in the Claude Code folder, once $Items has their replacement: each one's label and
+# the replacement's name.
+function Get-ReplacedAgents($Items) {
+  $out = [System.Collections.Generic.List[object]]::new()
+  if (-not (Test-Chosen 'components' 'workflow')) { return , $out.ToArray() }
+  foreach ($old in @($GentleReplaces.Keys)) {
+    $new = $GentleReplaces[$old]
+    $target = Join-Path $ClaudeDir "agents/$old.md"
+    if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { continue }
+    if (-not @($Items | Where-Object { $_.Kind -eq 'agent' -and $_.Name -eq $new -and (Test-GentleFound $_) })) { continue }
+    $out.Add([pscustomobject]@{ Label = "agents/$old.md"; Target = $target; New = $new })
+  }
+  return , $out.ToArray()
 }
 
 # What Gentle Shell brings to the Claude Code folder: each item's label, its target and
@@ -1951,25 +2592,44 @@ function Get-GentleItems([switch] $AgentsOnly) {
       if (-not (Test-Chosen 'skills' $name)) { continue }
       $target = Join-Path $ClaudeDir "skills/$name"
       $files = Get-GentleSkillFiles $name
+      # One only Gentle AI's installer brings is not looked for elsewhere: when the installer did
+      # not run, Show-GentleAiWarning says why it is missing; when it ran without it, it is named.
+      if ($null -eq $files -and (Test-InstallerOnly $name 'skills') -and -not (Get-GentleAiOutput)) { continue }
       $diff = if ($null -ne $files) { Get-FolderDiff $target $files } else { $null }
-      $items.Add([pscustomobject]@{ Kind = 'skill'; Name = $name; Label = "skills/$name"; Target = $target; Files = $files; Diff = $diff; Text = $null; Source = $null; Ok = $null -ne $diff -and $diff.Changed.Count -eq 0 })
+      $items.Add([pscustomobject]@{ Kind = 'skill'; Name = $name; Label = "skills/$name"; Target = $target; Files = $files; Diff = $diff; Text = $null; Source = $null; Lacks = @(); Ok = $null -ne $diff -and $diff.Changed.Count -eq 0 })
+    }
+    $shared = Get-GentleAiSkillDir '_shared'
+    if ($shared) {
+      $target = Join-Path $ClaudeDir 'skills/_shared'
+      $files = Get-FolderFiles $shared
+      $diff = Get-FolderDiff $target $files
+      $items.Add([pscustomobject]@{ Kind = 'skill'; Name = '_shared'; Label = 'skills/_shared'; Target = $target; Files = $files; Diff = $diff; Text = $null; Source = $null; Lacks = @(); Ok = $diff.Changed.Count -eq 0 })
     }
     foreach ($doc in $GentleDocs) {
       $source = Join-Path $GentlePackage $doc
       $target = Join-Path $ClaudeDir $doc
       $found = Test-Path -LiteralPath $source -PathType Leaf
-      $items.Add([pscustomobject]@{ Kind = 'doc'; Name = $doc; Label = $doc; Target = $target; Files = $null; Diff = $null; Text = $null; Source = $(if ($found) { $source }); Ok = $found -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Get-Hash $source) -eq (Get-Hash $target) })
+      $items.Add([pscustomobject]@{ Kind = 'doc'; Name = $doc; Label = $doc; Target = $target; Files = $null; Diff = $null; Text = $null; Source = $(if ($found) { $source }); Lacks = @(); Ok = $found -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Get-Hash $source) -eq (Get-Hash $target) })
     }
   }
-  # The agents belong to the workflow, as batrix's own do.
+  # The agents belong to the workflow, as poly's own do.
   if (Test-Chosen 'components' 'workflow') {
     foreach ($name in $GentleAgents) {
       $target = Join-Path $ClaudeDir "agents/$name.md"
-      $text = Get-GentleAgentText $name
-      $items.Add([pscustomobject]@{ Kind = 'agent'; Name = $name; Label = "agents/$name.md"; Target = $target; Files = $null; Diff = $null; Text = $text; Source = $null; Ok = $null -ne $text -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Read-Text $target) -ceq $text })
+      $agent = Get-GentleAgent $name
+      $text = $agent.Text
+      if ($null -eq $text -and (Test-InstallerOnly $name 'agents') -and -not (Get-GentleAiOutput)) { continue }
+      $items.Add([pscustomobject]@{ Kind = 'agent'; Name = $name; Label = "agents/$name.md"; Target = $target; Files = $null; Diff = $null; Text = $text; Source = $null; Lacks = $agent.Lacks; Ok = $null -ne $text -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Read-Text $target) -ceq $text })
     }
   }
   return , $items.ToArray()
+}
+
+# Whether $Name (of manifest/gentle.json's $Group, skills or agents) comes only from Gentle AI's installer.
+function Test-InstallerOnly([string] $Name, [string] $Group) {
+  $listed = @(if ($GentleManifest.Contains($Group)) { $GentleManifest[$Group] })
+  $installer = if ($Group -eq 'skills') { $GentleInstallerSkills } else { $GentleInstallerAgents }
+  return $installer -contains $Name -and $listed -notcontains $Name
 }
 
 # Whether $Item was found in the package.
@@ -1980,30 +2640,34 @@ function Get-GentleMissing([switch] $AgentsOnly) {
   $labels = [System.Collections.Generic.List[string]]::new()
   if (-not $AgentsOnly) {
     foreach ($name in $GentleSkills) {
+      if (Test-InstallerOnly $name 'skills') { continue }
       if ((Test-Chosen 'skills' $name) -and -not (Test-Path -LiteralPath (Join-Path $ClaudeDir "skills/$name/SKILL.md"))) { $labels.Add("skills/$name") }
     }
   }
   if (Test-Chosen 'components' 'workflow') {
     foreach ($name in $GentleAgents) {
+      if (Test-InstallerOnly $name 'agents') { continue }
       if (-not (Test-Path -LiteralPath (Join-Path $ClaudeDir "agents/$name.md"))) { $labels.Add("agents/$name.md") }
     }
   }
   return , $labels.ToArray()
 }
 
-# Without BATRIX_GENTLE_PACKAGE (no Gentle Shell here) there is nothing to copy: what an
+# Without POLYMATE_GENTLE_PACKAGE (no Gentle Shell here) there is nothing to copy: what an
 # earlier install copied stays, and what is missing is pointed out.
 function Install-FromGentle([switch] $AgentsOnly) {
   if (-not $GentlePackage) {
     $missing = Get-GentleMissing -AgentsOnly:$AgentsOnly
-    if ($missing.Count -eq 0) { return }
+    if ($missing.Count -eq 0 -and -not (Test-GentleAiWarning)) { return }
     Section 'From Gentle Shell'
-    Warn (T 'Gentle Shell was not found, so these were not installed: {0}' @($missing -join ', '))
+    Show-GentleAiWarning
+    if ($missing.Count -gt 0) { Warn (T 'Gentle Shell was not found, so these were not installed: {0}' @($missing -join ', ')) }
     return
   }
   Section 'From Gentle Shell'
   $items = Get-GentleItems -AgentsOnly:$AgentsOnly
-  if ($null -eq $items) { Warn (T 'Gentle Shell was not found at {0}: its skills ({1}) and the Judgment Day agents were not installed' @($GentlePackage, ($GentleSkills -join ', '))); return }
+  Show-GentleAiWarning
+  if ($null -eq $items) { Warn (T 'Gentle Shell was not found at {0}: its skills ({1}) and agents were not installed' @($GentlePackage, ($GentleSkills -join ', '))); return }
   foreach ($item in $items) {
     if (-not (Test-GentleFound $item)) { Warn (T 'Gentle Shell has no {0} that Claude Code can use' @($item.Label)); continue }
     if ($item.Ok) { Ok $item.Label }
@@ -2011,13 +2675,20 @@ function Install-FromGentle([switch] $AgentsOnly) {
       Step (T 'copy {0} from Gentle Shell' @($item.Label))
       if (-not $DryRun) {
         switch ($item.Kind) {
-          'skill' { Write-GentleSkill $item; Add-InstalledRecord 'skills' $item.Name }
+          'skill' { Write-GentleSkill $item; if ($item.Name -ne '_shared') { Add-InstalledRecord 'skills' $item.Name } }
           'doc' { Backup $item.Target; New-Item -ItemType Directory -Path (Split-Path -Parent $item.Target) -Force | Out-Null; Copy-Item -LiteralPath $item.Source -Destination $item.Target -Force }
           'agent' { Backup $item.Target; Write-Text $item.Target $item.Text }
         }
       }
     }
+    foreach ($tool in $item.Lacks) { Warn (Get-LacksWarning $item.Label $tool) }
     if ($item.Kind -eq 'skill') { Resolve-GentleExtras $item }
+  }
+  foreach ($old in (Get-ReplacedAgents $items)) {
+    Step (T 'delete {0} ({1} replaces it)' @($old.Label, $old.New))
+    if ($DryRun) { continue }
+    Backup $old.Target
+    Remove-Item -LiteralPath $old.Target -Force
   }
 }
 
@@ -2048,7 +2719,7 @@ function Get-GentleServers {
 }
 
 # Whether $Server, in Gentle Shell's mcp.json, runs what the repository's $Wanted runs: the
-# same command and arguments, or the same address. One set up by hand otherwise is not batrix's.
+# same command and arguments, or the same address. One set up by hand otherwise is not poly's.
 function Test-GentleServerOurs($Server, $Wanted) {
   if ($Server -isnot [System.Collections.IDictionary] -or $Wanted -isnot [System.Collections.IDictionary]) { return $false }
   $Wanted = Expand-Tokens $Wanted
@@ -2169,20 +2840,28 @@ function Test-Gentle {
   $items = Get-GentleItems
   if (-not $GentlePackage) {
     $missing = Get-GentleMissing
-    if ($missing.Count -gt 0) { Section 'From Gentle Shell'; Warn (T 'Gentle Shell was not found, so these were not installed: {0}' @($missing -join ', ')) }
+    if ($missing.Count -gt 0 -or (Test-GentleAiWarning)) {
+      Section 'From Gentle Shell'
+      Show-GentleAiWarning
+      if ($missing.Count -gt 0) { Warn (T 'Gentle Shell was not found, so these were not installed: {0}' @($missing -join ', ')) }
+    }
   } elseif ($null -eq $items) {
     Section 'From Gentle Shell'
-    Warn (T 'Gentle Shell was not found at {0}: its skills ({1}) and the Judgment Day agents were not installed' @($GentlePackage, ($GentleSkills -join ', ')))
+    Show-GentleAiWarning
+    Warn (T 'Gentle Shell was not found at {0}: its skills ({1}) and agents were not installed' @($GentlePackage, ($GentleSkills -join ', ')))
   }
   if ($null -ne $items) {
     Section 'From Gentle Shell'
+    Show-GentleAiWarning
     foreach ($item in $items) {
       if (-not (Test-GentleFound $item)) { Warn (T 'Gentle Shell has no {0} that Claude Code can use' @($item.Label)) }
       elseif (-not (Test-Path -LiteralPath $item.Target)) { Drift-Note (T 'missing on this machine: {0}' @($item.Label)) }
       elseif (-not $item.Ok) { Drift-Note (T 'differs: {0}' @($item.Label)) }
       else { Ok $item.Label }
       if ($null -ne $item.Diff) { foreach ($relative in $item.Diff.Extra) { Drift-Note (T 'only on this machine: {0}' @("$($item.Label)/$relative")) } }
+      foreach ($tool in $item.Lacks) { Warn (Get-LacksWarning $item.Label $tool) }
     }
+    foreach ($old in (Get-ReplacedAgents $items)) { Drift-Note (T '{0} is still here, replaced by {1} (the next install from polymate removes it)' @($old.Label, $old.New)) }
   }
   if ($script:ProjectDir -or -not $GentleDir) { return }
   Section 'Gentle Shell'
@@ -2193,7 +2872,7 @@ function Test-Gentle {
     $state = Get-SkillState $skill $base
     if ($state -ne 'ok') { Drift-Note (T 'skill {0}: {1}' @($skill.name, (T $state))) } else { Ok "skills/$($skill.name)" }
   }
-  foreach ($extra in (Get-GentleDropped)) { Drift-Note (T 'no longer in the repository: {0} {1} in Gentle Shell ({2} removes it)' @($extra.Kind, $extra.Name, 'batrix install -Prune')) }
+  foreach ($extra in (Get-GentleDropped)) { Drift-Note (T 'no longer in the repository: {0} {1} in Gentle Shell ({2} removes it)' @($extra.Kind, $extra.Name, 'poly install -Prune')) }
   $file = Join-Path $GentleDir 'mcp.json'
   $json = Read-GentleMcp $file
   if ($null -eq $json) { Warn (T '{0} is not valid: its MCP servers were left as they are' @(Format-Home $file)); return }
@@ -2229,7 +2908,7 @@ function Update-Skills {
 function Get-SkillUpdateState($Entry) {
   $skill = Resolve-Skill $Entry
   $dir = Join-Path $ClaudeDir "skills/$($skill.name)"
-  $marker = Read-Json (Join-Path $dir $SourceMarker)
+  $marker = Read-SourceMarker $dir
   $installed = if ($marker.Contains('ref')) { [string] $marker['ref'] } else { $null }
   $latest = if ($Offline) { $null } else { Get-LatestRef $skill.repo }
   $status = if (-not (Test-Path -LiteralPath $dir)) { 'missing' }
@@ -2246,7 +2925,7 @@ function Format-SkillUpdateState($State) {
   $short = { param($ref) if ($ref) { $ref.Substring(0, [Math]::Min(7, $ref.Length)) } else { '' } }
   $text = switch ($State.Status) {
     'missing' { T 'not installed' }
-    'untracked' { T 'installed by hand, not by batrix' }
+    'untracked' { T 'installed by hand, not by poly' }
     'update' { T '{0} -> {1} available' @((& $short $State.Installed), (& $short $State.Latest)) }
     'latest' { T '{0}, the latest' @(& $short $State.Installed) }
     'replaced' { T '{0}, the latest, but install would change it to {1}' @((& $short $State.Installed), (& $short $State.Skill.ref)) }
@@ -2260,7 +2939,7 @@ function Format-SkillUpdateState($State) {
 # the punctuation names use. Double quotes, as -Project has, work in PowerShell, cmd and POSIX
 # shells while the text holds nothing they expand or end on: $, `, ", \, ! (bash and zsh
 # history) and the curly double quotes PowerShell reads as straight ones. Otherwise single
-# quotes keep it literal in the shell batrix runs from on this system (PowerShell on Windows,
+# quotes keep it literal in the shell poly runs from on this system (PowerShell on Windows,
 # a POSIX shell elsewhere), with a quote inside written as that shell expects.
 function Format-Argument([string] $Text) {
   if ($Text -match '^[\w.][\w@./:+-]*$') { return $Text }
@@ -2284,11 +2963,11 @@ function Show-Skills {
     $line = "  {0,-16} {1}" -f $state.Name, (Format-SkillUpdateState $state)
     if ($state.Status -in @('update', 'replaced')) { Say (Paint ok $line) } else { Say $line }
   }
-  Say (T 'Update one with: {0}' @("batrix skills <name>$(Get-ProjectArgument)"))
+  Say (T 'Update one with: {0}' @("poly skills <name>$(Get-ProjectArgument)"))
 }
 
 # Installs each named catalog skill at its repository's newest commit, for this machine only:
-# the commit goes to float.local.json (skillRefs), manifest/skills.json is left as it is.
+# the commit goes to poly.local.json (skillRefs), manifest/skills.json is left as it is.
 # Returns how many could not be updated.
 function Update-LocalSkills([string[]] $Only) {
   $failed = 0
@@ -2345,7 +3024,7 @@ function Update-LocalSkills([string[]] $Only) {
 }
 
 # ------------------------------------------------------------------ extras
-# What this machine has that batrix does not manage: plugins the repository does not list,
+# What this machine has that poly does not manage: plugins the repository does not list,
 # MCP servers outside manifest/mcp.json, and skill folders that are neither in claude/skills
 # nor in the catalog. Doctor shows them; the extras command and the menu remove the ones chosen.
 
@@ -2367,7 +3046,7 @@ function Get-InstalledPlugins {
   return $out
 }
 
-# The names batrix manages, by kind: never extras, and never removed as one.
+# The names poly manages, by kind: never extras, and never removed as one.
 function Get-ManagedNames {
   return @{
     plugin = @((Get-RepoSettings)['enabledPlugins'].Keys)
@@ -2392,7 +3071,7 @@ function Get-Extras {
   $skills = Join-Path $ClaudeDir 'skills'
   if (Test-Path -LiteralPath $skills) {
     foreach ($dir in @(Get-ChildItem -LiteralPath $skills -Directory -Force | Sort-Object Name)) {
-      # Only a folder with its own SKILL.md is a skill; batrix.json's exclude list keeps one out on purpose.
+      # Only a folder with its own SKILL.md is a skill; poly.json's exclude list keeps one out on purpose.
       # Linux tells folders apart by case, so a Demo folder there is not the managed demo.
       $isManaged = if ($IsLinux) { $managed.skill -ccontains $dir.Name } else { $managed.skill -contains $dir.Name }
       if ($isManaged -or -not (Test-Path -LiteralPath (Join-Path $dir.FullName 'SKILL.md'))) { continue }
@@ -2409,19 +3088,19 @@ function Get-ExtraKind([string] $Kind) {
 }
 
 function Show-Extras {
-  Section 'Not managed by batrix'
+  Section 'Not managed by poly'
   $extras = Get-Extras
-  if ($extras.Count -eq 0) { Ok 'nothing: everything here comes from batrix'; return }
+  if ($extras.Count -eq 0) { Ok 'nothing: everything here comes from poly'; return }
   $dropped = Get-Dropped
-  foreach ($extra in $extras) { Say ("  {0,-7} {1}{2}" -f $extra.Kind, $extra.Name, $(if (Test-Dropped $extra $dropped) { '  (batrix installed it; no longer in the repository)' } else { '' })) }
-  Say (T 'Remove one with: {0}' @("batrix extras <name>$(Get-ProjectArgument)"))
+  foreach ($extra in $extras) { Say ("  {0,-7} {1}{2}" -f $extra.Kind, $extra.Name, $(if (Test-Dropped $extra $dropped) { '  (poly installed it; no longer in the repository)' } else { '' })) }
+  Say (T 'Remove one with: {0}' @("poly extras <name>$(Get-ProjectArgument)"))
 }
 
 # ------------------------------------------------------------------ dropped
-# float.local.json's `installed` records, per kind (plugins, mcp, skills), what batrix installed in
+# poly.local.json's `installed` records, per kind (plugins, mcp, skills), what poly installed in
 # this scope. One the repository no longer lists is "dropped": install and doctor point it
 # out, and install -Prune removes it, after a backup, as it deletes a file the repository no
-# longer has. A kind's first record, made over a setup batrix installed before it kept one,
+# longer has. A kind's first record, made over a setup poly installed before it kept one,
 # takes what the repository asks for that is here. After that a kind gains only what install
 # itself installs, written as it installs it, so one installed by hand is never dropped.
 
@@ -2456,7 +3135,7 @@ function Add-InstalledRecord([string] $Kind, [string] $Name) {
 }
 
 # The note dropped once a plugin, server or skill is removed: a later one of that name, such
-# as a skill folder you make yourself, was not installed by batrix and is never pruned.
+# as a skill folder you make yourself, was not installed by poly and is never pruned.
 function Remove-InstalledRecord([string] $Kind, [string] $Name) {
   if ($DryRun -or -not (Test-InstalledRecord $Kind)) { return }
   $names = @(Get-InstalledRecord $Kind)
@@ -2481,7 +3160,7 @@ function Save-InstalledRecord {
     skills = @(@(Get-RepoSkillNames | Where-Object { Test-Chosen 'skills' $_ }) +
       @($Catalog | ForEach-Object { Resolve-Skill $_ } | Where-Object { Test-SkillWanted $_ } | ForEach-Object name))
   }
-  # Gentle Shell's folder, for the whole machine. A first record takes only what shows batrix
+  # Gentle Shell's folder, for the whole machine. A first record takes only what shows poly
   # put it there: a skill folder with its source marker, a server as the repository writes it.
   if (-not $script:ProjectDir -and $GentleDir) {
     $base = Join-Path $GentleDir 'skills'
@@ -2489,7 +3168,7 @@ function Save-InstalledRecord {
     $wanted = Get-WantedMcp
     $present['gentleSkills'] = @(if (Test-Path -LiteralPath $base) { Get-ChildItem -LiteralPath $base -Directory -Force | ForEach-Object Name })
     $present['gentleMcp'] = @(if ($null -ne $servers) { $servers.Keys })
-    $asked['gentleSkills'] = @(Get-GentleWantedSkills | Where-Object { Test-Path -LiteralPath (Join-Path $base "$_/$SourceMarker") })
+    $asked['gentleSkills'] = @(Get-GentleWantedSkills | Where-Object { (Read-SourceMarker (Join-Path $base $_)).Count -gt 0 })
     $asked['gentleMcp'] = @(Get-GentleWantedMcp | Where-Object { $null -ne $servers -and $servers.Contains($_) -and (Test-GentleServerOurs $servers[$_] $wanted[$_]) })
   }
   foreach ($kind in 'plugins', 'mcp', 'skills', 'gentleSkills', 'gentleMcp') {
@@ -2500,7 +3179,7 @@ function Save-InstalledRecord {
   }
 }
 
-# The extras batrix installed itself, by its record: what the repository dropped.
+# The extras poly installed itself, by its record: what the repository dropped.
 function Get-Dropped {
   $plugins = @(Get-InstalledRecord 'plugins')
   $mcp = @(Get-InstalledRecord 'mcp')
@@ -2544,14 +3223,14 @@ function Remove-Extras([string[]] $Only, [switch] $BackupsSaid) {
   foreach ($name in $Only) {
     $kind, $bare = if ($name -match '^(plugin|mcp|skill):(.+)$') { $Matches[1], $Matches[2] } else { '', $name }
     $found = @($extras | Where-Object { $_.Name -eq $bare -and (-not $kind -or $_.Kind -eq $kind) })
-    if ($found.Count -eq 0) { Warn (T '{0} is not something batrix leaves unmanaged here (see batrix extras)' @($name)); $failed++; continue }
-    # What batrix manages under that name, in any case and of the kind typed, if one was.
+    if ($found.Count -eq 0) { Warn (T '{0} is not something poly leaves unmanaged here (see poly extras)' @($name)); $failed++; continue }
+    # What poly manages under that name, in any case and of the kind typed, if one was.
     $owned = @(foreach ($k in 'plugin', 'mcp', 'skill') {
         if ($kind -and $k -ne $kind) { continue }
         foreach ($m in $managed[$k]) { if ($m -eq $bare) { [pscustomobject]@{ Kind = $k; Name = $m } } }
       })
-    $list = @(@($found | ForEach-Object { "$($_.Kind) $($_.Name)" }) + @($owned | ForEach-Object { "$($_.Kind) $($_.Name) (managed by batrix)" })) -join ', '
-    # A name in two kinds, counting what batrix manages, needs its kind, whatever the case it was typed in.
+    $list = @(@($found | ForEach-Object { "$($_.Kind) $($_.Name)" }) + @($owned | ForEach-Object { "$($_.Kind) $($_.Name) (managed by poly)" })) -join ', '
+    # A name in two kinds, counting what poly manages, needs its kind, whatever the case it was typed in.
     if (@(@($found) + @($owned) | ForEach-Object Kind | Sort-Object -Unique).Count -gt 1) {
       Warn (T '{0} names more than one thing here ({1}): add the kind, such as {2}' @($name, $list, (Format-Argument "$($found[0].Kind):$($found[0].Name)"))); $failed++; continue
     }
@@ -2561,7 +3240,7 @@ function Remove-Extras([string[]] $Only, [switch] $BackupsSaid) {
       Warn (T '{0} names more than one thing here ({1}): type one exactly: {2}' @($name, $list, (@($found | ForEach-Object { Format-Argument "$($_.Kind):$($_.Name)" }) -join ', '))); $failed++; continue
     }
     $extra = $found[0]
-    # When batrix manages that name in some case, only the extra's exact name removes the extra.
+    # When poly manages that name in some case, only the extra's exact name removes the extra.
     if ($owned.Count -gt 0 -and $extra.Name -cne $bare) {
       Warn (T '{0} names more than one thing here ({1}): to remove {2} {3}, type {4}' @($name, $list, $extra.Kind, $extra.Name, (Format-Argument "$($extra.Kind):$($extra.Name)"))); $failed++; continue
     }
@@ -2658,9 +3337,9 @@ function Show-List {
   & $row (T 'Persona') (Get-Persona)
   & $row (T 'Responses') (Get-Verbosity)
   & $row (T 'Permissions') (Get-PermissionMode)
-  # float.local.json may hold only the menu language or skill updates (skillRefs): nothing chosen yet.
+  # poly.local.json may hold only the menu language or skill updates (skillRefs): nothing chosen yet.
   if (-not @('components', 'mcp', 'plugins', 'skills' | Where-Object { $script:Local.Contains($_) })) {
-    Say 'Nothing chosen in float.local.json: everything in the repository is selected. Run batrix setup to choose.'
+    Say 'Nothing chosen in poly.local.json: everything in the repository is selected. Run poly setup to choose.'
   }
   Show-Tools
 }
@@ -2749,7 +3428,7 @@ function Show-Tools {
     $line = "  {0,-12} {1}" -f $state.Name, (Format-ToolState $state)
     if ($state.Status -eq 'update') { Say (Paint ok $line) } else { Say $line }
   }
-  Say (T 'Update one with: {0}' @('batrix tools <name>'))
+  Say (T 'Update one with: {0}' @('poly tools <name>'))
 }
 
 # Runs each named tool's update command. Returns how many failed.
@@ -2792,7 +3471,7 @@ function Test-All {
   foreach ($tool in Get-Tools) {
     if (-not (Test-Tool $tool.name)) { Drift-Note (T 'missing {0}, needed by {1}. Install: {2}' @($tool.name, (T $tool.neededBy), $tool.install)); continue }
     $state = Get-ToolState $tool
-    if ($state.Status -eq 'update') { Update-Note (T '{0}: update available {1} {2} {3}' @($tool.name, $state.Installed, [char] 0x2192, $state.Latest)) "batrix tools $($tool.name)" }
+    if ($state.Status -eq 'update') { Update-Note (T '{0}: update available {1} {2} {3}' @($tool.name, $state.Installed, [char] 0x2192, $state.Latest)) "poly tools $($tool.name)" }
     else { Ok "$($tool.name) $($state.Installed)" }
   }
 
@@ -2821,6 +3500,27 @@ function Test-All {
       $want = if ($wanted.Contains('permissions')) { $wanted['permissions']['defaultMode'] } else { $null }
       if ($have -ne $want) { Drift-Note "$label.permissions.defaultMode differs" } elseif ($null -ne $want) { Ok "$label.permissions.defaultMode" }
     }
+    # Gentle Shell's variables: with its package, as install sets them; without it (a run
+    # from a terminal), each one set must still name a file that is there.
+    if ($target.Contains('Env')) {
+      $have = if ($machine.Contains('env') -and $machine['env'] -is [System.Collections.IDictionary]) { $machine['env'] } else { [ordered]@{} }
+      foreach ($name in @($GentleEnv.Keys)) {
+        $value = if ($have.Contains($name)) { [string] $have[$name] } else { $null }
+        if ($null -ne $target.Env -and $target.Env.Contains($name)) {
+          $want = $target.Env[$name]
+          if ($null -eq $want -and (Test-Chosen 'components' 'workflow')) { Warn (T 'Gentle Shell has no {0} that Claude Code can use' @($GentleEnv[$name])) }
+          if ($value -ne $want) { Drift-Note "$label.env.$name differs"; continue }
+        }
+        if ($null -eq $value) { continue }
+        if (Test-Path -LiteralPath $value -PathType Leaf) { Ok "$label.env.$name" }
+        else { Drift-Note (T '{0} names a file that is not there: {1} (the next install from polymate fixes it)' @("$label.env.$name", $value)) }
+      }
+      foreach ($name in @($GentleAiEnv.Keys)) {
+        if ($null -eq $target.Env -or -not $target.Env.Contains($name)) { continue }
+        $value = if ($have.Contains($name)) { [string] $have[$name] } else { $null }
+        if ($value -ne $target.Env[$name]) { Drift-Note "$label.env.$name differs" } else { Ok "$label.env.$name" }
+      }
+    }
     foreach ($key in $Config.settings.replace) {
       if (-not $wanted.Contains($key)) { continue }
       if ($target.Contains('OwnsMode') -and $key -eq 'permissions') { continue }
@@ -2831,6 +3531,17 @@ function Test-All {
       $have = if ($machine.Contains($key)) { $machine[$key] } else { [ordered]@{} }
       $bad = @($wanted[$key].Keys | Where-Object { -not $have.Contains($_) -or -not (Same $have[$_] $wanted[$key][$_]) })
       if ($bad.Count -gt 0) { Drift-Note "$label.$key differs: $($bad -join ', ')" } else { Ok "$label.$key" }
+    }
+    # A Gentle AI hook whose program is gone: install's copy deleted, or a folder Gentle Shell replaced.
+    if ($machine.Contains('hooks')) {
+      foreach ($program in (Get-GentleAiHookPrograms $machine['hooks'])) {
+        if (-not (Test-Path -LiteralPath $program -PathType Leaf)) { Drift-Note (T "Gentle AI's hooks run {0}, which is not there (the next install from polymate fixes it)" @(Format-Home $program)) }
+      }
+    }
+    # Without install's copy, Gentle AI's hooks call the installer itself (Get-GentleAiOutput).
+    if ((Get-GentleAiOutput) -and $script:GentleAiRun.Bin) {
+      $copy = Get-GentleAiCopyPath $script:GentleAiRun.Bin
+      if ((Get-GentleAiHookTarget $script:GentleAiRun.Bin) -ne $copy) { Drift-Note (T "Gentle AI's hooks run its installer {0} because its copy {1} is not there (the next install writes it)" @((Format-Home $script:GentleAiRun.Bin), (Format-Home $copy))) }
     }
   }
 
@@ -2851,7 +3562,7 @@ function Test-All {
     if ($Offline) { Ok $skill.name; continue }
     $latest = Get-LatestRef $skill.repo
     if ($null -eq $latest) { Warn (T 'skill {0}: could not reach {1}' @($skill.name, $skill.repo)) }
-    elseif ($latest -ne $skill.ref) { Update-Note (T 'skill {0}: update available {1} {2} {3}' @($skill.name, $skill.ref.Substring(0, 7), [char] 0x2192, $latest.Substring(0, 7))) "batrix skills $($skill.name)$(Get-ProjectArgument)" }
+    elseif ($latest -ne $skill.ref) { Update-Note (T 'skill {0}: update available {1} {2} {3}' @($skill.name, $skill.ref.Substring(0, 7), [char] 0x2192, $latest.Substring(0, 7))) "poly skills $($skill.name)$(Get-ProjectArgument)" }
     else { Ok (T '{0} (latest)' @($skill.name)) }
   }
 
@@ -2863,19 +3574,19 @@ function Test-All {
     if (Test-PluginInstalled $id) { Ok $id } else { Drift-Note (T 'not installed: {0}' @($id)) }
   }
 
-  # Differences: what batrix installed and the repository dropped.
+  # Differences: what poly installed and the repository dropped.
   $dropped = Get-Dropped
   if ($dropped.Count -gt 0) {
     Section 'No longer in the repository'
-    foreach ($extra in $dropped) { Drift-Note (T 'no longer in the repository: {0} {1} ({2} removes it)' @($extra.Kind, $extra.Name, "batrix install -Prune$(Get-ProjectArgument)")) }
+    foreach ($extra in $dropped) { Drift-Note (T 'no longer in the repository: {0} {1} ({2} removes it)' @($extra.Kind, $extra.Name, "poly install -Prune$(Get-ProjectArgument)")) }
   }
 
   # Not differences: things this machine has on its own. Shown so they can be removed on purpose.
   $extras = Get-Extras
   $extras = @($extras | Where-Object { -not (Test-Dropped $_ $dropped) })
   if ($extras.Count -gt 0) {
-    Section 'Not managed by batrix'
-    foreach ($extra in $extras) { Say ((Paint muted "  $($extra.Kind) $($extra.Name)") + ' ' + (Paint faint "(batrix extras $(Format-Argument "$($extra.Kind):$($extra.Name)")$(Get-ProjectArgument))")) }
+    Section 'Not managed by poly'
+    foreach ($extra in $extras) { Say ((Paint muted "  $($extra.Kind) $($extra.Name)") + ' ' + (Paint faint "(poly extras $(Format-Argument "$($extra.Kind):$($extra.Name)")$(Get-ProjectArgument))")) }
   }
 
   if ($script:Drift -eq 0) { Done 'In sync.' }
@@ -2888,12 +3599,12 @@ function Test-All {
 }
 
 # ------------------------------------------------------------------ menus
-# Arrow keys (or j/k) move, space marks, enter confirms, esc goes back. BATRIX_KEYS
+# Arrow keys (or j/k) move, space marks, enter confirms, esc goes back. POLYMATE_KEYS
 # (comma-separated: Up, Down, Space, Enter, Escape, A, N) feeds the keys instead of the
 # keyboard, so the menus can be driven by tests.
 
 $script:KeyQueue = [System.Collections.Generic.Queue[string]]::new()
-if ($env:BATRIX_KEYS) { foreach ($key in $env:BATRIX_KEYS.Split(',')) { $script:KeyQueue.Enqueue($key.Trim()) } }
+if ($env:POLYMATE_KEYS) { foreach ($key in $env:POLYMATE_KEYS.Split(',')) { $script:KeyQueue.Enqueue($key.Trim()) } }
 $script:Scripted = $script:KeyQueue.Count -gt 0
 # Set while the menu waits for the background update check's answer (Start-UpdateCheck),
 # which is started once per run at most.
@@ -2902,7 +3613,7 @@ $script:CheckStarted = $false
 
 function Read-MenuKey {
   if ($script:Scripted) {
-    if ($script:KeyQueue.Count -eq 0) { throw 'BATRIX_KEYS ran out of keys' }
+    if ($script:KeyQueue.Count -eq 0) { throw 'POLYMATE_KEYS ran out of keys' }
     return $script:KeyQueue.Dequeue()
   }
   # While the background update check runs, look for its answer between keys.
@@ -2993,7 +3704,7 @@ $Logo = @(
 
 # This checkout's branch and commit, as "main @ 778a520", or '' when it is not a git checkout.
 $script:Version = $null
-function Get-BatrixVersion {
+function Get-PolyVersion {
   if ($null -ne $script:Version) { return $script:Version }
   $script:Version = ''
   if (Test-Path -LiteralPath (Join-Path $Root '.git')) {
@@ -3015,10 +3726,10 @@ function Join-Row([string] $Left, [string] $Right, [int] $Width) {
 
 # ------------------------------------------------------------------ update check
 # check-updates asks git, the tools' sources and the skills' repositories what is newer, and
-# saves the answer in batrix.cache.json (not committed; in BATRIX_STATE_DIR when set). The menu starts it in the background
+# saves the answer in poly.cache.json (not committed; in POLYMATE_STATE_DIR when set). The menu starts it in the background
 # when the saved answer is missing or older than $CheckEvery, and draws again when it lands.
 
-$CachePath = Join-Path $StateDir 'batrix.cache.json'
+$CachePath = Join-Path $StateDir 'poly.cache.json'
 $CheckEvery = [TimeSpan]::FromHours(6)
 $script:CacheRead = $null
 $script:CacheStamp = [datetime]::MinValue
@@ -3034,14 +3745,14 @@ function Get-UpdateCache {
   return $script:CacheRead
 }
 
-# What the saved answer says about one kind: 'floatAi' (commits behind, or $null), 'tools'
+# What the saved answer says about one kind: 'poly' (commits behind, or $null), 'tools'
 # or 'skills' (names; skills only when the answer was for this scope).
 function Get-CachedUpdates([string] $Kind) {
   # A file of another shape (edited by hand) counts as no answer.
   $cache = Get-UpdateCache
   if ($cache -isnot [System.Collections.IDictionary] -or -not $cache.Contains($Kind)) { return $null }
   $value = $cache[$Kind]
-  if ($Kind -eq 'floatAi') {
+  if ($Kind -eq 'poly') {
     if ($value -isnot [System.Collections.IDictionary] -or -not $value.Contains('behind')) { return $null }
     $behind = $value['behind']
     return $(if ($behind -is [int] -or $behind -is [long]) { [int] $behind } else { $null })
@@ -3051,9 +3762,9 @@ function Get-CachedUpdates([string] $Kind) {
   return , @($value | Where-Object { $_ -is [string] })
 }
 
-# The header's word on batrix itself: up to date, an update, or '' when nobody checked yet.
+# The header's word on poly itself: up to date, an update, or '' when nobody checked yet.
 function Get-UpdateStatus {
-  $behind = Get-CachedUpdates 'floatAi'
+  $behind = Get-CachedUpdates 'poly'
   if ($null -eq $behind) { return '' }
   if ($behind -gt 0) { return Paint warn "$([char] 0x2605) $(T 'update available')" }
   return Paint ok "$([char] 0x2713) $(T 'up to date')"
@@ -3062,7 +3773,7 @@ function Get-UpdateStatus {
 # The star a main-menu option gets when the saved answer has something for it, else ''.
 function Get-UpdateBadge([string] $Kind) {
   $found = Get-CachedUpdates $Kind
-  if ($Kind -eq 'floatAi') { return $(if ($null -ne $found -and $found -gt 0) { Paint warn "$([char] 0x2605) $(T 'new version')" } else { '' }) }
+  if ($Kind -eq 'poly') { return $(if ($null -ne $found -and $found -gt 0) { Paint warn "$([char] 0x2605) $(T 'new version')" } else { '' }) }
   $count = @($found).Count
   if ($null -eq $found -or $count -eq 0) { return '' }
   return Paint warn "$([char] 0x2605) $(if ($count -eq 1) { T '{0} update' @($count) } else { T '{0} updates' @($count) })"
@@ -3095,23 +3806,23 @@ function Save-UpdateCheck {
   Write-Json $CachePath ([ordered]@{
       checked = (Get-Date).ToUniversalTime().ToString('o')
       scope = [string] $script:ProjectDir
-      floatAi = [ordered]@{ behind = $behind }
+      poly = [ordered]@{ behind = $behind }
       tools = [string[]] $tools
       skills = [string[]] $skills
     })
 }
 
 # Starts check-updates in the background when the saved answer is missing or old, and returns
-# whether the menu should watch for it. Never with scripted keys or BATRIX_NO_UPDATE_CHECK set.
+# whether the menu should watch for it. Never with scripted keys or POLYMATE_NO_UPDATE_CHECK set.
 function Start-UpdateCheck {
-  if ($script:CheckStarted -or $script:Scripted -or [Console]::IsOutputRedirected -or [Console]::IsInputRedirected -or $env:BATRIX_NO_UPDATE_CHECK) { return $script:WatchCache }
+  if ($script:CheckStarted -or $script:Scripted -or [Console]::IsOutputRedirected -or [Console]::IsInputRedirected -or $env:POLYMATE_NO_UPDATE_CHECK) { return $script:WatchCache }
   $cache = Get-UpdateCache
   $checked = [datetime]::MinValue
   if ($null -ne $cache -and [datetime]::TryParse([string] $cache['checked'], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref] $checked) -and
     [string] $cache['scope'] -eq [string] $script:ProjectDir -and (Get-Date).ToUniversalTime() - $checked.ToUniversalTime() -lt $CheckEvery) { return $false }
   try {
     $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
-    $arguments = @('-NoProfile', '-NonInteractive', '-File', (Join-Path $Root 'batrix.ps1'), 'check-updates')
+    $arguments = @('-NoProfile', '-NonInteractive', '-File', (Join-Path $Root 'poly.ps1'), 'check-updates')
     if ($script:ProjectDir) { $arguments += @('-Project', $script:ProjectDir) }
     foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
     # Its own input and output, so it never reads the keys or draws over the menu.
@@ -3152,7 +3863,7 @@ function Add-Header([switch] $Compact) {
     $side = Paint accent ([string] [char] 0x2551)
     $status = Get-UpdateStatus
     $tagText = T 'Your Claude Code setup, on any machine.'
-    # The scope (and whether batrix is up to date) gets what the tagline leaves, at least 12.
+    # The scope (and whether poly is up to date) gets what the tagline leaves, at least 12.
     $right = if ($status) { $status } else { '' }
     $room = $inner - $(if ($right) { (Get-VisibleLength $right) + 2 } else { 0 })
     $badge = Get-ScopeBadge ([Math]::Min([Math]::Max(12, $room - $tagText.Length - 2), [Math]::Max(3, $room)))
@@ -3161,7 +3872,7 @@ function Add-Header([switch] $Compact) {
     $tag = Paint muted (Limit-Text $tagText ([Math]::Max(1, $inner - (Get-VisibleLength $right) - 2)))
     $rows = @(
       (Paint-Gradient $Logo[0])
-      (Join-Row (Paint-Gradient $Logo[1]) (Paint faint (Get-BatrixVersion)) $inner)
+      (Join-Row (Paint-Gradient $Logo[1]) (Paint faint (Get-PolyVersion)) $inner)
       (Join-Row $tag $right $inner)
     )
     Add-Line ('  ' + (Paint accent ([string] [char] 0x2554 + $edge * ($inner + 2) + [char] 0x2557)))
@@ -3170,7 +3881,7 @@ function Add-Header([switch] $Compact) {
     return
   } else {
     $room = $width - 2 - 2
-    $left = (Paint accent ([string] [char] 0x25C6)) + ' ' + (Paint text 'batrix' -Bold)
+    $left = (Paint accent ([string] [char] 0x25C6)) + ' ' + (Paint text 'poly' -Bold)
     $sep = "  $([char] 0x203A)  "
     $crumbs = @($script:Crumbs)
     $crumbsLength = 0
@@ -3476,8 +4187,10 @@ function Wait-Menu {
 function Get-SkillDescription([string] $Name) {
   if ($script:SkillText.Contains($Name)) { return [string] $script:SkillText[$Name] }
   $path = Join-Path $RepoClaude "skills/$Name/SKILL.md"
-  # A skill batrix takes from Gentle Shell is described by Gentle Shell's copy.
+  # A skill poly takes from Gentle Shell is described by Gentle Shell's copy.
   if (-not (Test-Path -LiteralPath $path) -and $GentleSkills -contains $Name -and (Test-GentlePackage)) { $path = Join-Path $GentlePackage "skills/$Name/SKILL.md" }
+  # One only Gentle AI's installer brings, by its copy once a run wrote it (the menu runs no installer for it).
+  if (-not (Test-Path -LiteralPath $path) -and $null -ne $script:GentleAiRun -and $script:GentleAiRun.Dir) { $path = Join-Path $script:GentleAiRun.Dir "skills/$Name/SKILL.md" }
   if (-not (Test-Path -LiteralPath $path)) { return '' }
   $text = Read-Text $path
   $line = [regex]::Match($text, '(?m)^description:\s*"?(.*?)"?\s*$').Groups[1].Value
@@ -3517,7 +4230,7 @@ function Get-AgentIntro {
   return , $lines
 }
 
-# The choices to start setup from: float.local.json, else everything in the repository.
+# The choices to start setup from: poly.local.json, else everything in the repository.
 function Get-CurrentChoices {
   $settings = Expand-Tokens (Get-RepoSettings)
   $plugins = @($settings['enabledPlugins'].Keys | Where-Object { $settings['enabledPlugins'][$_] })
@@ -3564,10 +4277,35 @@ function Save-Choices($Choices) {
 }
 
 # ------------------------------------------------------------------ api
-# batrix api state: the choices, what can be chosen, the scope, the version and the saved
-# update check, as one JSON object. batrix api save [<file>]: choices as JSON (from the file,
-# else from standard input) merged over the current ones, checked, then saved to float.local.json.
+# poly api state: the choices, what can be chosen, the scope, the version and the saved
+# update check, as one JSON object. poly api save [<file>]: choices as JSON (from the file,
+# else from standard input) merged over the current ones, checked, then saved to poly.local.json.
 # Both answer in JSON; a refused save exits 1 with {"error": ...}.
+
+# Where a skill poly keeps is installed, for api state. claude: ok, outdated (differs from
+# what install puts there), or missing. gentle: builtin for the skills poly takes from
+# Gentle Shell (they come with it), else $null (poly does not put them there).
+function Get-RepoSkillInstalled([string] $Name) {
+  $target = Join-Path $ClaudeDir "skills/$Name"
+  $claude = 'missing'
+  if (Test-Path -LiteralPath (Join-Path $target 'SKILL.md')) {
+    $claude = 'ok'
+    if ($GentleSkills -contains $Name -and (Test-GentlePackage)) {
+      $files = Get-GentleSkillFiles $Name
+      if ($null -ne $files -and (Get-FolderDiff $target $files).Changed.Count -gt 0) { $claude = 'outdated' }
+    }
+  }
+  return [ordered]@{ claude = $claude; gentle = $(if ($GentleSkills -contains $Name) { 'builtin' } else { $null }) }
+}
+
+# Where a catalog skill is installed, for api state: Get-SkillState in the Claude Code
+# folder and in Gentle Shell's (ok, outdated, untracked or missing); gentle is $null when
+# Gentle Shell was not found or the scope is a project, where poly does not put it.
+function Get-CatalogSkillInstalled($Skill) {
+  $skill = Resolve-Skill $Skill
+  $gentle = if (-not $script:ProjectDir -and $GentleDir) { Get-SkillState $skill (Join-Path $GentleDir 'skills') } else { $null }
+  return [ordered]@{ claude = Get-SkillState $skill; gentle = $gentle }
+}
 
 function Get-ApiState {
   $descriptions = $Config.descriptions
@@ -3581,7 +4319,7 @@ function Get-ApiState {
     $components += , (& $option "mcp:$name" $name $(if ($descriptions.mcp.Contains($name)) { T $descriptions.mcp[$name] } else { '' }))
   }
   return [ordered]@{
-    version = Get-BatrixVersion
+    version = Get-PolyVersion
     scope = [ordered]@{ project = [string] $script:ProjectDir; label = Get-ScopeLabel }
     language = $script:Language
     choices = $choices
@@ -3596,14 +4334,14 @@ function Get-ApiState {
         (& $option 'bypass' (T 'Act without asking') (T 'faster: Claude edits files and runs commands on its own')))
       components = $components
       plugins = @(foreach ($id in $choices.allPlugins) { , [ordered]@{ id = $id; name = $id.Split('@')[0]; source = $id.Split('@')[-1] } })
-      skills = @(@(foreach ($name in (Get-RepoSkillNames)) { , [ordered]@{ name = $name; kind = 'repository'; description = Get-SkillDescription $name } }) +
-        @(foreach ($skill in $Catalog) { , [ordered]@{ name = $skill.name; kind = 'catalog'; description = $(if ($script:SkillText.Contains($skill.name)) { $script:SkillText[$skill.name] } else { $skill.description }); repo = $skill.repo } }))
+      skills = @(@(foreach ($name in (Get-RepoSkillNames)) { , [ordered]@{ name = $name; kind = 'repository'; description = Get-SkillDescription $name; installed = Get-RepoSkillInstalled $name } }) +
+        @(foreach ($skill in $Catalog) { , [ordered]@{ name = $skill.name; kind = 'catalog'; description = $(if ($script:SkillText.Contains($skill.name)) { $script:SkillText[$skill.name] } else { $skill.description }); repo = $skill.repo; installed = Get-CatalogSkillInstalled $skill } }))
       modelPresets = @(@(foreach ($name in @($presets.Keys)) { , [ordered]@{ value = $name; detail = T $presets[$name]['description']; agents = $presets[$name]['agents'] } }) +
         @(, [ordered]@{ value = 'custom'; detail = T 'choose the model and effort of each agent'; agents = $null }))
       models = $ValidModels
       efforts = $ValidEfforts
     }
-    updates = [ordered]@{ floatAi = Get-CachedUpdates 'floatAi'; tools = Get-CachedUpdates 'tools'; skills = Get-CachedUpdates 'skills' }
+    updates = [ordered]@{ poly = Get-CachedUpdates 'poly'; tools = Get-CachedUpdates 'tools'; skills = Get-CachedUpdates 'skills' }
   }
 }
 
@@ -3725,7 +4463,7 @@ function Get-Summary($Choices) {
   return , (Format-BoxLines $rows.ToArray() $width)
 }
 
-# The folder batrix was started from, offered as the project in the scope step.
+# The folder poly was started from, offered as the project in the scope step.
 $StartDir = (Get-Location).Path
 
 # $Path with the home folder shown as ~, to keep the menus short.
@@ -3741,7 +4479,7 @@ function Select-Scope {
   )
   $intro = @(T 'Global sets up Claude Code for you everywhere. A project setup travels with the repository, so the whole team gets it.')
   if (Test-HomeFolder $here) {
-    $intro = @(T 'Global sets up Claude Code for you everywhere. To set up one project, open batrix inside that project folder.')
+    $intro = @(T 'Global sets up Claude Code for you everywhere. To set up one project, open poly inside that project folder.')
   } else {
     $options += New-Option 'project' (T 'This project') (Format-Home $here) (T 'Installs into .claude and .mcp.json inside this folder, so it applies to this folder only and can be committed with it. Themes and plugin options stay global, as Claude Code reads them only from your user folder.')
   }
@@ -3816,7 +4554,7 @@ function Invoke-Setup {
           $choices.plugins = $value; $step++
         }
         6 {
-          $kept = T 'Kept in batrix'
+          $kept = T 'Kept in poly'
           $remote = T 'From their own repositories'
           $options = @(foreach ($name in (Get-RepoSkillNames)) { New-Option $name $name (Get-SkillDescription $name) '' $kept }) +
             @(foreach ($skill in $Catalog) {
@@ -3878,7 +4616,7 @@ function Invoke-ToolsMenu {
     })
   $checked = @($states | Where-Object { $_.Status -eq 'update' -and $_.Command } | ForEach-Object Name)
   $script:Crumbs = @(T 'Update tools')
-  try { $chosen = Select-Many (T 'Update tools') $options $checked @(T 'The programs batrix uses. Marked: the ones with a newer version and an update command.') }
+  try { $chosen = Select-Many (T 'Update tools') $options $checked @(T 'The programs poly uses. Marked: the ones with a newer version and an update command.') }
   finally { $script:Crumbs = @() }
   if ($null -eq $chosen) { return }
   Show-Page (T 'Update tools')
@@ -3887,11 +4625,11 @@ function Invoke-ToolsMenu {
   if ($failed -gt 0) { Warn (T '{0} tool(s) could not be updated' @($failed)) } else { Say (T 'Done. Restart Claude Code so it uses the new versions.') }
 }
 
-# CLAUDE.md and backups: the .md files batrix saved.
+# CLAUDE.md and backups: the .md files poly saved.
 function Invoke-ClaudeMdMenu {
   $options = @(
-    New-Option 'backups' (T 'Show backups') (T 'the .md files batrix saved before replacing them, with their paths')
-    New-Option 'optimize' (T 'Optimize your CLAUDE.md') (T "Claude tightens your own rules and finds the ones that clash with batrix's (uses your Claude account's usage)")
+    New-Option 'backups' (T 'Show backups') (T 'the .md files poly saved before replacing them, with their paths')
+    New-Option 'optimize' (T 'Optimize your CLAUDE.md') (T "Claude tightens your own rules and finds the ones that clash with poly's (uses your Claude account's usage)")
   )
   $script:Crumbs = @(T 'CLAUDE.md and backups')
   try { $choice = Select-One (T 'CLAUDE.md and backups') $options 'backups' }
@@ -3907,7 +4645,7 @@ function Invoke-ClaudeMdMenu {
 function Invoke-ExtrasMenu {
   Show-Page (T 'Remove extras')
   $extras = Get-Extras
-  if ($extras.Count -eq 0) { Say (T 'Nothing here is outside batrix.'); return }
+  if ($extras.Count -eq 0) { Say (T 'Nothing here is outside poly.'); return }
   $options = @(foreach ($extra in $extras) {
       $detail = switch ($extra.Kind) {
         'plugin' { T 'Uninstalled with claude plugin uninstall; its data is kept.' }
@@ -3917,7 +4655,7 @@ function Invoke-ExtrasMenu {
       New-Option "$($extra.Kind):$($extra.Name)" $extra.Name '' $detail (Get-ExtraKind $extra.Kind)
     })
   $script:Crumbs = @(T 'Remove extras')
-  try { $chosen = Select-Many (T 'Remove extras') $options @() @(T 'Plugins, MCP servers and skills on this machine that batrix does not manage. They still use context in every session. Mark the ones to remove.') }
+  try { $chosen = Select-Many (T 'Remove extras') $options @() @(T 'Plugins, MCP servers and skills on this machine that poly does not manage. They still use context in every session. Mark the ones to remove.') }
   finally { $script:Crumbs = @() }
   if ($null -eq $chosen) { return }
   Show-Page (T 'Remove extras')
@@ -3932,13 +4670,13 @@ function Invoke-SkillsMenu {
   $states = @(foreach ($entry in $Catalog) { if (Test-SkillWanted $entry) { Get-SkillUpdateState $entry } })
   if ($states.Count -eq 0) { Say (T 'No skill from another repository is selected.'); return }
   $options = @(foreach ($state in $states) {
-      $detail = (T 'Repository: {0}' @($state.Skill.repo -replace '\.git$', '')) + "`n" + (T 'Pinned by batrix: {0}' @($state.Pinned.Substring(0, 7)))
+      $detail = (T 'Repository: {0}' @($state.Skill.repo -replace '\.git$', '')) + "`n" + (T 'Pinned by poly: {0}' @($state.Pinned.Substring(0, 7)))
       if ($state.Local) { $detail += "`n" + (T 'Updated on this machine: {0}' @($state.Skill.ref.Substring(0, 7))) }
       New-Option $state.Name $state.Name (Format-SkillUpdateState $state) $detail
     })
   $checked = @($states | Where-Object Status -in @('update', 'replaced') | ForEach-Object Name)
   $script:Crumbs = @(T 'Update skills')
-  try { $chosen = Select-Many (T 'Update skills') $options $checked @(T 'Skills installed from their own repositories. Marked: the ones with a newer commit. The update stays on this machine until batrix pins another commit.') }
+  try { $chosen = Select-Many (T 'Update skills') $options $checked @(T 'Skills installed from their own repositories. Marked: the ones with a newer commit. The update stays on this machine until poly pins another commit.') }
   finally { $script:Crumbs = @() }
   if ($null -eq $chosen) { return }
   Show-Page (T 'Update skills')
@@ -3959,7 +4697,7 @@ function Select-Language {
 
 # Asks for the language the first time the menus open on this machine.
 function Confirm-Language {
-  if ($env:BATRIX_LANG -or (Get-SavedLanguage)) { return }
+  if ($env:POLYMATE_LANG -or (Get-SavedLanguage)) { return }
   [void] (Select-Language)
 }
 
@@ -3971,18 +4709,18 @@ function Get-MainOptions {
   $options = @(
     New-Option 'setup' (T 'Set up') (T 'choose where, persona, components, plugins, skills and models, then install') '' $setUp
     New-Option 'models' (T 'Subagent models') (T 'a preset, or a model and effort per agent') '' $setUp
-    New-Option 'upgrade' (T 'Update batrix') (T 'get the latest version and reinstall with your choices') '' $keep (Get-UpdateBadge 'floatAi')
+    New-Option 'upgrade' (T 'Update poly') (T 'get the latest version and reinstall with your choices') '' $keep (Get-UpdateBadge 'poly')
     New-Option 'tools' (T 'Update tools') (T 'claude, codegraph, engram, git, node: see versions and update them') '' $keep (Get-UpdateBadge 'tools')
     New-Option 'skills' (T 'Update skills') (T 'skills from their own repositories: see commits and update them') '' $keep (Get-UpdateBadge 'skills')
-    New-Option 'extras' (T 'Remove extras') (T 'plugins, MCP servers and skills batrix does not manage') '' $keep
+    New-Option 'extras' (T 'Remove extras') (T 'plugins, MCP servers and skills poly does not manage') '' $keep
     New-Option 'doctor' (T 'Check') (T 'what differs from your choices') '' $keep
-    New-Option 'list' (T 'List everything') (T 'what batrix can install and what is installed') '' $keep
+    New-Option 'list' (T 'List everything') (T 'what poly can install and what is installed') '' $keep
   )
   $options += New-Option 'claudemd' (T 'CLAUDE.md and backups') (T 'see the .md backups, or tighten your own rules with Claude') '' $more
   if (-not $script:ProjectDir) { $options += New-Option 'export' (T "Save this machine's changes") (T 'copy them into the repository, then review with git diff') '' $more }
   if ($script:ProjectDir) { $options += New-Option 'global' (T 'Switch to global') (T 'work on the setup for every project') '' $more }
   elseif ($StartDir -ne $Root -and -not (Test-HomeFolder $StartDir)) { $options += New-Option 'project' (T 'Switch to this project') (Format-Home $StartDir) '' $more }
-  if (-not (Test-Tool 'batrix')) { $options += New-Option 'link' (T 'Add the batrix command') (T 'open this menu from any folder by typing batrix') '' $more }
+  if (-not (Test-Tool 'poly')) { $options += New-Option 'link' (T 'Add the poly command') (T 'open this menu from any folder by typing poly') '' $more }
   $options += New-Option 'language' 'Language / Idioma' $(if ($script:Language -eq 'es') { 'Español' } else { 'English' }) '' $more
   $options += New-Option 'quit' (T 'Quit') '' '' $more
   return , $options
@@ -4004,7 +4742,7 @@ function Invoke-Menu {
       'upgrade' {
         $code = Invoke-Upgrade
         if ($code -ne 0) { Warn (T 'the update did not finish (exit code {0})' @($code)) }
-        elseif (-not $DryRun) { Say (T 'Updated. Quit and reopen batrix so the new version runs: this menu is still running the old one.') }
+        elseif (-not $DryRun) { Say (T 'Updated. Quit and reopen poly so the new version runs: this menu is still running the old one.') }
       }
       'tools' { Invoke-ToolsMenu }
       'skills' { Invoke-SkillsMenu }
@@ -4057,19 +4795,19 @@ function Invoke-Install([switch] $Preview) {
 
 # ------------------------------------------------------------------ upgrade and link
 
-# Pulls the latest batrix, then installs it with a fresh process, so the new script runs.
+# Pulls the latest poly, then installs it with a fresh process, so the new script runs.
 # Returns the exit code: 1 when the pull fails, otherwise the install's.
 function Invoke-Upgrade {
-  Section 'Update batrix'
+  Section 'Update poly'
   # The copy that ships with an app is never pulled: the app's own update replaces it.
-  if ($Bundled) { Warn (T 'this batrix ships with the app and updates with it: update the app to get a newer batrix'); return 1 }
+  if ($Bundled) { Warn (T 'this poly ships with the app and updates with it: update the app to get a newer poly'); return 1 }
   Step (T '{0} in {1}' @('git pull --ff-only', (Format-Home $Root)))
   if (-not $DryRun) {
     # A local branch with no remote branch to follow has nothing to pull: say so, instead of git's advice.
     $upstream = "$(git -C $Root rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null)".Trim()
     if ($LASTEXITCODE -ne 0 -or $upstream -eq '') {
       $branch = "$(git -C $Root rev-parse --abbrev-ref HEAD 2>$null)".Trim()
-      Warn (T 'the batrix folder is on branch {0}, which follows no remote branch: run git -C "{1}" switch main, then try again' @($branch, $Root))
+      Warn (T 'the poly folder is on branch {0}, which follows no remote branch: run git -C "{1}" switch main, then try again' @($branch, $Root))
       return 1
     }
     git -C $Root pull --ff-only | Out-Host
@@ -4077,7 +4815,7 @@ function Invoke-Upgrade {
     # The checkout is now at its upstream, whatever the install after it does: the saved check is stale.
     Clear-UpdateCache
   }
-  $arguments = @('-NoProfile', '-File', (Join-Path $Root 'batrix.ps1'), 'install')
+  $arguments = @('-NoProfile', '-File', (Join-Path $Root 'poly.ps1'), 'install')
   if ($script:ProjectDir) { $arguments += @('-Project', $script:ProjectDir) }
   if ($Prune) { $arguments += '-Prune' }
   if ($SkipPlugins) { $arguments += '-SkipPlugins' }
@@ -4094,38 +4832,78 @@ function Invoke-Upgrade {
     $process.WaitForExit()
     $code = $process.ExitCode
   }
-  # The install wrote float.local.json (its record of what it installed): a menu that stays
+  # The install wrote poly.local.json (its record of what it installed): a menu that stays
   # open must save its next choices over that file, not over what it read before.
   $script:Local = Read-Local $script:LocalPath
   return $code
 }
 
-# A batrix command on the PATH that opens this checkout's menu from any folder.
+# A poly command on the PATH that opens this checkout's menu from any folder.
 # Exit codes: 0 written and on PATH, 3 written but the folder is not on PATH (the line to add is printed).
-# Where the batrix command goes and what it holds.
+# Where the poly command goes and what it holds.
 function Get-LinkTarget {
-  $script = Join-Path $Root 'batrix.ps1'
-  $bin = if ($env:BATRIX_BIN) { $env:BATRIX_BIN }
-    elseif ($IsWindows) { Join-Path $env:LOCALAPPDATA 'batrix/bin' }
+  $script = Join-Path $Root 'poly.ps1'
+  $bin = if ($env:POLYMATE_BIN) { $env:POLYMATE_BIN }
+    elseif ($IsWindows) { Join-Path $env:LOCALAPPDATA 'poly/bin' }
     else { Join-Path $HomeDir '.local/bin' }
-  $file = Join-Path $bin $(if ($IsWindows) { 'batrix.cmd' } else { 'batrix' })
+  $file = Join-Path $bin $(if ($IsWindows) { 'poly.cmd' } else { 'poly' })
   # Quotes and percent signs in the path would otherwise end the string or expand as variables.
   $text = if ($IsWindows) { "@echo off`r`npwsh -NoProfile -File `"$($script.Replace('%', '%%'))`" %*`r`n" }
     else { "#!/bin/sh`nexec pwsh -NoProfile -File '$($script.Replace("'", "'\''"))' `"`$@`"`n" }
   return [pscustomobject]@{ Bin = $bin; File = $file; Text = $text }
 }
 
-# Every install adds the batrix command when it is missing, so it does not depend on the installer.
+# The batrix.ps1 that a batrix command Install-Link wrote runs: the path after -File, quoted
+# for cmd.exe or for sh. $null for any other file.
+function Get-FormerLinkScript([string] $Text) {
+  $match = [regex]::Match($Text, @'
+pwsh -NoProfile -File (?:"([^"\r\n]+)"|'((?:[^'\r\n]|'\\'')+)')
+'@)
+  if (-not $match.Success) { return $null }
+  $path = if ($match.Groups[1].Success) { $match.Groups[1].Value.Replace('%%', '%') }
+    else { $match.Groups[2].Value.Replace("'\''", "'") }
+  # Either separator: a command written on Windows names a Windows path wherever it is read.
+  if (($path -split '[\\/]')[-1] -ne 'batrix.ps1') { return $null }
+  return $path
+}
+
+# Before the rename the command was batrix, written next to where poly goes (on Windows in
+# its own batrix/bin folder). It ran batrix.ps1: remove it when that script is gone or is this
+# kit's own former one, and keep one that runs a batrix.ps1 still there elsewhere.
+function Remove-FormerLink {
+  $bin = if ($env:POLYMATE_BIN) { $env:POLYMATE_BIN }
+    elseif ($IsWindows) { Join-Path $env:LOCALAPPDATA 'batrix/bin' }
+    else { Join-Path $HomeDir '.local/bin' }
+  $file = Join-Path $bin $(if ($IsWindows) { 'batrix.cmd' } else { 'batrix' })
+  if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return }
+  $script = Get-FormerLinkScript ([IO.File]::ReadAllText($file))
+  if (-not $script) { return }
+  $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+  $own = try { [string]::Equals([IO.Path]::GetFullPath($script), [IO.Path]::GetFullPath((Join-Path $Root 'batrix.ps1')), $comparison) } catch { $false }
+  if (-not $own -and (Test-Path -LiteralPath $script -PathType Leaf)) { return }
+  Step (T 'remove the former command {0}' @($file))
+  if ($DryRun) { return }
+  Remove-Item -LiteralPath $file -Force
+  # Its own folder goes too once empty; an empty folder left on the PATH does no harm.
+  if ($IsWindows -and -not $env:POLYMATE_BIN) {
+    foreach ($dir in @($bin, (Split-Path -Parent $bin))) {
+      if ((Test-Path -LiteralPath $dir) -and -not (Get-ChildItem -LiteralPath $dir -Force)) { Remove-Item -LiteralPath $dir -Force }
+    }
+  }
+}
+
+# Every install adds the poly command when it is missing, so it does not depend on the installer.
 function Install-LinkIfMissing {
   if ($script:ProjectDir) { return }
+  Remove-FormerLink
   $target = Get-LinkTarget
-  if ((Test-Tool 'batrix') -or ((Test-Path -LiteralPath $target.File) -and [IO.File]::ReadAllText($target.File) -eq $target.Text)) { return }
-  Section 'batrix command'
+  if ((Test-Tool 'poly') -or ((Test-Path -LiteralPath $target.File) -and [IO.File]::ReadAllText($target.File) -eq $target.Text)) { return }
+  Section 'poly command'
   [void] (Install-Link)
 }
 
 function Install-Link {
-  $script = Join-Path $Root 'batrix.ps1'
+  $script = Join-Path $Root 'poly.ps1'
   $onWindows = $IsWindows
   $target = Get-LinkTarget
   $bin = $target.Bin
@@ -4136,8 +4914,9 @@ function Install-Link {
   New-Item -ItemType Directory -Path $bin -Force | Out-Null
   [IO.File]::WriteAllText($file, $text, [Text.UTF8Encoding]::new($false))
   if (-not $onWindows) { chmod +x $file }
+  Remove-FormerLink
   $separator = [IO.Path]::PathSeparator
-  if ($onWindows -and -not $env:BATRIX_BIN) {
+  if ($onWindows -and -not $env:POLYMATE_BIN) {
     # Read the user PATH as stored (unexpanded, same value kind) so %VARS% in it survive.
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
     try {
@@ -4149,8 +4928,8 @@ function Install-Link {
         Step (T 'add {0} to your PATH' @($bin))
         $key.SetValue('Path', ((@($parts) + $bin) -join $separator), $kind)
         # Setting and removing a temporary variable broadcasts the change to running programs.
-        [Environment]::SetEnvironmentVariable('BATRIX_PATH_REFRESH', '1', 'User')
-        [Environment]::SetEnvironmentVariable('BATRIX_PATH_REFRESH', $null, 'User')
+        [Environment]::SetEnvironmentVariable('POLYMATE_PATH_REFRESH', '1', 'User')
+        [Environment]::SetEnvironmentVariable('POLYMATE_PATH_REFRESH', $null, 'User')
       }
     }
     finally { $key.Dispose() }
@@ -4166,7 +4945,7 @@ function Install-Link {
     return 3
   }
   # Inside a live install, the line joins install's summary box: Done there would close the screen early.
-  $next = 'Open a new terminal and run batrix from any folder (batrix setup -Project . for one project).'
+  $next = 'Open a new terminal and run poly from any folder (poly setup -Project . for one project).'
   if ($script:Live) { Note $next } else { Done (T 'Done. {0}' @(T $next)) }
   return 0
 }
@@ -4189,7 +4968,7 @@ $Interactive = $Command -in @('', 'setup', 'models') -and -not $script:Scripted 
 try {
   switch ($Command) {
     '' {
-      if ([Console]::IsInputRedirected -and -not $script:Scripted) { Say 'The menu needs a terminal. Run batrix install, doctor, export or list instead.'; exit 2 }
+      if ([Console]::IsInputRedirected -and -not $script:Scripted) { Say 'The menu needs a terminal. Run poly install, doctor, export or list instead.'; exit 2 }
       Clear-Screen
       Confirm-Language
       Invoke-Menu
@@ -4223,4 +5002,5 @@ finally {
   if ($Interactive) { [Console]::Out.Write("$Esc[?25h") }
   if ($OutputEncodingWas) { try { [Console]::OutputEncoding = $OutputEncodingWas } catch { } }
   foreach ($dir in $script:Checkouts.Values) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+  Remove-GentleAiStage
 }

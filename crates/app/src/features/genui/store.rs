@@ -1,5 +1,5 @@
 //! What generative UI keeps in the app's data folder
-//! (`<data>/batrix-ai/`): saved templates, one JSON file each in
+//! (`<data>/polymate/`): saved templates, one JSON file each in
 //! `genui-templates/` (format in `gentle_core::genui::template`), and the
 //! surfaces pinned per conversation in `genui-pins.json`
 //! (`{"sessions": {"<session file>": ["id", …]}}`).

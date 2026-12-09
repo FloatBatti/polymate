@@ -1,16 +1,16 @@
-# batrix-ai-server
+# polymate-server
 
-The headless Gentle Shell server: agent sessions on a machine without a desktop (a build box, a cloud VM, a home server) that keep running while no batrix-ai is connected. The app reaches it over SSH or Tailscale, opens sessions there, and finds them again after you disconnect.
+The headless Gentle Shell server: agent sessions on a machine without a desktop (a build box, a cloud VM, a home server) that keep running while no Polymate is connected. The app reaches it over SSH or Tailscale, opens sessions there, and finds them again after you disconnect.
 
 ## Install
 
 Linux (any distribution, x86-64 or ARM64) and macOS:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/FloatBatti/batrix-ai/main/packaging/server/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/FloatBatti/polymate/main/packaging/server/install.sh | sh
 ```
 
-It downloads the latest release, checks its SHA-256 and installs `batrix-ai-server` into `~/.local/bin` (`--system` for `/usr/local/bin`, `--prefix DIR` elsewhere, `--version X.Y.Z` for another release, `--dry-run` to see what it would do). Pass options after `sh -s --`:
+It downloads the latest release, checks its SHA-256 and installs `polymate-server` into `~/.local/bin` (`--system` for `/usr/local/bin`, `--prefix DIR` elsewhere, `--version X.Y.Z` for another release, `--dry-run` to see what it would do). Pass options after `sh -s --`:
 
 ```sh
 curl -fsSL …/install.sh | sh -s -- --service              # also start it with the machine
@@ -20,12 +20,12 @@ curl -fsSL …/install.sh | sh -s -- --service -- --tailnet # … listening on T
 Windows 10 or 11 (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/FloatBatti/batrix-ai/main/packaging/server/install.ps1 | iex
+irm https://raw.githubusercontent.com/FloatBatti/polymate/main/packaging/server/install.ps1 | iex
 ```
 
-It installs into `%LOCALAPPDATA%\Programs\batrix-ai-server` and adds it to your user PATH. For options: `& ([scriptblock]::Create((irm …/install.ps1))) -Service -ServiceArgs '--tailnet'`.
+It installs into `%LOCALAPPDATA%\Programs\polymate-server` and adds it to your user PATH. For options: `& ([scriptblock]::Create((irm …/install.ps1))) -Service -ServiceArgs '--tailnet'`.
 
-Or download the archive for your system from the [releases](https://github.com/FloatBatti/batrix-ai/releases) and put `batrix-ai-server` on your PATH.
+Or download the archive for your system from the [releases](https://github.com/FloatBatti/polymate/releases) and put `polymate-server` on your PATH.
 
 The machine also needs Gentle Shell itself (`gentle-shell`), signed in to a provider: the server starts it for each session.
 
@@ -33,11 +33,11 @@ The machine also needs Gentle Shell itself (`gentle-shell`), signed in to a prov
 
 | Command | What it does |
 | --- | --- |
-| `batrix-ai-server install [--tailnet]` | Start it now and with the machine: a systemd user service on Linux (with linger, so it keeps running logged out), a launchd agent on macOS, the account's Run key on Windows. Run it again after updating the binary: it replaces the running server, whose sessions stop |
-| `batrix-ai-server start [--tailnet]` | Start it in the background now |
-| `batrix-ai-server status` | Whether it runs, and its sessions |
-| `batrix-ai-server stop` | Stop it and its sessions |
-| `batrix-ai-server uninstall` | Undo `install` |
+| `polymate-server install [--tailnet]` | Start it now and with the machine: a systemd user service on Linux (with linger, so it keeps running logged out), a launchd agent on macOS, the account's Run key on Windows. Run it again after updating the binary: it replaces the running server, whose sessions stop |
+| `polymate-server start [--tailnet]` | Start it in the background now |
+| `polymate-server status` | Whether it runs, and its sessions |
+| `polymate-server stop` | Stop it and its sessions |
+| `polymate-server uninstall` | Undo `install` |
 
 You don't have to start it: connecting over SSH starts it on demand.
 
@@ -45,7 +45,7 @@ How it all works, with diagrams: [`docs/remote.md`](../../docs/remote.md).
 
 ## Connect
 
-In batrix-ai: Configuration → Remote access → Machines → Server address:
+In polymate: Configuration → Remote access → Machines → Server address:
 
 - `ssh://user@host`: your own `ssh`, keys and `known_hosts`. Nothing listens on the network but sshd. On Windows the machine needs OpenSSH Server.
 - `tailscale://host`: when the server runs with `--tailnet` and both machines are on your tailnet. Only the Tailscale user who owns the server machine gets in, unless it runs with `--tailnet-allow-identified`.

@@ -14,11 +14,13 @@ use crate::shared::language;
 
 mod checks;
 mod install;
+mod powered;
 mod sequence;
 mod view;
 
 pub(crate) use checks::engine_key;
 use checks::{claude_version, install_plan, needs_sign_in, required_ok, usable, with_registry};
+pub(crate) use powered::powered_by_gentle;
 
 /// Where the checklist is shown.
 #[derive(Clone, Copy, PartialEq, Eq)]

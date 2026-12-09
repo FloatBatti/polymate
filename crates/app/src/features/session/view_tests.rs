@@ -5022,6 +5022,32 @@ fn slash_tab<'a>(
     )
 }
 
+/// A Claude Code skill (no `skill:` prefix) shows the source its engine
+/// found; a command without one stays plain, and a `skill:` row the
+/// backend did not place says so.
+#[gpui::test]
+fn a_skill_without_the_prefix_shows_the_source_its_engine_found(cx: &mut TestAppContext) {
+    use gentle_core::skill_source::{SkillScope, SkillSource};
+    let (tab, cx) = slash_tab(&["docs", "compact", "skill:x"], cx);
+    let found = SkillSource::Folder {
+        dir: "~/repo/.claude/skills".into(),
+        scope: Some(SkillScope::Project),
+    };
+    tab.view.update(cx, |view, _| {
+        view.skill_sources.insert("docs".into(), found.clone());
+    });
+    let rows = tab.view.read_with(cx, |view, _| view.commands());
+    let source = |name: &str| {
+        rows.iter()
+            .find(|row| row.name == name)
+            .map(|row| row.source.clone())
+            .expect(name)
+    };
+    assert_eq!(source("docs"), Some(found));
+    assert_eq!(source("compact"), None);
+    assert_eq!(source("skill:x"), Some(SkillSource::Unknown));
+}
+
 /// Put `text` in the composer as typing it leaves it: focused, with the `/`
 /// menu up for it.
 fn type_in_composer(view: &Entity<SessionView>, cx: &mut VisualTestContext, text: &str) {

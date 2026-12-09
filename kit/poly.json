@@ -4,7 +4,8 @@
     "output-styles",
     "themes",
     "agents",
-    "skills"
+    "skills",
+    "commands/rdd.md"
   ],
   "exclude": [
     "skills/synced",
@@ -47,7 +48,7 @@
       "context7": "Up-to-date library and framework docs"
     },
     "components": {
-      "workflow": "CLAUDE.md with ODD and the review, plus the ODD and review subagents",
+      "workflow": "CLAUDE.md with Gentle AI's rules and review and poly's own, plus the workflow and review subagents",
       "themes": "Gentleman color themes for Claude Code"
     }
   },
