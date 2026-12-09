@@ -28,7 +28,7 @@ mod checklist;
 mod details;
 mod diagram;
 mod erd;
-mod extension;
+pub(crate) mod extension;
 mod form;
 mod html;
 mod kanban;
@@ -482,7 +482,7 @@ impl GenUi {
         };
         self.pins_for = Some(session.to_path_buf());
         if let Err(error) = store::set_pins(&dir, session, &self.pins) {
-            eprintln!("batrix-ai: could not save pinned surfaces: {error}");
+            eprintln!("polymate: could not save pinned surfaces: {error}");
         }
     }
 

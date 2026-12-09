@@ -547,8 +547,7 @@ impl Workspace {
                                 });
                             })
                         };
-                        let menu = menu
-                            .min_w(rems(280. / 16.).to_pixels(window.rem_size()))
+                        let menu = row_menu(menu, 280., window)
                             .item(entry(
                                 IconName::LayoutDashboard,
                                 language::text(cx, "workspace.layout.tile"),
@@ -686,7 +685,7 @@ impl Workspace {
                                 let _ = weak.update(cx, |this, cx| open(this, window, cx));
                             })
                         };
-                        menu.min_w(rems(280. / 16.).to_pixels(window.rem_size()))
+                        row_menu(menu, 280., window)
                             .item(entry(
                                 IconName::Settings,
                                 language::text(cx, "workspace.screens.configuration"),
@@ -1116,7 +1115,7 @@ pub(super) fn new_tab_menu(
     };
     let (agent, claude, terminal, canvas, tower) =
         (weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak);
-    menu.min_w(rems(260. / 16.).to_pixels(window.rem_size()))
+    row_menu(menu, 260., window)
         .item(
             item(
                 IconName::Bot,
@@ -1183,6 +1182,15 @@ pub(super) fn new_tab_menu(
         )
 }
 
+/// The width of a menu of [`menu_row`]s: at least `min` px at 100 %, and at
+/// most 640, both growing with the interface size (the menu's own cap is a
+/// fixed 500 px, which a larger interface or a longer translation outgrows).
+pub(super) fn row_menu(menu: PopupMenu, min: f32, window: &Window) -> PopupMenu {
+    let rem = window.rem_size();
+    menu.min_w(rems(min / 16.).to_pixels(rem))
+        .max_w(rems(640. / 16.).to_pixels(rem))
+}
+
 /// A two-line menu entry: icon, label, muted description, the keys bound to
 /// it (none when `keys` is `None`; see `ui::action_keys`).
 pub(super) fn menu_row(
@@ -1191,6 +1199,7 @@ pub(super) fn menu_row(
     detail: String,
     keys: Option<SharedString>,
 ) -> impl IntoElement {
+    let detail_selector = format!("{label} detail");
     h_flex()
         .debug_selector({
             let selector = label.clone();
@@ -1218,7 +1227,15 @@ pub(super) fn menu_row(
                 .flex_1()
                 .min_w_0()
                 .child(div().text_sm().text_color(ui::fg()).child(label))
-                .child(div().text_xs().text_color(ui::muted()).child(detail)),
+                .child(
+                    div()
+                        .debug_selector(move || detail_selector)
+                        // Wraps instead of running past the menu's edge.
+                        .max_w(rems(416. / 16.))
+                        .text_xs()
+                        .text_color(ui::muted())
+                        .child(detail),
+                ),
         )
         .when_some(keys, |d, keys| d.child(ui::kbd(keys)))
 }
@@ -1333,6 +1350,7 @@ pub(super) mod tests {
                         _title_poll: gpui_kit::Task::ready(()),
                         _lifecycle: Vec::new(),
                         shell_check: Default::default(),
+                        _claude_offer: gpui_kit::Task::ready(()),
                         notices: cx.new(|_| Notices::default()),
                         renaming: None,
                         surge: None,
@@ -1517,7 +1535,7 @@ pub(super) mod tests {
             "USERPROFILE",
             "APPDATA",
             "LOCALAPPDATA",
-            "BATRIX_AI_DATA_DIR",
+            "POLYMATE_DATA_DIR",
             "GENTLE_SHELL_HOME",
             "PI_CODING_AGENT_DIR",
             "GENTLE_PI_CONFIG_HOME",
@@ -1700,7 +1718,7 @@ pub(super) mod tests {
             });
             let _ = window.draw(cx);
         });
-        let data = std::path::PathBuf::from(std::env::var_os("BATRIX_AI_DATA_DIR").unwrap());
+        let data = std::path::PathBuf::from(std::env::var_os("POLYMATE_DATA_DIR").unwrap());
         assert!(!data.join("toolchain/bin/gsd").exists());
         for (marker, expected) in [
             ("ordinary", data.join("terminal/bin/gsd")),
@@ -1825,7 +1843,7 @@ pub(super) mod tests {
         cx.simulate_keystrokes("enter");
         let inherited = std::env::var("PATH").unwrap();
         wait_for_shell_output("pane-backend", &inherited);
-        let data = std::env::var("BATRIX_AI_DATA_DIR").unwrap();
+        let data = std::env::var("POLYMATE_DATA_DIR").unwrap();
         wait_for_shell_output("shell-ready", &format!("{inherited}:{data}/terminal/bin"));
         cx.update(|window, cx| {
             ws.update(cx, |ws, cx| {
@@ -2162,6 +2180,7 @@ pub(super) mod tests {
                             focus: cx.focus_handle(),
                             right_sidebar_focus: cx.focus_handle(),
                             shell_check: Default::default(),
+                            _claude_offer: gpui_kit::Task::ready(()),
                             pane_mode: false,
                             pane_mode_focus: cx.focus_handle(),
                             leader: None,
@@ -2290,6 +2309,68 @@ pub(super) mod tests {
                 .expect("a new agent tab");
             assert_eq!(resumed.session_file.as_ref(), Some(&file));
             assert_eq!(resumed.cwd, root);
+        });
+    }
+
+    /// A Claude Code conversation picked in Sessions resumes in a new
+    /// Claude Code tab in its folder, whatever the tab in front runs.
+    #[gpui::test]
+    fn a_claude_conversation_from_sessions_resumes_in_a_claude_tab(cx: &mut TestAppContext) {
+        use crate::features::sessions::SessionsEvent;
+
+        let (workspace, mut cx) = workspace_window(cx);
+        let root = std::env::temp_dir();
+        let file = root
+            .join("projects")
+            .join("C--work")
+            .join("4101518f-899d-4c0a-a6f8-ebf23c162a12.jsonl");
+        cx.update(|window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            cx.set_global(PaneFactories {
+                terminal: Some(Rc::new(|_, _, cx| PaneItem {
+                    kind: PaneKind::Terminal,
+                    view: cx.new(|_| Invisible).into(),
+                    focus: cx.focus_handle(),
+                    title: Rc::new(|_| "Terminal".into()),
+                    unsaved: None,
+                })),
+                ..Default::default()
+            });
+            workspace.update(cx, |ws, cx| {
+                let pane = ws
+                    .new_factory_pane(PaneKind::Terminal, root.clone(), window, cx)
+                    .unwrap();
+                ws.push_pane_tab(pane, window, cx);
+                ws.open_sessions(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let sessions = workspace.read_with(&cx, |ws, _| match &ws.overlay {
+            Some((super::super::Overlay::Sessions(view), _)) => view.clone(),
+            _ => panic!("Sessions is open"),
+        });
+        cx.update(|_, cx| {
+            sessions.update(cx, |_, cx| {
+                cx.emit(SessionsEvent::OpenClaude {
+                    path: file.clone(),
+                    cwd: root.clone(),
+                })
+            });
+        });
+        cx.run_until_parked();
+        workspace.read_with(&cx, |ws, cx| {
+            assert!(ws.overlay.is_none(), "Sessions closed");
+            let resumed = ws
+                .panes
+                .values()
+                .find(|pane| pane.item.kind == PaneKind::Agent)
+                .expect("a new agent tab");
+            assert_eq!(resumed.session_file.as_ref(), Some(&file));
+            assert_eq!(resumed.cwd, root);
+            let tab = resumed.session.as_ref().expect("its agent");
+            assert!(tab.read(cx).claude(), "it runs on Claude Code");
         });
     }
 
@@ -2662,5 +2743,69 @@ pub(super) mod tests {
             assert_eq!(ws.panes.len(), panes, "nothing opened");
             assert!(ws.stages.is_empty(), "no browser card");
         });
+    }
+
+    /// The rows of the title bar's menus keep their descriptions inside the
+    /// menu at 100 % and at 150 %, in English and in the longer Spanish.
+    #[gpui_kit::test]
+    fn menu_row_descriptions_stay_inside_the_menu(cx: &mut TestAppContext) {
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        use gpui_kit::{
+            InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, div, px,
+        };
+
+        struct Probe(gpui_kit::Entity<PopupMenu>);
+        impl Render for Probe {
+            fn render(
+                &mut self,
+                _: &mut gpui_kit::Window,
+                _: &mut gpui_kit::Context<Self>,
+            ) -> impl IntoElement {
+                // Shrinks to the menu, so its right edge is the menu's.
+                div().flex().items_start().child(
+                    div()
+                        .debug_selector(|| "probe-menu".into())
+                        .child(self.0.clone()),
+                )
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        cx.update(crate::shared::themes::init);
+        let details = [
+            "Gentle Shell in this folder: Copilot, ChatGPT and every provider you sign in to",
+            "Gentle Shell en esta carpeta: Copilot, ChatGPT y cada proveedor con el que inicies sesión",
+        ];
+        for detail in details {
+            for rem in [16., 24.] {
+                let (_, cx) = cx.add_window_view(|window, cx| {
+                    window.set_rem_size(px(rem));
+                    let menu = PopupMenu::build(window, cx, move |menu, window, _| {
+                        super::row_menu(menu, 260., window).item(PopupMenuItem::element(
+                            move |_, _| {
+                                super::menu_row(
+                                    gpui_kit::assets::IconName::Bot,
+                                    "Agent tab".into(),
+                                    detail.into(),
+                                    None,
+                                )
+                            },
+                        ))
+                    });
+                    Probe(menu)
+                });
+                cx.run_until_parked();
+                let menu = cx.debug_bounds("probe-menu").expect("the menu is drawn");
+                let text = cx
+                    .debug_bounds("Agent tab detail")
+                    .expect("the detail is drawn");
+                assert!(
+                    text.right() <= menu.right(),
+                    "at {rem} px a rem the description ends at {:?}, past the menu's {:?}: {detail}",
+                    text.right(),
+                    menu.right(),
+                );
+            }
+        }
     }
 }

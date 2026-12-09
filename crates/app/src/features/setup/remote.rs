@@ -6,7 +6,7 @@
 use gentle_core::backend::Backend;
 use serde_json::Value;
 
-use super::gentle::{self, BRIDGE, Marker};
+use super::gentle::{self, Marker};
 use super::probe::{parse_version, show_version};
 use super::{Check, CheckId, Fix, Log, MIN_NODE, Status, Words, extras, fetch, meta};
 use crate::features::backend;
@@ -95,12 +95,6 @@ pub(super) fn run_checks(choice: &Backend, words: &Words) -> Vec<Check> {
             .and_then(|h| read_json(&format!("{h}/{name}")))
     };
     let settings = agent_file("settings.json").unwrap_or(Value::Null);
-    let bridge = gentle::settings_list(&settings, BRIDGE).then(|| {
-        agent_file(&format!("npm/node_modules/{BRIDGE}/package.json"))
-            .map(|p| p["version"].as_str().unwrap_or("?").to_string())
-    });
-    let claude = run(choice, "claude", &["auth", "status"])
-        .map(|out| serde_json::from_str::<Value>(out.trim()).is_ok_and(|v| v["loggedIn"] == true));
     let ids = [
         CheckId::Node,
         CheckId::GentleShell,
@@ -144,8 +138,6 @@ pub(super) fn run_checks(choice: &Backend, words: &Words) -> Vec<Check> {
                             )),
                             Fix::None,
                         )
-                    } else if bridge.as_ref().is_some_and(Option::is_some) && claude == Some(true) {
-                        (Status::Ok(words.provider_claude_sign_in.clone()), Fix::None)
                     } else {
                         (
                             Status::Missing(words.remote_provider_none.clone()),

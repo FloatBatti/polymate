@@ -97,8 +97,7 @@ impl SessionView {
     /// Without Gentle Shell's `reload_credentials`, new credentials only
     /// reach a backend through a fresh runtime: restart the tab, resuming its
     /// conversation (mid-turn, once the turn ends). A tab not started yet
-    /// picks them up when it starts. Packages and the Claude bridge's plan
-    /// always need this restart.
+    /// picks them up when it starts. Packages always need this restart.
     pub fn reload_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.backend.started {
             return;
@@ -2166,7 +2165,7 @@ mod tests {
         });
         failed_with(local_agent_error(ServerTrouble::Down(&missing)), cx);
 
-        let down = "could not start /opt/batrix-ai-server: Permission denied (os error 13).";
+        let down = "could not start /opt/polymate-server: Permission denied (os error 13).";
         cx.update(|_, cx| set_this_machine(MachineState::Unreachable(down.into()), cx));
         view.update_in(cx, |view, window, cx| view.restart_stopped(window, cx));
         failed_with(local_agent_error(ServerTrouble::Down(down)), cx);

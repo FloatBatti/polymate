@@ -16,16 +16,16 @@ use super::super::{
 };
 use crate::shared::{language, ui};
 
-const REPOSITORY: &str = "https://github.com/FloatBatti/batrix-ai";
-const ISSUES: &str = "https://github.com/FloatBatti/batrix-ai/issues";
+const REPOSITORY: &str = "https://github.com/FloatBatti/polymate";
+const ISSUES: &str = "https://github.com/FloatBatti/polymate/issues";
 /// The README's license notice: MIT, and the trademark terms that go with it.
-const LICENSE: &str = "https://github.com/FloatBatti/batrix-ai#license";
+const LICENSE: &str = "https://github.com/FloatBatti/polymate#license";
 /// The animated scenes' license, the one third-party license file in the
 /// repository.
 const SCENES_LICENSE: &str =
-    "https://github.com/FloatBatti/batrix-ai/blob/main/crates/app/themes/scenes/LICENSE";
+    "https://github.com/FloatBatti/polymate/blob/main/crates/app/themes/scenes/LICENSE";
 /// Every crate built into the app, each under the license crates.io lists.
-const DEPENDENCIES: &str = "https://github.com/FloatBatti/batrix-ai/blob/main/Cargo.lock";
+const DEPENDENCIES: &str = "https://github.com/FloatBatti/polymate/blob/main/Cargo.lock";
 
 static CREDITS: LazyLock<Vec<Group>> =
     LazyLock::new(|| credits::parse(include_str!("../../../../../../CREDITS.md")));
@@ -40,7 +40,7 @@ fn link(id: &'static str, label: String, url: &'static str) -> ActionButton {
 }
 
 pub(super) fn about_section(cx: &App) -> Div {
-    section(IconName::Info, "batrix-ai")
+    section(IconName::Info, "Polymate")
         .child(row(
             language::text(cx, "settings.about.version"),
             app::version(cx),

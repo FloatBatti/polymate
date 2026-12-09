@@ -76,6 +76,7 @@ impl OnboardingView {
                     .text_color(ui::muted())
                     .child(language::text(cx, engine_key(line, false))),
             )
+            .child(super::powered_by_gentle("onboarding-powered-by", cx))
             .child(
                 h_flex()
                     .pt_1()

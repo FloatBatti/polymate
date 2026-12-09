@@ -2,7 +2,7 @@
 //! Machines): `machines.json`, next to this computer's identity key, a JSON
 //! array of [`Machine`]. Each one was added from a host's pairing link and
 //! keeps the host key's fingerprint it was paired with, or from an SSH
-//! address of a machine running `batrix-ai-server` ([`SshAddress`]).
+//! address of a machine running `polymate-server` ([`SshAddress`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -80,7 +80,7 @@ impl Machine {
             .flatten()
     }
 
-    /// Whether it is a headless server (`batrix-ai-server`), reached
+    /// Whether it is a headless server (`polymate-server`), reached
     /// over SSH or the tailnet, or this machine's own, where sessions can be
     /// started from here.
     pub fn is_server(&self) -> bool {
@@ -90,7 +90,7 @@ impl Machine {
     /// Where it is reached, as shown under its name.
     pub fn address(&self) -> String {
         if self.is_this_machine() {
-            return "its own batrix-ai-server".into();
+            return "its own polymate-server".into();
         }
         match (self.ssh(), self.tailnet()) {
             (Some(ssh), _) => ssh.to_url(),
@@ -279,14 +279,14 @@ impl ServerAddress {
 /// What Add a machine's one field holds, told apart by its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NewMachine {
-    /// `batrix-ai://…`: a host's pairing link, checked when pairing.
+    /// `polymate://…`: a host's pairing link, checked when pairing.
     PairingLink,
     /// A server's SSH or tailnet address.
     Server(ServerAddress),
 }
 
 impl NewMachine {
-    /// `batrix-ai://…` is a pairing link; `tailscale://…` or `ts://…` a
+    /// `polymate://…` is a pairing link; `tailscale://…` or `ts://…` a
     /// tailnet address; anything else an SSH one (`ssh://user@host`,
     /// `user@host`). Why not, when it is none of them.
     pub fn parse(text: &str) -> Result<Self, &'static str> {
@@ -310,15 +310,15 @@ impl NewMachine {
     }
 }
 
-const PAIRING_SCHEME: &str = "batrix-ai://";
+const PAIRING_SCHEME: &str = "polymate://";
 const TAILNET_SCHEME: &str = "tailscale://";
 const TAILNET_SCHEMES: [&str; 2] = [TAILNET_SCHEME, "ts://"];
 
-/// The port `batrix-ai-server --tailnet` listens on by default
+/// The port `polymate-server --tailnet` listens on by default
 /// (`pi_rpc::remote::tailnet::DEFAULT_PORT`, which this crate can't see).
 pub const TAILNET_PORT: u16 = 47471;
 
-/// Where to reach a `batrix-ai-server` on the tailnet: a MagicDNS name
+/// Where to reach a `polymate-server` on the tailnet: a MagicDNS name
 /// or a tailnet address, and the port of its `--tailnet` listener.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TailnetAddress {
@@ -381,7 +381,7 @@ impl TailnetAddress {
 
 const SSH_SCHEME: &str = "ssh://";
 
-/// Where to reach a `batrix-ai-server` over SSH: what `ssh` is given.
+/// Where to reach a `polymate-server` over SSH: what `ssh` is given.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshAddress {
     /// `[user@]host`, or a `Host` of the person's ssh config.
@@ -603,21 +603,21 @@ pub fn session_status(
     })
 }
 
-/// Why this machine's `batrix-ai-server` isn't found: neither beside the
+/// Why this machine's `polymate-server` isn't found: neither beside the
 /// app's program nor on the PATH. Said with how to get it: a development
 /// build (`cargo_build`: the app runs from Cargo's build folder) builds it,
-/// an installed app gets it by installing batrix-ai again or by putting the
+/// an installed app gets it by installing polymate again or by putting the
 /// server beside it or on the PATH.
 pub fn server_missing(cargo_build: bool) -> String {
-    let missing = "batrix-ai-server isn't beside this app nor on the PATH.";
+    let missing = "polymate-server isn't beside this app nor on the PATH.";
     if cargo_build {
         format!(
             "{missing} This is a development build: build the server beside it with \
-             `cargo build -p batrix-ai-server` (add `--release` for a release build)"
+             `cargo build -p polymate-server` (add `--release` for a release build)"
         )
     } else {
         format!(
-            "{missing} Install batrix-ai again, or put batrix-ai-server beside the app or \
+            "{missing} Install polymate again, or put polymate-server beside the app or \
              on the PATH"
         )
     }
@@ -640,16 +640,16 @@ pub fn local_agent_error(trouble: ServerTrouble) -> String {
     let words = |why: &str| why.trim().trim_end_matches('.').to_string();
     match trouble {
         ServerTrouble::Down(why) => format!(
-            "This tab's agent runs in this machine's batrix-ai-server, which couldn't be \
+            "This tab's agent runs in this machine's polymate-server, which couldn't be \
              reached: {}.",
             words(why)
         ),
         ServerTrouble::Refused(why) => format!(
-            "This machine's batrix-ai-server didn't start this tab's agent: {}.",
+            "This machine's polymate-server didn't start this tab's agent: {}.",
             words(why)
         ),
         ServerTrouble::NoAnswer { secs } => format!(
-            "This machine's batrix-ai-server didn't answer within {secs} s. It starts when \
+            "This machine's polymate-server didn't answer within {secs} s. It starts when \
              none runs; Try again asks it again."
         ),
     }
@@ -960,7 +960,7 @@ mod tests {
     #[test]
     fn the_add_field_tells_a_pairing_link_from_a_tailnet_or_ssh_address() {
         assert_eq!(
-            NewMachine::parse("  batrix-ai://pair?v=1&host=studio&port=47470  "),
+            NewMachine::parse("  polymate://pair?v=1&host=studio&port=47470  "),
             Ok(NewMachine::PairingLink)
         );
         let server = |text: &str| match NewMachine::parse(text) {
@@ -1101,14 +1101,14 @@ mod tests {
     fn a_missing_server_says_how_to_get_it() {
         assert_eq!(
             server_missing(false),
-            "batrix-ai-server isn't beside this app nor on the PATH. Install batrix-ai \
-             again, or put batrix-ai-server beside the app or on the PATH"
+            "polymate-server isn't beside this app nor on the PATH. Install polymate \
+             again, or put polymate-server beside the app or on the PATH"
         );
         // A development build: the app's own folder is Cargo's.
         assert_eq!(
             server_missing(true),
-            "batrix-ai-server isn't beside this app nor on the PATH. This is a development \
-             build: build the server beside it with `cargo build -p batrix-ai-server` (add \
+            "polymate-server isn't beside this app nor on the PATH. This is a development \
+             build: build the server beside it with `cargo build -p polymate-server` (add \
              `--release` for a release build)"
         );
     }
@@ -1119,7 +1119,7 @@ mod tests {
         assert_eq!(
             local_agent_error(ServerTrouble::Down(&format!("{}.", server_missing(true)))),
             format!(
-                "This tab's agent runs in this machine's batrix-ai-server, which couldn't be \
+                "This tab's agent runs in this machine's polymate-server, which couldn't be \
                  reached: {}.",
                 server_missing(true)
             )
@@ -1127,13 +1127,13 @@ mod tests {
         // It answered and wouldn't start the agent.
         assert_eq!(
             local_agent_error(ServerTrouble::Refused("no such folder: /gone")),
-            "This machine's batrix-ai-server didn't start this tab's agent: no such folder: \
+            "This machine's polymate-server didn't start this tab's agent: no such folder: \
              /gone."
         );
         // Still starting when the tab gave up waiting.
         assert_eq!(
             local_agent_error(ServerTrouble::NoAnswer { secs: 15 }),
-            "This machine's batrix-ai-server didn't answer within 15 s. It starts when none \
+            "This machine's polymate-server didn't answer within 15 s. It starts when none \
              runs; Try again asks it again."
         );
     }

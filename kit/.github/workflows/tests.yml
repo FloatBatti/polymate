@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Images whose PowerShell (7.6) and Pester (5.9) versions were checked; batrix.ps1 needs 7.5.
+        # Images whose PowerShell (7.6) and Pester (5.9) versions were checked; poly.ps1 needs 7.5.
         os: [windows-2025, ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20

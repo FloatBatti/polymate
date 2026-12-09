@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible problem in batrix-ai, the desktop app.
+description: Report a reproducible problem in polymate, the desktop app.
 title: "bug(area): "
 labels:
   - bug
@@ -91,7 +91,7 @@ body:
   - type: input
     id: app_version
     attributes:
-      label: batrix-ai version
+      label: polymate version
       description: Shown in Configuration › App. If you run from source, give the commit.
       placeholder: "0.1.21"
     validations:

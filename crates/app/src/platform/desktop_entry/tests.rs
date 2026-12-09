@@ -151,7 +151,7 @@ fn edited_launcher_refuses_install_and_remove_without_touching_icon() {
     let original_icon = fs::read(&icon).unwrap();
     let edited = launcher(TEMPLATE, &exe)
         .unwrap()
-        .replace("Name=batrix-ai", "Name=Custom Shell");
+        .replace("Name=Polymate", "Name=Custom Shell");
     assert_ne!(edited, launcher(TEMPLATE, &exe).unwrap());
     fs::write(&entry, &edited).unwrap();
     for install in [true, false] {

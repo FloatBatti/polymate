@@ -1,5 +1,8 @@
 *.tmp
 **/.claude-plugin/types/
-float.local.json
+poly.local.json
 odd/
+poly.cache.json
+# The names from before the rename, still in existing checkouts.
+float.local.json
 batrix.cache.json

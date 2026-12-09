@@ -33,6 +33,7 @@ use pi_rpc::desktop_rpc::{SessionEntry, SessionsScope};
 
 use crate::features::session::{ReadTicket, SessionView};
 
+mod claude;
 mod discovery;
 mod manage;
 mod render;
@@ -65,6 +66,12 @@ pub enum SessionsEvent {
     /// `switch_session {sessionPath: path}`; otherwise the session belongs to
     /// another project and should open in a new tab rooted at `cwd`.
     Open {
+        path: PathBuf,
+        cwd: PathBuf,
+    },
+    /// Resume the Claude Code conversation whose transcript is `path` in a
+    /// Claude Code tab rooted at `cwd`.
+    OpenClaude {
         path: PathBuf,
         cwd: PathBuf,
     },
@@ -119,6 +126,15 @@ impl Scope {
     }
 }
 
+/// Whose conversations the screen lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listing {
+    /// Gentle Shell's sessions.
+    Gentle,
+    /// Claude Code's conversations, in the browsed folder's profile.
+    Claude,
+}
+
 /// Who lists and opens the sessions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
@@ -150,6 +166,9 @@ pub struct SessionsView {
     cwd: PathBuf,
     current: Option<PathBuf>,
     scope: Scope,
+    listing: Listing,
+    /// Claude Code's conversations (`Listing::Claude`).
+    claude: claude::ClaudeList,
     /// The window's active agent tab: its Shell lists and opens sessions
     /// when it offers to.
     session: Option<Entity<SessionView>>,

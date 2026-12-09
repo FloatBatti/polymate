@@ -212,7 +212,7 @@ fn remote_player(choice: &Backend) -> Option<PathBuf> {
 
 /// uv and gentle-stream in a backend, the way [`install`] does here: uv
 /// for its machine is downloaded and verified here, copied there, and run
-/// there with everything inside `~/.local/share/batrix-ai/music`.
+/// there with everything inside `~/.local/share/polymate/music`.
 fn remote_install(choice: &Backend, log: &Log, words: &Words) -> Result<(), String> {
     let label = choice.label();
     let reach = || format!("{} {label}.", words.error_reach);
@@ -393,7 +393,7 @@ pub fn remove(log: &Log, words: &Words) -> Result<(), String> {
 }
 
 /// [`remove`] in a backend: what the app installed under
-/// `~/.local/share/batrix-ai/music` there.
+/// `~/.local/share/polymate/music` there.
 fn remote_remove(choice: &Backend, log: &Log, words: &Words) -> Result<(), String> {
     let music = format!(
         "{}/music",
@@ -469,10 +469,10 @@ mod tests {
         );
         assert_eq!(
             interpreter(
-                "#!/bin/sh\n'''exec' '/Users/a/Library/Application Support/batrix-ai/toolchain/music/tools/gentle-stream/bin/python' \"$0\" \"$@\"\n' '''\n"
+                "#!/bin/sh\n'''exec' '/Users/a/Library/Application Support/polymate/toolchain/music/tools/gentle-stream/bin/python' \"$0\" \"$@\"\n' '''\n"
             ),
             Some(PathBuf::from(
-                "/Users/a/Library/Application Support/batrix-ai/toolchain/music/tools/gentle-stream/bin/python"
+                "/Users/a/Library/Application Support/polymate/toolchain/music/tools/gentle-stream/bin/python"
             ))
         );
         assert_eq!(interpreter("#!/bin/sh\necho hi\n"), None);

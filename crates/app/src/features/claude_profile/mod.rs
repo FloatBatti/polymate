@@ -1,6 +1,6 @@
 //! Claude profiles: each one is its own Claude Code stack (sign-in,
 //! settings, skills, plugins, MCP servers, mods, conversations) kept in the
-//! app's data folder, `<data dir>/batrix-ai/profiles/<id>/`.
+//! app's data folder, `<data dir>/polymate/profiles/<id>/`.
 //!
 //! When Claude Code is the engine, every `claude` the app starts (tabs, the
 //! sign-in check, the setup terminal through `terminal::with_env`) gets the
@@ -10,12 +10,13 @@
 //! kit run installs into a profile too. The user's other terminals get
 //! none. So nothing the app installs or signs in to touches `~/.claude`,
 //! which the terminal and Claude Code Desktop keep using. With Pi as the
-//! engine its tabs get no profile: Pi's Claude bridge rides on `~/.claude`.
+//! engine its tabs get no profile.
 //!
 //! `CLAUDE_CONFIG_DIR` is Claude Code's own setting for its folder (and its
-//! `.claude.json`); `BATRIX_STATE_DIR` is where the kit keeps the profile's
+//! `.claude.json`); `POLYMATE_STATE_DIR` is where the kit keeps the profile's
 //! choices, install record and update check.
 
+pub mod import;
 pub mod store;
 
 use std::path::{Path, PathBuf};
@@ -28,7 +29,7 @@ pub const DEFAULT: &str = "default";
 pub const CONFIG_ENV: &str = "CLAUDE_CONFIG_DIR";
 
 /// The kit's folder for choices and records.
-pub const STATE_ENV: &str = "BATRIX_STATE_DIR";
+pub const STATE_ENV: &str = "POLYMATE_STATE_DIR";
 
 /// One profile's folders.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +59,7 @@ impl Profile {
         self.root.join("claude")
     }
 
-    /// The kit's folder for this profile (`BATRIX_STATE_DIR`).
+    /// The kit's folder for this profile (`POLYMATE_STATE_DIR`).
     pub fn kit_dir(&self) -> PathBuf {
         self.root.join("kit")
     }
@@ -106,20 +107,29 @@ fn reserved_on_windows(id: &str) -> bool {
         })
 }
 
+/// The kit's choices file, and its name before the rename (which the kit
+/// still reads while the new one is missing).
+const CHOICES: [&str; 2] = ["poly.local.json", "float.local.json"];
+
 /// Before profiles, the bundled kit kept the machine's choices in
-/// `<former>/float.local.json` (`<data dir>/batrix-ai/kit`): copy them into
-/// `profile` once, when it has none yet, so the Kit screen keeps them. Only
+/// `<former>/poly.local.json` (`<data dir>/polymate/kit`, `float.local.json`
+/// before the rename): copy them into `profile` once, when it has none yet
+/// under either name, so the Kit screen keeps them. Only
 /// the choices: the `installed` record there describes `~/.claude`, not the
 /// profile. The copy is made as a new file, so it never replaces a file a
 /// save wrote meanwhile. For the bundled kit and the default profile only.
 pub fn adopt_kit_choices(profile: &Profile, former: &Path) {
     use std::io::Write as _;
-    let to = profile.kit_dir().join("float.local.json");
-    if to.exists() {
+    let to = profile.kit_dir().join(CHOICES[0]);
+    if CHOICES
+        .iter()
+        .any(|name| profile.kit_dir().join(name).exists())
+    {
         return;
     }
-    let Some(mut choices) = std::fs::read_to_string(former.join("float.local.json"))
-        .ok()
+    let Some(mut choices) = CHOICES
+        .iter()
+        .find_map(|name| std::fs::read_to_string(former.join(name)).ok())
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .filter(serde_json::Value::is_object)
     else {
@@ -141,12 +151,12 @@ pub fn adopt_kit_choices(profile: &Profile, former: &Path) {
     }
 }
 
-/// The folder that holds the profiles: `<data dir>/batrix-ai/profiles`.
+/// The folder that holds the profiles: `<data dir>/polymate/profiles`.
 pub fn profiles_dir() -> Option<PathBuf> {
     crate::shared::data_dir::app().map(|dir| dir.join("profiles"))
 }
 
-/// Where removed profiles are moved: `<data dir>/batrix-ai/profiles-removed`.
+/// Where removed profiles are moved: `<data dir>/polymate/profiles-removed`.
 pub fn removed_dir() -> Option<PathBuf> {
     crate::shared::data_dir::app().map(|dir| dir.join("profiles-removed"))
 }
@@ -322,7 +332,7 @@ mod tests {
 
     #[test]
     fn a_profile_points_claude_code_and_the_kit_at_its_own_folders() {
-        let profiles = std::env::temp_dir().join(format!("batrix-profiles-{}", std::process::id()));
+        let profiles = std::env::temp_dir().join(format!("poly-profiles-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&profiles);
         let profile = Profile::at(&profiles, "unity").unwrap();
         let root = profiles.join("unity");
@@ -347,7 +357,7 @@ mod tests {
 
     #[test]
     fn a_folder_uses_the_profile_of_its_innermost_workspace() {
-        let profiles = std::env::temp_dir().join(format!("batrix-bind-{}", std::process::id()));
+        let profiles = std::env::temp_dir().join(format!("poly-bind-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&profiles);
         for id in ["unity", "unreal"] {
             std::fs::create_dir_all(profiles.join(id)).unwrap();
@@ -372,7 +382,7 @@ mod tests {
 
     #[test]
     fn a_removed_profile_is_never_brought_back() {
-        let profiles = std::env::temp_dir().join(format!("batrix-revive-{}", std::process::id()));
+        let profiles = std::env::temp_dir().join(format!("poly-revive-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&profiles);
         // Its folder is gone: the variables name it, nothing is created.
         let removed = Profile::at(&profiles, "unity").unwrap();
@@ -419,7 +429,7 @@ mod tests {
 
     #[test]
     fn a_default_workspace_inside_another_and_shared_folders_resolve_as_chosen() {
-        let profiles = std::env::temp_dir().join(format!("batrix-nested-{}", std::process::id()));
+        let profiles = std::env::temp_dir().join(format!("poly-nested-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&profiles);
         for id in ["unity", "unreal"] {
             std::fs::create_dir_all(profiles.join(id)).unwrap();
@@ -442,7 +452,7 @@ mod tests {
 
     #[test]
     fn the_kit_s_profile_does_not_depend_on_the_engine() {
-        let profiles = std::env::temp_dir().join(format!("batrix-kit-for-{}", std::process::id()));
+        let profiles = std::env::temp_dir().join(format!("poly-kit-for-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&profiles);
         std::fs::create_dir_all(profiles.join("unity")).unwrap();
         let games = PathBuf::from("games");
@@ -463,7 +473,7 @@ mod tests {
 
     #[test]
     fn signing_a_profile_in_types_claude_s_login_with_its_folders() {
-        let profiles = std::env::temp_dir().join(format!("batrix-sign-in-{}", std::process::id()));
+        let profiles = std::env::temp_dir().join(format!("poly-sign-in-{}", std::process::id()));
         let profile = Profile::at(&profiles, "unreal").unwrap();
         let (command, env) = sign_in(&profile);
         assert_eq!(command, "claude auth login");
@@ -473,7 +483,7 @@ mod tests {
 
     #[test]
     fn a_workspace_shows_its_saved_profile_while_it_exists() {
-        let profiles = std::env::temp_dir().join(format!("batrix-chosen-{}", std::process::id()));
+        let profiles = std::env::temp_dir().join(format!("poly-chosen-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&profiles);
         std::fs::create_dir_all(profiles.join("unity")).unwrap();
         assert_eq!(chosen_id(None, &profiles), DEFAULT);
@@ -487,17 +497,17 @@ mod tests {
 
     #[test]
     fn the_machine_s_kit_choices_are_copied_into_a_profile_once() {
-        let data = std::env::temp_dir().join(format!("batrix-adopt-{}", std::process::id()));
+        let data = std::env::temp_dir().join(format!("poly-adopt-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
         let former = data.join("kit");
         let profile = Profile::at(&data.join("profiles"), DEFAULT).unwrap();
-        let chosen = profile.kit_dir().join("float.local.json");
+        let chosen = profile.kit_dir().join("poly.local.json");
         // Nothing to copy: nothing is made.
         adopt_kit_choices(&profile, &former);
         assert!(!chosen.exists());
         std::fs::create_dir_all(&former).unwrap();
         std::fs::write(
-            former.join("float.local.json"),
+            former.join("poly.local.json"),
             r#"{"persona":"x","installed":{"skills":["a"]}}"#,
         )
         .unwrap();
@@ -510,6 +520,33 @@ mod tests {
         std::fs::write(&chosen, "{}").unwrap();
         adopt_kit_choices(&profile, &former);
         assert_eq!(std::fs::read_to_string(&chosen).unwrap(), "{}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn kit_choices_saved_under_the_former_name_are_adopted_and_kept() {
+        let data = std::env::temp_dir().join(format!("poly-adopt-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let former = data.join("kit");
+        let profile = Profile::at(&data.join("profiles"), DEFAULT).unwrap();
+        let chosen = profile.kit_dir().join("poly.local.json");
+        std::fs::create_dir_all(&former).unwrap();
+        std::fs::write(former.join("float.local.json"), r#"{"persona":"old"}"#).unwrap();
+        // A profile whose choices still have the former name keeps them.
+        std::fs::create_dir_all(profile.kit_dir()).unwrap();
+        std::fs::write(
+            profile.kit_dir().join("float.local.json"),
+            r#"{"persona":"own"}"#,
+        )
+        .unwrap();
+        adopt_kit_choices(&profile, &former);
+        assert!(!chosen.exists());
+        // Without them, the machine's choices under the former name are copied.
+        std::fs::remove_file(profile.kit_dir().join("float.local.json")).unwrap();
+        adopt_kit_choices(&profile, &former);
+        let copied: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&chosen).unwrap()).unwrap();
+        assert_eq!(copied, serde_json::json!({ "persona": "old" }));
         let _ = std::fs::remove_dir_all(&data);
     }
 }

@@ -621,6 +621,8 @@ mod tests {
             pinned: false,
             state: TabState::Unbuilt(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
+                    engine: None,
+                    claude_transcript: None,
                     kind: PaneKind::Agent,
                     cwd: root.to_path_buf(),
                     path: None,
@@ -997,6 +999,8 @@ mod tests {
             pinned: false,
             state: TabState::Unbuilt(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
+                    engine: None,
+                    claude_transcript: None,
                     kind: PaneKind::Agent,
                     cwd: root.clone(),
                     path: None,

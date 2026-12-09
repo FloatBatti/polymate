@@ -1,32 +1,32 @@
 #!/bin/sh
-# Installs batrix-ai-server, the headless Gentle Shell server, on Linux
+# Installs polymate-server, the headless Gentle Shell server, on Linux
 # (any distribution: the binary is static) or macOS, from the project's
 # GitHub releases, checking its SHA-256 against the release's SHA256SUMS.
 #
-#   curl -fsSL https://raw.githubusercontent.com/FloatBatti/batrix-ai/main/packaging/server/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/FloatBatti/polymate/main/packaging/server/install.sh | sh
 #   curl -fsSL …/install.sh | sh -s -- --service -- --tailnet
 #
 # Options:
 #   --version X.Y.Z  install that release (default: the latest)
 #   --prefix DIR     install into DIR (default: ~/.local/bin)
 #   --system         install into /usr/local/bin (uses sudo when needed)
-#   --service        then run `batrix-ai-server install`, which starts it
+#   --service        then run `polymate-server install`, which starts it
 #                    with the machine (systemd) or the session (launchd);
 #                    arguments after `--` go to it (e.g. --tailnet)
 #   --dry-run        print what would run, change nothing
 #
-# Environment: BATRIX_AI_SERVER_REPO (owner/repo of the releases) and
-# BATRIX_AI_SERVER_BASE_URL (where the release files are, for a mirror).
+# Environment: POLYMATE_SERVER_REPO (owner/repo of the releases) and
+# POLYMATE_SERVER_BASE_URL (where the release files are, for a mirror).
 set -eu
 
-repo="${BATRIX_AI_SERVER_REPO:-FloatBatti/batrix-ai}"
+repo="${POLYMATE_SERVER_REPO:-FloatBatti/polymate}"
 version=""
 prefix="${HOME:-}/.local/bin"
 service=0
 dry_run=0
 
 say() { printf '%s\n' "$*"; }
-fail() { printf 'batrix-ai-server install: %s\n' "$*" >&2; exit 1; }
+fail() { printf 'polymate-server install: %s\n' "$*" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -44,7 +44,7 @@ while [ $# -gt 0 ]; do
     *) fail "unknown option $1 (see --help)" ;;
   esac
 done
-# What is left goes to `batrix-ai-server install`.
+# What is left goes to `polymate-server install`.
 
 run() {
   if [ "$dry_run" -eq 1 ]; then
@@ -95,11 +95,11 @@ if [ -z "$version" ]; then
   esac
 fi
 
-base="${BATRIX_AI_SERVER_BASE_URL:-https://github.com/$repo/releases/download/v$version}"
-asset="batrix-ai-server-$version-$os-$arch.tar.gz"
-say "batrix-ai-server $version for $os/$arch into $prefix"
+base="${POLYMATE_SERVER_BASE_URL:-https://github.com/$repo/releases/download/v$version}"
+asset="polymate-server-$version-$os-$arch.tar.gz"
+say "polymate-server $version for $os/$arch into $prefix"
 
-tmp="$(mktemp -d 2>/dev/null || mktemp -d -t batrix-ai-server)"
+tmp="$(mktemp -d 2>/dev/null || mktemp -d -t polymate-server)"
 trap 'rm -rf "$tmp"' EXIT INT TERM
 fetch "$base/$asset" "$tmp/$asset" || fail "could not download $base/$asset"
 fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" || fail "could not download $base/SHA256SUMS"
@@ -108,8 +108,8 @@ expected="$(awk -v name="$asset" '$2 == name || $2 == "*" name { print $1 }' "$t
 actual="$(sha256 "$tmp/$asset")"
 [ "$expected" = "$actual" ] || fail "checksum mismatch for $asset (expected $expected, got $actual)"
 tar -xzf "$tmp/$asset" -C "$tmp"
-binary="$tmp/batrix-ai-server-$version/batrix-ai-server"
-[ -x "$binary" ] || fail "the archive holds no batrix-ai-server"
+binary="$tmp/polymate-server-$version/polymate-server"
+[ -x "$binary" ] || fail "the archive holds no polymate-server"
 
 # The folder, or the nearest one above it that exists, must be writable;
 # otherwise sudo (root needs none).
@@ -124,15 +124,15 @@ if [ ! -w "$existing" ] && [ "$(id -u)" -ne 0 ]; then
 fi
 run $sudo mkdir -p "$prefix"
 # Through a temporary name: a server running the old binary keeps it.
-run $sudo cp "$binary" "$prefix/.batrix-ai-server.new"
-run $sudo chmod 755 "$prefix/.batrix-ai-server.new"
-run $sudo mv -f "$prefix/.batrix-ai-server.new" "$prefix/batrix-ai-server"
-installed="$prefix/batrix-ai-server"
+run $sudo cp "$binary" "$prefix/.polymate-server.new"
+run $sudo chmod 755 "$prefix/.polymate-server.new"
+run $sudo mv -f "$prefix/.polymate-server.new" "$prefix/polymate-server"
+installed="$prefix/polymate-server"
 [ "$dry_run" -eq 1 ] || say "installed $("$installed" version)"
 
 case ":${PATH:-}:" in
   *":$prefix:"*) ;;
-  *) say "note: $prefix is not on your PATH; batrix-ai finds it in ~/.local/bin over SSH anyway" ;;
+  *) say "note: $prefix is not on your PATH; polymate finds it in ~/.local/bin over SSH anyway" ;;
 esac
 if ! command -v gentle-shell >/dev/null 2>&1 && [ ! -x "${HOME:-}/.gentle-shell/bin/gentle-shell" ]; then
   say "note: Gentle Shell itself (gentle-shell) was not found here; the server starts it for each session."
@@ -142,6 +142,6 @@ fi
 if [ "$service" -eq 1 ]; then
   run "$installed" install "$@"
 elif [ "$dry_run" -eq 0 ]; then
-  say "Next: '$installed install' starts it with this machine; or connect from batrix-ai"
+  say "Next: '$installed install' starts it with this machine; or connect from polymate"
   say "with ssh://$(id -un 2>/dev/null || echo user)@$(hostname 2>/dev/null || echo this-host), which starts it on demand."
 fi

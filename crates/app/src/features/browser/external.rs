@@ -27,7 +27,7 @@ fn save(key: &str, value: serde_json::Value, what: &str) {
     if let Some(path) = crate::shared::themes::store_path()
         && let Err(err) = crate::shared::themes::write_key(&path, key, value)
     {
-        eprintln!("batrix-ai: could not save {what}: {err}");
+        eprintln!("polymate: could not save {what}: {err}");
     }
 }
 
@@ -93,7 +93,7 @@ pub fn open(url: &str, cx: &mut App) {
     let opened = cx.background_executor().spawn(async move {
         let opened = browsers::locate(browser).is_some_and(|installed| {
             browsers::open(&installed, &url)
-                .inspect_err(|err| eprintln!("batrix-ai: could not open {}: {err}", browser.name))
+                .inspect_err(|err| eprintln!("polymate: could not open {}: {err}", browser.name))
                 .is_ok()
         });
         (opened, url)

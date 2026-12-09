@@ -103,7 +103,6 @@ impl ProvidersView {
                 if let Some(helper) = &self.helper {
                     let _ = helper.list();
                 }
-                crate::features::settings::forget_claude_auth();
                 cx.emit(ProvidersEvent::Changed);
             }
             LoginMessage::Error(message) => match &mut self.flow {
@@ -172,7 +171,6 @@ impl ProvidersView {
             && let Some(helper) = &self.helper
         {
             let _ = helper.logout(&provider.id);
-            crate::features::settings::forget_claude_auth();
         }
         cx.notify();
     }

@@ -305,7 +305,7 @@ impl SettingsPage {
                 "settings-nav-agents-kit",
                 "settings.nav.agents.kit",
                 "settings.nav.agents.kit.description",
-                "kit batrix claude code setup install doctor check plugins mods skills subagent models preset verbosity permissions output style",
+                "kit poly claude code setup install doctor check plugins mods skills subagent models preset verbosity permissions output style",
             ),
             Self::AgentsProfiles => (
                 C::Agents,
@@ -340,7 +340,7 @@ impl SettingsPage {
                 "settings-nav-models-providers",
                 "settings.nav.models.providers",
                 "settings.nav.models.providers.description",
-                "provider providers profile profiles routing sign-ins authentication claude bridge pro max code manage",
+                "provider providers profile profiles routing sign-ins authentication manage",
             ),
             Self::DevicesDevices => (
                 C::Devices,
@@ -932,7 +932,6 @@ mod tests {
             ("water reminder", SettingsPage::NotificationsWater),
             ("hydration", SettingsPage::NotificationsWater),
             ("sounds", SettingsPage::NotificationsAlerts),
-            ("claude bridge", SettingsPage::ModelsProviders),
             ("sign-ins", SettingsPage::ModelsProviders),
             ("mcp servers", SettingsPage::IntegrationsMcp),
             ("maestro", SettingsPage::IntegrationsMaestro),

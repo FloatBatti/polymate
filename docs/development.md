@@ -1,6 +1,6 @@
 # Development
 
-How to build, run, test and release batrix-ai, and how to work on the project day to day without touching the developer's real app or data. Boundaries and code rules live in [`architecture.md`](architecture.md) and in the [ADRs](adr/); this page only links to them.
+How to build, run, test and release Polymate, and how to work on the project day to day without touching the developer's real app or data. Boundaries and code rules live in [`architecture.md`](architecture.md) and in the [ADRs](adr/); this page only links to them.
 
 ## Requirements
 
@@ -9,7 +9,7 @@ How to build, run, test and release batrix-ai, and how to work on the project da
 | Rust | Stable, 1.88 or newer ([install](install.md#requirements)). The workspace uses `edition = "2024"` and the code uses `if let … && …` (let chains). There is no `rust-toolchain` or `rust-version`: CI installs `dtolnay/rust-toolchain@stable`. |
 | Components | `clippy` (CI installs it explicitly) and `rustfmt`. |
 | Gentle Shell | Needed for agent tabs: `npm install -g gentle-pi --allow-scripts=gentle-pi` and `gentle-shell setup`, or the standalone install in `~/.gentle-shell/bin/gentle-shell`. Without it the app still opens and shows the setup screen. |
-| Node.js | On the PATH (or the one the app installs in `<data dir>/batrix-ai/toolchain`). |
+| Node.js | On the PATH (or the one the app installs in `<data dir>/polymate/toolchain`). |
 | Linux | GPUI and WebKitGTK libraries, the same ones CI installs (`.github/workflows/ci.yml`). |
 | macOS (packaging) | `codesign`, `ditto`, `hdiutil`, `plutil` (ship with the system/Xcode CLT). Regenerating icons: `python3`, `swift`, `iconutil`. |
 | Windows (installer) | Inno Setup 6 (`ISCC.exe`). |
@@ -28,7 +28,7 @@ Root `Cargo.toml`: `resolver = "2"`, members `crates/core`, `crates/pi-rpc`, `cr
 
 | Crate | Package | What it is |
 | --- | --- | --- |
-| `crates/app` | `batrix-ai` (binary, `src/main.rs`) | The GPUI app. `build.rs` embeds the icon and version in the Windows `.exe`; on other OSes it does nothing. |
+| `crates/app` | `polymate` (binary, `src/main.rs`) | The GPUI app. `build.rs` embeds the icon and version in the Windows `.exe`; on other OSes it does nothing. |
 | `crates/core` | `gentle-core` (lib `gentle_core`) | Pure logic. Depends only on `regex`, `serde`, `serde_json`. |
 | `crates/pi-rpc` | `pi-rpc` | Launcher resolution, homes, JSONL client, login (`login-helper.mjs`). No GPUI. |
 
@@ -45,12 +45,12 @@ Profiles (`Cargo.toml`):
 ```bash
 cargo run                         # dev
 cargo run --release -- .          # optimized, opens the current folder
-cargo build --profile dist -p batrix-ai   # as in a release
+cargo build --profile dist -p polymate   # as in a release
 ```
 
 ### CLI
 
-`crates/app/src/cli.rs`: `batrix-ai [FOLDER] [--cwd] [-p|--prompt TEXT]`.
+`crates/app/src/cli.rs`: `polymate [FOLDER] [--cwd] [-p|--prompt TEXT]`.
 
 | Argument | Effect |
 | --- | --- |
@@ -59,22 +59,22 @@ cargo build --profile dist -p batrix-ai   # as in a release
 | `--tab t`, `--tab a` (hidden) | Used by `gsd t` and `gsd a` to open one terminal or agent tab in the caller’s current folder. A positional `t` or `a` passed directly to the app still means a folder. |
 | `-p TEXT`, `--prompt TEXT` | Opens a new agent tab and, once the backend starts, runs the text as if it had been typed in the composer (`SessionView::run_text` in `features/session/submit.rs`). |
 | `-p "!cmd"` | Runs `cmd` as a shell command in that tab; `-p "!!cmd"` keeps it out of the context (Pi convention). |
-| `--diagnostics` | Records resource diagnostics for this run, like `BATRIX_AI_DIAGNOSTICS=1` (see [Diagnostics](#diagnostics)). |
+| `--diagnostics` | Records resource diagnostics for this run, like `POLYMATE_DIAGNOSTICS=1` (see [Diagnostics](#diagnostics)). |
 | `--diagnostics-report [FILE]` | Prints the ranking of a recording (the newest one without `FILE`) and exits. |
 
 `-p` is useful during development to bring the app to a specific state without typing into it.
 
-`gsd` (`crates/app/src/platform/gsd.rs`) is the user's command for this: a generated shim that runs `<app> --cwd "$@"` in the background (`start "" "<app>" --cwd %*` in a `.cmd` on Windows) and returns to the prompt for folder launches. `gsd workspace …` runs synchronously. So do `gsd t` and `gsd a`: they start Desktop if needed, reuse the workspace rooted at the caller’s folder (or create one with only the requested tab), and return the result to the shell. These two forms take no other arguments. Use `gsd ./t` or `gsd ./a` for a folder with either name. Local GPUI terminal tabs and the floating terminal have a fallback shim in `<app data dir>/terminal/bin` (`gsd.cmd` on Windows). Startup writes it even in an isolated copy, under that copy’s data dir. Only local PTYs append the folder to their inherited PATH. On Unix, if a shell profile later appends another directory, the fallback checks the shell’s current PATH: it runs the first other executable `gsd` unless that is another Desktop shim. Windows uses ordinary PATH order without this forwarding. For external shells, installation is opt-in: the Windows installer ships `{app}\bin\gsd.cmd` and adds `{app}\bin` to `HKCU\Environment\Path` (removed on uninstall); ⌘K → Install `gsd` command writes `~/.local/bin/gsd` (macOS, Linux) or `<app data dir>\bin\gsd.cmd` plus that folder on the user PATH (Windows, read and written as the raw `REG_EXPAND_SZ` value so `%VAR%` entries survive). A marker line makes a `gsd` file the app's own: startup refreshes only that one (the executable moves on update), and the install refuses to overwrite anyone else's. An isolated copy (`BATRIX_AI_DATA_DIR`) never refreshes it.
+`gsd` (`crates/app/src/platform/gsd.rs`) is the user's command for this: a generated shim that runs `<app> --cwd "$@"` in the background (`start "" "<app>" --cwd %*` in a `.cmd` on Windows) and returns to the prompt for folder launches. `gsd workspace …` runs synchronously. So do `gsd t` and `gsd a`: they start Desktop if needed, reuse the workspace rooted at the caller’s folder (or create one with only the requested tab), and return the result to the shell. These two forms take no other arguments. Use `gsd ./t` or `gsd ./a` for a folder with either name. Local GPUI terminal tabs and the floating terminal have a fallback shim in `<app data dir>/terminal/bin` (`gsd.cmd` on Windows). Startup writes it even in an isolated copy, under that copy’s data dir. Only local PTYs append the folder to their inherited PATH. On Unix, if a shell profile later appends another directory, the fallback checks the shell’s current PATH: it runs the first other executable `gsd` unless that is another Desktop shim. Windows uses ordinary PATH order without this forwarding. For external shells, installation is opt-in: the Windows installer ships `{app}\bin\gsd.cmd` and adds `{app}\bin` to `HKCU\Environment\Path` (removed on uninstall); ⌘K → Install `gsd` command writes `~/.local/bin/gsd` (macOS, Linux) or `<app data dir>\bin\gsd.cmd` plus that folder on the user PATH (Windows, read and written as the raw `REG_EXPAND_SZ` value so `%VAR%` entries survive). A marker line makes a `gsd` file the app's own: startup refreshes only that one (the executable moves on update), and the install refuses to overwrite anyone else's. An isolated copy (`POLYMATE_DATA_DIR`) never refreshes it.
 
 ### Single instance
 
-`crates/app/src/platform/instance.rs`: one app per user, whatever the build. The primary instance listens on a loopback TCP port and registers it with a random token in `<data dir>/batrix-ai/instance.json` (mode 0600 on Unix). A second launch sends its `OpenRequest { folder, prompt }` to the primary and exits (`Role::Forwarded`); if there is no live listener, it becomes the primary. The commands agents run (`gentle-browser`, `gentle-device`, `gentle-open`, `workspace`) look for the app in `BATRIX_AI_INSTANCE`, the record of the app that started the agent, before their own data folder, since an agent home may move it (Windows' `%APPDATA%`); `BATRIX_AI_DATA_DIR`, when set, still wins.
+`crates/app/src/platform/instance.rs`: one app per user, whatever the build. The primary instance listens on a loopback TCP port and registers it with a random token in `<data dir>/polymate/instance.json` (mode 0600 on Unix). A second launch sends its `OpenRequest { folder, prompt }` to the primary and exits (`Role::Forwarded`); if there is no live listener, it becomes the primary. The commands agents run (`gentle-browser`, `gentle-device`, `gentle-open`, `workspace`) look for the app in `POLYMATE_INSTANCE`, the record of the app that started the agent, before their own data folder, since an agent home may move it (Windows' `%APPDATA%`); `POLYMATE_DATA_DIR`, when set, still wins.
 
 Practical consequence: with your installed app open, `cargo run` **does not open a new window**; it sends the folder and prompt to the app that is already running. To run a development build at the same time, change the data dir (see [Isolated testing](#isolated-testing)).
 
 ### Data dir
 
-Everything the app stores lives under `dirs::data_dir()/batrix-ai/`, or under `BATRIX_AI_DATA_DIR` when it is set (`shared/data_dir.rs`, see [Isolated testing](#isolated-testing)):
+Everything the app stores lives under `dirs::data_dir()/polymate/`, or under `POLYMATE_DATA_DIR` when it is set (`shared/data_dir.rs`, see [Isolated testing](#isolated-testing)):
 
 | File | Owner |
 | --- | --- |
@@ -88,7 +88,7 @@ Everything the app stores lives under `dirs::data_dir()/batrix-ai/`, or under `B
 | `remote/` | `features/remote/` through `pi_rpc::remote`: this computer's key as a device of the machines it pairs with (`identity.key`), created when the first machine is added, and those machines (`machines.json`). The pairing host's key and paired devices are the server's (`<server state>/host/`). |
 | `crash.log`, `crash.old.log` | `features/diagnostics/crash.rs`: every panic, always on (see [Crash log](#crash-log)). Past 512 KB the log becomes `crash.old.log`, replacing the previous one. |
 | `avatars/` | `features/history/avatars.rs`: commit authors' pictures for the Git pane, 64 px PNGs named by the SHA-256 of the address; an empty `<hash>.none` marks an address without one for a week. Deleting the folder makes the pane look them up again. |
-| `profiles/<id>/claude`, `profiles/<id>/kit`, `profiles/<id>/profile.json` | `features/claude_profile/`: one Claude profile each, used by Claude Code tabs and by every kit run, whatever engine a tab runs on. `claude/` is Claude Code's folder (`CLAUDE_CONFIG_DIR`: sign-in, settings, skills, plugins, MCP servers, conversations), `kit/` the kit's choices, install record and update check (`BATRIX_STATE_DIR`), `profile.json` the name shown (`{ "name": … }`). `default` always exists; the others are made in Configuration › Agents › Claude profiles, and each workspace's choice is saved in `workspaces.json` (`claude_profile`). |
+| `profiles/<id>/claude`, `profiles/<id>/kit`, `profiles/<id>/profile.json` | `features/claude_profile/`: one Claude profile each, used by Claude Code tabs and by every kit run, whatever engine a tab runs on. `claude/` is Claude Code's folder (`CLAUDE_CONFIG_DIR`: sign-in, settings, skills, plugins, MCP servers, conversations), `kit/` the kit's choices, install record and update check (`POLYMATE_STATE_DIR`), `profile.json` the name shown (`{ "name": … }`). `default` always exists; the others are made in Configuration › Agents › Claude profiles, and each workspace's choice is saved in `workspaces.json` (`claude_profile`). |
 | `profiles-removed/<id>-<seconds>` | `features/claude_profile/store.rs` (`remove`): a removed profile's folder, moved here rather than deleted, so it can be restored by moving it back into `profiles/`. |
 
 `dirs::data_dir()` is `~/Library/Application Support` on macOS, `$XDG_DATA_HOME` or `~/.local/share` on Linux and `%APPDATA%` on Windows. On macOS and Linux it is derived from `HOME`.
@@ -109,22 +109,22 @@ Everything the app stores lives under `dirs::data_dir()/batrix-ai/`, or under `B
 | `ENGRAM_BIN` | `features/setup/extras.rs` | Engram binary for the check, ahead of the PATH. Resolved the way it is run (a bare name on the PATH counts); when nothing it names can be run the check fails with that path and Install and Update stop, since a download can't fix it. Only for Engram on this computer: in a backend, Setup looks for Engram there. |
 | `SHELL` | `launch.rs` (`login_source`, `login_shell_path`), `features/terminal/mod.rs` | Login shell whose PATH is combined (Unix), and the shell for terminal panels. A login PATH saved by another shell is not used. |
 | `GOBIN`, `GOPATH` | `launch.rs` (`go_bin_dir`) | Where `go install` puts programs (default `~/go/bin`), added at the end of the combined PATH when it exists. |
-| `BATRIX_AI_DATA_DIR` | `shared/data_dir.rs` | Replaces the app's data folder (`<data dir>/batrix-ai`). Gentle Shell's homes still come from `HOME`. |
-| `BATRIX_AI_INSTANCE` | `platform/instance.rs` (`AGENT_ENV`) | Set by the app for every agent on this computer (`features/backend/mod.rs`, `launch_spec`): its `instance.json`. `gentle-browser`, `gentle-device`, `gentle-open` and `workspace` reach that app with it, not the one their own data folder implies; an explicit `BATRIX_AI_DATA_DIR` wins. Not passed to WSL or command backends, which can't reach the app's loopback port. |
-| `BATRIX_AI_ENGINE` | `pi-rpc/src/engine.rs` (`Engine::for_new_tabs`) | `claude` starts on Claude Code the agent tabs that have nothing else to go by (the first tab, a canvas's agent); every other value, or none, starts them on Gentle Shell. A tab opened from the new-tab menu takes the engine it names, one from the keyboard the active tab's, and a restored tab the one saved with it (`workspaces.json`, `engine`). With `claude`, the setup checklist requires Claude Code and its sign-in and only recommends Gentle Shell's checks. |
-| `BATRIX_AI_DIAGNOSTICS` | `shared/diagnostics.rs` | Any value but empty or `0` records resource diagnostics from launch (see [Diagnostics](#diagnostics)). |
-| `BATRIX_AI_WAYLAND` | `platform/display.rs` (`gentle_core::display_server`) | Linux: any value but empty or `0` keeps the window on Wayland under a Wayland session instead of XWayland; the in-app browser then can't embed (see [Linux](#linux)). Under WSLg (`WSL_DISTRO_NAME` set) Wayland is the default, because WSLg frames every XWayland window with a title bar the app can't remove; `0` goes back to XWayland. |
-| `CLAUDE_CONFIG_DIR`, `BATRIX_STATE_DIR` | Set by the app (`features/claude_profile/mod.rs`, `Profile::env`), not read | Every `claude` the app starts for a Claude Code tab and every kit run gets the folders of a Claude profile (`profiles/<id>/claude` and `profiles/<id>/kit` in the data dir), so `~/.claude` is not used: agent tabs use their workspace's profile (the innermost workspace folder holding the tab's folder; at a folder several workspaces share, the shown one's), the Kit page the profile chosen there, and the first-run sign-in check and the setup terminals the default profile. A removed profile is never recreated: its workspaces go back to the default one. Gentle Shell tabs never get them (the kit never sets up `~/.claude`), and Pi's Claude bridge check reads `~/.claude`. The user's other terminals do not get them. |
+| `POLYMATE_DATA_DIR` | `shared/data_dir.rs` | Replaces the app's data folder (`<data dir>/polymate`). Gentle Shell's homes still come from `HOME`. |
+| `POLYMATE_INSTANCE` | `platform/instance.rs` (`AGENT_ENV`) | Set by the app for every agent on this computer (`features/backend/mod.rs`, `launch_spec`): its `instance.json`. `gentle-browser`, `gentle-device`, `gentle-open` and `workspace` reach that app with it, not the one their own data folder implies; an explicit `POLYMATE_DATA_DIR` wins. Not passed to WSL or command backends, which can't reach the app's loopback port. |
+| `POLYMATE_ENGINE` | `pi-rpc/src/engine.rs` (`Engine::for_new_tabs`) | `claude` starts on Claude Code the agent tabs that have nothing else to go by (the first tab, a canvas's agent); every other value, or none, starts them on Gentle Shell. A tab opened from the new-tab menu takes the engine it names, one from the keyboard the active tab's, and a restored tab the one saved with it (`workspaces.json`, `engine`). With `claude`, the setup checklist requires Claude Code and its sign-in and only recommends Gentle Shell's checks. |
+| `POLYMATE_DIAGNOSTICS` | `shared/diagnostics.rs` | Any value but empty or `0` records resource diagnostics from launch (see [Diagnostics](#diagnostics)). |
+| `POLYMATE_WAYLAND` | `platform/display.rs` (`gentle_core::display_server`) | Linux: any value but empty or `0` keeps the window on Wayland under a Wayland session instead of XWayland; the in-app browser then can't embed (see [Linux](#linux)). Under WSLg (`WSL_DISTRO_NAME` set) Wayland is the default, because WSLg frames every XWayland window with a title bar the app can't remove; `0` goes back to XWayland. |
+| `CLAUDE_CONFIG_DIR`, `POLYMATE_STATE_DIR` | Set by the app (`features/claude_profile/mod.rs`, `Profile::env`), not read | Every `claude` the app starts for a Claude Code tab and every kit run gets the folders of a Claude profile (`profiles/<id>/claude` and `profiles/<id>/kit` in the data dir), so `~/.claude` is not used: agent tabs use their workspace's profile (the innermost workspace folder holding the tab's folder; at a folder several workspaces share, the shown one's), the Kit page the profile chosen there, and the first-run sign-in check and the setup terminals the default profile. A removed profile is never recreated: its workspaces go back to the default one. Gentle Shell tabs never get them (the kit never sets up `~/.claude`). The user's other terminals do not get them. |
 | `HOME` / `USERPROFILE` | `home.rs` (`home_dir`), `dirs` | Base of all homes and, on macOS/Linux, of the data dir. |
 
-The app always passes `GENTLE_SHELL_INTERACTIVE_HOST=1` and the combined `PATH` to the backend (`LaunchSpec.env`), `BATRIX_AI_INSTANCE` to agents on this computer, plus, for gentle-ai's managed install, the environment its supervisor would set (`docs/integrations.md`). The rest of the environment (provider keys, `GENTLE_SHELL_NO_AUTO_SETUP`, …) is inherited.
+The app always passes `GENTLE_SHELL_INTERACTIVE_HOST=1` and the combined `PATH` to the backend (`LaunchSpec.env`), `POLYMATE_INSTANCE` to agents on this computer, plus, for gentle-ai's managed install, the environment its supervisor would set (`docs/integrations.md`). The rest of the environment (provider keys, `GENTLE_SHELL_NO_AUTO_SETUP`, …) is inherited.
 
 ### Child process PATH
 
 An app launched from Finder or a `.desktop` file inherits a minimal PATH, without nvm/fnm/mise; on Windows it inherits the PATH of whatever launched it, which misses what an installer added since. That is why `pi-rpc` (`launch.rs`, `search_path`) builds its own PATH:
 
 1. Extra directories registered by the app (`pi_rpc::set_extra_path`, called by `setup::apply_toolchain_path` at startup and before each check).
-2. The login PATH (`login_path`): on Unix, an interactive login shell's, `$SHELL -l -i -c "printf '__GENTLE_PATH_START__%s__GENTLE_PATH_END__' \"$PATH\""`, with a 5 s timeout; on Windows, the machine's and the user's `Path` saved in the registry (`reg query`, `%VARIABLES%` expanded). The last one read is saved in `<data dir>/batrix-ai/login-path.json`: a launch that finds one for the same shell starts with it, without waiting for the shell, and reads the login PATH again in the background; children started once that read lands get the new value. The first launch, one with another `$SHELL`, and the first use after `forget_cached()` read it before answering. A read that fails or times out never replaces a saved value.
+2. The login PATH (`login_path`): on Unix, an interactive login shell's, `$SHELL -l -i -c "printf '__GENTLE_PATH_START__%s__GENTLE_PATH_END__' \"$PATH\""`, with a 5 s timeout; on Windows, the machine's and the user's `Path` saved in the registry (`reg query`, `%VARIABLES%` expanded). The last one read is saved in `<data dir>/polymate/login-path.json`: a launch that finds one for the same shell starts with it, without waiting for the shell, and reads the login PATH again in the background; children started once that read lands get the new value. The first launch, one with another `$SHELL`, and the first use after `forget_cached()` read it before answering. A read that fails or times out never replaces a saved value.
 3. The inherited PATH.
 4. The `go install` folder (`GOBIN`, `GOPATH\bin` or `~/go/bin`) when it exists, without duplicates.
 
@@ -144,41 +144,41 @@ To try a branch with your Gentle Shell, providers and sign-ins as they are, chan
 git fetch origin pull/<N>/head:pr-<N> && git switch pr-<N>
 cargo build --release
 sandbox="$(mktemp -d)"
-cp "$HOME/Library/Application Support/batrix-ai/settings.json" "$sandbox/"  # optional: your theme, no welcome screen
-BATRIX_AI_DATA_DIR="$sandbox" ./target/release/batrix-ai "$(mktemp -d)"
+cp "$HOME/Library/Application Support/polymate/settings.json" "$sandbox/"  # optional: your theme, no welcome screen
+POLYMATE_DATA_DIR="$sandbox" ./target/release/polymate "$(mktemp -d)"
 ```
 
 The branch must contain `shared/data_dir.rs`: an older one ignores the variable and opens your real data (or hands off to your running app and exits). Merge `main` into a local copy first (`git switch -c try-<N> pr-<N> && git merge origin/main`), or use a temporary `HOME` instead.
 
-On Linux the settings are in `~/.local/share/batrix-ai/`; on Windows (PowerShell) `$env:APPDATA\batrix-ai\`, with `$env:BATRIX_AI_DATA_DIR = "<folder>"` before running the exe. Unlike a temporary `HOME`, this also isolates the app on Windows.
+On Linux the settings are in `~/.local/share/polymate/`; on Windows (PowerShell) `$env:APPDATA\polymate\`, with `$env:POLYMATE_DATA_DIR = "<folder>"` before running the exe. Unlike a temporary `HOME`, this also isolates the app on Windows.
 
-What stays shared: agent tabs run your real Gentle Shell, so sessions, memories and sign-ins are the real ones, and an agent edits the folder you open (hence the empty `mktemp -d` folder above). The toolchain the app installs (Maestro, Java, music, the diagram renderer) isn't in the new folder; link it if a test needs it: `ln -s "$HOME/Library/Application Support/batrix-ai/toolchain" "$sandbox/toolchain"`.
+What stays shared: agent tabs run your real Gentle Shell, so sessions, memories and sign-ins are the real ones, and an agent edits the folder you open (hence the empty `mktemp -d` folder above). The toolchain the app installs (Maestro, Java, music, the diagram renderer) isn't in the new folder; link it if a test needs it: `ln -s "$HOME/Library/Application Support/polymate/toolchain" "$sandbox/toolchain"`.
 
-Local agent tabs run in this machine's `batrix-ai-server`, the one beside the app's program (`target/<profile>/batrix-ai-server`: build it too, `cargo build -p batrix-ai -p batrix-ai-server`), else one on the PATH; with neither, the tab says so and how to build it, and its Try again asks the server again (agents never run inside the app). An isolated app gets a server of its own, with its state in `<data dir>/server`, so it never meets your installed app's server or its agents. That server outlives the app: stop it with `BATRIX_AI_SERVER_DIR="$sandbox/server" ./target/release/batrix-ai-server stop` before deleting the folder.
+Local agent tabs run in this machine's `polymate-server`, the one beside the app's program (`target/<profile>/polymate-server`: build it too, `cargo build -p polymate -p polymate-server`), else one on the PATH; with neither, the tab says so and how to build it, and its Try again asks the server again (agents never run inside the app). An isolated app gets a server of its own, with its state in `<data dir>/server`, so it never meets your installed app's server or its agents. That server outlives the app: stop it with `POLYMATE_SERVER_DIR="$sandbox/server" ./target/release/polymate-server stop` before deleting the folder.
 
-### The headless server (`batrix-ai-server`)
+### The headless server (`polymate-server`)
 
-`crates/server` builds `target/<profile>/batrix-ai-server`. Its state (socket, log) goes to `$BATRIX_AI_SERVER_DIR` when set, so a test server never meets your real one:
+`crates/server` builds `target/<profile>/polymate-server`. Its state (socket, log) goes to `$POLYMATE_SERVER_DIR` when set, so a test server never meets your real one:
 
 ```bash
-cargo build --release -p batrix-ai-server -p batrix-ai
-export BATRIX_AI_SERVER_DIR="$(mktemp -d)"
-./target/release/batrix-ai-server start     # or `run` in the foreground
-./target/release/batrix-ai-server status
-./target/release/batrix-ai-server stop
+cargo build --release -p polymate-server -p polymate
+export POLYMATE_SERVER_DIR="$(mktemp -d)"
+./target/release/polymate-server start     # or `run` in the foreground
+./target/release/polymate-server status
+./target/release/polymate-server stop
 ```
 
-To reach a server from the app over SSH, install the binary on the other machine (`packaging/server/install.sh` or `install.ps1` from a release, or copy it into `~/.local/bin` or anywhere on its PATH), check that `ssh user@host batrix-ai-server version` works without a prompt, then in an isolated app (above) add `ssh://user@host` under Configuration → Remote access → Machines. `localhost` works too when this machine runs sshd. `batrix-ai-server install` keeps it running (systemd on Linux, launchd on macOS, the Run key on Windows). `cargo test -p batrix-ai-server` drives a server end to end through `stdio` (with a stand-in agent on Unix) and through its local endpoint on every system.
+To reach a server from the app over SSH, install the binary on the other machine (`packaging/server/install.sh` or `install.ps1` from a release, or copy it into `~/.local/bin` or anywhere on its PATH), check that `ssh user@host polymate-server version` works without a prompt, then in an isolated app (above) add `ssh://user@host` under Configuration → Remote access → Machines. `localhost` works too when this machine runs sshd. `polymate-server install` keeps it running (systemd on Linux, launchd on macOS, the Run key on Windows). `cargo test -p polymate-server` drives a server end to end through `stdio` (with a stand-in agent on Unix) and through its local endpoint on every system.
 
-To try the install script before a release, package a server and point the script at the folder: `BATRIX_AI_SERVER_BIN=target/release/batrix-ai-server packaging/server/package.sh aarch64-apple-darwin 9.9.9`, `(cd dist && shasum -a 256 batrix-ai-server-9.9.9-*.tar.gz > SHA256SUMS)`, then `BATRIX_AI_SERVER_BASE_URL=file://$PWD/dist sh packaging/server/install.sh --version 9.9.9 --prefix "$(mktemp -d)"`.
+To try the install script before a release, package a server and point the script at the folder: `POLYMATE_SERVER_BIN=target/release/polymate-server packaging/server/package.sh aarch64-apple-darwin 9.9.9`, `(cd dist && shasum -a 256 polymate-server-9.9.9-*.tar.gz > SHA256SUMS)`, then `POLYMATE_SERVER_BASE_URL=file://$PWD/dist sh packaging/server/install.sh --version 9.9.9 --prefix "$(mktemp -d)"`.
 
-Over Tailscale instead: on the server machine (Tailscale up), `batrix-ai-server start --tailnet` (or `install --tailnet` on Linux), then add `tailscale://<its MagicDNS name>` in the app; this computer must be on the same tailnet, signed in as the server machine's owner. Without a real tailnet, `GENTLE_SHELL_TAILSCALE=<script>` stands in for the `tailscale` CLI, as the server's tests do.
+Over Tailscale instead: on the server machine (Tailscale up), `polymate-server start --tailnet` (or `install --tailnet` on Linux), then add `tailscale://<its MagicDNS name>` in the app; this computer must be on the same tailnet, signed in as the server machine's owner. Without a real tailnet, `GENTLE_SHELL_TAILSCALE=<script>` stands in for the `tailscale` CLI, as the server's tests do.
 
 ### Temporary HOME (first run)
 
 ```bash
 cargo build
-HOME="$(mktemp -d)" ./target/debug/batrix-ai
+HOME="$(mktemp -d)" ./target/debug/polymate
 ```
 
 With an empty `HOME` the data dir is different, so:
@@ -201,7 +201,7 @@ printf '__GENTLE_PATH_START__%s__GENTLE_PATH_END__' "/usr/bin:/bin:/usr/sbin:/sb
 EOF
 chmod +x "$sandbox/fake-shell"
 HOME="$sandbox" SHELL="$sandbox/fake-shell" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-  ./target/debug/batrix-ai
+  ./target/debug/polymate
 ```
 
 The inherited `PATH` is also reduced because it is combined after the login one. Side effects: terminal panels also use `$SHELL` (`features/terminal/mod.rs`), so they do not work in this mode; and the initial setup installs really write inside `$sandbox`.
@@ -230,7 +230,7 @@ cargo test --workspace --locked
 
 CI runs clippy and the tests on macOS, Linux and Windows, but **not** `cargo fmt --check`: formatting is a local responsibility. `--locked` fails if `Cargo.lock` is out of date; commit the lock together with any dependency change. Clippy runs with `-D warnings`, so a `#[cfg(windows)]` with variables unused on macOS breaks CI on another platform (the existing pattern is `#[cfg_attr(not(windows), allow(unused_mut))]`, `features/setup/mod.rs`).
 
-A change to a theme or to `ui::Palette::new` also changes the design-token board (`docs/design-tokens.svg`), and `cargo test` fails until it is regenerated with `UPDATE_DESIGN_TOKENS=1 cargo test -p batrix-ai --bin batrix-ai design_tokens`; commit the new board with the change (see [`design-system.md#token-board`](design-system.md#token-board)).
+A change to a theme or to `ui::Palette::new` also changes the design-token board (`docs/design-tokens.svg`), and `cargo test` fails until it is regenerated with `UPDATE_DESIGN_TOKENS=1 cargo test -p polymate --bin polymate design_tokens`; commit the new board with the change (see [`design-system.md#token-board`](design-system.md#token-board)).
 
 [`architecture.md`](architecture.md) also asks for a smoke test of the changed path; do it in an isolated environment.
 
@@ -270,7 +270,7 @@ To measure, run the release build in an isolated `HOME` and sample it: `ps -o %c
 
 ### Diagnostics
 
-For a report from someone else's machine ("it eats CPU with many agents", "this theme is heavy"), the app records itself. In **Configuration › General › Diagnostics** the person presses *Start recording*, reproduces the problem, and presses *Stop and show file*, which reveals the file in Finder or Explorer to drag into the issue (`features/settings/diagnostics.rs`). To record from launch instead, quit the app and start it with `BATRIX_AI_DIAGNOSTICS=1` or `--diagnostics` (a launch while it runs is forwarded and records nothing). Every second `features/diagnostics/` appends one JSON line to `<data dir>/batrix-ai/diagnostics/diagnostics-<UTC>.jsonl`:
+For a report from someone else's machine ("it eats CPU with many agents", "this theme is heavy"), the app records itself. In **Configuration › General › Diagnostics** the person presses *Start recording*, reproduces the problem, and presses *Stop and show file*, which reveals the file in Finder or Explorer to drag into the issue (`features/settings/diagnostics.rs`). To record from launch instead, quit the app and start it with `POLYMATE_DIAGNOSTICS=1` or `--diagnostics` (a launch while it runs is forwarded and records nothing). Every second `features/diagnostics/` appends one JSON line to `<data dir>/polymate/diagnostics/diagnostics-<UTC>.jsonl`:
 
 - **The app process:** CPU, memory, windows, the active theme and its scene motion.
 - **Frames requested by source line:** `ui::request_animation_frame` (call it instead of `window.request_animation_frame`), `ui::request_frame_in`, `ui::request_slow_frame` and the live indicators (`ui::pulse`, `ui::spinner`, `ui::shimmer`, `ui::orbit`), counted with `#[track_caller]` (an indicator on an agent's live layer counts under the line that builds it); renders of `Workspace`, `SessionView`, `LiveLayer` and `TerminalView`; wakeups of the poll loops that call `shared::diagnostics::tick()`. A repeating `with_animation` isn't counted by line; it shows in the renders.
@@ -279,11 +279,11 @@ For a report from someone else's machine ("it eats CPU with many agents", "this 
 - **The login `PATH` read** (the login shell; the registry on Windows), which a tab's first start waits for: when it started since launch, how long it took, and whether it timed out (5 s) so the inherited `PATH` was used.
 - **The app's other children** (terminals, the device hub) with their trees.
 
-A line holds numbers, source locations and executable names only: no prompts, paths, arguments or project names, so the file can be attached to an issue as is. It stops at 64 MB; the newest 10 recordings are kept. Off, each hook is one relaxed load of an atomic flag; the startup steps are a few `Instant`s a tab keeps either way, read only while recording. `batrix-ai --diagnostics-report [FILE]` prints the ranking (`gentle_core::diagnostics::report`) and a *Backend startup* section with every login `PATH` read and every tab start, step by step (`not recorded` for recordings made before these steps existed).
+A line holds numbers, source locations and executable names only: no prompts, paths, arguments or project names, so the file can be attached to an issue as is. It stops at 64 MB; the newest 10 recordings are kept. Off, each hook is one relaxed load of an atomic flag; the startup steps are a few `Instant`s a tab keeps either way, read only while recording. `polymate --diagnostics-report [FILE]` prints the ranking (`gentle_core::diagnostics::report`) and a *Backend startup* section with every login `PATH` read and every tab start, step by step (`not recorded` for recordings made before these steps existed).
 
 #### Crash log
 
-A panic is written to `<data dir>/batrix-ai/crash.log` before Rust's own hook prints it to stderr (`features/diagnostics/crash.rs`, installed first thing in `main`, so the agents' commands that run the same binary write there too). A release build on Windows has no console, and a panic where Rust can't unwind (a window procedure or another callback from the system) aborts the process (`0xc0000409`, fast-fail 7) with nothing else to read, so this file is where such a crash is explained. Each entry (`gentle_core::diagnostics::crash_entry`) starts with `===`, the time in UTC, the version and the system, then the thread, the source location, the message (cut at 4 KB) and the backtrace with every frame's address; on Windows also the `image base`, so a frame's address minus it can be compared with the *Fault offset* of the event log. When it exists, **Configuration › General › Diagnostics** shows a *Show crash log* button. Unlike a recording, a panic message may quote text from the app (a file name, part of a prompt): read the entry before attaching it to an issue. A crash that is not a panic (an allocation failure, a stack overflow, a fault in native code) does not reach the hook and leaves no entry.
+A panic is written to `<data dir>/polymate/crash.log` before Rust's own hook prints it to stderr (`features/diagnostics/crash.rs`, installed first thing in `main`, so the agents' commands that run the same binary write there too). A release build on Windows has no console, and a panic where Rust can't unwind (a window procedure or another callback from the system) aborts the process (`0xc0000409`, fast-fail 7) with nothing else to read, so this file is where such a crash is explained. Each entry (`gentle_core::diagnostics::crash_entry`) starts with `===`, the time in UTC, the version and the system, then the thread, the source location, the message (cut at 4 KB) and the backtrace with every frame's address; on Windows also the `image base`, so a frame's address minus it can be compared with the *Fault offset* of the event log. When it exists, **Configuration › General › Diagnostics** shows a *Show crash log* button. Unlike a recording, a panic message may quote text from the app (a file name, part of a prompt): read the entry before attaching it to an issue. A crash that is not a panic (an allocation failure, a stack overflow, a fault in native code) does not reach the hook and leaves no entry.
 
 ## Commits and pull requests
 
@@ -326,15 +326,15 @@ It ignores the crates that move with GPUI: `gpui-kit` and `resvg`/`fontdb`/`gtk`
 
 ## Releases
 
-Assets produced by `release.yml` (the updater consumes the `batrix-ai-*` names; `install.sh` and `install.ps1` the `batrix-ai-server-*` ones):
+Assets produced by `release.yml` (the updater consumes the `polymate-*` names; `install.sh` and `install.ps1` the `polymate-server-*` ones):
 
 | Platform | Runner / target | Assets |
 | --- | --- | --- |
-| macOS Apple silicon | `macos-latest`, `aarch64-apple-darwin` | `batrix-ai-<v>-macos-aarch64.dmg`, `.zip`; `batrix-ai-server-<v>-macos-aarch64.tar.gz` |
-| macOS Intel | `macos-latest` (cross-compiled), `x86_64-apple-darwin` | `batrix-ai-<v>-macos-x86_64.dmg`, `.zip`; `batrix-ai-server-<v>-macos-x86_64.tar.gz` |
-| Windows | `windows-latest`, `x86_64-pc-windows-msvc` | `batrix-ai-<v>-windows-x86_64.zip` (exe), `…-windows-x86_64-setup.exe`; `batrix-ai-server-<v>-windows-x86_64.zip` |
-| Linux | `ubuntu-22.04`, `x86_64-unknown-linux-gnu` | `batrix-ai-<v>-linux-x86_64.tar.gz` |
-| Linux server | `ubuntu-24.04` / `ubuntu-24.04-arm`, `x86_64`/`aarch64-unknown-linux-musl` | `batrix-ai-server-<v>-linux-x86_64.tar.gz`, `…-linux-aarch64.tar.gz` (static) |
+| macOS Apple silicon | `macos-latest`, `aarch64-apple-darwin` | `polymate-<v>-macos-aarch64.dmg`, `.zip`; `polymate-server-<v>-macos-aarch64.tar.gz` |
+| macOS Intel | `macos-latest` (cross-compiled), `x86_64-apple-darwin` | `polymate-<v>-macos-x86_64.dmg`, `.zip`; `polymate-server-<v>-macos-x86_64.tar.gz` |
+| Windows | `windows-latest`, `x86_64-pc-windows-msvc` | `polymate-<v>-windows-x86_64.zip` (exe), `…-windows-x86_64-setup.exe`; `polymate-server-<v>-windows-x86_64.zip` |
+| Linux | `ubuntu-22.04`, `x86_64-unknown-linux-gnu` | `polymate-<v>-linux-x86_64.tar.gz` |
+| Linux server | `ubuntu-24.04` / `ubuntu-24.04-arm`, `x86_64`/`aarch64-unknown-linux-musl` | `polymate-server-<v>-linux-x86_64.tar.gz`, `…-linux-aarch64.tar.gz` (static) |
 | All | `ubuntu-latest` | `install.sh`, `install.ps1` (copied from `packaging/server/`), `SHA256SUMS` (`sha256sum` of the fourteen files) |
 
 Workflow steps:
@@ -342,7 +342,7 @@ Workflow steps:
 1. `version`: reads `[workspace.package] version` from `Cargo.toml`. On a tag, it fails if `GITHUB_REF_NAME != v<version>`; on `workflow_dispatch`, the optional `version` input must match.
 2. `build`: restores the `dist-<target>` cache (`save-if: false`), installs libraries on Linux and packages: `packaging/macos/bundle.sh <target> <v>` (with `MACOSX_DEPLOYMENT_TARGET=11.0`, ad hoc signing `codesign --sign -`, zip with `ditto` without `._*`, DMG with a shortcut to `/Applications`) and `packaging/server/package.sh <target> <v>` (the server, ad hoc signed, with its README), `packaging/linux/package.sh <target> <v>` (binary, `.desktop`, `icon-512.png`), and on Windows `cargo build --profile dist`, `Compress-Archive`, `ISCC` on `packaging/windows/installer.iss` (installs Inno Setup with `choco` if missing) and `packaging/server/package.ps1` (the server, static CRT, checked like the app).
 3. `server-linux`: on a native runner per architecture, installs `musl-tools` (ring's C code) and runs `packaging/server/package.sh` for the `*-unknown-linux-musl` target; fails unless `file` says the binary is statically linked, and runs it once.
-4. `release`: copies the two install scripts, checks that all fourteen files are present, writes `SHA256SUMS` and, only on `push`, publishes with `gh release create --verify-tag --generate-notes`, title `batrix-ai <v>`. A version with `-` (`0.2.0-rc.1`) is published as `--prerelease`. On `workflow_dispatch` it uploads everything as a `release-dry-run-<v>` artifact without publishing.
+4. `release`: copies the two install scripts, checks that all fourteen files are present, writes `SHA256SUMS` and, only on `push`, publishes with `gh release create --verify-tag --generate-notes`, title `polymate <v>`. A version with `-` (`0.2.0-rc.1`) is published as `--prerelease`. On `workflow_dispatch` it uploads everything as a `release-dry-run-<v>` artifact without publishing.
 
 ### Cutting a release
 
@@ -360,20 +360,20 @@ Workflow steps:
 
 | Module | Role |
 | --- | --- |
-| `network.rs` | `GET https://api.github.com/repos/FloatBatti/batrix-ai/releases/latest`, download with SHA-256 and progress. |
+| `network.rs` | `GET https://api.github.com/repos/FloatBatti/polymate/releases/latest`, download with SHA-256 and progress. |
 | `release.rs` | Only counts published releases, not `draft`, not `prerelease`, with a stable `vX.Y.Z`. `asset_name(version, os, arch)` picks `macos-<arch>.zip`, `windows-x86_64.zip` or `linux-x86_64.tar.gz` (there is no asset for Linux/Windows aarch64). `expected_digest` reads `SHA256SUMS`. `is_dev`: `0.0.0` or a non-stable version does not check at startup. |
 | `cache.rs` | `app-update.json`: 6 h cache (`TTL_MS`) and skipped version. |
 | `archive.rs` | Safe zip and tar.gz extraction. |
 | `install.rs` | `install_target`: on macOS replaces the `.app` that contains the executable (without a bundle, or under `AppTranslocation`, it does not install); on Linux the executable (keeps permissions); on Windows the running exe. On Windows and Linux it rejects executables under `target/[<triple>/]{debug,release,dist}/` (`in_cargo_target`). |
-| `relaunch.rs` | Process that reopens the app on exit; `remove_leftovers` deletes at startup the `batrix-ai.exe.old` left by an update on Windows. |
+| `relaunch.rs` | Process that reopens the app on exit; `remove_leftovers` deletes at startup the `polymate.exe.old` left by an update on Windows. |
 
-Therefore: renaming an asset, changing the `SHA256SUMS` format or the binary name (`BINARY = "batrix-ai"`) breaks updates for versions already installed. Prereleases are never offered inside the app. The updater does not use the DMG or the `setup.exe`.
+Therefore: renaming an asset, changing the `SHA256SUMS` format or the binary name (`BINARY = "polymate"`) breaks updates for versions already installed. Prereleases are never offered inside the app. The updater does not use the DMG or the `setup.exe`.
 
 ## Platform notes
 
 ### macOS
 
-- `packaging/macos/Info.plist` (identifier `dev.floatbatti.batrix-ai`, `@VERSION@` and `@MIN_MACOS@` replaced by `bundle.sh`; the identifier stays, since changing it makes macOS treat the app as a different one: its permissions and saved state). `GENTLE_BIN=<path>` packages an already built binary.
+- `packaging/macos/Info.plist` (identifier `dev.floatbatti.polymate`, `@VERSION@` and `@MIN_MACOS@` replaced by `bundle.sh`; the identifier stays, since changing it makes macOS treat the app as a different one: its permissions and saved state). `GENTLE_BIN=<path>` packages an already built binary.
 - Outside a `.app` (`cargo run`), `platform/icons.rs` (`set_dock_icon`) sets the Dock icon at runtime from `icon-512.png`; inside the bundle it uses `AppIcon.icns`.
 - Ad hoc signing, not notarized: Gatekeeper blocks the first launch ([install](install.md#easiest-download-a-release)). `bundle.sh` clears xattrs before signing because they would break the seal.
 
@@ -382,12 +382,12 @@ Therefore: renaming an asset, changing the `SHA256SUMS` format or the binary nam
 - `main.rs`: `#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]`. A release build has no console (no visible `stderr`); a debug build does.
 - Every child process goes through `pi_rpc::command` (`CREATE_NO_WINDOW`) so it does not open console windows.
 - `crates/app/build.rs` embeds `packaging/icons/icon.ico` (resource 1, the one GPUI uses for the window) and the package version with `embed-resource`.
-- `installer.iss`: per user (`PrivilegesRequired=lowest`), in `{localappdata}\Programs\batrix-ai`, `CloseApplications=yes`, `RestartApplications=yes`. Do not change `AppId`: Windows identifies updates and the uninstaller by it.
+- `installer.iss`: per user (`PrivilegesRequired=lowest`), in `{localappdata}\Programs\polymate`, `CloseApplications=yes`, `RestartApplications=yes`. Do not change `AppId`: Windows identifies updates and the uninstaller by it.
 
 ### Linux
 
-- GPUI only applies the window icon on X11: `platform/icons.rs` (`window_icon`) scales it down to 128 px because of `_NET_WM_ICON` limits. `app_id` is `dev.floatbatti.batrix-ai`, the same as `StartupWMClass` in `packaging/linux/batrix-ai.desktop`.
-- The built-in browser uses WebKitGTK as a child of the X11 window (`wry` with `x11`, `gtk`); Wayland has no child windows. So under a Wayland session with XWayland (`WAYLAND_DISPLAY` and `DISPLAY` both set) `app::run` starts GPUI on X11 with `Application::with_windowing`, given the session's environment without `WAYLAND_DISPLAY` (`platform/display.rs`, decided by `gentle_core::display_server::linux_window`), and `browser/linux.rs` limits GTK to its X11 backend (`gdk::set_allowed_backends`). The process environment is left alone, so terminals and agents still see `WAYLAND_DISPLAY`; programs GPUI launches (`open_url`, `xdg-open`) get the X11 environment. `BATRIX_AI_WAYLAND=1` keeps the window on Wayland, and agent tabs then let Gentle Shell open the design canvas in the browser (`design_launch_env`). Costs of XWayland: fractional scaling can look soft where the compositor scales X11 apps itself, IME goes through XIM, no compositor blur behind the window (GPUI's X11 backend never asks for it).
+- GPUI only applies the window icon on X11: `platform/icons.rs` (`window_icon`) scales it down to 128 px because of `_NET_WM_ICON` limits. `app_id` is `dev.floatbatti.polymate`, the same as `StartupWMClass` in `packaging/linux/polymate.desktop`.
+- The built-in browser uses WebKitGTK as a child of the X11 window (`wry` with `x11`, `gtk`); Wayland has no child windows. So under a Wayland session with XWayland (`WAYLAND_DISPLAY` and `DISPLAY` both set) `app::run` starts GPUI on X11 with `Application::with_windowing`, given the session's environment without `WAYLAND_DISPLAY` (`platform/display.rs`, decided by `gentle_core::display_server::linux_window`), and `browser/linux.rs` limits GTK to its X11 backend (`gdk::set_allowed_backends`). The process environment is left alone, so terminals and agents still see `WAYLAND_DISPLAY`; programs GPUI launches (`open_url`, `xdg-open`) get the X11 environment. `POLYMATE_WAYLAND=1` keeps the window on Wayland, and agent tabs then let Gentle Shell open the design canvas in the browser (`design_launch_env`). Costs of XWayland: fractional scaling can look soft where the compositor scales X11 apps itself, IME goes through XIM, no compositor blur behind the window (GPUI's X11 backend never asks for it).
 - At runtime `libwebkit2gtk-4.1-0` is required.
 
 ### Icons

@@ -31,7 +31,7 @@ flowchart TD
 | `crates/app` | Binary, composition, feature state, GPUI views, and the effects (files, processes, sound) of the logic that lives in `core`. |
 | `crates/core` (`gentle-core`) | Pure logic with no GPUI or IO: transcript and subagent activity models, tool summaries, permission mode, jobs and ODD phase, `/` command routing, `notifications.json` policy, usage and statistics models, the profile and model routing model, `list_nav` (keyboard selection in lists and popovers) and `vim_keys` (the opt-in vim-style navigation setting). |
 | `crates/pi-rpc` | Backend resolution and launch, JSONL transport, authentication and protocol types, and the remote relay's transport and messages (TLS between paired machines, plain over a local socket or SSH). |
-| `crates/server` (`batrix-ai-server`) | The headless server: agent sessions that keep running with no window or client, served over the relay on an owner-only local socket and reached from other machines with `ssh HOST batrix-ai-server stdio`, over Tailscale, or by devices paired with its pairing host (`pairing.rs`, set from this machine's app; it keeps listening after the app quits). Its own binary because the app links GPUI, which a machine without a desktop can't run. Depends on `pi-rpc` only. |
+| `crates/server` (`polymate-server`) | The headless server: agent sessions that keep running with no window or client, served over the relay on an owner-only local socket and reached from other machines with `ssh HOST polymate-server stdio`, over Tailscale, or by devices paired with its pairing host (`pairing.rs`, set from this machine's app; it keeps listening after the app quits). Its own binary because the app links GPUI, which a machine without a desktop can't run. Depends on `pi-rpc` only. |
 | `packaging` | Packaging and distribution integration per operating system. |
 
 `crates/pi-rpc` is a stable boundary: it knows nothing about GPUI, windows, tabs or visual components. `crates/app` depends on it, never the other way around.
@@ -52,7 +52,7 @@ flowchart TD
 | `text::first_line` | `shared/ui.rs`: the remaining presentation utilities. |
 | `questionnaire`: which question of a pending `ask_user_question` a Select dialog is (its `"<header>: <question>"` title among the feed's questions; none for a single question, no match or an ambiguous one) | `session/view/dialogs.rs`: the dialog's "Question 2 of 3" label and step row. |
 | `usage`: subscription window models and parsers (Codex, NaN), grouping, account claim; session records, statistics aggregation, ISO dates and civil days | `usage/`: reading `auth.json`, resolving keys (`$VAR`, `!command`), HTTP requests, walking and caching session files, clock and local time offset. |
-| `profiles`: routing model, `profiles.json` format, pins, agent frontmatter, notes, the Claude account names and profile bindings of `claude-profile-accounts.json` (never its tokens) | `profiles/`: homes and agent discovery, atomic writes, saved and materialized routing, Pi settings, pin and worktree files, Make default. |
+| `profiles`: routing model, `profiles.json` format, pins, agent frontmatter, notes | `profiles/`: homes and agent discovery, atomic writes, saved and materialized routing, Pi settings, pin and worktree files, Make default. |
 | `hydration`: the water reminder's settings (`hydration` in the app's `settings.json`) and when the next one is due | `hydration/`: the clock from launch, the timer, saving the setting, the drops animation. |
 | `remote_host`: Remote access's setting (`remoteHost` in the app's `settings.json`: on or off, the listen address and port, the address others reach the machine by), its defaults and what a typed address or port may be; `remote_machines`: the machines this computer reaches (`machines.json`'s format, pairing a host again, a name) | `remote/`: sending the setting to this machine's server (which listens with `pi_rpc::remote::Host`, `crates/server/src/pairing.rs`), asking it for pairing codes and devices and showing its answers, the title bar's Host chip (`workspace/render.rs`); `remote/machines.rs`: pairing with a machine, reading and saving `machines.json`, keeping each machine connected; `settings/remote.rs`: the Remote access page; `shared/qr.rs`: drawing the pairing QR. |
 | `diagnostics`: a recording's lines (header, sample per tab and process tree, each tab's backend startup steps and the login `PATH` read), grouping a process table into the trees under the app, rates, file names and retention, the report that ranks a recording, and a crash log entry | `diagnostics/`: the sampler (`sysinfo`, the tabs, writing the file), each tab's `StartupClock`, `--diagnostics-report`, the panic hook that writes `crash.log` (`crash.rs`); `shared/diagnostics.rs`: the frame, render and poll counters every view calls, and the launch the startup steps count from. |
@@ -89,14 +89,14 @@ crates/
 │       ├── cli.rs               # arguments (`[FOLDER] [--cwd] [-p TEXT]`) and initial folder
 │       ├── features/            # one folder per feature; its entry point is mod.rs
 │       │   ├── session/  workspace/  workspaces/  sessions/  palette/  profiles/  settings/  usage/  setup/
-│       │   ├── browser/  devices/  music/  files/  terminal/  git/  history/  providers/  memory/  onboarding/  notices/  alerts/  hydration/  docs/  remote/
+│       │   ├── browser/  devices/  music/  voice/  files/  terminal/  git/  history/  providers/  memory/  onboarding/  notices/  alerts/  hydration/  docs/  remote/
 │       │   └── app_update/  updates/  welcome/  genui/  diagnostics/  canvas/  tower/  review/  agents_dock/
 │       ├── platform/            # OS integration: single instance, agent command shims, Dock and window icons, installed editors, power state, whether a terminal's shell is idle, the system's trash
 │       └── shared/              # pieces used by several features, with no logic of their own:
 │                                # ui, overlay (live indicators' layer), floating, themes, backdrop (theme scenes), assets, banner, surge, pane, gentle_state, qr
 ├── core/                        # shared pure logic (gentle-core)
 ├── pi-rpc/
-└── server/                      # batrix-ai-server: host (sessions, clients, relay), bridge (stdio), service (start, stop, systemd)
+└── server/                      # polymate-server: host (sessions, clients, relay), bridge (stdio), service (start, stop, systemd)
 ```
 
 Paths follow the folder: `crate::features::session`, `crate::shared::ui`, `crate::platform::instance`. Each feature is a `features/<name>/` folder: `mod.rs` keeps its public types and API, and child modules add `impl` blocks and mark what they share as `pub(super)`. A new feature goes in `features/` as a folder even if it starts as a single file; something moves to `shared/` only when more than one feature uses it and it has no product logic.
@@ -213,7 +213,7 @@ settings/
 ├── services/       # blocking work off the UI thread: snapshot load, upgrades
 ├── layout.rs       # row, section, or_dash
 ├── snapshot.rs     # reading the configuration and launcher probes
-├── claude.rs       # Claude Code session and bridge plan
+├── claude.rs       # Claude Code sign-in per Claude profile
 ├── background.rs   # background subagents policy and Gentle AI section
 ├── upgrade.rs      # gentle-shell upgrade, its result and the card
 ├── packages.rs     # install and remove packages
@@ -258,7 +258,7 @@ app_update/
 └── relaunch.rs     # process that reopens the app on exit
 
 providers/          # mod.rs: types and constructor; login.rs (login helper and flow), list.rs, flow_view.rs, render.rs
-onboarding/         # mod.rs: state and API; checks.rs (install plan, tones), install.rs, view.rs
+onboarding/         # mod.rs: state and API; checks.rs (install plan, tones), install.rs, view.rs, powered.rs ("Powered by Gentle Shell" line)
 notices/            # mod.rs: Notice, Notices, Origin (pane + its conversation) and Reach; store.rs (push folding per origin, read, read per session, limit), bell.rs, panel.rs
 memory/             # mod.rs: MemoryView (opens on a MemoryTarget); client.rs (HTTP to Engram), view.rs
 alerts/             # mod.rs: fire, context_threshold; policy.rs, sound.rs, tones.rs

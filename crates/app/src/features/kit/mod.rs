@@ -1,14 +1,14 @@
-//! batrix, run from the app: finds its `batrix.ps1` and PowerShell 7, reads
-//! and saves the choices (`batrix api state` / `api save`) and runs its
-//! actions with `BATRIX_EVENTS=json`, one event per output line. The models
+//! poly, run from the app: finds its `poly.ps1` and PowerShell 7, reads
+//! and saves the choices (`poly api state` / `api save`) and runs its
+//! actions with `POLYMATE_EVENTS=json`, one event per output line. The models
 //! and parsing are `gentle_core::kit`; Configuration › Agents ›
-//! batrix is the screen (`settings::kit`).
+//! poly is the screen (`settings::kit`).
 //!
 //! The kit sets up Claude Code and Gentle Shell together, whatever engine
 //! the tabs run: every run installs into a Claude profile
 //! (`claude_profile::kit_profile`), never `~/.claude`, and is told where
 //! Gentle Shell keeps its agent dir and its `gentle-pi` package
-//! (`BATRIX_GENTLE_DIR`, `BATRIX_GENTLE_PACKAGE`; see `GentlePaths`).
+//! (`POLYMATE_GENTLE_DIR`, `POLYMATE_GENTLE_PACKAGE`; see `GentlePaths`).
 //!
 //! Every function here blocks: call them on the background executor.
 
@@ -18,17 +18,17 @@ use std::process::{Command, Stdio};
 
 use gentle_core::kit::{self, Action, Choices, Event, State};
 
-/// A `batrix.ps1` to run instead of the one the `batrix` command opens.
-const SCRIPT_ENV: &str = "BATRIX_SCRIPT";
+/// A `poly.ps1` to run instead of the one the `poly` command opens.
+const SCRIPT_ENV: &str = "POLYMATE_SCRIPT";
 
 /// Gentle Shell's agent dir, where the kit installs for Gentle Shell tabs.
-const GENTLE_DIR_ENV: &str = "BATRIX_GENTLE_DIR";
+const GENTLE_DIR_ENV: &str = "POLYMATE_GENTLE_DIR";
 
 /// The installed `gentle-pi` package, whose own skills and agents the kit
 /// copies for Claude Code tabs.
-const GENTLE_PACKAGE_ENV: &str = "BATRIX_GENTLE_PACKAGE";
+const GENTLE_PACKAGE_ENV: &str = "POLYMATE_GENTLE_PACKAGE";
 
-/// batrix on this machine: PowerShell 7 and the script it runs.
+/// poly on this machine: PowerShell 7 and the script it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kit {
     pub pwsh: PathBuf,
@@ -66,7 +66,7 @@ impl GentlePaths {
         }
     }
 
-    /// Sets `BATRIX_GENTLE_DIR` and `BATRIX_GENTLE_PACKAGE` on `command`, or
+    /// Sets `POLYMATE_GENTLE_DIR` and `POLYMATE_GENTLE_PACKAGE` on `command`, or
     /// removes the one not found, so a value the app inherited never
     /// reaches the kit.
     pub fn apply(&self, command: &mut Command) {
@@ -82,18 +82,18 @@ impl GentlePaths {
     }
 }
 
-/// What is missing when batrix cannot run here.
+/// What is missing when poly cannot run here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Missing {
-    /// No `batrix.ps1`: batrix is not installed, or its command was not
-    /// added (`batrix link`).
+    /// No `poly.ps1`: poly is not installed, or its command was not
+    /// added (`poly link`).
     Script,
     /// No PowerShell 7 (`pwsh`).
     Pwsh,
 }
 
-/// Finds the kit: `BATRIX_SCRIPT`, else the kit that ships with the app,
-/// else the script the `batrix` command opens.
+/// Finds the kit: `POLYMATE_SCRIPT`, else the kit that ships with the app,
+/// else the script the `poly` command opens.
 pub fn locate() -> Result<Kit, Missing> {
     let (script, bundled) = match std::env::var_os(SCRIPT_ENV)
         .map(PathBuf::from)
@@ -116,7 +116,7 @@ pub fn locate() -> Result<Kit, Missing> {
     })
 }
 
-/// The kit that ships with the app at `exe`: `kit/batrix.ps1` next to it
+/// The kit that ships with the app at `exe`: `kit/poly.ps1` next to it
 /// (an install), in `Contents/Resources/` when `exe` sits in a macOS
 /// bundle's `Contents/MacOS/`, else, for a build in `target/` of a
 /// checkout, in the checkout's root: the nearest folder above it whose
@@ -139,24 +139,20 @@ pub fn bundled(exe: &Path) -> Option<PathBuf> {
     ]
     .into_iter()
     .flatten()
-    .map(|kit| kit.join("batrix.ps1"))
+    .map(|kit| kit.join("poly.ps1"))
     .find(|script| script.is_file())
 }
 
-/// The `batrix` command the kit's `link` writes: on the PATH, else where
+/// The `poly` command the kit's `link` writes: on the PATH, else where
 /// `link` puts it by default.
 fn script_from_command() -> Option<PathBuf> {
-    let name = if cfg!(windows) {
-        "batrix.cmd"
-    } else {
-        "batrix"
-    };
+    let name = if cfg!(windows) { "poly.cmd" } else { "poly" };
     let default = if cfg!(windows) {
-        dirs::data_local_dir().map(|dir| dir.join("batrix").join("bin").join(name))
+        dirs::data_local_dir().map(|dir| dir.join("poly").join("bin").join(name))
     } else {
         dirs::home_dir().map(|dir| dir.join(".local").join("bin").join(name))
     };
-    pi_rpc::find_program("batrix")
+    pi_rpc::find_program("poly")
         .into_iter()
         .chain(default)
         .filter_map(|command| std::fs::read_to_string(command).ok())
@@ -164,7 +160,7 @@ fn script_from_command() -> Option<PathBuf> {
         .filter(|path| path.is_file())
 }
 
-/// The `batrix.ps1` path inside a `batrix` command file:
+/// The `poly.ps1` path inside a `poly` command file:
 /// `pwsh -NoProfile -File "<path>" %*` on Windows (`%` doubled),
 /// `exec pwsh -NoProfile -File '<path>' "$@"` elsewhere (`'` as `'\''`).
 pub fn script_in_command(text: &str) -> Option<PathBuf> {
@@ -209,7 +205,7 @@ fn find_pwsh() -> Option<PathBuf> {
 }
 
 impl Kit {
-    /// batrix with `args`, in the app's language, printing JSON events,
+    /// poly with `args`, in the app's language, printing JSON events,
     /// for the kit's Claude profile and the Gentle Shell found here (looked
     /// up from the kit's own folder, where it runs).
     fn command(&self, args: &[String], language: &str) -> Command {
@@ -246,33 +242,33 @@ impl Kit {
             .args(["-NoProfile", "-NonInteractive", "-File"])
             .arg(&self.script)
             .args(args)
-            .env("BATRIX_EVENTS", "json")
-            .env("BATRIX_LANG", language)
+            .env("POLYMATE_EVENTS", "json")
+            .env("POLYMATE_LANG", language)
             .env("NO_COLOR", "1")
             .env("PATH", pi_rpc::child_path());
         if self.bundled {
-            command.env("BATRIX_BUNDLED", "1");
+            command.env("POLYMATE_BUNDLED", "1");
         } else {
-            command.env_remove("BATRIX_BUNDLED");
+            command.env_remove("POLYMATE_BUNDLED");
         }
         gentle.apply(&mut command);
         // A profile's choices go with its own Claude Code folder. Without
         // one, the bundled kit keeps the machine's choices and update check
         // in the app's data folder, never inside the app (a signed bundle,
         // replaced on update), and any other kit is the user's own checkout,
-        // whose choices the terminal `batrix` shares, so it keeps them.
+        // whose choices the terminal `poly` shares, so it keeps them.
         match profile {
             Some(profile) => {
                 command.envs(profile.env());
             }
             None if self.bundled => {
                 match crate::shared::data_dir::app() {
-                    Some(dir) => command.env("BATRIX_STATE_DIR", dir.join("kit")),
-                    None => command.env_remove("BATRIX_STATE_DIR"),
+                    Some(dir) => command.env("POLYMATE_STATE_DIR", dir.join("kit")),
+                    None => command.env_remove("POLYMATE_STATE_DIR"),
                 };
             }
             None => {
-                command.env_remove("BATRIX_STATE_DIR");
+                command.env_remove("POLYMATE_STATE_DIR");
             }
         }
         if let Some(dir) = self.script.parent() {
@@ -281,7 +277,7 @@ impl Kit {
         command
     }
 
-    /// `batrix api state`.
+    /// `poly api state`.
     pub fn state(&self, project: Option<&Path>, language: &str) -> Result<State, String> {
         let project = project.map(|p| p.to_string_lossy().into_owned());
         let output = self
@@ -293,7 +289,7 @@ impl Kit {
         kit::parse_state(&stdout).map_err(|error| failure(&output.stderr, &stdout).unwrap_or(error))
     }
 
-    /// `batrix api save`, the choices on stdin.
+    /// `poly api save`, the choices on stdin.
     pub fn save(
         &self,
         choices: &Choices,
@@ -319,7 +315,7 @@ impl Kit {
     }
 
     /// Runs `action`, handing each event to `on_event` as it is printed.
-    /// An error says how it ended when batrix failed.
+    /// An error says how it ended when poly failed.
     pub fn run(
         &self,
         action: &Action,
@@ -361,7 +357,7 @@ fn pump(stream: impl Read, on_event: &(dyn Fn(Event) + Send + Sync)) {
     }
 }
 
-/// Why a JSON answer did not come: an `error` event batrix printed, else
+/// Why a JSON answer did not come: an `error` event poly printed, else
 /// the first line of stderr, else the start of what it printed.
 fn failure(stderr: &[u8], stdout: &str) -> Option<String> {
     stdout
@@ -387,14 +383,14 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("batrix-kit-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("poly-kit-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
 
     fn kit_at(dir: &Path) -> PathBuf {
-        let script = dir.join("kit").join("batrix.ps1");
+        let script = dir.join("kit").join("poly.ps1");
         std::fs::create_dir_all(script.parent().unwrap()).unwrap();
         std::fs::write(&script, "").unwrap();
         script
@@ -403,7 +399,7 @@ mod tests {
     #[test]
     fn the_bundled_kit_is_found_next_to_the_app_or_in_its_checkout() {
         let root = scratch("bundled");
-        let exe = root.join("target").join("debug").join("batrix-ai.exe");
+        let exe = root.join("target").join("debug").join("polymate.exe");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
         assert_eq!(bundled(&exe), None);
@@ -414,14 +410,14 @@ mod tests {
         let install = root.join("install");
         std::fs::create_dir_all(&install).unwrap();
         let next = kit_at(&install);
-        assert_eq!(bundled(&install.join("batrix-ai.exe")), Some(next));
+        assert_eq!(bundled(&install.join("polymate.exe")), Some(next));
 
         // A macOS bundle: Contents/Resources/kit.
-        let contents = root.join("Batrix.app").join("Contents");
+        let contents = root.join("Polymate.app").join("Contents");
         std::fs::create_dir_all(contents.join("MacOS")).unwrap();
         let resources = kit_at(&contents.join("Resources"));
         assert_eq!(
-            bundled(&contents.join("MacOS").join("batrix-ai")),
+            bundled(&contents.join("MacOS").join("polymate")),
             Some(resources)
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -432,16 +428,13 @@ mod tests {
         let above = scratch("above");
         kit_at(&above);
         let checkout = above.join("checkout");
-        let exe = checkout
-            .join("target")
-            .join("release")
-            .join("batrix-ai.exe");
+        let exe = checkout.join("target").join("release").join("polymate.exe");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         std::fs::write(checkout.join("Cargo.toml"), "[workspace]\n").unwrap();
         assert_eq!(bundled(&exe), None);
         // A portable exe in no checkout looks only next to itself, not in
         // a `Resources/kit` above it outside a macOS bundle.
-        let portable = above.join("apps").join("tools").join("batrix-ai.exe");
+        let portable = above.join("apps").join("tools").join("polymate.exe");
         std::fs::create_dir_all(portable.parent().unwrap()).unwrap();
         kit_at(&above.join("apps").join("Resources"));
         assert_eq!(bundled(&portable), None);
@@ -452,7 +445,7 @@ mod tests {
     fn only_the_bundled_kit_keeps_its_state_in_the_app_data_folder() {
         let own = Kit {
             pwsh: PathBuf::from("pwsh"),
-            script: PathBuf::from("batrix.ps1"),
+            script: PathBuf::from("poly.ps1"),
             bundled: false,
             profile: None,
         };
@@ -463,15 +456,15 @@ mod tests {
                 .find(|(name, _)| *name == key)
                 .map(|(_, value)| value.map(|v| v.to_os_string()))
         };
-        // Removed, so the user's checkout keeps its own float.local.json.
-        assert_eq!(env("BATRIX_STATE_DIR"), Some(None));
-        assert_eq!(env("BATRIX_BUNDLED"), Some(None));
+        // Removed, so the user's checkout keeps its own poly.local.json.
+        assert_eq!(env("POLYMATE_STATE_DIR"), Some(None));
+        assert_eq!(env("POLYMATE_BUNDLED"), Some(None));
     }
 
     #[test]
     fn a_profile_gets_the_kit_s_choices_and_claude_code_folder() {
         let profiles =
-            std::env::temp_dir().join(format!("batrix-kit-profile-{}", std::process::id()));
+            std::env::temp_dir().join(format!("poly-kit-profile-{}", std::process::id()));
         let profile = crate::features::claude_profile::Profile::at(&profiles, "unity").unwrap();
         let gentle = GentlePaths {
             agent_dir: Some(PathBuf::from("gentle-agent")),
@@ -480,7 +473,7 @@ mod tests {
         for bundled in [false, true] {
             let kit = Kit {
                 pwsh: PathBuf::from("pwsh"),
-                script: PathBuf::from("batrix.ps1"),
+                script: PathBuf::from("poly.ps1"),
                 bundled,
                 profile: None,
             };
@@ -492,9 +485,9 @@ mod tests {
                     .and_then(|(_, value)| value.map(PathBuf::from))
             };
             assert_eq!(env("CLAUDE_CONFIG_DIR"), Some(profile.claude_dir()));
-            assert_eq!(env("BATRIX_STATE_DIR"), Some(profile.kit_dir()));
-            assert_eq!(env("BATRIX_GENTLE_DIR"), gentle.agent_dir);
-            assert_eq!(env("BATRIX_GENTLE_PACKAGE"), gentle.package);
+            assert_eq!(env("POLYMATE_STATE_DIR"), Some(profile.kit_dir()));
+            assert_eq!(env("POLYMATE_GENTLE_DIR"), gentle.agent_dir);
+            assert_eq!(env("POLYMATE_GENTLE_PACKAGE"), gentle.package);
         }
         let _ = std::fs::remove_dir_all(&profiles);
     }
@@ -514,19 +507,19 @@ mod tests {
         let mut command = Command::new("pwsh");
         found.apply(&mut command);
         assert_eq!(
-            env(&command, "BATRIX_GENTLE_DIR"),
+            env(&command, "POLYMATE_GENTLE_DIR"),
             Some(Some(PathBuf::from("agent")))
         );
         assert_eq!(
-            env(&command, "BATRIX_GENTLE_PACKAGE"),
+            env(&command, "POLYMATE_GENTLE_PACKAGE"),
             Some(Some(PathBuf::from("package")))
         );
         // Not found: removed, so a value the app inherited never reaches
         // the kit.
         let mut command = Command::new("pwsh");
         GentlePaths::default().apply(&mut command);
-        assert_eq!(env(&command, "BATRIX_GENTLE_DIR"), Some(None));
-        assert_eq!(env(&command, "BATRIX_GENTLE_PACKAGE"), Some(None));
+        assert_eq!(env(&command, "POLYMATE_GENTLE_DIR"), Some(None));
+        assert_eq!(env(&command, "POLYMATE_GENTLE_PACKAGE"), Some(None));
         let mut command = Command::new("pwsh");
         GentlePaths {
             agent_dir: Some(PathBuf::from("agent")),
@@ -534,33 +527,32 @@ mod tests {
         }
         .apply(&mut command);
         assert_eq!(
-            env(&command, "BATRIX_GENTLE_DIR"),
+            env(&command, "POLYMATE_GENTLE_DIR"),
             Some(Some(PathBuf::from("agent")))
         );
-        assert_eq!(env(&command, "BATRIX_GENTLE_PACKAGE"), Some(None));
+        assert_eq!(env(&command, "POLYMATE_GENTLE_PACKAGE"), Some(None));
     }
 
     #[test]
     fn the_windows_command_names_its_script() {
-        let text =
-            "@echo off\r\npwsh -NoProfile -File \"C:\\Users\\a b\\batrix\\batrix.ps1\" %*\r\n";
+        let text = "@echo off\r\npwsh -NoProfile -File \"C:\\Users\\a b\\poly\\poly.ps1\" %*\r\n";
         assert_eq!(
             script_in_command(text),
-            Some(PathBuf::from("C:\\Users\\a b\\batrix\\batrix.ps1"))
+            Some(PathBuf::from("C:\\Users\\a b\\poly\\poly.ps1"))
         );
-        let percent = "pwsh -NoProfile -File \"C:\\100%%\\batrix.ps1\" %*";
+        let percent = "pwsh -NoProfile -File \"C:\\100%%\\poly.ps1\" %*";
         assert_eq!(
             script_in_command(percent),
-            Some(PathBuf::from("C:\\100%\\batrix.ps1"))
+            Some(PathBuf::from("C:\\100%\\poly.ps1"))
         );
     }
 
     #[test]
     fn the_unix_command_names_its_script() {
-        let text = "#!/bin/sh\nexec pwsh -NoProfile -File '/home/a/it'\\''s/batrix.ps1' \"$@\"\n";
+        let text = "#!/bin/sh\nexec pwsh -NoProfile -File '/home/a/it'\\''s/poly.ps1' \"$@\"\n";
         assert_eq!(
             script_in_command(text),
-            Some(PathBuf::from("/home/a/it's/batrix.ps1"))
+            Some(PathBuf::from("/home/a/it's/poly.ps1"))
         );
     }
 
@@ -572,10 +564,10 @@ mod tests {
 
     #[test]
     fn a_failure_prefers_the_error_event() {
-        let stdout = "{\"type\":\"error\",\"text\":\"float.json is not valid\"}\n";
+        let stdout = "{\"type\":\"error\",\"text\":\"poly.json is not valid\"}\n";
         assert_eq!(
             failure(b"warning", stdout),
-            Some("float.json is not valid".to_string())
+            Some("poly.json is not valid".to_string())
         );
         assert_eq!(
             failure(b"\n  pwsh: bad\n", ""),
@@ -585,17 +577,17 @@ mod tests {
     }
 }
 
-/// Runs against the batrix installed on this machine (read-only:
-/// `api state` and `doctor`): `cargo test -p batrix-ai --bin batrix-ai
+/// Runs against the poly installed on this machine (read-only:
+/// `api state` and `doctor`): `cargo test -p polymate --bin polymate
 /// kit::live -- --ignored`.
 #[cfg(test)]
 mod live {
     use super::*;
 
     #[test]
-    #[ignore = "needs batrix and PowerShell 7 on this machine"]
+    #[ignore = "needs poly and PowerShell 7 on this machine"]
     fn reads_the_state_and_streams_doctor() {
-        let found = locate().expect("batrix is installed");
+        let found = locate().expect("poly is installed");
         let state = found.state(None, "en").expect("api state answers");
         assert!(!state.options.personas.is_empty());
         assert!(!state.choices.persona.is_empty());
