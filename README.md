@@ -31,9 +31,9 @@ Claude Code is a separate engine, not a Gentle Shell provider, because a Claude 
 | --- | --- | --- |
 | Models | Copilot, ChatGPT and every provider Gentle Shell signs in to | Your Claude subscription |
 | Sign-in | Providers | Configuration › Agents › Claude profiles |
-| Skills, plugins, MCP and settings | Gentle Shell's home, the same in every workspace | The workspace's Claude profile, plus the repository's `.claude/` |
+| Skills, plugins, MCP and settings | Gentle Shell's home, plus the project's `.pi/` | The workspace's Claude profile, plus the repository's `.claude/` |
 | `/` commands | Gentle Shell's (`/gentle:…`) | Claude Code's, plus the app's `/mode`, `/music`, `/voice` and `/tower`; a `/gentle:…` command says it is Gentle Shell's instead of running |
-| Model and effort per agent | Gentle Shell's model profiles (`/gentle:profiles`) | Claude Code's own model and effort pickers |
+| Model and effort per agent | Gentle Shell's model profiles (`/gentle:profiles`) | The kit's subagent models (Configuration › Agents › Kit); the tab's model and effort pickers set the main agent's |
 | With the app closed | Agents keep working in `polymate-server` | Tabs stop, and resume their conversation when the app opens again |
 | Other machines and your phone | Yes (Configuration › Remote access) | No: this computer only |
 
