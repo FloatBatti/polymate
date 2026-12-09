@@ -471,6 +471,7 @@ impl SessionView {
         self._after_setup = Task::ready(());
         self.shutdown_backend();
         self.backend.started = true;
+        self.backend.starts += 1;
         self.backend.status = BackendStatus::Starting;
         // A Claude Code tab restored with the window resumes the conversation
         // its saved transcript names.
@@ -1013,6 +1014,7 @@ impl SessionView {
     /// Forget the conversation shown, for another one on the same backend.
     pub(super) fn reset_conversation(&mut self) {
         self.transcript = Transcript::default();
+        self.rewind_ask = None;
         self.handoff = super::composer_tools::Handoff::None;
         self.backend.preload = Preload::Off;
         self.markdown.clear();

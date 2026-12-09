@@ -277,15 +277,24 @@ pub fn launch_spec(cwd: &Path, resume: Option<&str>, mode: Option<&str>) -> Resu
     })
 }
 
+/// Why [`rewind_files`] did not put the files back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RewindFailure {
+    /// Claude Code said it could not, and changed nothing: what it said.
+    Refused(String),
+    /// It ran past the deadline and was stopped: some files may be back.
+    TimedOut,
+}
+
 /// Run `spec` ([`rewind_files_spec`]) with `env` on top, for at most a
-/// minute: `Err` with what Claude Code said when it could not put the
-/// files back.
+/// minute.
 pub fn rewind_files(
     spec: &LaunchSpec,
     env: &[(String, String)],
-) -> std::result::Result<(), String> {
+) -> std::result::Result<(), RewindFailure> {
     use std::io::Read as _;
     use std::process::Stdio;
+    let refused = |said: String| RewindFailure::Refused(said);
     let mut command = crate::command(&spec.program);
     command
         .args(&spec.args)
@@ -296,8 +305,18 @@ pub fn rewind_files(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| refused(error.to_string()))?;
     crate::job::contain(&child);
+    // Read as it comes, so a long error never fills the pipe and stalls it.
+    let stderr = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut said = String::new();
+            let _ = stderr.read_to_string(&mut said);
+            said
+        })
+    });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let status = loop {
         match child.try_wait() {
@@ -307,25 +326,25 @@ pub fn rewind_files(
             }
             Ok(None) => {
                 let _ = child.kill();
-                return Err("Claude Code did not answer within a minute".into());
+                let _ = child.wait();
+                return Err(RewindFailure::TimedOut);
             }
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(refused(error.to_string())),
         }
     };
     if status.success() {
         return Ok(());
     }
-    let mut said = String::new();
-    if let Some(mut stderr) = child.stderr.take() {
-        let _ = stderr.read_to_string(&mut said);
-    }
+    let said = stderr
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default();
     let said = said.trim();
     let said = said.strip_prefix("Error: ").unwrap_or(said);
-    Err(if said.is_empty() {
+    Err(refused(if said.is_empty() {
         format!("Claude Code exited with {status}")
     } else {
         said.to_string()
-    })
+    }))
 }
 
 /// What the app's command turns into.
@@ -797,7 +816,12 @@ impl Engine {
         }
         // Found before the translator is held: the conversation's id is
         // the translator's.
-        let transcript = (kind == "get_state").then(|| self.transcript()).flatten();
+        // A launch going on from an entry has none until Claude Code names
+        // its new conversation: the file it resumed is the original's, which
+        // the tab must not take for its own (nor save, to resume all of it).
+        let transcript = (kind == "get_state" && self.branch_point().is_none())
+            .then(|| self.transcript())
+            .flatten();
         // Its latest title (`/rename`, Claude Desktop, or the one Claude Code
         // generated): what the tab is called, as with Gentle Shell's name.
         let name = transcript
@@ -1311,51 +1335,52 @@ impl Engine {
     }
 }
 
-/// What allowing from now on remembers, in words, for Claude Code's
+/// What allowing from now on remembers, for Claude Code's
 /// `permission_suggestions`: `None` when it offers nothing, or anything but
 /// allow rules, accepting edits and more folders, which the dialog does not
 /// offer.
-fn remembered(suggestions: &Value) -> Option<String> {
+fn remembered(suggestions: &Value) -> Option<Vec<crate::record::Remembered>> {
+    use crate::record::{Remember, RememberPlace, Remembered};
+    let strings = |list: &Value| -> Option<Vec<String>> {
+        list.as_array()
+            .filter(|list| !list.is_empty())?
+            .iter()
+            .map(|item| item.as_str().map(str::to_string))
+            .collect()
+    };
     let suggestions = suggestions.as_array().filter(|list| !list.is_empty())?;
-    let mut said = Vec::new();
-    for suggestion in suggestions {
-        let what = match suggestion["type"].as_str()? {
-            "addRules" if suggestion["behavior"] == "allow" => suggestion["rules"]
-                .as_array()
-                .filter(|rules| !rules.is_empty())?
-                .iter()
-                .map(|rule| {
-                    let tool = rule["toolName"].as_str()?;
-                    Some(match rule["ruleContent"].as_str() {
-                        Some(content) => format!("{tool}({content})"),
-                        None => tool.to_string(),
-                    })
-                })
-                .collect::<Option<Vec<_>>>()?
-                .join(", "),
-            "setMode" if suggestion["mode"] == "acceptEdits" => "accept edits".to_string(),
-            "addDirectories" => format!(
-                "access to {}",
-                suggestion["directories"]
-                    .as_array()
-                    .filter(|dirs| !dirs.is_empty())?
-                    .iter()
-                    .map(|dir| dir.as_str())
-                    .collect::<Option<Vec<_>>>()?
-                    .join(", ")
-            ),
-            _ => return None,
-        };
-        let place = match suggestion["destination"].as_str()? {
-            "session" => "for this conversation",
-            "localSettings" => "in this project, for you (.claude/settings.local.json)",
-            "projectSettings" => "in this project, for everyone (.claude/settings.json)",
-            "userSettings" => "in every project (your Claude profile's settings.json)",
-            _ => return None,
-        };
-        said.push(format!("{what} {place}"));
-    }
-    Some(said.join("; "))
+    suggestions
+        .iter()
+        .map(|suggestion| {
+            let what = match suggestion["type"].as_str()? {
+                "addRules" if suggestion["behavior"] == "allow" => Remember::Rules(
+                    suggestion["rules"]
+                        .as_array()
+                        .filter(|rules| !rules.is_empty())?
+                        .iter()
+                        .map(|rule| {
+                            let tool = rule["toolName"].as_str()?;
+                            Some(match rule["ruleContent"].as_str() {
+                                Some(content) => format!("{tool}({content})"),
+                                None => tool.to_string(),
+                            })
+                        })
+                        .collect::<Option<Vec<_>>>()?,
+                ),
+                "setMode" if suggestion["mode"] == "acceptEdits" => Remember::AcceptEdits,
+                "addDirectories" => Remember::Folders(strings(&suggestion["directories"])?),
+                _ => return None,
+            };
+            let place = match suggestion["destination"].as_str()? {
+                "session" => RememberPlace::Session,
+                "localSettings" => RememberPlace::Local,
+                "projectSettings" => RememberPlace::Project,
+                "userSettings" => RememberPlace::User,
+                _ => return None,
+            };
+            Some(Remembered { what, place })
+        })
+        .collect()
 }
 
 /// Gentle Shell's `queue_update` for what waits behind the running turn.
@@ -1942,6 +1967,18 @@ mod tests {
             listed["messages"],
             json!([{"entryId": "u1", "text": "first"}])
         );
+        let Plan::Reply(state) = branched.plan(&json!({"type": "get_state"})) else {
+            panic!("get_state is answered here");
+        };
+        assert_eq!(
+            state["sessionFile"],
+            Value::Null,
+            "the original is not the copy's"
+        );
+        let Plan::Reply(state) = engine.plan(&json!({"type": "get_state"})) else {
+            panic!("get_state is answered here");
+        };
+        assert!(state["sessionFile"].is_string());
         let _ = std::fs::remove_dir_all(&config);
     }
 
@@ -1966,13 +2003,14 @@ mod tests {
                 ),
                 &[]
             ),
-            Err("Failed to rewind: No file checkpoint found for this message.".into())
+            Err(RewindFailure::Refused(
+                "Failed to rewind: No file checkpoint found for this message.".into()
+            ))
         );
-        assert!(
-            rewind_files(&spec("exit 3"), &[])
-                .unwrap_err()
-                .contains('3')
-        );
+        assert!(matches!(
+            rewind_files(&spec("exit 3"), &[]),
+            Err(RewindFailure::Refused(said)) if said.contains('3')
+        ));
     }
 
     #[test]
@@ -3207,10 +3245,20 @@ go on"
         let UiMethod::Confirm { always, .. } = &shown.method else {
             panic!();
         };
+        use crate::record::{Remember, RememberPlace, Remembered};
         assert_eq!(
             always.as_deref(),
             Some(
-                "Bash(npm test:*) in this project, for you (.claude/settings.local.json); access to /tmp/out for this conversation"
+                &[
+                    Remembered {
+                        what: Remember::Rules(vec!["Bash(npm test:*)".into()]),
+                        place: RememberPlace::Local,
+                    },
+                    Remembered {
+                        what: Remember::Folders(vec!["/tmp/out".into()]),
+                        place: RememberPlace::Session,
+                    },
+                ][..]
             )
         );
         let answer = UiAnswer::Value(crate::record::ALWAYS.into());

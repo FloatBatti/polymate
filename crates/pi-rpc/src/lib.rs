@@ -36,7 +36,10 @@ pub use launch::{
     set_extra_path, set_login_path_file, set_system_prompt, split_args, version_output,
     version_stderr,
 };
-pub use record::{ALWAYS, Record, Response, UiMethod, UiRequest, parse_record};
+pub use record::{
+    ALWAYS, Record, Remember, RememberPlace, Remembered, Response, UiMethod, UiRequest,
+    parse_record,
+};
 
 use anyhow::{Context as _, Result, anyhow};
 use serde_json::{Value, json};

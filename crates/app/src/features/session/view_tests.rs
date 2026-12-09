@@ -7352,7 +7352,12 @@ fn a_permission_prompt_offers_to_allow_from_now_on(cx: &mut TestAppContext) {
             method: UiMethod::Confirm {
                 title: "Allow Bash?".into(),
                 message: "npm test".into(),
-                always: always.map(String::from),
+                always: always.map(|rule| {
+                    vec![pi_rpc::Remembered {
+                        what: pi_rpc::Remember::Rules(vec![rule.into()]),
+                        place: pi_rpc::RememberPlace::Local,
+                    }]
+                }),
             },
         })
     };

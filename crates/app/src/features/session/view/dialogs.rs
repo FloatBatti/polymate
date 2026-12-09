@@ -274,7 +274,7 @@ impl SessionView {
                                 .whitespace_normal()
                                 .child(
                                     language::text(cx, "session.dialogs.always_remembers")
-                                        .replace("{}", &always),
+                                        .replace("{}", &remembered_text(&always, cx)),
                                 ),
                         )
                     })
@@ -592,6 +592,34 @@ fn option_matches(option: &str, current: &str) -> bool {
             .get(..current.len())
             .is_some_and(|start| start.eq_ignore_ascii_case(current))
             && option[current.len()..].starts_with([' ', '—', '-', '('])
+}
+
+/// What allowing from now on remembers, in the app's language: each thing
+/// and where Claude Code keeps it.
+fn remembered_text(items: &[pi_rpc::Remembered], cx: &App) -> String {
+    use pi_rpc::{Remember, RememberPlace};
+    items
+        .iter()
+        .map(|item| {
+            let what = match &item.what {
+                Remember::Rules(rules) => rules.join(", "),
+                Remember::AcceptEdits => language::text(cx, "session.dialogs.always_accept_edits"),
+                Remember::Folders(folders) => language::text(cx, "session.dialogs.always_folders")
+                    .replace("{}", &folders.join(", ")),
+            };
+            let place = language::text(
+                cx,
+                match item.place {
+                    RememberPlace::Session => "session.dialogs.always_session",
+                    RememberPlace::Local => "session.dialogs.always_local",
+                    RememberPlace::Project => "session.dialogs.always_project",
+                    RememberPlace::User => "session.dialogs.always_user",
+                },
+            );
+            format!("{what} {place}")
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 #[cfg(test)]

@@ -120,6 +120,9 @@ pub(super) struct Backend {
     pub(super) status: BackendStatus,
     /// The backend was started at least once (tabs start when first shown).
     pub(super) started: bool,
+    /// How many times it was started: what began on one backend (a rewind)
+    /// does not go on after a restart.
+    pub(super) starts: u64,
     /// Its start waits for setup to stop installing.
     pub(super) after_setup: bool,
     pub(super) version: Option<String>,
@@ -176,6 +179,7 @@ impl Backend {
         Self {
             status: BackendStatus::Starting,
             started: false,
+            starts: 0,
             after_setup: false,
             version: None,
             stderr: VecDeque::new(),

@@ -15,6 +15,15 @@ use super::SessionView;
 use crate::shared::button::ActionButton;
 use crate::shared::{language, ui};
 
+/// What a rewind began on: it goes on only while the tab still shows that
+/// conversation, on the same backend, in the same folder.
+#[derive(Clone, PartialEq)]
+struct Mark {
+    conversation: u64,
+    starts: u64,
+    cwd: std::path::PathBuf,
+}
+
 /// Where a rewind goes on from, once the backend found the message.
 struct Target {
     session: String,
@@ -24,6 +33,14 @@ struct Target {
 }
 
 impl SessionView {
+    fn rewind_mark(&self) -> Mark {
+        Mark {
+            conversation: self.conversation,
+            starts: self.backend.starts,
+            cwd: self.cwd.clone(),
+        }
+    }
+
     /// Whether the button under the person's messages rewinds: on Claude
     /// Code tabs.
     pub(super) fn can_rewind(&self) -> bool {
@@ -68,17 +85,21 @@ impl SessionView {
         let ordinal = users(&self.transcript.items[..ix]);
         let shown = users(&self.transcript.items);
         let text = text.trim().to_owned();
-        let conversation = self.conversation;
+        let mark = self.rewind_mark();
         self.fork_pending = true;
         cx.notify();
         self.request(
             json!({"type": "get_fork_messages"}),
             cx,
             move |agent, result, cx| {
+                if agent.rewind_mark() != mark {
+                    agent.rewind_interrupted(&mark, cx);
+                    return;
+                }
                 let entry = result
                     .ok()
                     .and_then(|data| message_entry(&data, ordinal, shown, &text));
-                let Some(entry) = entry.filter(|_| agent.conversation == conversation) else {
+                let Some(entry) = entry else {
                     agent.fork_pending = false;
                     agent.note(language::text(cx, "session.rewind.not_found"), cx);
                     return;
@@ -87,22 +108,21 @@ impl SessionView {
                     json!({"type": "fork", "entryId": entry}),
                     cx,
                     move |agent, result, cx| {
-                        let target =
-                            result
-                                .map_err(|error| format!("{error:#}"))
-                                .and_then(|data| {
-                                    target(&data).ok_or_else(|| {
-                                        language::text(cx, "session.rewind.not_found")
-                                    })
-                                });
+                        if agent.rewind_mark() != mark {
+                            agent.rewind_interrupted(&mark, cx);
+                            return;
+                        }
+                        let not_found = language::text(cx, "session.rewind.not_found");
+                        let target = result
+                            .map_err(|error| format!("{error:#}"))
+                            .and_then(|data| target(&data).ok_or(not_found));
                         match target {
-                            Err(error) if agent.conversation == conversation => {
+                            Err(error) => {
                                 agent.fork_pending = false;
                                 agent.note(error, cx);
                             }
-                            Err(_) => agent.fork_pending = false,
-                            Ok(target) if files => agent.rewind_files(target, conversation, cx),
-                            Ok(target) => agent.finish_rewind(target, conversation, cx),
+                            Ok(target) if files => agent.rewind_files(target, mark, cx),
+                            Ok(target) => agent.finish_rewind(target, mark, cx),
                         }
                     },
                 );
@@ -111,24 +131,34 @@ impl SessionView {
     }
 
     /// Put the files back as they were at the target's message, then go on
-    /// from it; on failure nothing is rewound and the tab says why.
-    fn rewind_files(&mut self, target: Target, conversation: u64, cx: &mut Context<Self>) {
+    /// from it; when Claude Code refuses, nothing is rewound and the tab
+    /// says why.
+    fn rewind_files(&mut self, target: Target, mark: Mark, cx: &mut Context<Self>) {
+        use pi_rpc::claude::RewindFailure;
         let cwd = self.cwd.clone();
         let (session, entry) = (target.session.clone(), target.entry.clone());
         let run = cx.background_executor().spawn(async move {
             let spec = pi_rpc::claude::rewind_files_spec(&cwd, &session, &entry)
-                .map_err(|error| format!("{error:#}"))?;
+                .map_err(|error| RewindFailure::Refused(format!("{error:#}")))?;
             let env = crate::features::claude_profile::for_folder_env(&cwd);
             pi_rpc::claude::rewind_files(&spec, &env)
         });
         cx.spawn(async move |this, cx| {
             let result = run.await;
             let _ = this.update(cx, move |agent, cx| match result {
-                Ok(()) => agent.finish_rewind(target, conversation, cx),
-                Err(error) => {
-                    agent.fork_pending = false;
-                    let said =
-                        language::text(cx, "session.rewind.files_failed").replace("{}", &error);
+                Ok(()) => agent.finish_rewind(target, mark, cx),
+                Err(failure) => {
+                    if agent.backend.starts == mark.starts {
+                        agent.fork_pending = false;
+                    }
+                    let said = match failure {
+                        RewindFailure::Refused(error) => {
+                            language::text(cx, "session.rewind.files_failed").replace("{}", &error)
+                        }
+                        RewindFailure::TimedOut => {
+                            language::text(cx, "session.rewind.files_timeout")
+                        }
+                    };
                     agent.note(said, cx);
                 }
             });
@@ -136,21 +166,37 @@ impl SessionView {
         .detach();
     }
 
-    fn finish_rewind(&mut self, target: Target, conversation: u64, cx: &mut Context<Self>) {
-        self.fork_pending = false;
-        if self.conversation != conversation {
+    fn finish_rewind(&mut self, target: Target, mark: Mark, cx: &mut Context<Self>) {
+        if self.rewind_mark() != mark {
+            self.rewind_interrupted(&mark, cx);
             return;
         }
+        self.fork_pending = false;
         self.conversation += 1;
         let Target {
             session, at, text, ..
         } = target;
         self.in_window(cx, move |agent, window, cx| {
             agent.branch_claude(session, at, window, cx);
-            agent
-                .composer
-                .update(cx, |state, cx| state.set_value(text, window, cx));
+            // What was typed meanwhile stays: the message goes back only
+            // into an empty composer.
+            if agent.composer.read(cx).value().is_empty() {
+                agent
+                    .composer
+                    .update(cx, |state, cx| state.set_value(text, window, cx));
+            }
         });
+    }
+
+    /// The tab moved on while a rewind begun at `mark` ran (another
+    /// conversation, a restart, another folder): it stops there, and says
+    /// so. A restart already let the tab go on, and what runs after it is
+    /// not this rewind's to release.
+    fn rewind_interrupted(&mut self, mark: &Mark, cx: &mut Context<Self>) {
+        if self.backend.starts == mark.starts {
+            self.fork_pending = false;
+        }
+        self.note(language::text(cx, "session.rewind.interrupted"), cx);
     }
 
     /// The choice under message `ix`: rewind the conversation alone, or the
@@ -227,6 +273,41 @@ fn target(data: &Value) -> Option<Target> {
 mod tests {
     use super::{message_entry, target};
     use serde_json::json;
+
+    /// A rewind the tab moved on from stops: it releases the tab only on
+    /// the backend it began on, and the choice under a message goes with
+    /// the conversation it was for.
+    #[gpui::test]
+    fn a_rewind_stops_once_the_tab_moved_on(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let starts = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| cx.set_global(super::super::InertTestBackend(starts)));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            super::SessionView::new(std::env::temp_dir(), None, window, cx, false)
+        });
+        view.update_in(cx, |view, window, cx| {
+            let mark = view.rewind_mark();
+            view.fork_pending = true;
+            view.conversation += 1;
+            assert!(view.rewind_mark() != mark);
+            view.rewind_interrupted(&mark, cx);
+            assert!(!view.fork_pending, "same backend: released");
+
+            let mark = view.rewind_mark();
+            view.start(window, cx);
+            assert!(view.rewind_mark() != mark, "a restart moves the tab on");
+            view.fork_pending = true; // a fork begun after the restart
+            view.rewind_interrupted(&mark, cx);
+            assert!(view.fork_pending, "not this rewind's to release");
+
+            view.rewind_ask = Some(0);
+            view.reset_conversation();
+            assert_eq!(view.rewind_ask, None);
+        });
+    }
 
     #[test]
     fn the_message_is_found_by_its_text_nearest_its_place() {
