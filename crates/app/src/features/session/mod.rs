@@ -283,7 +283,8 @@ pub struct SessionView {
     prompt_history: gentle_core::prompt_history::PromptHistory,
     /// Each skill's folder, by name (without `skill:`).
     skill_dirs: Vec<(String, PathBuf)>,
-    /// Where each skill comes from, by command name (`skill:…`).
+    /// Where each skill comes from, by command name: Gentle Shell's are
+    /// `skill:…`, Claude Code's have no prefix.
     skill_sources: HashMap<String, SkillSource>,
     session_name: Option<String>,
     session_file: Option<PathBuf>,

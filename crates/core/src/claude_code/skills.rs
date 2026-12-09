@@ -50,10 +50,16 @@ fn plain(name: &str) -> bool {
 /// `folder` and each folder above it up to the repository's root (the
 /// first one holding `.git`); `folder` alone outside a repository.
 fn project_folders(folder: &Path) -> Vec<PathBuf> {
+    walk_to_root(folder, |dir| dir.join(".git").exists())
+}
+
+/// `folder` and each folder above it up to the first one `is_root` accepts;
+/// `folder` alone when none does.
+fn walk_to_root(folder: &Path, is_root: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut folders = Vec::new();
     for dir in folder.ancestors() {
         folders.push(dir.to_path_buf());
-        if dir.join(".git").exists() {
+        if is_root(dir) {
             return folders;
         }
     }

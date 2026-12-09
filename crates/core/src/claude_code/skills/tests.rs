@@ -64,15 +64,30 @@ fn a_repository_skill_is_found_from_any_folder_inside_it_and_no_higher() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The walk itself, with the repository's root decided by the test: the
+/// real folders above the temp folder may hold a `.git` of their own.
 #[test]
-fn outside_a_repository_only_the_folder_itself_is_looked_at() {
+fn the_walk_stops_at_the_repository_root_or_stays_in_the_folder() {
+    let folder = Path::new("/work/repo/crates/app");
+    let root = |at: &'static str| move |dir: &Path| dir == Path::new(at);
+    assert_eq!(
+        walk_to_root(folder, root("/work/repo")),
+        ["/work/repo/crates/app", "/work/repo/crates", "/work/repo"]
+            .map(PathBuf::from)
+            .to_vec()
+    );
+    assert_eq!(walk_to_root(folder, |_| false), vec![folder.to_path_buf()]);
+}
+
+/// A skill in the tab's own folder is found with no repository around it,
+/// whatever lies above the temp folder.
+#[test]
+fn outside_a_repository_the_folder_s_own_skills_are_found() {
     let dir = scratch("plain");
     let (config, folder) = (dir.join("profile"), dir.join("notes").join("today"));
     std::fs::create_dir_all(&folder).unwrap();
     skill(&folder.join(".claude"), "here");
-    skill(&dir.join("notes").join(".claude"), "above");
     assert!(source_info("here", &folder, &config).is_some());
-    assert_eq!(source_info("above", &folder, &config), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -579,6 +579,16 @@ impl Engine {
         if kind == "get_messages" {
             return Plan::Saved;
         }
+        // The skills' files are looked up with the translator free: the
+        // reader thread needs it for every line Claude Code writes.
+        if kind == "get_commands" {
+            let commands = self.translator.lock().unwrap().session.commands.clone();
+            return Plan::Reply(json!({
+                "commands": commands.iter()
+                    .map(|(name, description)| self.command_row(name, description))
+                    .collect::<Vec<_>>(),
+            }));
+        }
         // Found before the translator is held: the conversation's id is
         // the translator's.
         let transcript = (kind == "get_state").then(|| self.transcript()).flatten();
@@ -629,11 +639,6 @@ impl Engine {
                 "sessionFile": transcript,
                 "sessionId": session.id,
                 "autoCompactionEnabled": true,
-            })),
-            "get_commands" => Plan::Reply(json!({
-                "commands": session.commands.iter()
-                    .map(|(name, description)| self.command_row(name, description))
-                    .collect::<Vec<_>>(),
             })),
             "get_available_models" => {
                 let models: Vec<Value> = session
