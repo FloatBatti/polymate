@@ -68,7 +68,7 @@ pub(super) fn check_blocking(manual: bool, words: &Words) -> Result<Outcome, Pro
     let release = match cached(&store, now).filter(|_| !manual) {
         Some(release) => release.clone(),
         None => {
-            let release = fetch_release(words)?;
+            let release = fetch_release(CURRENT, words)?;
             store.latest = Some(release.clone());
             store.checked_at = now;
             if let Some(path) = &path {

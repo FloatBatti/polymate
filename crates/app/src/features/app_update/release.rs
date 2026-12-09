@@ -1,6 +1,8 @@
-//! Releases and versions: the GitHub `releases/latest` answer, version
-//! comparison, the archive name per platform, `SHA256SUMS` parsing and the
+//! Releases and versions: the GitHub release answers, version comparison
+//! (stable `X.Y.Z` and prerelease `X.Y.Z-beta.N`), the archive name per platform, `SHA256SUMS` parsing and the
 //! check's outcome. Pure: no network, files or clock.
+
+use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +21,7 @@ pub struct Asset {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Release {
-    /// `X.Y.Z`, without the tag's `v`.
+    /// `X.Y.Z` or `X.Y.Z-beta.N`, without the tag's `v`.
     pub version: String,
     pub notes_url: String,
     pub assets: Vec<Asset>,
@@ -31,21 +33,100 @@ impl Release {
     }
 }
 
-/// Builds without a stable `X.Y.Z` (or `0.0.0`) are development builds: no
-/// automatic checks, and any published release counts as newer.
-pub fn is_dev(version: &str) -> bool {
-    version == "0.0.0" || stable_parts(version).is_none()
+/// `X.Y.Z` or `X.Y.Z-<pre>`: the stable parts and the prerelease's
+/// dot-separated identifiers (ASCII letters, digits and `-`).
+fn parts(version: &str) -> Option<([&str; 3], Option<Vec<&str>>)> {
+    let (core, pre) = match version.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (version, None),
+    };
+    let core = stable_parts(core)?;
+    let pre = match pre {
+        None => None,
+        Some(pre) => {
+            let ids: Vec<&str> = pre.split('.').collect();
+            let valid = |id: &&str| {
+                !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            };
+            if !ids.iter().all(valid) {
+                return None;
+            }
+            Some(ids)
+        }
+    };
+    Some((core, pre))
 }
 
-/// Whether `latest` should replace `current`.
+/// A `-dev` prerelease is a local build, not a published one.
+fn is_dev_tag(pre: &[&str]) -> bool {
+    pre.first() == Some(&"dev")
+}
+
+/// Development builds (`0.0.0`, `X.Y.Z-dev`, or no version at all): no
+/// automatic checks, and any published stable release counts as newer.
+pub fn is_dev(version: &str) -> bool {
+    version == "0.0.0"
+        || match parts(version) {
+            None => true,
+            Some((_, Some(pre))) => is_dev_tag(&pre),
+            Some((_, None)) => false,
+        }
+}
+
+/// A published prerelease (`X.Y.Z-beta.N`, `-rc.N`): it follows the
+/// prereleases too, not only the stable releases.
+pub fn is_prerelease(version: &str) -> bool {
+    matches!(parts(version), Some((_, Some(pre))) if !is_dev_tag(&pre))
+}
+
+/// Semantic-version precedence: `1.0.0-beta.2 < 1.0.0-beta.10 < 1.0.0-rc.1 < 1.0.0`.
+fn compare(a: &str, b: &str) -> Option<Ordering> {
+    let (a_core, a_pre) = parts(a)?;
+    let (b_core, b_pre) = parts(b)?;
+    if a_core != b_core {
+        return Some(if is_newer(a_core, b_core) {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        });
+    }
+    Some(match (a_pre, b_pre) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(a), Some(b)) => {
+            fn numeric(id: &str) -> Option<&str> {
+                id.bytes().all(|b| b.is_ascii_digit()).then_some(id)
+            }
+            for (x, y) in a.iter().zip(&b) {
+                let order = match (numeric(x), numeric(y)) {
+                    (Some(x), Some(y)) => (x.len(), x).cmp(&(y.len(), y)),
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => x.cmp(y),
+                };
+                if order != Ordering::Equal {
+                    return Some(order);
+                }
+            }
+            a.len().cmp(&b.len())
+        }
+    })
+}
+
+/// Whether `latest` should replace `current`. A stable or development build
+/// takes only stable releases; a prerelease build takes any newer release.
 pub(super) fn is_update(current: &str, latest: &str) -> bool {
-    let Some(latest) = stable_parts(latest) else {
+    let Some((_, latest_pre)) = parts(latest) else {
         return false;
     };
-    match stable_parts(current) {
-        Some(current_parts) if !is_dev(current) => is_newer(latest, current_parts),
-        _ => true,
+    if latest_pre.is_some() && !is_prerelease(current) {
+        return false;
     }
+    if is_dev(current) {
+        return true;
+    }
+    compare(latest, current) == Some(Ordering::Greater)
 }
 
 /// The release archive for `(os, arch)` as `std::env::consts` names them.
@@ -88,26 +169,47 @@ struct ApiAsset {
     size: u64,
 }
 
+impl ApiRelease {
+    /// A published release with a `vX.Y.Z` tag, or a `vX.Y.Z-<pre>` one when
+    /// `prereleases` are wanted; never a draft or a `-dev` tag.
+    fn into_release(self, prereleases: bool) -> Option<Release> {
+        let version = self.tag_name.strip_prefix('v').unwrap_or(&self.tag_name);
+        let (_, pre) = parts(version)?;
+        let pre_release = self.prerelease || pre.is_some();
+        if self.draft || (pre_release && !prereleases) || pre.is_some_and(|p| is_dev_tag(&p)) {
+            return None;
+        }
+        Some(Release {
+            version: version.to_string(),
+            notes_url: self.html_url,
+            assets: self
+                .assets
+                .into_iter()
+                .map(|a| Asset {
+                    name: a.name,
+                    url: a.browser_download_url,
+                    size: a.size,
+                })
+                .collect(),
+        })
+    }
+}
+
 /// A GitHub `releases/latest` answer; only published stable `vX.Y.Z` tags count.
 pub(super) fn parse_release(json: &str) -> Option<Release> {
-    let api: ApiRelease = serde_json::from_str(json).ok()?;
-    let version = api.tag_name.strip_prefix('v').unwrap_or(&api.tag_name);
-    if api.draft || api.prerelease || stable_parts(version).is_none() {
-        return None;
-    }
-    Some(Release {
-        version: version.to_string(),
-        notes_url: api.html_url,
-        assets: api
-            .assets
-            .into_iter()
-            .map(|a| Asset {
-                name: a.name,
-                url: a.browser_download_url,
-                size: a.size,
-            })
-            .collect(),
-    })
+    serde_json::from_str::<ApiRelease>(json)
+        .ok()?
+        .into_release(false)
+}
+
+/// The newest published release, prereleases included, in a GitHub
+/// `releases` list (which is ordered by date, not by version).
+pub(super) fn parse_newest(json: &str) -> Option<Release> {
+    serde_json::from_str::<Vec<ApiRelease>>(json)
+        .ok()?
+        .into_iter()
+        .filter_map(|api| api.into_release(true))
+        .max_by(|a, b| compare(&a.version, &b.version).unwrap_or(Ordering::Equal))
 }
 
 /// `SHA256SUMS` lines: `<64 hex>  <name>` (a `*` binary marker is accepted).
@@ -197,7 +299,43 @@ mod tests {
         // Development builds take any stable release.
         assert!(is_update("0.0.0", "0.1.0"));
         assert!(is_update("0.2.0-dev", "0.1.0"));
+        assert!(!is_update("0.2.0-dev", "0.3.0-beta.1"));
         assert!(is_dev("0.0.0") && is_dev("0.2.0-dev") && !is_dev("0.1.0"));
+    }
+
+    #[test]
+    fn a_beta_build_takes_newer_betas_and_the_stable_release() {
+        assert!(!is_dev("0.3.0-beta.2") && is_prerelease("0.3.0-beta.2"));
+        assert!(!is_prerelease("0.3.0") && !is_prerelease("0.3.0-dev"));
+        assert!(is_update("0.3.0-beta.2", "0.3.0-beta.3"));
+        assert!(is_update("0.3.0-beta.2", "0.3.0-beta.10"));
+        assert!(is_update("0.3.0-beta.2", "0.3.0-rc.1"));
+        assert!(is_update("0.3.0-beta.2", "0.3.0"));
+        assert!(is_update("0.3.0-beta.2", "0.4.0-beta.1"));
+        assert!(!is_update("0.3.0-beta.2", "0.3.0-beta.2"));
+        assert!(!is_update("0.3.0-beta.2", "0.3.0-beta.1"));
+        assert!(!is_update("0.3.0-beta.2", "0.2.9"));
+        assert!(!is_update("0.3.0-beta.2", "0.3.0-beta..2"));
+    }
+
+    #[test]
+    fn picks_the_newest_release_of_a_list_with_prereleases() {
+        let entry = |tag: &str, draft: bool| {
+            format!(
+                r#"{{"tag_name": "{tag}", "html_url": "https://github.com/x/y/releases/tag/{tag}", "draft": {draft}, "prerelease": true, "assets": []}}"#
+            )
+        };
+        let list = format!(
+            "[{}, {}, {}, {}, {}]",
+            entry("v0.3.0-beta.2", false),
+            entry("v0.3.0-beta.10", false),
+            entry("v0.4.0-beta.1", true),
+            entry("v0.5.0-dev", false),
+            entry("v0.3.0-beta.9", false),
+        );
+        assert_eq!(parse_newest(&list).unwrap().version, "0.3.0-beta.10");
+        assert_eq!(parse_newest("[]"), None);
+        assert_eq!(parse_newest("not json"), None);
     }
 
     #[test]
