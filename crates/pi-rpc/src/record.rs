@@ -1,5 +1,5 @@
 use anyhow::Result;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// One stdout record.
@@ -25,7 +25,7 @@ pub struct Response {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct UiRequest {
     pub id: String,
     /// Dialogs auto-resolve on the agent side after this many milliseconds.
@@ -37,8 +37,44 @@ pub struct UiRequest {
 /// from now on ([`UiMethod::Confirm`]'s `always`).
 pub const ALWAYS: &str = "always";
 
+/// The field of an `extension_ui_request` record a server adds for a Claude
+/// Code confirm that offers [`ALWAYS`]: what it remembers. Only a tab that
+/// knows its session runs Claude Code reads it ([`claude_always`]).
+pub const CLAUDE_ALWAYS: &str = "claudeAlways";
+
+impl UiRequest {
+    /// This request as the `extension_ui_request` record Pi would write,
+    /// with [`CLAUDE_ALWAYS`] when it offers to allow from now on.
+    pub fn to_record(&self) -> Value {
+        let mut record = serde_json::to_value(self).unwrap_or_default();
+        if let Some(object) = record.as_object_mut() {
+            object.insert("type".into(), "extension_ui_request".into());
+            object.retain(|_, value| !value.is_null());
+            if let UiMethod::Confirm {
+                always: Some(always),
+                ..
+            } = &self.method
+            {
+                object.insert(
+                    CLAUDE_ALWAYS.into(),
+                    serde_json::to_value(always).unwrap_or_default(),
+                );
+            }
+        }
+        record
+    }
+}
+
+/// What a Claude Code confirm `record` relayed by a server offers to allow
+/// from now on ([`UiRequest::to_record`]); `None` when it offers nothing.
+pub fn claude_always(record: &Value) -> Option<Vec<Remembered>> {
+    let always: Vec<Remembered> =
+        serde_json::from_value(record.get(CLAUDE_ALWAYS)?.clone()).ok()?;
+    (!always.is_empty()).then_some(always)
+}
+
 /// One thing allowing from now on remembers, for the app to put in words.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Remembered {
     pub what: Remember,
     /// Where Claude Code keeps it.
@@ -46,7 +82,7 @@ pub struct Remembered {
 }
 
 /// What [`Remembered`] allows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Remember {
     /// These rules, as Claude Code writes them (`Bash(npm test:*)`).
     Rules(Vec<String>),
@@ -57,7 +93,7 @@ pub enum Remember {
 }
 
 /// Where Claude Code keeps a [`Remembered`] permission.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RememberPlace {
     /// This conversation only.
     Session,
@@ -69,7 +105,7 @@ pub enum RememberPlace {
     User,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "method")]
 pub enum UiMethod {
     #[serde(rename = "select")]

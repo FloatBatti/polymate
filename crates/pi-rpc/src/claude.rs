@@ -109,7 +109,7 @@ pub(crate) fn transcript_file(config: &Path, id: &str) -> Option<PathBuf> {
 
 /// Whether `id` can name a Claude Code conversation: letters, digits and
 /// dashes, as its ids are (never a path).
-fn is_conversation_id(id: &str) -> bool {
+pub(crate) fn is_conversation_id(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
@@ -246,7 +246,7 @@ fn running_as_root() -> bool {
 
 /// The arguments that start Claude Code in the picker's `mode`; none for a
 /// mode it does not know.
-fn mode_args(mode: Option<&str>) -> Vec<String> {
+pub(crate) fn mode_args(mode: Option<&str>) -> Vec<String> {
     mode_args_with(mode, bypass_allowed())
 }
 
@@ -392,6 +392,9 @@ const STARTUP_READS: [&str; 4] = [
 /// answer goes.
 type Held = (Value, async_channel::Sender<Response>);
 
+/// Copies a record for the taps ([`Engine::set_tap`]).
+pub(crate) type Tap = Box<dyn Fn(&Incoming) + Send + Sync>;
+
 /// The Claude Code side of a running [`crate::PiProcess`].
 #[derive(Default)]
 pub(crate) struct Engine {
@@ -411,6 +414,9 @@ pub(crate) struct Engine {
     genui_lost: AtomicU64,
     /// Where events the engine makes itself go (set as the process starts).
     incoming: std::sync::OnceLock<async_channel::Sender<Incoming>>,
+    /// What copies every record for the taps, as Pi would have written it
+    /// (set as the process starts; see `PiProcess::tap`).
+    tap: std::sync::OnceLock<Tap>,
     /// Panel messages the engine wrote to Claude Code: their echo
     /// (`--replay-user-messages`) is not a prompt the user typed.
     quiet: Mutex<Vec<String>>,
@@ -452,8 +458,21 @@ impl Engine {
         let _ = self.incoming.set(tx);
     }
 
+    /// Where the engine's records are copied for the taps.
+    pub(crate) fn set_tap(&self, tap: Tap) {
+        let _ = self.tap.set(tap);
+    }
+
+    /// Give the taps `incoming` before the app gets it.
+    pub(crate) fn tapped(&self, incoming: &Incoming) {
+        if let Some(tap) = self.tap.get() {
+            tap(incoming);
+        }
+    }
+
     /// Hand `incoming` to the app; `false` once the app stopped listening.
     pub(crate) fn emit(&self, incoming: Incoming) -> bool {
+        self.tapped(&incoming);
         self.incoming
             .get()
             .is_some_and(|tx| tx.send_blocking(incoming).is_ok())
@@ -1698,6 +1717,7 @@ pub(crate) fn read(
             ))],
         };
         for incoming in incoming {
+            engine.tapped(&incoming);
             if tx.send_blocking(incoming).is_err() {
                 return;
             }

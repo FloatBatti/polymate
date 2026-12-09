@@ -37,8 +37,8 @@ pub use launch::{
     version_stderr,
 };
 pub use record::{
-    ALWAYS, Record, Remember, RememberPlace, Remembered, Response, UiMethod, UiRequest,
-    parse_record,
+    ALWAYS, CLAUDE_ALWAYS, Record, Remember, RememberPlace, Remembered, Response, UiMethod,
+    UiRequest, claude_always, parse_record,
 };
 
 use anyhow::{Context as _, Result, anyhow};
@@ -128,6 +128,43 @@ impl Taps {
         }
     }
 
+    /// Give the taps one of Claude Code's records as Pi would have written
+    /// it: its events, its dialogs (kept open until answered, withdrawn or
+    /// the run is aborted), and nothing of its stderr.
+    fn claude(&mut self, incoming: &Incoming) {
+        match incoming {
+            Incoming::Event(event) => {
+                if !self.sinks.is_empty() {
+                    self.publish(event);
+                }
+                if event["type"] == "agent_settled" && event["aborted"] == true {
+                    let open: Vec<String> = self.open.iter().map(|(id, _, _)| id.clone()).collect();
+                    for id in open {
+                        self.unanswered(&id);
+                    }
+                }
+            }
+            Incoming::Ui(request) => {
+                let dialog = request.method.is_dialog();
+                if !dialog && self.sinks.is_empty() {
+                    return;
+                }
+                let record = request.to_record();
+                if dialog {
+                    self.expire();
+                    let expires = request
+                        .timeout
+                        .map(|ms| Instant::now() + Duration::from_millis(ms));
+                    self.open
+                        .push((request.id.clone(), expires, record.clone()));
+                }
+                self.publish(&record);
+            }
+            Incoming::UiWithdrawn(id) => self.unanswered(id),
+            Incoming::Stderr(_) | Incoming::Exited(_) => {}
+        }
+    }
+
     /// End the open dialogs whose timeout has passed: the agent resolved
     /// them itself.
     fn expire(&mut self) {
@@ -182,6 +219,16 @@ impl PiProcess {
     pub fn spawn_claude(
         spec: &LaunchSpec,
     ) -> Result<(Arc<Self>, async_channel::Receiver<Incoming>)> {
+        Self::spawn_claude_with(spec, claude::host_prompt())
+    }
+
+    /// [`Self::spawn_claude`] with `host`, the app's instructions for Claude
+    /// Code tabs, instead of the ones [`claude::set_host_prompt`] set: a
+    /// server starts tabs for an app that set its own.
+    pub fn spawn_claude_with(
+        spec: &LaunchSpec,
+        host: Option<std::path::PathBuf>,
+    ) -> Result<(Arc<Self>, async_channel::Receiver<Incoming>)> {
         let engine = Arc::new(claude::Engine::default());
         if let Some(id) = claude::resume_of(&spec.args) {
             engine.resuming(id);
@@ -224,8 +271,7 @@ impl PiProcess {
         // The app's own instructions (how to make app themes): in Agent
         // UI's prompt file, as Claude Code reads only the last one, else
         // alone.
-        let host = claude::host_prompt()
-            .and_then(|file| Some((std::fs::read_to_string(&file).ok()?, file)));
+        let host = host.and_then(|file| Some((std::fs::read_to_string(&file).ok()?, file)));
         let genui = genui::server().and_then(|server| {
             let channel = genui::Channel::open().ok()?;
             let text = host.as_ref().map(|(text, _)| text.as_str());
@@ -330,6 +376,12 @@ impl PiProcess {
         }
         let pending: Pending = Arc::default();
         let taps: Arc<Mutex<Taps>> = Arc::default();
+        if let Some(engine) = &claude {
+            let taps = taps.clone();
+            engine.set_tap(Box::new(move |incoming| {
+                taps.lock().unwrap().claude(incoming);
+            }));
+        }
         let child = Arc::new(Mutex::new(child));
 
         {
@@ -347,8 +399,8 @@ impl PiProcess {
             std::thread::Builder::new()
                 .name("pi-rpc-stdout".into())
                 .spawn(move || {
-                    // Claude Code's records reach no tap: remote access
-                    // relays Gentle Shell's.
+                    // Claude Code's records reach the taps through its
+                    // engine ([`Taps::claude`]).
                     match &claude {
                         Some(engine) => claude::read(stdout, engine, |n| traffic.count(n), &tx),
                         None => read_records(stdout, &pending, &traffic, &taps, &tx),
@@ -571,11 +623,42 @@ impl PiProcess {
     /// Returns that `id`.
     pub fn relay(&self, mut command: Value) -> Result<String> {
         let id = self.stamp(&mut command)?;
+        if let Some(engine) = &self.claude {
+            return self.relay_claude(engine, &command, id);
+        }
         self.taps.lock().unwrap().relayed.insert(id.clone());
         if let Err(error) = self.write(&command) {
             self.taps.lock().unwrap().relayed.remove(&id);
             return Err(error);
         }
+        Ok(id)
+    }
+
+    /// [`Self::relay`] on Claude Code: its engine answers `command`, and the
+    /// answer goes to the taps as the `response` Pi would have written.
+    fn relay_claude(&self, engine: &claude::Engine, command: &Value, id: String) -> Result<String> {
+        let answer = self.send_claude(engine, command)?;
+        let taps = self.taps.clone();
+        let kind = command["type"].as_str().unwrap_or_default().to_string();
+        let ours = id.clone();
+        std::thread::Builder::new()
+            .name("claude-relay".into())
+            .spawn(move || {
+                let Ok(response) = answer.recv_blocking() else {
+                    return;
+                };
+                let mut record = json!({
+                    "type": "response",
+                    "id": ours,
+                    "command": kind,
+                    "success": response.success,
+                    "data": response.data,
+                });
+                if let Some(error) = response.error {
+                    record["error"] = error.into();
+                }
+                taps.lock().unwrap().publish(&record);
+            })?;
         Ok(id)
     }
 
@@ -628,22 +711,16 @@ impl PiProcess {
     /// unless the dialog already ended (see [`Self::tap`]).
     pub fn respond_ui(&self, id: &str, answer: UiAnswer) -> Result<()> {
         if let Some(engine) = &self.claude {
-            return match engine.decided(id, &answer) {
-                Some(record) => self.write(&record),
-                None => Ok(()),
-            };
+            if let Some(record) = engine.decided(id, &answer) {
+                self.write(&record)?;
+            }
+            let mut taps = self.taps.lock().unwrap();
+            if taps.close(id) && !taps.sinks.is_empty() {
+                taps.publish(&ui_response(id, answer));
+            }
+            return Ok(());
         }
-        let record = match answer {
-            UiAnswer::Value(value) => {
-                json!({"type": "extension_ui_response", "id": id, "value": value})
-            }
-            UiAnswer::Confirmed(confirmed) => {
-                json!({"type": "extension_ui_response", "id": id, "confirmed": confirmed})
-            }
-            UiAnswer::Cancelled => {
-                json!({"type": "extension_ui_response", "id": id, "cancelled": true})
-            }
-        };
+        let record = ui_response(id, answer);
         self.write(&record)?;
         let mut taps = self.taps.lock().unwrap();
         if taps.close(id) && !taps.sinks.is_empty() {
@@ -748,6 +825,21 @@ fn read_stderr(stderr: impl Read, tx: &async_channel::Sender<Incoming>) {
         let text = String::from_utf8_lossy(text).into_owned();
         if tx.send_blocking(Incoming::Stderr(text)).is_err() {
             return;
+        }
+    }
+}
+
+/// The `extension_ui_response` Pi reads for `answer` to the dialog `id`.
+fn ui_response(id: &str, answer: UiAnswer) -> Value {
+    match answer {
+        UiAnswer::Value(value) => {
+            json!({"type": "extension_ui_response", "id": id, "value": value})
+        }
+        UiAnswer::Confirmed(confirmed) => {
+            json!({"type": "extension_ui_response", "id": id, "confirmed": confirmed})
+        }
+        UiAnswer::Cancelled => {
+            json!({"type": "extension_ui_response", "id": id, "cancelled": true})
         }
     }
 }
@@ -905,6 +997,105 @@ mod tests {
         })
         .collect();
         assert_eq!(lines, ["bad \u{FFFD} byte", "after"]);
+    }
+
+    /// A Claude Code permission prompt reaches the taps as the
+    /// `extension_ui_request` Pi would write, with what Always remembers; a
+    /// withdrawn one ends as a cancel, once; Claude Code's stderr never.
+    #[test]
+    fn claude_records_reach_the_taps_as_pi_records() {
+        let mut taps = Taps::default();
+        let (sink, tapped) = async_channel::bounded(16);
+        taps.sinks.push(sink);
+        let always = vec![Remembered {
+            what: Remember::Rules(vec!["Bash(npm test:*)".into()]),
+            place: RememberPlace::Local,
+        }];
+        let prompt = UiRequest {
+            id: "p1".into(),
+            timeout: None,
+            method: UiMethod::Confirm {
+                title: "Bash".into(),
+                message: "npm test".into(),
+                always: Some(always.clone()),
+            },
+        };
+        taps.claude(&Incoming::Event(json!({"type": "agent_start"})));
+        taps.claude(&Incoming::Ui(prompt));
+        taps.claude(&Incoming::Stderr("noise".into()));
+        taps.claude(&Incoming::UiWithdrawn("p1".into()));
+        taps.claude(&Incoming::UiWithdrawn("p1".into()));
+        let records: Vec<Value> = std::iter::from_fn(|| tapped.try_recv().ok()).collect();
+        assert_eq!(records.len(), 3, "{records:?}");
+        assert_eq!(records[0], json!({"type": "agent_start"}));
+        let line = serde_json::to_vec(&records[1]).unwrap();
+        let Ok(Record::Ui(request)) = parse_record(&line) else {
+            panic!("not a dialog: {}", records[1]);
+        };
+        assert_eq!(request.id, "p1");
+        assert!(
+            matches!(request.method, UiMethod::Confirm { ref title, ref message, .. }
+            if title == "Bash" && message == "npm test")
+        );
+        assert_eq!(claude_always(&records[1]), Some(always));
+        assert_eq!(
+            records[2],
+            json!({"type": "extension_ui_response", "id": "p1", "cancelled": true})
+        );
+        assert!(taps.open.is_empty());
+    }
+
+    /// A tap that comes while a Claude Code dialog is open gets it first; an
+    /// aborted run ends it.
+    #[test]
+    fn an_open_claude_dialog_reaches_a_later_tap_until_the_run_is_aborted() {
+        let mut taps = Taps::default();
+        let ask = UiRequest {
+            id: "p2".into(),
+            timeout: None,
+            method: UiMethod::Select {
+                title: "Pick".into(),
+                options: vec!["a".into(), "b".into()],
+            },
+        };
+        taps.claude(&Incoming::Ui(ask));
+        assert_eq!(taps.open.len(), 1);
+        assert_eq!(taps.open[0].2["options"], json!(["a", "b"]));
+        assert!(taps.open[0].2.get(CLAUDE_ALWAYS).is_none());
+        taps.claude(&Incoming::Event(
+            json!({"type": "agent_settled", "aborted": true}),
+        ));
+        assert!(taps.open.is_empty());
+    }
+
+    /// A command relayed to Claude Code is answered by its engine, and the
+    /// answer reaches the taps as Pi's `response` with the relay's id.
+    #[test]
+    fn a_command_relayed_to_claude_code_answers_on_the_taps() {
+        let (program, args) = if cfg!(windows) {
+            ("cmd", vec!["/C", "ping -n 30 127.0.0.1 >NUL"])
+        } else {
+            ("/bin/sh", vec!["-c", "sleep 30"])
+        };
+        let spec = LaunchSpec {
+            program: program.into(),
+            args: args.into_iter().map(String::from).collect(),
+            cwd: std::env::temp_dir(),
+            env: Vec::new(),
+            launcher: program.into(),
+            bundled: None,
+        };
+        let (process, _incoming) = PiProcess::spawn_claude(&spec).unwrap();
+        let (sink, tapped) = async_channel::bounded(16);
+        process.tap(sink);
+        let id = process.relay(json!({"type": "get_messages"})).unwrap();
+        let answer = tapped.recv_blocking().unwrap();
+        assert_eq!(answer["type"], "response");
+        assert_eq!(answer["id"], json!(id));
+        assert_eq!(answer["command"], "get_messages");
+        assert_eq!(answer["success"], true);
+        assert_eq!(answer["data"]["messages"], json!([]));
+        process.shutdown(Duration::ZERO);
     }
 
     /// A stand-in backend: `ask` raises dialog `q1` and an event,
