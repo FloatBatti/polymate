@@ -194,6 +194,9 @@ impl RemoteUi {
         );
         // How many phones subscribed changes on the phone: asked afresh.
         remote::ask_notify(cx);
+        // Tailscale may have changed since (installed, signed in): read
+        // afresh for the phone setup.
+        remote::ask_phone_setup(false, cx);
         Self {
             inputs,
             refused: [None; Field::ALL.len()],
@@ -1177,7 +1180,8 @@ impl SettingsView {
         };
         let label = language::text(cx, label);
         let connected = matches!(connection, remote::MachineState::Connected);
-        let make_host = (host.offer == HostOffer::Offered && !host.is_host).then(|| {
+        let offered = matches!(host.offer, HostOffer::Offered | HostOffer::Windows);
+        let make_host = (offered && !host.is_host).then(|| {
             let fingerprint = fingerprint.clone();
             Button::new(("remote-make-host", ix))
                 .ghost()

@@ -246,6 +246,11 @@ pub struct Remote {
     tailnet: Option<Tailnet>,
     /// How phone access stands, as `hosting` said.
     web: Option<wire::WebStatus>,
+    /// What phone access still needs from this machine's Tailscale, as its
+    /// server last said (`phone_setup`), and its QR once it serves.
+    phone: Option<PhoneSetup>,
+    /// A `phone_setup` asked and not answered yet.
+    phone_asking: bool,
     /// How the server's notification channels stand (`notify`); `None`
     /// until it answers.
     notify: Option<wire::NotifyStatus>,
@@ -339,6 +344,8 @@ pub(crate) fn load(store: Option<PathBuf>, dir: Option<PathBuf>, this_machine: b
         hosting: None,
         tailnet: None,
         web: None,
+        phone: None,
+        phone_asking: false,
         notify: None,
         notify_test: None,
         pairing: None,
@@ -421,6 +428,17 @@ impl Remote {
     /// server isn't connected.
     pub fn web(&self) -> Option<&wire::WebStatus> {
         self.web.as_ref()
+    }
+
+    /// What phone access still needs from this machine's Tailscale; `None`
+    /// until its server answers.
+    pub fn phone_setup(&self) -> Option<&PhoneSetup> {
+        self.phone.as_ref()
+    }
+
+    /// Whether a `phone_setup` is asked and not answered yet.
+    pub fn phone_asking(&self) -> bool {
+        self.phone_asking
     }
 
     /// How this machine's server's notification channels stand; `None`
@@ -536,6 +554,26 @@ pub fn set_web(on: bool, cx: &mut App) {
     let _ = machines::tell_this_machine(&wire::web(Some(on)), cx);
 }
 
+/// What phone access still needs, as this machine's server read it from
+/// Tailscale, with the phone's address as a QR once there is one.
+pub struct PhoneSetup {
+    pub status: wire::PhoneSetup,
+    pub qr: Option<Rc<Qr>>,
+}
+
+/// Ask this machine's server what phone access still needs from its
+/// Tailscale; with `serve`, have it run `tailscale serve` first. Its answer
+/// comes apart (Tailscale may take seconds). Not connected, nothing.
+pub fn ask_phone_setup(serve: bool, cx: &mut App) {
+    if !cx.has_global::<Remote>() {
+        return;
+    }
+    if machines::tell_this_machine(&wire::phone_setup(serve), cx).is_ok() {
+        cx.global_mut::<Remote>().phone_asking = true;
+        cx.refresh_windows();
+    }
+}
+
 /// Ask this machine's server how its notification channels stand (how
 /// many phones subscribed changes on the phone). Not connected, nothing.
 pub fn ask_notify(cx: &App) {
@@ -599,7 +637,16 @@ pub(crate) fn heard_from_this_machine(message: &Value, cx: &mut App) -> bool {
     match message["type"].as_str() {
         Some("hosting") => {
             remote.hosting = wire::parse_hosting(message);
-            remote.web = wire::WebStatus::parse(message);
+            let web = wire::WebStatus::parse(message);
+            // Phone access serving elsewhere (or no longer): whether
+            // Tailscale forwards to it is asked afresh.
+            let ask = web != remote.web && remote.phone.is_some() && !remote.phone_asking;
+            remote.web = web;
+            if ask {
+                let asked = machines::tell_this_machine(&wire::phone_setup(false), cx).is_ok();
+                cx.global_mut::<Remote>().phone_asking = asked;
+            }
+            let remote = cx.global_mut::<Remote>();
             let address = remote
                 .hosting
                 .as_ref()
@@ -612,6 +659,13 @@ pub(crate) fn heard_from_this_machine(message: &Value, cx: &mut App) -> bool {
                     Some(Tailnet { address, qr })
                 });
             }
+        }
+        Some("phone_setup") => {
+            remote.phone_asking = false;
+            remote.phone = wire::PhoneSetup::parse(message).map(|status| {
+                let qr = status.url().and_then(|url| Qr::new(&url)).map(Rc::new);
+                PhoneSetup { status, qr }
+            });
         }
         Some("notify") => remote.notify = wire::parse_notify_status(message),
         Some("notify_tested") => {

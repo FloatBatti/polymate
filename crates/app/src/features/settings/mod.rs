@@ -40,6 +40,7 @@ mod navigation;
 mod notifications;
 mod packages;
 mod pages;
+mod phone;
 mod previews;
 mod profiles;
 mod reading_desk;

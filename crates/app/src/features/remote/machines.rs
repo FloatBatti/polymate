@@ -1242,11 +1242,10 @@ pub fn make_host(fingerprint: &str, cx: &mut App) -> Result<(), String> {
         .iter()
         .find(|machine| machine.saved.fingerprint == fingerprint)
         .ok_or(GONE)?;
+    // A Windows machine is offered with its warning (it serves only while
+    // someone is signed in there), shown where it is offered.
     match target.host_offer() {
-        HostOffer::Offered => {}
-        HostOffer::Windows => {
-            return Err(language::text(cx, "settings.remote.machines.host_windows"));
-        }
+        HostOffer::Offered | HostOffer::Windows => {}
         HostOffer::Never => return Err(language::text(cx, "settings.remote.machines.host_paired")),
     }
     let connection = target.connection.clone().ok_or_else(|| {

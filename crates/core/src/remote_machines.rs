@@ -163,8 +163,9 @@ pub fn place_sessions(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostOffer {
     Offered,
-    /// Its server runs on Windows, only while someone is signed in there:
-    /// it can't serve the other devices while the person is away.
+    /// Offered, with a warning: its server runs on Windows, only while
+    /// someone is signed in there, so it serves the other devices (the
+    /// phone among them) only then.
     Windows,
     /// It was paired from a link: this computer is one of its paired
     /// devices there, which may not make it host.

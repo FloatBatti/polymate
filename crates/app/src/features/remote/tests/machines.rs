@@ -866,8 +866,10 @@ mod host_role {
         assert_eq!(saved(&scratch), [home]);
     }
 
+    /// A Windows machine is offered with its warning, and made host as any
+    /// other once the person asks.
     #[gpui_kit::test]
-    fn a_windows_machine_is_not_offered_as_host(cx: &mut TestAppContext) {
+    fn a_windows_machine_is_made_host_with_its_warning(cx: &mut TestAppContext) {
         let scratch = Scratch::new("machines-windows-host");
         start(&scratch, cx);
         let (pc, from_pc) = server("pc", "windows", cx);
@@ -878,9 +880,11 @@ mod host_role {
                 remote_machines::HostOffer::Windows
             )
         });
-        assert!(cx.update(|cx| make_host(&pc.fingerprint, cx)).is_err());
-        assert_eq!(sent(&from_pc, "make_host"), None);
-        assert_eq!(host(cx), None);
+        cx.update(|cx| make_host(&pc.fingerprint, cx)).unwrap();
+        let made = sent(&from_pc, "make_host").expect("make_host to the Windows machine");
+        let kept = json!({"type": "machines", "host": true, "machines": made["machines"]});
+        answer(&pc, kept, cx);
+        assert_eq!(host(cx), Some(pc.fingerprint.clone()));
     }
 }
 
