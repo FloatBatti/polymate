@@ -366,6 +366,9 @@ pub struct SessionView {
     /// it had nothing to show: the chip is hidden without data, so it can't
     /// wait for its card to open (at most once per `PLAN_SEED_EVERY`).
     plan_seed_asked: std::cell::Cell<Option<std::time::Instant>>,
+    /// The subscription windows Claude Code last reported on this tab (a
+    /// Claude Code tab has no Desktop RPC to ask).
+    claude_plan: Option<pi_rpc::desktop_rpc::ProviderUsage>,
 }
 
 impl EventEmitter<SessionEvent> for SessionView {}
@@ -631,6 +634,7 @@ impl SessionView {
             window_handle: window.window_handle(),
             local_offset: std::cell::OnceCell::new(),
             plan_seed_asked: std::cell::Cell::new(None),
+            claude_plan: None,
         };
         // Gentle Tower's floor for a Claude Code tab; headless tests have no
         // hub to write to.

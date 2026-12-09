@@ -281,10 +281,10 @@ impl SessionView {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> Option<Popover> {
-        let snapshot = self.subscription_snapshot(cx);
+        let (providers, legacy) = self.plan_providers(cx);
         let chip = plan_chip(
-            &snapshot.providers,
-            snapshot.legacy,
+            &providers,
+            legacy,
             legacy_chips_shown,
             &self.extension.rate_limits,
             &self.usage_scope(),
@@ -295,7 +295,7 @@ impl SessionView {
             // Hidden without data, so its card can't open to ask for it: once
             // the session has a model, ask here (seeding is idempotent and a
             // no-op on Shells without the method), throttled.
-            if self.models.current.is_some() {
+            if self.models.current.is_some() && !self.claude() {
                 self.ask_plan_usage(cx);
             }
             return None;
@@ -436,6 +436,17 @@ impl SessionView {
 
     /// Ask for the subscription usage outside the render pass, at most once
     /// per [`PLAN_SEED_EVERY`] while the chip has nothing to show.
+    /// The providers the chip reads, and whether the Shell is too old to
+    /// report them: on a Claude Code tab, what Claude Code reported with its
+    /// last turn; otherwise the session's subscription usage.
+    pub(super) fn plan_providers(&self, cx: &App) -> (Vec<RpcProviderUsage>, bool) {
+        if self.claude() {
+            return (self.claude_plan.iter().cloned().collect(), false);
+        }
+        let snapshot = self.subscription_snapshot(cx);
+        (snapshot.providers, snapshot.legacy)
+    }
+
     fn ask_plan_usage(&self, cx: &mut Context<Self>) {
         let now = std::time::Instant::now();
         if self
@@ -464,6 +475,67 @@ mod tests {
     use crate::features::session::view::live::RateLimit;
 
     const NOW: i64 = 1_762_400_000_000;
+
+    /// A Claude Code tab has no Desktop RPC: the windows Claude Code reports
+    /// with each turn are what its plan-limits chip shows. A Gentle Shell
+    /// tab ignores them and keeps asking its Shell.
+    #[gpui::test]
+    fn a_claude_tab_shows_the_windows_claude_code_reports(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let starts = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| cx.set_global(crate::features::session::InertTestBackend(starts)));
+        let event = gentle_core::claude_code::Translator::default().record(&serde_json::json!({
+            "type": "rate_limit_event",
+            "rate_limit_info": {"unifiedWindows": {
+                "five_hour": {"utilization": 0.75, "resetsAt": 1796797800, "status": "allowed"},
+                "seven_day": {"utilization": 0.45, "resetsAt": 1796986800, "status": "allowed"},
+            }},
+        }));
+        for (engine, shown) in [
+            (pi_rpc::Engine::Claude, true),
+            (pi_rpc::Engine::Gentle, false),
+        ] {
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                let mut view = crate::features::session::SessionView::new(
+                    std::env::temp_dir(),
+                    None,
+                    window,
+                    cx,
+                    false,
+                );
+                view.set_engine(engine);
+                view
+            });
+            view.update_in(cx, |view, window, cx| {
+                view.handle_event(&event[0], window, cx);
+                let (providers, legacy) = view.plan_providers(cx);
+                assert!(!legacy);
+                if !shown {
+                    assert!(providers.is_empty(), "a Gentle Shell tab's Shell reports");
+                    return;
+                }
+                let chip = plan_chip(
+                    &providers,
+                    legacy,
+                    false,
+                    &BTreeMap::new(),
+                    &[gentle_core::claude_code::PROVIDER.to_string()],
+                    0,
+                    1_796_790_000_000,
+                )
+                .expect("the chip shows");
+                let rows: Vec<(&str, i64)> = chip
+                    .rows
+                    .iter()
+                    .map(|row| (row.label.as_str(), row.percent))
+                    .collect();
+                assert_eq!(rows, [("5-hour limit", 75), ("Weekly · all models", 45)]);
+            });
+        }
+    }
 
     fn window(label: &str, percent: f64, reset_at: UsageResetAt) -> RpcUsageWindow {
         window_with(label, percent, 18_000.0, reset_at)
