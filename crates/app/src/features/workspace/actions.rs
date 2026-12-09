@@ -52,8 +52,8 @@ impl Workspace {
         self.open_tab(PaneKind::Agent, cwd, None, None, window, cx);
     }
 
-    /// A new agent tab on `engine` (the new-tab menu's Claude Code entry);
-    /// `NewTab` takes the active tab's.
+    /// A new agent tab on `engine` (the new-tab menu's entries); `NewTab`
+    /// takes the engine chosen for new tabs.
     pub(super) fn new_agent_tab_on(
         &mut self,
         engine: pi_rpc::Engine,
