@@ -754,7 +754,7 @@ fn latest_shell_tag(words: &Words) -> Result<String, String> {
         .get("location")
         .and_then(|value| value.to_str().ok())
         .and_then(tag_from_location)
-        .ok_or_else(|| format!("{} (HTTP {status})", words.shell_installer_no_latest))
+        .ok_or_else(|| format!("{} (HTTP {status}).", words.shell_installer_no_latest))
 }
 
 /// The script the installer's `Install Gentle Shell.cmd` runs before it

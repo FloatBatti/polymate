@@ -303,6 +303,14 @@ const CWD_SEARCH: &str = "NoDefaultCurrentDirectoryInExePath";
 /// piped, and none of CMD's own search switch.
 fn installer_command(bootstrap: &Path) -> std::process::Command {
     let mut command = pi_rpc::command(bootstrap);
+    // CMD looks for programs in the current folder first once that switch
+    // is gone: start where a double-click on `Install Gentle Shell.cmd`
+    // does: the verified installer's own folder, three levels above
+    // `installer/scripts/bootstrap.cmd`, not the profile folder
+    // `pi_rpc::command` picks.
+    if let Some(folder) = installer_folder(bootstrap) {
+        command.current_dir(folder);
+    }
     command
         .env("PATH", pi_rpc::child_path())
         .env_remove(CWD_SEARCH)
@@ -310,6 +318,11 @@ fn installer_command(bootstrap: &Path) -> std::process::Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     command
+}
+
+/// The folder holding `Install Gentle Shell.cmd`, for its bootstrap.
+fn installer_folder(bootstrap: &Path) -> Option<&Path> {
+    bootstrap.ancestors().nth(3)
 }
 
 /// Run the installer's bootstrap until its wizard is done, with its output
@@ -657,10 +670,16 @@ mod tests {
     }
 
     /// The bootstrap runs without CMD's cwd-search switch, which makes it
-    /// refuse to start, and with the merged PATH.
+    /// refuse to start, in its own folder, and with the merged PATH.
     #[test]
     fn the_installer_runs_without_cmd_s_cwd_search_switch() {
-        let command = installer_command(Path::new("bootstrap.cmd"));
+        let folder = std::env::temp_dir().join("Gentle Shell Installer");
+        let bootstrap = folder
+            .join("installer")
+            .join("scripts")
+            .join("bootstrap.cmd");
+        let command = installer_command(&bootstrap);
+        assert_eq!(command.get_current_dir(), Some(folder.as_path()));
         let envs: Vec<_> = command.get_envs().collect();
         assert!(
             envs.iter()

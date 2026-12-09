@@ -2989,7 +2989,7 @@
   "setup.shell.at": "gentle-shell está en",
   "setup.shell.installer.opening": "El instalador de Gentle Shell se abre en tu navegador: deja seleccionada la opción Latest release y confirma la instalación ahí. Este paso termina cuando termine el instalador; si cierras la página sin confirmar, el instalador se da por vencido tras un rato sin actividad.",
   "setup.shell.installer.not_found": "El instalador de Gentle Shell terminó, pero la app no encuentra gentle-shell.",
-  "setup.shell.installer.no_latest": "GitHub no indicó cuál es la última versión de Gentle Shell.",
+  "setup.shell.installer.no_latest": "GitHub no indicó cuál es la última versión de Gentle Shell",
   "setup.shell.upgrading_prefix": "Actualizando Gentle Shell con",
   "setup.shell.upgrading_suffix": "upgrade…",
   "setup.shell.now_running": "Ahora corre",
