@@ -109,7 +109,7 @@ pub(crate) fn transcript_file(config: &Path, id: &str) -> Option<PathBuf> {
 
 /// Whether `id` can name a Claude Code conversation: letters, digits and
 /// dashes, as its ids are (never a path).
-fn is_conversation_id(id: &str) -> bool {
+pub(crate) fn is_conversation_id(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
@@ -246,7 +246,7 @@ fn running_as_root() -> bool {
 
 /// The arguments that start Claude Code in the picker's `mode`; none for a
 /// mode it does not know.
-fn mode_args(mode: Option<&str>) -> Vec<String> {
+pub(crate) fn mode_args(mode: Option<&str>) -> Vec<String> {
     mode_args_with(mode, bypass_allowed())
 }
 
@@ -380,6 +380,10 @@ type Waiting = (String, Value, Option<async_channel::Sender<Response>>);
 /// (`get_settings`). They may answer in either order.
 pub(crate) const STARTUP: [&str; 2] = ["initialize", "get_settings"];
 
+/// The commands answered from Claude Code's saved transcript
+/// ([`Plan::Saved`]).
+pub(crate) const SAVED_READS: [&str; 3] = ["get_messages", "get_fork_messages", "fork"];
+
 /// The app's reads answered from what the `STARTUP` answers told.
 const STARTUP_READS: [&str; 4] = [
     "get_available_models",
@@ -391,6 +395,9 @@ const STARTUP_READS: [&str; 4] = [
 /// A read asked before the `STARTUP` requests answered, and where its
 /// answer goes.
 type Held = (Value, async_channel::Sender<Response>);
+
+/// Copies a record for the taps ([`Engine::set_tap`]).
+pub(crate) type Tap = Box<dyn Fn(&Incoming) + Send + Sync>;
 
 /// The Claude Code side of a running [`crate::PiProcess`].
 #[derive(Default)]
@@ -411,6 +418,9 @@ pub(crate) struct Engine {
     genui_lost: AtomicU64,
     /// Where events the engine makes itself go (set as the process starts).
     incoming: std::sync::OnceLock<async_channel::Sender<Incoming>>,
+    /// What copies every record for the taps, as Pi would have written it
+    /// (set as the process starts; see `PiProcess::tap`).
+    tap: std::sync::OnceLock<Tap>,
     /// Panel messages the engine wrote to Claude Code: their echo
     /// (`--replay-user-messages`) is not a prompt the user typed.
     quiet: Mutex<Vec<String>>,
@@ -452,8 +462,21 @@ impl Engine {
         let _ = self.incoming.set(tx);
     }
 
+    /// Where the engine's records are copied for the taps.
+    pub(crate) fn set_tap(&self, tap: Tap) {
+        let _ = self.tap.set(tap);
+    }
+
+    /// Give the taps `incoming` before the app gets it.
+    pub(crate) fn tapped(&self, incoming: &Incoming) {
+        if let Some(tap) = self.tap.get() {
+            tap(incoming);
+        }
+    }
+
     /// Hand `incoming` to the app; `false` once the app stopped listening.
     pub(crate) fn emit(&self, incoming: Incoming) -> bool {
+        self.tapped(&incoming);
         self.incoming
             .get()
             .is_some_and(|tx| tx.send_blocking(incoming).is_ok())
@@ -794,7 +817,7 @@ impl Engine {
 
     pub(crate) fn plan(&self, command: &Value) -> Plan {
         let kind = command["type"].as_str().unwrap_or_default();
-        if matches!(kind, "get_messages" | "get_fork_messages" | "fork") {
+        if SAVED_READS.contains(&kind) {
             return Plan::Saved;
         }
         // The skills' files are looked up with the translator free: the
@@ -982,28 +1005,45 @@ impl Engine {
     /// Claude Code's permission mode for the picker, as Gentle Shell reports
     /// its own (the `gentle:mode` status), when it changed since last sent.
     fn mode_status(&self) -> Option<Incoming> {
-        let mode = self
-            .translator
-            .lock()
-            .unwrap()
-            .session
-            .permission_mode
-            .clone()?;
+        let mode = self.permission_mode()?;
         let mut shown = self.shown_mode.lock().unwrap();
         if shown.as_deref() == Some(mode.as_str()) {
             return None;
         }
         *shown = Some(mode.clone());
-        Some(Incoming::Ui(UiRequest {
-            id: "cc-mode".into(),
-            timeout: None,
-            method: UiMethod::SetStatus {
-                key: "gentle:mode".into(),
-                text: Some(format!("Permissions: {}", picker_mode(&mode))),
-            },
-        }))
+        Some(mode_record(&mode))
     }
 
+    /// The permission mode Claude Code reported last.
+    fn permission_mode(&self) -> Option<String> {
+        self.translator
+            .lock()
+            .unwrap()
+            .session
+            .permission_mode
+            .clone()
+    }
+
+    /// The `gentle:mode` status as it stands, sent or not: what a client
+    /// that attaches after it was sent is told with the session's state.
+    pub(crate) fn current_mode(&self) -> Option<Incoming> {
+        self.permission_mode().map(|mode| mode_record(&mode))
+    }
+}
+
+/// The `gentle:mode` status for Claude Code's permission `mode`.
+fn mode_record(mode: &str) -> Incoming {
+    Incoming::Ui(UiRequest {
+        id: "cc-mode".into(),
+        timeout: None,
+        method: UiMethod::SetStatus {
+            key: "gentle:mode".into(),
+            text: Some(format!("Permissions: {}", picker_mode(mode))),
+        },
+    })
+}
+
+impl Engine {
     /// The conversation this engine's launch resumes: a restart before
     /// Claude Code names it again still resumes it.
     pub(crate) fn resuming(&self, id: String) {
@@ -1698,6 +1738,7 @@ pub(crate) fn read(
             ))],
         };
         for incoming in incoming {
+            engine.tapped(&incoming);
             if tx.send_blocking(incoming).is_err() {
                 return;
             }

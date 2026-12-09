@@ -443,6 +443,10 @@ pub struct Translator {
     /// Where each background command writes its output, by task id, as the
     /// `Bash` call's result says (`backgroundTaskId`, `outputPath`).
     shell_output: HashMap<String, String>,
+    /// A compaction runs: Claude Code says `compacting` again while it does
+    /// (as its hooks run, as it starts, every 30 seconds), and the
+    /// conversation says it once.
+    compacting: bool,
 }
 
 impl Translator {
@@ -483,6 +487,9 @@ impl Translator {
                 }
             }
             Some("result") => {
+                // A compaction cut short ends no later than its turn, so the
+                // next one is announced again.
+                self.compacting = false;
                 if let Some(cost) = record["total_cost_usd"].as_f64() {
                     self.session.cost = cost;
                 }
@@ -550,7 +557,8 @@ impl Translator {
                 if let Some(mode) = record["permissionMode"].as_str() {
                     self.session.permission_mode = Some(mode.to_string());
                 }
-                if record["status"] == "compacting" {
+                if record["status"] == "compacting" && !self.compacting {
+                    self.compacting = true;
                     out.push(json!({"type": "compaction_start"}));
                 }
                 // A failed compaction ends it too, or the tab would keep
@@ -559,6 +567,7 @@ impl Translator {
                 if let Some(result) = record["compact_result"].as_str()
                     && result != "success"
                 {
+                    self.compacting = false;
                     let reason = record["compact_error"]
                         .as_str()
                         .filter(|reason| !reason.is_empty())
@@ -575,13 +584,16 @@ impl Translator {
             }
             // The context before and after: the notice says both, and the
             // context ring drops to the second at once.
-            Some("compact_boundary") => out.push(json!({
-                "type": "compaction_end",
-                "result": {
-                    "tokensBefore": record["compact_metadata"]["pre_tokens"],
-                    "estimatedTokensAfter": record["compact_metadata"]["post_tokens"],
-                },
-            })),
+            Some("compact_boundary") => {
+                self.compacting = false;
+                out.push(json!({
+                    "type": "compaction_end",
+                    "result": {
+                        "tokensBefore": record["compact_metadata"]["pre_tokens"],
+                        "estimatedTokensAfter": record["compact_metadata"]["post_tokens"],
+                    },
+                }));
+            }
             _ => {}
         }
     }
@@ -1181,13 +1193,57 @@ mod tests {
             ],
         );
         assert!(echoes.is_empty(), "{echoes:?}");
-        let out = feed(&mut t, &[status(json!({"compact_result": "failed"}))]);
+        let out = feed(
+            &mut t,
+            &[
+                status(json!({"status": "compacting"})),
+                status(json!({"compact_result": "failed"})),
+            ],
+        );
+        assert_eq!(out[1]["type"], "compaction_end");
         assert!(
-            out[0]["errorMessage"]
+            out[1]["errorMessage"]
                 .as_str()
                 .is_some_and(|e| !e.is_empty()),
             "a reason anyway"
         );
+    }
+
+    /// Claude Code says `compacting` again while one compaction runs: as it
+    /// runs the pre-compact hooks, as it starts, and every 30 seconds after.
+    /// The conversation says it once; the next compaction says it again.
+    #[test]
+    fn a_compaction_starts_once_however_often_claude_code_repeats_it() {
+        let mut t = Translator::default();
+        let compacting = json!({"type": "system", "subtype": "status", "status": "compacting"});
+        let mode = json!({"type": "system", "subtype": "status", "status": "compacting",
+            "permissionMode": "default"});
+        let boundary = json!({"type": "system", "subtype": "compact_boundary",
+            "compact_metadata": {"trigger": "auto", "pre_tokens": 469684, "post_tokens": 39236}});
+        let kinds = |out: Vec<Value>| -> Vec<String> {
+            out.iter()
+                .map(|event| event["type"].as_str().unwrap_or_default().to_string())
+                .collect()
+        };
+        let out = feed(
+            &mut t,
+            &[
+                compacting.clone(),
+                compacting.clone(),
+                mode,
+                compacting.clone(),
+                boundary.clone(),
+            ],
+        );
+        assert_eq!(kinds(out), ["compaction_start", "compaction_end"]);
+        let out = feed(&mut t, &[compacting.clone(), compacting.clone(), boundary]);
+        assert_eq!(kinds(out), ["compaction_start", "compaction_end"]);
+        // One cut short with no result of its own ends with its turn.
+        let result = json!({"type": "result", "subtype": "success", "is_error": false});
+        let out = feed(&mut t, &[compacting.clone(), result]);
+        assert_eq!(kinds(out)[0], "compaction_start");
+        let out = feed(&mut t, &[compacting]);
+        assert_eq!(kinds(out), ["compaction_start"]);
     }
 
     #[test]

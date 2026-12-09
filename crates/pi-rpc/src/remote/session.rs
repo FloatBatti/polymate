@@ -222,7 +222,14 @@ impl RemoteSession {
             return;
         };
         match parse_record(&line) {
-            Ok(Record::Ui(request)) => self.emit(link, Incoming::Ui(request)),
+            Ok(Record::Ui(mut request)) => {
+                // A Claude Code prompt the server relays says what Always
+                // remembers; the tab heeds it only on a Claude Code tab.
+                if let crate::UiMethod::Confirm { always, .. } = &mut request.method {
+                    *always = crate::claude_always(record);
+                }
+                self.emit(link, Incoming::Ui(request))
+            }
             Ok(Record::Event(event)) => self.emit(link, Incoming::Event(event)),
             _ => {}
         }

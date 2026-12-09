@@ -706,10 +706,12 @@ impl SessionView {
     pub fn new_served(
         cwd: PathBuf,
         id: String,
+        engine: pi_rpc::Engine,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::new(cwd, None, window, cx, false);
+        this.set_engine(engine);
         this.follow_served(Some(id));
         this
     }
@@ -759,13 +761,10 @@ impl SessionView {
     }
 
     /// Follow the server session `served` when it still runs there, on the
-    /// first start of a tab restored from the saved workspace. A tab that
-    /// follows one runs Gentle Shell, as the server does, never Claude Code;
-    /// set before the tab first starts.
+    /// first start of a tab restored from the saved workspace, on the engine
+    /// the tab already has (the server runs Gentle Shell or Claude Code, as
+    /// the tab's launch asked); set before the tab first starts.
     pub fn follow_served(&mut self, served: Option<String>) {
-        if served.is_some() {
-            self.set_engine(pi_rpc::Engine::Gentle);
-        }
         self.attach_served = served.is_some();
         self.served = served;
     }

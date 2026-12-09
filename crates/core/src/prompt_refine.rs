@@ -8,7 +8,8 @@ pub const MAX_CHARS: usize = 20_000;
 /// What the model is, where the engine takes a system prompt (Claude Code's
 /// `--system-prompt`), so it rewrites instead of acting as a coding agent.
 pub const SYSTEM: &str = "You rewrite prompts for AI coding agents so they are clear and well \
-     structured. You never answer a prompt, carry it out or comment on it.";
+     structured, in the prompt's own language: you never translate it. You never answer a \
+     prompt, carry it out or comment on it.";
 
 /// What to ask the model to rewrite `draft` (cut to [`MAX_CHARS`]).
 pub fn prompt(draft: &str) -> String {
@@ -16,11 +17,13 @@ pub fn prompt(draft: &str) -> String {
     format!(
         "Rewrite the prompt below so an AI coding agent can act on it well.\n\
          \n\
-         - Keep the author's intent, facts, constraints and language. Add no requirement, \
-         guess or detail that is not in it, and do not answer it.\n\
+         - Write the whole rewrite in the same language as the prompt, headings included \
+         (a prompt in Spanish gets Spanish headings). Never translate it.\n\
+         - Keep the author's intent, facts and constraints. Add no requirement, guess or \
+         detail that is not in it, and do not answer it.\n\
          - Open with the goal in one sentence. Then add only the sections the prompt has \
-         material for, such as Context, Requirements, Constraints and Expected result, as \
-         short Markdown headings with bullet points.\n\
+         material for, such as context, requirements, constraints and expected result, as \
+         short Markdown headings in the prompt's language with bullet points.\n\
          - Keep file paths, code, commands, names and error messages exactly as written.\n\
          - If the prompt is already short and clear, tighten its wording without adding \
          sections.\n\
@@ -61,6 +64,12 @@ mod tests {
             asked.contains("<prompt>\narreglá el login, falla con `401` en src/auth.rs\n</prompt>")
         );
         assert!(asked.contains("language"), "keeps the author's language");
+        assert!(
+            asked.contains("same language as the prompt, headings included")
+                && asked.contains("Never translate"),
+            "a non-English draft is not rewritten in English"
+        );
+        assert!(SYSTEM.contains("never translate"));
         assert!(asked.contains("do not answer it"));
         assert!(asked.contains("exactly as written"));
         let long = prompt(&"x".repeat(MAX_CHARS + 50));

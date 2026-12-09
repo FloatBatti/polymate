@@ -1,5 +1,5 @@
 use anyhow::Result;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// One stdout record.
@@ -25,7 +25,7 @@ pub struct Response {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct UiRequest {
     pub id: String,
     /// Dialogs auto-resolve on the agent side after this many milliseconds.
@@ -37,8 +37,44 @@ pub struct UiRequest {
 /// from now on ([`UiMethod::Confirm`]'s `always`).
 pub const ALWAYS: &str = "always";
 
+/// The field of an `extension_ui_request` record a server adds for a Claude
+/// Code confirm that offers [`ALWAYS`]: what it remembers. Only a tab that
+/// knows its session runs Claude Code reads it ([`claude_always`]).
+pub const CLAUDE_ALWAYS: &str = "claudeAlways";
+
+impl UiRequest {
+    /// This request as the `extension_ui_request` record Pi would write,
+    /// with [`CLAUDE_ALWAYS`] when it offers to allow from now on.
+    pub fn to_record(&self) -> Value {
+        let mut record = serde_json::to_value(self).unwrap_or_default();
+        if let Some(object) = record.as_object_mut() {
+            object.insert("type".into(), "extension_ui_request".into());
+            object.retain(|_, value| !value.is_null());
+            if let UiMethod::Confirm {
+                always: Some(always),
+                ..
+            } = &self.method
+            {
+                object.insert(
+                    CLAUDE_ALWAYS.into(),
+                    serde_json::to_value(always).unwrap_or_default(),
+                );
+            }
+        }
+        record
+    }
+}
+
+/// What a Claude Code confirm `record` relayed by a server offers to allow
+/// from now on ([`UiRequest::to_record`]); `None` when it offers nothing.
+pub fn claude_always(record: &Value) -> Option<Vec<Remembered>> {
+    let always: Vec<Remembered> =
+        serde_json::from_value(record.get(CLAUDE_ALWAYS)?.clone()).ok()?;
+    (!always.is_empty()).then_some(always)
+}
+
 /// One thing allowing from now on remembers, for the app to put in words.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Remembered {
     pub what: Remember,
     /// Where Claude Code keeps it.
@@ -46,7 +82,7 @@ pub struct Remembered {
 }
 
 /// What [`Remembered`] allows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Remember {
     /// These rules, as Claude Code writes them (`Bash(npm test:*)`).
     Rules(Vec<String>),
@@ -57,7 +93,7 @@ pub enum Remember {
 }
 
 /// Where Claude Code keeps a [`Remembered`] permission.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RememberPlace {
     /// This conversation only.
     Session,
@@ -69,7 +105,7 @@ pub enum RememberPlace {
     User,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "method")]
 pub enum UiMethod {
     #[serde(rename = "select")]
@@ -157,6 +193,14 @@ impl UiMethod {
         match (self, answer) {
             (_, UiAnswer::Cancelled) => true,
             (Self::Confirm { .. }, UiAnswer::Confirmed(_)) => true,
+            // Allow from now on, where the prompt offers it.
+            (
+                Self::Confirm {
+                    always: Some(always),
+                    ..
+                },
+                UiAnswer::Value(value),
+            ) => value == ALWAYS && !always.is_empty(),
             (Self::Select { options, .. }, UiAnswer::Value(value)) => options.contains(value),
             (Self::Input { .. } | Self::Editor { .. }, UiAnswer::Value(_)) => true,
             _ => false,
@@ -190,6 +234,27 @@ mod tests {
             panic!("expected event");
         };
         assert_eq!(event["assistantMessageEvent"]["delta"], "a\u{2028}b");
+    }
+
+    /// A confirm takes Always only where it offers it: a server checks a
+    /// device's answer before Claude Code gets it.
+    #[test]
+    fn a_confirm_takes_always_only_where_it_offers_it() {
+        use crate::UiAnswer;
+        let confirm = |always: Option<Vec<Remembered>>| UiMethod::Confirm {
+            title: "Bash".into(),
+            message: "npm test".into(),
+            always,
+        };
+        let offered = confirm(Some(vec![Remembered {
+            what: Remember::AcceptEdits,
+            place: RememberPlace::Session,
+        }]));
+        assert!(offered.accepts(&UiAnswer::Value(ALWAYS.into())));
+        assert!(!offered.accepts(&UiAnswer::Value("sometimes".into())));
+        assert!(!confirm(None).accepts(&UiAnswer::Value(ALWAYS.into())));
+        assert!(!confirm(Some(Vec::new())).accepts(&UiAnswer::Value(ALWAYS.into())));
+        assert!(confirm(None).accepts(&UiAnswer::Confirmed(true)));
     }
 
     #[test]

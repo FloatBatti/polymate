@@ -102,7 +102,7 @@ impl Workspace {
         }
         let at = action.0.clone();
         let here = at.machine == gentle_core::remote_machines::THIS_MACHINE;
-        let listed_cwd = here
+        let listed = here
             .then(|| {
                 let remote = crate::features::remote::get(cx)?;
                 let machine = remote
@@ -110,9 +110,11 @@ impl Workspace {
                     .iter()
                     .find(|m| m.saved.is_this_machine())?;
                 let listed = machine.sessions.iter().find(|s| s.id == at.session)?;
-                listed.cwd.clone()
+                Some((listed.cwd.clone(), listed.claude))
             })
             .flatten();
+        let claude = listed.as_ref().is_some_and(|(_, claude)| *claude);
+        let listed_cwd = listed.and_then(|(cwd, _)| cwd);
         match self.workspace_holding(listed_cwd.as_deref()) {
             Some(index) if index != self.current => self.switch_workspace(index, window, cx),
             Some(_) => {}
@@ -128,7 +130,13 @@ impl Workspace {
         let root = self.root();
         let (session, cwd) = if here {
             let cwd = listed_cwd.map_or(root, PathBuf::from);
-            let session = cx.new(|cx| SessionView::new_served(cwd.clone(), at.session, window, cx));
+            let engine = if claude {
+                pi_rpc::Engine::Claude
+            } else {
+                pi_rpc::Engine::Gentle
+            };
+            let session =
+                cx.new(|cx| SessionView::new_served(cwd.clone(), at.session, engine, window, cx));
             (session, cwd)
         } else {
             let session = cx.new(|cx| SessionView::new_remote(root.clone(), at, window, cx));

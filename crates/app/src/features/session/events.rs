@@ -226,7 +226,14 @@ impl SessionView {
         }
     }
 
-    fn handle_ui(&mut self, request: UiRequest, window: &mut Window, cx: &mut Context<Self>) {
+    fn handle_ui(&mut self, mut request: UiRequest, window: &mut Window, cx: &mut Context<Self>) {
+        // Only Claude Code offers to allow from now on: a relayed record
+        // that says so for another agent offers nothing.
+        if !self.claude()
+            && let pi_rpc::UiMethod::Confirm { always, .. } = &mut request.method
+        {
+            *always = None;
+        }
         // Gentle Desktop's records travel as a widget but are control traffic:
         // the adapter correlates them, so they never land in widget storage.
         // Every other widget keeps the handling below unchanged.
