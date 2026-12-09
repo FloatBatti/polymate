@@ -292,6 +292,9 @@ pub struct SessionView {
     /// `skill:…`, Claude Code's have no prefix.
     skill_sources: HashMap<String, SkillSource>,
     session_name: Option<String>,
+    /// `(name, status)` of each MCP server and claude.ai connector a Claude
+    /// Code tab's session started with (`get_state`'s `mcpServers`).
+    mcp_servers: Vec<(String, String)>,
     session_file: Option<PathBuf>,
     fork_pending: bool,
     /// Which conversation the tab shows, counting each time another one
@@ -600,6 +603,7 @@ impl SessionView {
             skill_dirs: Vec::new(),
             skill_sources: HashMap::new(),
             session_name: None,
+            mcp_servers: Vec::new(),
             session_file: None,
             fork_pending: false,
             conversation: 0,
@@ -851,6 +855,13 @@ impl SessionView {
     }
 
     /// Whether Claude Code runs this tab.
+    /// The MCP servers and claude.ai connectors of a Claude Code tab's
+    /// session, with Claude Code's status for each; empty until its first
+    /// turn starts, and on a Gentle Shell tab.
+    pub(crate) fn mcp_servers(&self) -> &[(String, String)] {
+        &self.mcp_servers
+    }
+
     pub(crate) fn claude(&self) -> bool {
         self.engine.is_claude()
     }

@@ -458,6 +458,13 @@ impl SettingsView {
         self.navigate_to(SettingsPage::UpdatesApp, cx);
     }
 
+    /// The MCP servers and claude.ai connectors of the Claude Code tab
+    /// Configuration was opened from; `None` from any other tab.
+    pub(super) fn claude_mcp_servers(&self, cx: &App) -> Option<Vec<(String, String)>> {
+        let session = self.session.as_ref()?.read(cx);
+        session.claude().then(|| session.mcp_servers().to_vec())
+    }
+
     /// Profiles on a Claude Code tab opens Agents' Kit, where Claude Code's
     /// subagents get their models.
     pub fn show_kit(&mut self, cx: &mut Context<Self>) {

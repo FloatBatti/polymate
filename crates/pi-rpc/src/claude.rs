@@ -769,6 +769,9 @@ impl Engine {
                 "sessionFile": transcript,
                 "sessionId": session.id,
                 "autoCompactionEnabled": !self.compaction_off.load(Ordering::Relaxed),
+                "mcpServers": session.mcp_servers.iter()
+                    .map(|(name, status)| json!({"name": name, "status": status}))
+                    .collect::<Vec<_>>(),
             })),
             "get_available_models" => {
                 let models: Vec<Value> = session
@@ -2272,6 +2275,28 @@ mod tests {
         assert_eq!(next(), json!({"type": "state", "idle": false}));
         engine.line(&result);
         assert_eq!(next(), json!({"type": "state", "idle": true}));
+    }
+
+    /// The tab learns its MCP servers and claude.ai connectors, with their
+    /// status, from the session's `init`.
+    #[test]
+    fn the_state_lists_the_session_s_mcp_servers() {
+        let engine = Engine::default();
+        let Plan::Reply(state) = engine.plan(&json!({"type": "get_state"})) else {
+            panic!();
+        };
+        assert_eq!(state["mcpServers"], json!([]));
+        engine.line(
+            &json!({"type": "system", "subtype": "init", "session_id": "s1",
+            "mcp_servers": [{"name": "claude.ai Gmail", "status": "needs-auth"}]}),
+        );
+        let Plan::Reply(state) = engine.plan(&json!({"type": "get_state"})) else {
+            panic!();
+        };
+        assert_eq!(
+            state["mcpServers"],
+            json!([{"name": "claude.ai Gmail", "status": "needs-auth"}])
+        );
     }
 
     /// What the user types while a turn runs shows as queued until Claude

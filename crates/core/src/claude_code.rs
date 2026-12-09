@@ -265,6 +265,11 @@ pub struct Session {
     pub effort: Option<String>,
     /// What the session has cost so far, as Claude Code estimates it (USD).
     pub cost: f64,
+    /// `(name, status)` of each MCP server the session started with, as the
+    /// `init` record lists them: the user's own and the connectors of their
+    /// claude.ai account (`claude.ai Gmail`). Status is Claude Code's:
+    /// `connected`, `failed`, `needs-auth`, `pending`.
+    pub mcp_servers: Vec<(String, String)>,
 }
 
 impl Session {
@@ -347,6 +352,19 @@ impl Session {
             None => Value::Null,
         }
     }
+}
+
+/// The `init` record's `mcp_servers`: `{name, status}` each.
+fn mcp_servers(list: &Value) -> Vec<(String, String)> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|server| {
+            let name = server["name"].as_str().filter(|name| !name.is_empty())?;
+            let status = server["status"].as_str().unwrap_or("unknown");
+            Some((name.to_string(), status.to_string()))
+        })
+        .collect()
 }
 
 fn commands(list: &Value) -> Vec<(String, String)> {
@@ -501,6 +519,7 @@ impl Translator {
                 if session.commands.is_empty() {
                     session.commands = commands(&record["slash_commands"]);
                 }
+                session.mcp_servers = mcp_servers(&record["mcp_servers"]);
             }
             Some("api_retry") => out.push(json!({
                 "type": "auto_retry_start",
@@ -1109,7 +1128,19 @@ mod tests {
             "type": "system", "subtype": "init", "session_id": "s1",
             "model": "claude-opus-5", "permissionMode": "default",
             "slash_commands": ["review", "compact"],
+            "mcp_servers": [
+                {"name": "engram", "status": "connected"},
+                {"name": "claude.ai Gmail", "status": "needs-auth"},
+                {"status": "failed"}
+            ],
         }));
+        assert_eq!(
+            t.session.mcp_servers,
+            vec![
+                ("engram".into(), "connected".into()),
+                ("claude.ai Gmail".into(), "needs-auth".into())
+            ]
+        );
         t.session.initialized(&json!({
             "models": [{"value": "claude-opus-5", "displayName": "Opus"}],
             "commands": [{"name": "review", "description": "Review"}],

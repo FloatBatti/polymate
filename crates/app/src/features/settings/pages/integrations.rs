@@ -4,6 +4,7 @@
 use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::super::{
@@ -14,8 +15,17 @@ use super::super::{
 };
 use crate::shared::language;
 
-pub(super) fn mcp(snapshot: &Snapshot, cx: &mut Context<SettingsView>) -> Div {
-    section(
+/// claude.ai's page where the account's connectors are added and signed in.
+const CLAUDE_CONNECTORS_URL: &str = "https://claude.ai/settings/connectors";
+
+/// Gentle Shell's MCP servers and, when Configuration was opened from a
+/// Claude Code tab, that tab's MCP servers and claude.ai connectors.
+pub(super) fn mcp(
+    snapshot: &Snapshot,
+    claude: Option<Vec<(String, String)>>,
+    cx: &mut Context<SettingsView>,
+) -> Div {
+    let shell = section(
         IconName::Bot,
         language::text(cx, "settings.integrations.mcp.section"),
     )
@@ -30,7 +40,84 @@ pub(super) fn mcp(snapshot: &Snapshot, cx: &mut Context<SettingsView>) -> Div {
     .child(div().pt_2().child(note(
         Tone::Info,
         language::text(cx, "settings.integrations.mcp.note"),
+    )));
+    v_flex()
+        .gap_3()
+        .children(claude.map(|servers| claude_mcp(&servers, cx)))
+        .child(shell)
+}
+
+/// A Claude Code tab's MCP servers and claude.ai connectors, each with its
+/// status; one waiting for a sign-in is signed in on claude.ai.
+fn claude_mcp(servers: &[(String, String)], cx: &mut Context<SettingsView>) -> Div {
+    let needs_auth = servers.iter().any(|(_, status)| status == "needs-auth");
+    let rows = servers.iter().map(|(name, status)| {
+        let (key, tone) = mcp_status(status);
+        h_flex()
+            .gap_2()
+            .py_1()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .child(name.clone()),
+            )
+            .child(note(tone, language::text(cx, key)))
+    });
+    section(
+        IconName::Bot,
+        language::text(cx, "settings.integrations.claude_mcp.section"),
+    )
+    .when(servers.is_empty(), |d| {
+        d.child(note(
+            Tone::Info,
+            language::text(cx, "settings.integrations.claude_mcp.empty"),
+        ))
+    })
+    .child(v_flex().children(rows))
+    .child(div().pt_2().child(note(
+        Tone::Info,
+        language::text(cx, "settings.integrations.claude_mcp.note"),
     )))
+    .child(
+        h_flex().pt_2().child(
+            ActionButton::new("integrations-claude-connectors")
+                .when(needs_auth, |b| b.primary())
+                .when(!needs_auth, |b| b.secondary())
+                .small()
+                .icon(Icon::new(IconName::ExternalLink))
+                .label(language::text(cx, "settings.integrations.claude_mcp.open"))
+                .on_click(|_, _, cx| cx.open_url(CLAUDE_CONNECTORS_URL)),
+        ),
+    )
+}
+
+/// Claude Code's status of an MCP server: its words and tone.
+fn mcp_status(status: &str) -> (&'static str, Tone) {
+    match status {
+        "connected" => (
+            "settings.integrations.claude_mcp.status.connected",
+            Tone::Success,
+        ),
+        "needs-auth" => (
+            "settings.integrations.claude_mcp.status.needs_auth",
+            Tone::Warning,
+        ),
+        "failed" => (
+            "settings.integrations.claude_mcp.status.failed",
+            Tone::Danger,
+        ),
+        "pending" => (
+            "settings.integrations.claude_mcp.status.pending",
+            Tone::Info,
+        ),
+        _ => (
+            "settings.integrations.claude_mcp.status.unknown",
+            Tone::Info,
+        ),
+    }
 }
 
 pub(super) fn maestro(view: &SettingsView, cx: &mut Context<SettingsView>) -> Div {
@@ -48,4 +135,31 @@ pub(super) fn maestro(view: &SettingsView, cx: &mut Context<SettingsView>) -> Di
                 ),
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mcp_status;
+
+    #[test]
+    fn each_claude_code_status_reads_in_its_own_words() {
+        for (status, key) in [
+            (
+                "connected",
+                "settings.integrations.claude_mcp.status.connected",
+            ),
+            (
+                "needs-auth",
+                "settings.integrations.claude_mcp.status.needs_auth",
+            ),
+            ("failed", "settings.integrations.claude_mcp.status.failed"),
+            ("pending", "settings.integrations.claude_mcp.status.pending"),
+            (
+                "disabled",
+                "settings.integrations.claude_mcp.status.unknown",
+            ),
+        ] {
+            assert_eq!(mcp_status(status).0, key, "{status}");
+        }
+    }
 }

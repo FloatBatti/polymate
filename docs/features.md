@@ -671,6 +671,8 @@ It installs what is missing (the skill into Gentle Shell, the diagram renderer i
 
 Your existing Gentle Shell setup: home, models, profiles, sign-ins, permission mode, persona, MCP, packages (install and remove), and the theme picker: Gentle Shell's themes, your Pi themes (`<agent dir>/themes/`), popular terminal schemes, the solid **Studio** and **Studio Light** (a sober, high-contrast pair whose panes stay opaque at any transparency, for a professional, glass-free look), the warm solid **Clay** and **Clay Light** (a calm, cream-and-graphite pair with a terracotta accent, also opaque at any transparency) and **OLED Black** (true black that stays solid at any transparency, so an OLED screen keeps those pixels off; soft pearl text and the Gentle rose), applied app-wide and to terminals, remembered across launches.
 
+Opened from a Claude Code tab, Integrations › MCP servers also lists that tab's MCP servers and the connectors of your claude.ai account (`claude.ai Gmail`, `claude.ai Google Drive`…), each with the status Claude Code reported when the session started: Connected, Needs sign-in, Failed or Connecting. Connectors are added and signed in on claude.ai (**Connectors on claude.ai** opens the page, highlighted while one needs a sign-in); a new Claude Code tab picks them up. Gentle Shell tabs don't get them: they belong to your Anthropic account.
+
 <details>
 <summary><kbd>More</kbd> <strong>Themes, transparency, interface size and more</strong></summary>
 
