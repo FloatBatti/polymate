@@ -193,6 +193,14 @@ impl UiMethod {
         match (self, answer) {
             (_, UiAnswer::Cancelled) => true,
             (Self::Confirm { .. }, UiAnswer::Confirmed(_)) => true,
+            // Allow from now on, where the prompt offers it.
+            (
+                Self::Confirm {
+                    always: Some(always),
+                    ..
+                },
+                UiAnswer::Value(value),
+            ) => value == ALWAYS && !always.is_empty(),
             (Self::Select { options, .. }, UiAnswer::Value(value)) => options.contains(value),
             (Self::Input { .. } | Self::Editor { .. }, UiAnswer::Value(_)) => true,
             _ => false,
@@ -226,6 +234,27 @@ mod tests {
             panic!("expected event");
         };
         assert_eq!(event["assistantMessageEvent"]["delta"], "a\u{2028}b");
+    }
+
+    /// A confirm takes Always only where it offers it: a server checks a
+    /// device's answer before Claude Code gets it.
+    #[test]
+    fn a_confirm_takes_always_only_where_it_offers_it() {
+        use crate::UiAnswer;
+        let confirm = |always: Option<Vec<Remembered>>| UiMethod::Confirm {
+            title: "Bash".into(),
+            message: "npm test".into(),
+            always,
+        };
+        let offered = confirm(Some(vec![Remembered {
+            what: Remember::AcceptEdits,
+            place: RememberPlace::Session,
+        }]));
+        assert!(offered.accepts(&UiAnswer::Value(ALWAYS.into())));
+        assert!(!offered.accepts(&UiAnswer::Value("sometimes".into())));
+        assert!(!confirm(None).accepts(&UiAnswer::Value(ALWAYS.into())));
+        assert!(!confirm(Some(Vec::new())).accepts(&UiAnswer::Value(ALWAYS.into())));
+        assert!(confirm(None).accepts(&UiAnswer::Confirmed(true)));
     }
 
     #[test]

@@ -573,6 +573,7 @@ impl State {
                 error: s.ended.clone(),
                 restored: s.restored,
                 closed: s.closed.is_some(),
+                claude: s.launch.as_ref().is_some_and(|l| l.claude.is_some()),
             })
             .collect();
         wire::sessions(&list)
@@ -1608,7 +1609,13 @@ impl Server {
                 .map(|(key, value)| (key.clone(), value.into())),
         );
         let host = claude.host_prompt.as_ref().map(std::path::PathBuf::from);
-        PiProcess::spawn_claude_with(&spec, host).map_err(|err| format!("{err:#}"))
+        let panels = claude.panels.as_ref().map(|(adapter, extension)| {
+            (
+                std::path::PathBuf::from(adapter),
+                std::path::PathBuf::from(extension),
+            )
+        });
+        PiProcess::spawn_claude_with(&spec, host, panels).map_err(|err| format!("{err:#}"))
     }
 
     /// Start a session's agent as `start` says, then list and save it and

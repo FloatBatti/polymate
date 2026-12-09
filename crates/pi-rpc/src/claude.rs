@@ -381,6 +381,10 @@ type Waiting = (String, Value, Option<async_channel::Sender<Response>>);
 pub(crate) const STARTUP: [&str; 2] = ["initialize", "get_settings"];
 
 /// The app's reads answered from what the `STARTUP` answers told.
+/// The commands answered from Claude Code's saved transcript
+/// ([`Plan::Saved`]).
+pub(crate) const SAVED_READS: [&str; 3] = ["get_messages", "get_fork_messages", "fork"];
+
 const STARTUP_READS: [&str; 4] = [
     "get_available_models",
     "get_commands",
@@ -813,7 +817,7 @@ impl Engine {
 
     pub(crate) fn plan(&self, command: &Value) -> Plan {
         let kind = command["type"].as_str().unwrap_or_default();
-        if matches!(kind, "get_messages" | "get_fork_messages" | "fork") {
+        if SAVED_READS.contains(&kind) {
             return Plan::Saved;
         }
         // The skills' files are looked up with the translator free: the
@@ -1001,28 +1005,45 @@ impl Engine {
     /// Claude Code's permission mode for the picker, as Gentle Shell reports
     /// its own (the `gentle:mode` status), when it changed since last sent.
     fn mode_status(&self) -> Option<Incoming> {
-        let mode = self
-            .translator
-            .lock()
-            .unwrap()
-            .session
-            .permission_mode
-            .clone()?;
+        let mode = self.permission_mode()?;
         let mut shown = self.shown_mode.lock().unwrap();
         if shown.as_deref() == Some(mode.as_str()) {
             return None;
         }
         *shown = Some(mode.clone());
-        Some(Incoming::Ui(UiRequest {
-            id: "cc-mode".into(),
-            timeout: None,
-            method: UiMethod::SetStatus {
-                key: "gentle:mode".into(),
-                text: Some(format!("Permissions: {}", picker_mode(&mode))),
-            },
-        }))
+        Some(mode_record(&mode))
     }
 
+    /// The permission mode Claude Code reported last.
+    fn permission_mode(&self) -> Option<String> {
+        self.translator
+            .lock()
+            .unwrap()
+            .session
+            .permission_mode
+            .clone()
+    }
+
+    /// The `gentle:mode` status as it stands, sent or not: what a client
+    /// that attaches after it was sent is told with the session's state.
+    pub(crate) fn current_mode(&self) -> Option<Incoming> {
+        self.permission_mode().map(|mode| mode_record(&mode))
+    }
+}
+
+/// The `gentle:mode` status for Claude Code's permission `mode`.
+fn mode_record(mode: &str) -> Incoming {
+    Incoming::Ui(UiRequest {
+        id: "cc-mode".into(),
+        timeout: None,
+        method: UiMethod::SetStatus {
+            key: "gentle:mode".into(),
+            text: Some(format!("Permissions: {}", picker_mode(mode))),
+        },
+    })
+}
+
+impl Engine {
     /// The conversation this engine's launch resumes: a restart before
     /// Claude Code names it again still resumes it.
     pub(crate) fn resuming(&self, id: String) {

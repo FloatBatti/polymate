@@ -85,10 +85,22 @@ pub struct Server {
     pub extension: PathBuf,
 }
 
+/// The two files [`set_scripts`] set, as `(adapter, extension)`.
+pub fn scripts() -> Option<(PathBuf, PathBuf)> {
+    SCRIPTS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// The server for a new tab; `None` without the files or without Node on
 /// the PATH the app gives its children (the tab then has no panels).
 pub fn server() -> Option<Server> {
-    let (adapter, extension) = SCRIPTS.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    server_with(scripts())
+}
+
+/// [`server`] running `scripts` (`(adapter, extension)`) instead of the
+/// ones [`set_scripts`] set: a server starts tabs for an app that wrote its
+/// own.
+pub fn server_with(scripts: Option<(PathBuf, PathBuf)>) -> Option<Server> {
+    let (adapter, extension) = scripts?;
     let node = which::which_in("node", Some(crate::child_path()), ".").ok()?;
     Some(Server {
         node,

@@ -219,15 +219,17 @@ impl PiProcess {
     pub fn spawn_claude(
         spec: &LaunchSpec,
     ) -> Result<(Arc<Self>, async_channel::Receiver<Incoming>)> {
-        Self::spawn_claude_with(spec, claude::host_prompt())
+        Self::spawn_claude_with(spec, claude::host_prompt(), genui::scripts())
     }
 
     /// [`Self::spawn_claude`] with `host`, the app's instructions for Claude
-    /// Code tabs, instead of the ones [`claude::set_host_prompt`] set: a
-    /// server starts tabs for an app that set its own.
+    /// Code tabs, and `panels`, Agent UI's two files (`(adapter,
+    /// extension)`, [`genui::set_scripts`]), instead of the ones the app set
+    /// in this process: a server starts tabs for an app that set its own.
     pub fn spawn_claude_with(
         spec: &LaunchSpec,
         host: Option<std::path::PathBuf>,
+        panels: Option<(std::path::PathBuf, std::path::PathBuf)>,
     ) -> Result<(Arc<Self>, async_channel::Receiver<Incoming>)> {
         let engine = Arc::new(claude::Engine::default());
         if let Some(id) = claude::resume_of(&spec.args) {
@@ -272,7 +274,7 @@ impl PiProcess {
         // UI's prompt file, as Claude Code reads only the last one, else
         // alone.
         let host = host.and_then(|file| Some((std::fs::read_to_string(&file).ok()?, file)));
-        let genui = genui::server().and_then(|server| {
+        let genui = genui::server_with(panels).and_then(|server| {
             let channel = genui::Channel::open().ok()?;
             let text = host.as_ref().map(|(text, _)| text.as_str());
             let design = genui::design_extension(&spec.cwd);
@@ -637,29 +639,75 @@ impl PiProcess {
     /// [`Self::relay`] on Claude Code: its engine answers `command`, and the
     /// answer goes to the taps as the `response` Pi would have written.
     fn relay_claude(&self, engine: &claude::Engine, command: &Value, id: String) -> Result<String> {
-        let answer = self.send_claude(engine, command)?;
-        let taps = self.taps.clone();
         let kind = command["type"].as_str().unwrap_or_default().to_string();
-        let ours = id.clone();
+        let record = move |response: Response| {
+            let mut record = json!({
+                "type": "response",
+                "id": id,
+                "command": kind,
+                "success": response.success,
+                "data": response.data,
+            });
+            if let Some(error) = response.error {
+                record["error"] = error.into();
+            }
+            record
+        };
+        // A read of the saved conversation is answered here, under the
+        // taps' lock, as Pi answers in the order it writes: nothing the
+        // engine emits slips between what the read saw and its answer, so a
+        // client attaching takes the conversation, then every record after
+        // it.
+        if claude::SAVED_READS.contains(&command["type"].as_str().unwrap_or_default()) {
+            let mut taps = self.taps.lock().unwrap();
+            let (success, data, error) = match engine.saved(command) {
+                Ok(data) => (true, data, None),
+                Err(error) => (false, Value::Null, Some(error)),
+            };
+            let record = record(Response {
+                id: None,
+                command: String::new(),
+                success,
+                data,
+                error,
+            });
+            let ours = record["id"].as_str().unwrap_or_default().to_string();
+            taps.publish(&record);
+            return Ok(ours);
+        }
+        let answer = self.send_claude(engine, command)?;
+        let ours = command["id"].as_str().unwrap_or_default().to_string();
+        // The state goes with the permission mode as it stands: Claude Code
+        // reports it only when it changes, so a client attaching later would
+        // not learn it.
+        let mode = (command["type"] == "get_state")
+            .then(|| engine.current_mode())
+            .flatten()
+            .and_then(|mode| match mode {
+                Incoming::Ui(request) => Some(request.to_record()),
+                _ => None,
+            });
+        let publish = move |taps: &Mutex<Taps>, response: Response| {
+            let mut taps = taps.lock().unwrap();
+            taps.publish(&record(response));
+            if let Some(mode) = &mode {
+                taps.publish(mode);
+            }
+        };
+        // One answered at once reaches the taps now, in the order asked.
+        if let Ok(response) = answer.try_recv() {
+            publish(&self.taps, response);
+            return Ok(ours);
+        }
+        let taps = self.taps.clone();
         std::thread::Builder::new()
             .name("claude-relay".into())
             .spawn(move || {
-                let Ok(response) = answer.recv_blocking() else {
-                    return;
-                };
-                let mut record = json!({
-                    "type": "response",
-                    "id": ours,
-                    "command": kind,
-                    "success": response.success,
-                    "data": response.data,
-                });
-                if let Some(error) = response.error {
-                    record["error"] = error.into();
+                if let Ok(response) = answer.recv_blocking() {
+                    publish(&taps, response);
                 }
-                taps.lock().unwrap().publish(&record);
             })?;
-        Ok(id)
+        Ok(ours)
     }
 
     /// Copy to `sink`, in the order the backend wrote them, the dialogs
@@ -711,14 +759,19 @@ impl PiProcess {
     /// unless the dialog already ended (see [`Self::tap`]).
     pub fn respond_ui(&self, id: &str, answer: UiAnswer) -> Result<()> {
         if let Some(engine) = &self.claude {
-            if let Some(record) = engine.decided(id, &answer) {
-                self.write(&record)?;
+            let record = engine.decided(id, &answer);
+            // The dialog ends for the taps even when Claude Code can't be
+            // told: a later client is not handed a question nobody holds.
+            {
+                let mut taps = self.taps.lock().unwrap();
+                if taps.close(id) && !taps.sinks.is_empty() {
+                    taps.publish(&ui_response(id, answer));
+                }
             }
-            let mut taps = self.taps.lock().unwrap();
-            if taps.close(id) && !taps.sinks.is_empty() {
-                taps.publish(&ui_response(id, answer));
-            }
-            return Ok(());
+            return match record {
+                Some(record) => self.write(&record),
+                None => Ok(()),
+            };
         }
         let record = ui_response(id, answer);
         self.write(&record)?;

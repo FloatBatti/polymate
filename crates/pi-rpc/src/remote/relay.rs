@@ -33,7 +33,7 @@
 //!   ([`Launch`]: variables from [`LAUNCH_ENV`] only, never others; the
 //!   app's instructions, Pi extensions and toolchain folders, on top of the
 //!   server's own choice of `gentle-shell`), and `"resume":"<conversation
-//!   file>"` (`--session`). A launch with `"claude":{"session","at","mode","hostPrompt"}`
+//!   file>"` (`--session`). A launch with `"claude":{"session","at","mode","hostPrompt","panels"}`
 //!   ([`ClaudeLaunch`]) starts Claude Code instead, on the conversation the
 //!   `resume` transcript holds, else on `session` (from entry `at`), and may
 //!   add the variables of [`CLAUDE_LAUNCH_ENV`].
@@ -239,6 +239,9 @@ pub struct ClaudeLaunch {
     pub mode: Option<String>,
     /// The app's instructions for Claude Code tabs, a file.
     pub host_prompt: Option<String>,
+    /// Agent UI's MCP server and the extension it runs, files the app
+    /// wrote: `{"adapter":"…","extension":"…"}`.
+    pub panels: Option<(String, String)>,
 }
 
 impl ClaudeLaunch {
@@ -248,6 +251,9 @@ impl ClaudeLaunch {
             "at": self.at,
             "mode": self.mode,
             "hostPrompt": self.host_prompt,
+            "panels": self.panels.as_ref().map(|(adapter, extension)| {
+                json!({"adapter": adapter, "extension": extension})
+            }),
         })
     }
 
@@ -266,15 +272,26 @@ impl ClaudeLaunch {
             }
             Some(_) => Err(format!("a Claude launch's {field} must be an id")),
         };
-        let host_prompt = match value.get("hostPrompt").filter(|v| !v.is_null()) {
-            None => None,
+        let file = |value: Option<&Value>, what: &str| match value.filter(|v| !v.is_null()) {
+            None => Ok(None),
             Some(Value::String(file)) if !file.is_empty() && file.len() <= PATH_LIMIT => {
-                Some(file.clone())
+                Ok(Some(file.clone()))
             }
-            Some(_) => {
-                return Err(format!(
-                    "a Claude launch's hostPrompt must be text of 1 to {PATH_LIMIT} bytes"
-                ));
+            Some(_) => Err(format!(
+                "a Claude launch's {what} must be text of 1 to {PATH_LIMIT} bytes"
+            )),
+        };
+        let host_prompt = file(value.get("hostPrompt"), "hostPrompt")?;
+        let panels = match value.get("panels").filter(|v| !v.is_null()) {
+            None => None,
+            Some(panels) => {
+                match (
+                    file(panels.get("adapter"), "panels' adapter")?,
+                    file(panels.get("extension"), "panels' extension")?,
+                ) {
+                    (Some(adapter), Some(extension)) => Some((adapter, extension)),
+                    _ => return Err("a Claude launch's panels name both files".into()),
+                }
             }
         };
         let launch = Self {
@@ -282,6 +299,7 @@ impl ClaudeLaunch {
             at: id("at")?,
             mode: id("mode")?,
             host_prompt,
+            panels,
         };
         if launch.at.is_some() && launch.session.is_none() {
             return Err("a Claude launch's at needs its session".into());
@@ -1124,6 +1142,8 @@ pub struct SessionInfo {
     /// A client closed it with `undo`: its agent still runs, out of every
     /// list a person sees, until attaching undoes the close or it stops.
     pub closed: bool,
+    /// Its agent is Claude Code (a launch with `claude`), not Gentle Shell.
+    pub claude: bool,
 }
 
 impl SessionInfo {
@@ -1138,6 +1158,7 @@ impl SessionInfo {
             error: None,
             restored: false,
             closed: false,
+            claude: false,
         }
     }
 
@@ -1160,6 +1181,9 @@ impl SessionInfo {
         }
         if self.closed {
             entry["closed"] = json!(true);
+        }
+        if self.claude {
+            entry["claude"] = json!(true);
         }
         entry
     }
@@ -1189,6 +1213,7 @@ pub fn parse_sessions(message: &Value) -> Vec<SessionInfo> {
                 error: text(entry, "error"),
                 restored: entry["restored"] == true,
                 closed: entry["closed"] == true,
+                claude: entry["claude"] == true,
             })
         })
         .collect()
@@ -2186,6 +2211,10 @@ mod tests {
                 at: Some("c4571a60-0acd".into()),
                 mode: Some("acceptEdits".into()),
                 host_prompt: Some("/data/claude-instructions.md".into()),
+                panels: Some((
+                    "/data/extensions/gentle-ui-mcp.mjs".into(),
+                    "/data/extensions/gentle-ui.ts".into(),
+                )),
             }),
             ..Default::default()
         };
@@ -2201,6 +2230,7 @@ mod tests {
             json!({"mode": "-x"}),
             json!({"at": "e1"}),
             json!({"hostPrompt": 3}),
+            json!({"panels": {"adapter": "/a.mjs"}}),
         ] {
             assert!(
                 Launch::parse(&json!({"claude": claude})).is_err(),
@@ -2440,6 +2470,7 @@ mod tests {
                 error: Some("the agent exited with code 1".into()),
                 restored: true,
                 closed: true,
+                claude: true,
             },
         ];
         assert_eq!(parse_sessions(&sessions(&list)), list);

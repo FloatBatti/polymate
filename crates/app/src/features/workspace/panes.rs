@@ -674,12 +674,13 @@ impl Workspace {
         let id = match saved.kind {
             PaneKind::Browser => return None,
             PaneKind::Agent => {
-                // A tab that follows a server session runs Gentle Shell, as
-                // the server does, whatever engine it was saved with.
-                let engine = if saved.served.is_some() {
-                    pi_rpc::Engine::Gentle
-                } else {
-                    saved.engine.unwrap_or_else(pi_rpc::Engine::for_new_tabs)
+                // A tab keeps the engine it was saved with; one that follows
+                // a server session and was saved without one (before Claude
+                // Code tabs ran there) runs Gentle Shell, as that server did.
+                let engine = match (saved.engine, &saved.served) {
+                    (Some(engine), _) => engine,
+                    (None, Some(_)) => pi_rpc::Engine::Gentle,
+                    (None, None) => pi_rpc::Engine::for_new_tabs(),
                 };
                 // A Claude Code tab resumes from the transcript Claude Code
                 // saved; a Gentle Shell tab, from its session file.
@@ -2231,13 +2232,18 @@ mod tests {
             session: Some(session.clone()),
             ..pane(Some(pi_rpc::Engine::Claude))
         };
-        // A pane that follows a server session runs Gentle Shell, whatever
-        // engine it was saved with, and resumes its Gentle Shell session.
+        // A pane that follows a server session keeps the engine it was saved
+        // with (Claude Code ones run there too); one saved without an engine,
+        // before they did, runs Gentle Shell.
         let served = SavedPane {
             served: Some("served-1".into()),
             claude_transcript: Some(transcript.clone()),
-            session: Some(session.clone()),
             ..pane(Some(pi_rpc::Engine::Claude))
+        };
+        let served_unnamed = SavedPane {
+            served: Some("served-2".into()),
+            session: Some(session.clone()),
+            ..pane(None)
         };
         let space = Space::new("shop".into(), root.clone());
         with_workspace(cx, vec![space], 0, move |workspace, window, cx| {
@@ -2245,10 +2251,17 @@ mod tests {
                 .restore_pane_in_space(0, &served, window, cx)
                 .unwrap();
             let back = workspace.saved_pane(id, cx).unwrap();
-            assert_eq!(back.engine, Some(pi_rpc::Engine::Gentle));
+            assert_eq!(back.engine, Some(pi_rpc::Engine::Claude));
             assert_eq!(back.served.as_deref(), Some("served-1"));
+            assert_eq!(back.claude_transcript.as_ref(), Some(&transcript));
+            assert_eq!(back.session, None);
+            let id = workspace
+                .restore_pane_in_space(0, &served_unnamed, window, cx)
+                .unwrap();
+            let back = workspace.saved_pane(id, cx).unwrap();
+            assert_eq!(back.engine, Some(pi_rpc::Engine::Gentle));
+            assert_eq!(back.served.as_deref(), Some("served-2"));
             assert_eq!(back.session.as_ref(), Some(&session));
-            assert_eq!(back.claude_transcript, None);
             let id = workspace
                 .restore_pane_in_space(0, &mixed, window, cx)
                 .unwrap();
