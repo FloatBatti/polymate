@@ -116,6 +116,11 @@ impl Taps {
         self.send(record);
     }
 
+    /// Whether a sink takes records: tapped, or waiting behind a read.
+    fn listening(&self) -> bool {
+        !self.sinks.is_empty() || !self.waiting.is_empty()
+    }
+
     /// Hold the place of relayed read `id`'s answer: what is published
     /// from now on waits behind it ([`Self::answer`]).
     fn reserve(&mut self, id: &str) {
@@ -220,7 +225,7 @@ impl Taps {
     /// cancel: when it was still open, forget it and give the taps the
     /// cancel, as `respond_ui` would have written it.
     fn unanswered(&mut self, id: &str) {
-        if self.close(id) && !self.sinks.is_empty() {
+        if self.close(id) && self.listening() {
             self.publish(&json!({"type": "extension_ui_response", "id": id, "cancelled": true}));
         }
     }
@@ -231,7 +236,7 @@ impl Taps {
     fn claude(&mut self, incoming: &Incoming) {
         match incoming {
             Incoming::Event(event) => {
-                if !self.sinks.is_empty() {
+                if self.listening() {
                     self.publish(event);
                 }
                 if event["type"] == "agent_settled" && event["aborted"] == true {
@@ -243,7 +248,7 @@ impl Taps {
             }
             Incoming::Ui(request) => {
                 let dialog = request.method.is_dialog();
-                if !dialog && self.sinks.is_empty() {
+                if !dialog && !self.listening() {
                     return;
                 }
                 let record = request.to_record();
@@ -891,7 +896,7 @@ impl PiProcess {
             // told: a later client is not handed a question nobody holds.
             {
                 let mut taps = self.taps.lock().unwrap();
-                if taps.close(id) && !taps.sinks.is_empty() {
+                if taps.close(id) && taps.listening() {
                     taps.publish(&ui_response(id, answer));
                 }
             }
@@ -903,7 +908,7 @@ impl PiProcess {
         let record = ui_response(id, answer);
         self.write(&record)?;
         let mut taps = self.taps.lock().unwrap();
-        if taps.close(id) && !taps.sinks.is_empty() {
+        if taps.close(id) && taps.listening() {
             taps.publish(&record);
         }
         Ok(())
@@ -1070,7 +1075,7 @@ fn read_records(
             Ok(Record::Ui(request)) => {
                 let mut taps = taps.lock().unwrap();
                 let dialog = request.method.is_dialog();
-                if (dialog || !taps.sinks.is_empty())
+                if (dialog || taps.listening())
                     && let Some(record) = raw(&line)
                 {
                     if dialog {
@@ -1087,7 +1092,7 @@ fn read_records(
             }
             Ok(Record::Event(event)) => {
                 let mut taps = taps.lock().unwrap();
-                if !taps.sinks.is_empty() {
+                if taps.listening() {
                     taps.publish(&event);
                 }
                 // Taken as ending every open dialog, though one asked
@@ -1305,6 +1310,26 @@ mod tests {
         }
         assert_eq!(one.try_recv().unwrap(), json!({"n": 2}));
         assert!(one.is_closed() && two.is_closed());
+    }
+
+    /// A sink waiting behind a read still gets what comes after it when no
+    /// other sink is left.
+    #[test]
+    fn a_waiting_sink_alone_still_gets_what_follows() {
+        let mut taps = Taps::default();
+        let (first, one) = async_channel::bounded(16);
+        taps.join(first);
+        taps.reserve("r1");
+        let (second, two) = async_channel::bounded(16);
+        taps.join(second);
+        taps.reserve("r2");
+        drop(one);
+        taps.answer("r1", json!({"id": "r1"}));
+        assert!(taps.sinks.is_empty() && taps.listening());
+        taps.claude(&Incoming::Event(json!({"type": "tick"})));
+        taps.answer("r2", json!({"id": "r2"}));
+        let got: Vec<Value> = std::iter::from_fn(|| two.try_recv().ok()).collect();
+        assert_eq!(got, [json!({"id": "r2"}), json!({"type": "tick"})]);
     }
 
     /// A tap that comes while a Claude Code dialog is open gets it first; an
