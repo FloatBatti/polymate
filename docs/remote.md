@@ -1,6 +1,6 @@
 # Remote work
 
-How Gentle Shell Desktop runs agents in a `batrix-ai-server` that outlives the app: on this computer for its local tabs, and on another machine (a build box, a cloud VM, a Linux PC with no one at it), or in another computer's open app. This page is the overview, with diagrams. The exact messages, files and edge cases are in [`integrations.md`](integrations.md#remote-access-featuresremote); how to try it without touching your real app is in [`development.md`](development.md#isolated-testing).
+How Gentle Shell Desktop runs agents in a `polymate-server` that outlives the app: on this computer for its local tabs, and on another machine (a build box, a cloud VM, a Linux PC with no one at it), or in another computer's open app. This page is the overview, with diagrams. The exact messages, files and edge cases are in [`integrations.md`](integrations.md#remote-access-featuresremote); how to try it without touching your real app is in [`development.md`](development.md#isolated-testing).
 
 ## Quick start: your phone in five minutes
 
@@ -9,11 +9,11 @@ Your phone talks to one machine, the **host**, which reaches every other machine
 1. **Tailscale everywhere.** Install [Tailscale](https://tailscale.com/download) on the host, on each machine with agents and on the phone, all signed in to your account. In the admin console, turn on MagicDNS and HTTPS certificates.
 2. **The server on the host** (Gentle Shell installed and signed in there):
    ```sh
-   curl -fsSL https://raw.githubusercontent.com/FloatBatti/batrix-ai/main/packaging/server/install.sh | sh
-   batrix-ai-server install --tailnet --web   # starts with the machine, reachable on the tailnet, phone access on
+   curl -fsSL https://raw.githubusercontent.com/FloatBatti/polymate/main/packaging/server/install.sh | sh
+   polymate-server install --tailnet --web   # starts with the machine, reachable on the tailnet, phone access on
    ```
    On Linux, keep it running while you're logged out: `sudo loginctl enable-linger $USER`.
-3. **Every other machine reachable**: in Gentle Shell Desktop, Configuration → Remote access → **Reachable from the tailnet**, or `batrix-ai-server install --tailnet` on a machine without the app.
+3. **Every other machine reachable**: in Gentle Shell Desktop, Configuration → Remote access → **Reachable from the tailnet**, or `polymate-server install --tailnet` on a machine without the app.
 4. **Make it the host**: Configuration → Remote access → Machines → **Add a machine** (`tailscale://<host>`), then **Make host** on its row, and switch **Phone access** on.
 5. **Put it on HTTPS**: run, on the host, the command the page shows: `tailscale serve --bg http://127.0.0.1:47472/<secret>`. If Tailscale answers *Access denied*, run `sudo tailscale set --operator=$USER` once and try again.
 6. **On the phone**: open `https://<host>.<tailnet>.ts.net`, add it to the home screen, and in ⚙︎ Settings → Notifications switch **Notify this phone** on and **Send a test**.
@@ -33,7 +33,7 @@ Paste this into Gentle Shell (or any coding agent with a shell) on the computer 
 
 ```text
 Set up Gentle Shell's remote and phone access for me, following
-https://github.com/FloatBatti/batrix-ai/blob/main/docs/remote.md
+https://github.com/FloatBatti/polymate/blob/main/docs/remote.md
 (read "Quick start", "Make host", "Phone access" and "Setting up a server" first).
 
 1. Ask me which machine should be the host (always on) and how you reach it
@@ -43,24 +43,24 @@ https://github.com/FloatBatti/batrix-ai/blob/main/docs/remote.md
    host's SSH key fingerprint with me the first time you connect.
 2. On the host: check `gentle-shell --version` (installed and signed in; if not,
    stop and tell me). Install the server with packaging/server/install.sh, or, if
-   that build lacks phone access (`batrix-ai-server --help` has no --web),
-   build it from source: `cargo build --release --locked -p batrix-ai-server`
+   that build lacks phone access (`polymate-server --help` has no --web),
+   build it from source: `cargo build --release --locked -p polymate-server`
    and put the binary in ~/.local/bin. Then run
-   `batrix-ai-server install --tailnet --web` and check the service is active.
+   `polymate-server install --tailnet --web` and check the service is active.
    On Linux, if `loginctl show-user $USER -p Linger` says no, ask me to run
    `sudo loginctl enable-linger $USER`.
 3. On every other machine with agents, this computer included, make the server
-   reachable on the tailnet (`batrix-ai-server install --tailnet`, or
+   reachable on the tailnet (`polymate-server install --tailnet`, or
    Configuration → Remote access → Reachable from the tailnet in the app).
 4. Make the host the host with the other machines in its list: ask me to click
    Make host in Configuration → Remote access → Machines, or do it over
-   `batrix-ai-server stdio` on the host with the relay's `make_host` and
+   `polymate-server stdio` on the host with the relay's `make_host` and
    `web` messages (docs/integrations.md, "Remote access"). Phone access must
    say it serves.
 5. On the host run `tailscale serve --bg http://127.0.0.1:47472/<prefix>`, the
    prefix read from the server's state folder (`web-prefix`; on Linux
-   ~/.local/state/batrix-ai-server, on macOS ~/Library/Application
-   Support/batrix-ai-server). Never print the prefix. If it says
+   ~/.local/state/polymate-server, on macOS ~/Library/Application
+   Support/polymate-server). Never print the prefix. If it says
    "Access denied", ask me to run `sudo tailscale set --operator=$USER`.
 6. Check from this computer that https://<host>.<tailnet>.ts.net/ answers 200,
    then tell me to open it on my phone, add it to the home screen and turn on
@@ -78,8 +78,8 @@ One server per account owns the agents, and the app is only a client: a local ag
 sequenceDiagram
   participant Tab as Local tab
   participant App as App (machines.rs)
-  participant Bridge as batrix-ai-server stdio<br/>(beside the app)
-  participant Server as batrix-ai-server run
+  participant Bridge as polymate-server stdio<br/>(beside the app)
+  participant Server as polymate-server run
   participant Agent as gentle-shell --mode rpc
   App->>Bridge: spawn, hello (older server? stop_server, start ours)
   Bridge->>Server: local socket (starts it when none runs)
@@ -98,9 +98,9 @@ sequenceDiagram
 - **Agent UI** events go through the server tagged per attachment (`reply`), like the Desktop channel: only the client that sent one gets its outcome.
 - **Closing a tab** (×, ⌘W, the tab menu's Close) ends its agent without asking, even mid-turn: the server keeps it running, hidden from every list, for 5 minutes (`close` with `undo`), and ⇧⌘T reopens the tab on the same session, its conversation and work as they were. After that, ⇧⌘T resumes the conversation in a new agent, as for any ended session. A server whose `hello` doesn't say `"closeUndo": true` (one from before this) would stop the agent at once, so it gets no `close`: closing the tab only detaches, and the session lists detached.
 - **Leave running in background** (the tab's menu) detaches instead: the agent goes on and lists as a detached session under the workspace whose folder holds its own (`gentle_core::remote_machines::place_sessions`; the deepest when workspaces nest), or, in no workspace's folder, under **Other folders** after the workspaces. Opening it gives a local tab attached to it again, in that workspace (one in no workspace's folder adds the workspace of its folder), and its × stops it at once. Deleting a workspace leaves its tabs' agents running the same way. Quitting (⌘Q, or closing the window) closes nothing: it says how many agents keep working there, and that closing their tabs stops them.
-- **Without the server** a local tab runs no agent: never inside the app. With the server off, opening the app starts it (the `stdio` bridge starts it when none runs). When it can't be reached (none beside the app nor on the PATH, it doesn't answer within 15 s, or it refuses to start the agent) the tab shows why, with **Try again**, which asks the server again (`gentle_core::remote_machines::local_agent_error`). A missing server says how to get it: reinstall or update the app, whose installers put it beside the app; a development build names `cargo build -p batrix-ai-server`.
+- **Without the server** a local tab runs no agent: never inside the app. With the server off, opening the app starts it (the `stdio` bridge starts it when none runs). When it can't be reached (none beside the app nor on the PATH, it doesn't answer within 15 s, or it refuses to start the agent) the tab shows why, with **Try again**, which asks the server again (`gentle_core::remote_machines::local_agent_error`). A missing server says how to get it: reinstall or update the app, whose installers put it beside the app; a development build names `cargo build -p polymate-server`.
 - **Versions:** an app newer than the running server stops it (its sessions come back, restored) and starts its own. The installers and the updater put the server beside the app.
-- **WSL and containers** (the `wsl` and command backends) still run their agents from the app for now. Where they are headed: a WSL distro or a container is just another machine, reached by the same transport as SSH with another prefix (`wsl.exe -d <distro> -- batrix-ai-server stdio`, `docker exec -i <container> batrix-ai-server stdio`), listed under Machines with its own server inside, which outlives the app like any other host. Nothing here should assume a machine is reached only by SSH or Tailscale.
+- **WSL and containers** (the `wsl` and command backends) still run their agents from the app for now. Where they are headed: a WSL distro or a container is just another machine, reached by the same transport as SSH with another prefix (`wsl.exe -d <distro> -- polymate-server stdio`, `docker exec -i <container> polymate-server stdio`), listed under Machines with its own server inside, which outlives the app like any other host. Nothing here should assume a machine is reached only by SSH or Tailscale.
 
 ## The pieces
 
@@ -115,8 +115,8 @@ flowchart LR
   end
   subgraph Box["Other machine"]
     SSHD["sshd"]
-    Bridge["batrix-ai-server stdio<br/>(bridge)"]
-    Server["batrix-ai-server run<br/>sessions, relay"]
+    Bridge["polymate-server stdio<br/>(bridge)"]
+    Server["polymate-server run<br/>sessions, relay"]
     Agents["gentle-shell --mode rpc<br/>one per session"]
     TS["tailscaled"]
     SSHD --> Bridge --> Server
@@ -132,7 +132,7 @@ flowchart LR
 
 | Piece | Where | What it does |
 | --- | --- | --- |
-| `batrix-ai-server` | `crates/server` | Runs agents with no window; they keep running while nobody is connected. One per account. No GPUI. |
+| `polymate-server` | `crates/server` | Runs agents with no window; they keep running while nobody is connected. One per account. No GPUI. |
 | The relay messages | `crates/pi-rpc/src/remote/relay.rs` | The protocol the server speaks to every client, one JSON object per line. |
 | Connections | `crates/pi-rpc/src/remote/{connection,ssh,tailnet}.rs` | One `Connection` over a TCP stream, a Unix socket, or `ssh`'s pipes, with or without TLS. |
 | A tab following a session | `crates/pi-rpc/src/remote/session.rs` (`RemoteSession`) | Gives the tab the same records a local backend would. |
@@ -145,7 +145,7 @@ flowchart LR
 
 | Address | How it connects | Who gets in | Needs |
 | --- | --- | --- | --- |
-| `ssh://user@host` (or `user@host:2222`, or a `~/.ssh/config` alias) | The system `ssh -T -o BatchMode=yes … <destination> batrix-ai-server stdio` | Whoever `sshd` lets in with their keys | sshd on the machine; a key that logs in without a prompt |
+| `ssh://user@host` (or `user@host:2222`, or a `~/.ssh/config` alias) | The system `ssh -T -o BatchMode=yes … <destination> polymate-server stdio` | Whoever `sshd` lets in with their keys | sshd on the machine; a key that logs in without a prompt |
 | `tailscale://host` (MagicDNS name or tailnet address; port 47471 by default) | Plain TCP to a Tailscale address (`100.64.0.0/10`, `fd7a:115c:a1e0::/48` only), inside WireGuard | The Tailscale user who owns the machine, from an untagged device (or anyone Tailscale identifies, with `--tailnet-allow-identified`) | Tailscale on both machines, the server installed with `--tailnet` |
 | A pairing link from another machine's server | TLS with that server's key pinned | Devices paired with that server | The server running there with Remote access on (set from that machine's app) |
 
@@ -154,10 +154,10 @@ flowchart LR
 ```mermaid
 sequenceDiagram
   participant Device as Device (phone, other computer)
-  participant Host as batrix-ai-server (pairing host)
+  participant Host as polymate-server (pairing host)
   participant App as App on the server's machine
   App->>Host: {"type":"pair","id":"p1","reach":"studio.local"}
-  Host-->>App: {"type":"pairing","id":"p1","link":"batrix-ai://pair?…"}
+  Host-->>App: {"type":"pairing","id":"p1","link":"polymate://pair?…"}
   Device->>Host: TLS (host key pinned from the link), {"type":"pair","code":"…","name":"Phone"}
   Host-->>Device: {"type":"confirming","code":"123 456"}
   Host-->>App: {"type":"hosting",…,"request":{"name":"Phone","key":"…","code":"123 456"}}
@@ -174,9 +174,9 @@ The link works once and for 10 minutes: the first device that presents it spends
 sequenceDiagram
   participant App as App (this computer)
   participant SSH as ssh / sshd
-  participant Bridge as batrix-ai-server stdio
-  participant Server as batrix-ai-server run
-  App->>SSH: ssh -T -o BatchMode=yes user@host batrix-ai-server stdio
+  participant Bridge as polymate-server stdio
+  participant Server as polymate-server run
+  App->>SSH: ssh -T -o BatchMode=yes user@host polymate-server stdio
   SSH->>Bridge: runs it as that account
   Bridge->>Server: connects to server.sock (starts the server if none answers)
   App->>Server: {"type":"hello","version":1}
@@ -185,14 +185,14 @@ sequenceDiagram
   Server-->>App: {"type":"sessions","sessions":[…]}
 ```
 
-Nothing listens on the network but sshd. The person's keys, agent, `~/.ssh/config` and `known_hosts` apply; batch mode means a login that would prompt fails with a reason instead. If the POSIX command can't run (a Windows host), the app tries `batrix-ai-server stdio` from the PATH and then the Windows install folder.
+Nothing listens on the network but sshd. The person's keys, agent, `~/.ssh/config` and `known_hosts` apply; batch mode means a login that would prompt fails with a reason instead. If the POSIX command can't run (a Windows host), the app tries `polymate-server stdio` from the PATH and then the Windows install folder.
 
 ### Over Tailscale
 
 ```mermaid
 sequenceDiagram
   participant App as App (this computer)
-  participant Server as batrix-ai-server (--tailnet)
+  participant Server as polymate-server (--tailnet)
   participant TS as tailscaled (that machine)
   App->>Server: TCP to 100.x.y.z:47471
   Server->>TS: tailscale whois --json 100.a.b.c:port
@@ -242,8 +242,8 @@ flowchart LR
   Hub -->|ssh / tailnet relay| Others["other machines' servers"]
 ```
 
-- **What runs where.** On the host, while Phone access is on (off, it connects to nothing, so a server stopped on purpose stays stopped), `batrix-ai-server` keeps one connection to each machine of its list (`hub.rs`): its own sessions through its local endpoint, the others the way the app reaches them (`ssh://`, `tailscale://`), each tried again with a growing wait up to a minute; a paired machine is skipped. A machine out of reach keeps the sessions it last listed and when it was last seen, none of them shown as working. The host lists itself by its Tailscale machine name (the first label of `tailscale status`'s `Self.DNSName`), or, without Tailscale or MagicDNS, by `hostname` without its domain; read once, when the phone first asks. The phone's client lives in `crates/server/web/` (`index.html`, `app.js`, `app.css`, `manifest.webmanifest`, `sw.js`, `icon.svg`), embedded into the binary at build time and served with its API on `127.0.0.1` (and `::1`), port 47472 by default (`web.rs`). Viewing a session attaches to it as one more client, on a connection of its own; leaving detaches. It never starts a second agent.
-- **Turning it on.** On the host, Configuration → Remote access → Tailnet → **Phone access**, or `batrix-ai-server run --web[=PORT]` (also `start` and `install`). The switch is kept in `<server state>/web.json`, so a restart keeps it; it serves only while the machine is the host, and says why not otherwise. Once it serves, the page shows `http://127.0.0.1:<port>/<prefix>/` (`/<prefix>` alone redirects there) and the command to run once on that machine, `tailscale serve --bg http://127.0.0.1:<port>/<prefix>`, with Copy command. Then the phone opens `https://<machine>.<tailnet>.ts.net`.
+- **What runs where.** On the host, while Phone access is on (off, it connects to nothing, so a server stopped on purpose stays stopped), `polymate-server` keeps one connection to each machine of its list (`hub.rs`): its own sessions through its local endpoint, the others the way the app reaches them (`ssh://`, `tailscale://`), each tried again with a growing wait up to a minute; a paired machine is skipped. A machine out of reach keeps the sessions it last listed and when it was last seen, none of them shown as working. The host lists itself by its Tailscale machine name (the first label of `tailscale status`'s `Self.DNSName`), or, without Tailscale or MagicDNS, by `hostname` without its domain; read once, when the phone first asks. The phone's client lives in `crates/server/web/` (`index.html`, `app.js`, `app.css`, `manifest.webmanifest`, `sw.js`, `icon.svg`), embedded into the binary at build time and served with its API on `127.0.0.1` (and `::1`), port 47472 by default (`web.rs`). Viewing a session attaches to it as one more client, on a connection of its own; leaving detaches. It never starts a second agent.
+- **Turning it on.** On the host, Configuration → Remote access → Tailnet → **Phone access**, or `polymate-server run --web[=PORT]` (also `start` and `install`). The switch is kept in `<server state>/web.json`, so a restart keeps it; it serves only while the machine is the host, and says why not otherwise. Once it serves, the page shows `http://127.0.0.1:<port>/<prefix>/` (`/<prefix>` alone redirects there) and the command to run once on that machine, `tailscale serve --bg http://127.0.0.1:<port>/<prefix>`, with Copy command. Then the phone opens `https://<machine>.<tailnet>.ts.net`.
 - **Who can reach it.** Only connections from the host itself, naming it as `127.0.0.1`, `localhost`, `::1` or the host's own MagicDNS name (as `tailscale status` says it; another `*.ts.net` name gets 403). `tailscale serve` adds `Tailscale-User-Login`, which must be the host's owner in Tailscale (`tailscale status`, read again every 5 minutes); anyone else gets 403. A request without that header gets 403 too, unless the server runs with `--web-local`, for testing on the host itself. Any process on the host, another account's included, can connect to loopback and forge those headers, so everything is served only under a secret path prefix (32 random bytes in hex, owner-only in `<server state>/web-prefix`, made on first start) that only the owner and `tailscale serve` know; any other path gets 404. To rotate it, delete that file, switch Phone access off and on, and run the new command.
 - **Pages of other sites.** Behind `tailscale serve` the prefix isn't in the phone's URL, and the browser on the owner's tailnet is the owner, so the server itself refuses what a page elsewhere could make that browser send: a `POST` must be `Content-Type: application/json` (415 otherwise; a form or a plain `fetch` from another site can't send that without CORS, and there are no CORS headers), and a request other than `GET` with `Sec-Fetch-Site: cross-site`, or with an `Origin` other than its own (`http://` or `https://` and the request's `Host`), gets 403 (a `GET` from a link elsewhere opens the app; another site can't read what it answers).
 - **Limits.** Up to 64 connections at once, event streams included (one more is closed at once); a request's head and body must arrive within 10 seconds in all, however slowly they trickle (408 otherwise); the head is let in (prefix, `Host`, owner, origin) before its body is read; up to 64 headers (431 past them), a head up to 16 KiB and a body up to 1 MiB (a message to the agent, which may carry images, up to 24 MiB within 2 minutes, two such at once; a third gets 503), only with a `Content-Length` (`Transfer-Encoding` gets 411). A phone viewing a session that falls 256 records behind has its stream closed, and its page reconnects for a fresh snapshot.
@@ -331,7 +331,7 @@ sequenceDiagram
 
 - The device's payload must be a JSON object of at most 64 KiB with a `requestId` of 1 to 64 bytes; the tag goes before it.
 - A `/gentle:desktop` prompt is refused inside `request`, in any spelling: Desktop requests go as `desktop`. A `/gentle-ui:event` prompt is tagged per attachment, so its outcome reaches only the client that sent it.
-- A host from before `desktop` answers "unknown message type"; the tab then says that machine's `batrix-ai-server` needs updating, and Profiles stays unavailable there.
+- A host from before `desktop` answers "unknown message type"; the tab then says that machine's `polymate-server` needs updating, and Profiles stays unavailable there.
 
 ## Where to find it in the app
 
@@ -345,7 +345,7 @@ sequenceDiagram
 | Palette (⌘K) → **Add a machine** | Opens Configuration → Remote access, where machines are added. |
 | Workspace menu (horizontal tabs) | The machines, their sessions and a new one. |
 | ⌘O with a machine selected | Browses that machine's folders instead of this computer's. |
-| Configuration → **Remote access** → Machines (first on the page) | The other machines, and This machine with how its own server stands (its sessions are under Workspaces); **Make host** on each that can be the host, a **Host** chip on the one that is. One **Add a machine** field takes a pairing link (`batrix-ai://pair…`), an SSH address (`ssh://user@host`, `user@host`) or a tailnet one (`tailscale://host`, `ts://host`), told apart by `gentle_core::remote_machines::NewMachine`; **This computer's name there** shows only while it holds a pairing link. **Add** (or Enter) adds it; rename, remove. While a pairing link is added, the code the other machine's owner confirms shows here. The last add's result shows under the field. |
+| Configuration → **Remote access** → Machines (first on the page) | The other machines, and This machine with how its own server stands (its sessions are under Workspaces); **Make host** on each that can be the host, a **Host** chip on the one that is. One **Add a machine** field takes a pairing link (`polymate://pair…`), an SSH address (`ssh://user@host`, `user@host`) or a tailnet one (`tailscale://host`, `ts://host`), told apart by `gentle_core::remote_machines::NewMachine`; **This computer's name there** shows only while it holds a pairing link. **Add** (or Enter) adds it; rename, remove. While a pairing link is added, the code the other machine's owner confirms shows here. The last add's result shows under the field. |
 | Configuration → **Remote access** → Share this machine (Host, Pair a device, Paired devices, Tailnet) | This machine's server as a pairing host: on/off, listen address and port, the address devices reach, a one-time code as QR and link, the device asking to pair with the code it shows and Confirm or Deny, paired devices with Revoke; **Reachable from the tailnet** on or off, and while it listens there, the tailnet address as a QR. The app sends the setting to its server and shows what the server answers; the server keeps listening after the app quits. A **Host** chip in the title bar while it listens. |
 
 A remote tab is conversation-only: Files, Git, Terminal and Browser read this computer, so they say so instead of showing the wrong machine. Providers still reads this computer's sign-ins; the models the picker lists are the remote agent's.
@@ -355,13 +355,13 @@ A remote tab is conversation-only: Files, Git, Terminal and Browser read this co
 On the machine, as the account the agents should run as:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/FloatBatti/batrix-ai/main/packaging/server/install.sh | sh
-batrix-ai-server install                 # starts with the machine (systemd user unit, launchd agent or Run key)
-batrix-ai-server install --tailnet       # same, also listening on Tailscale
-batrix-ai-server status                  # lists its sessions
+curl -fsSL https://raw.githubusercontent.com/FloatBatti/polymate/main/packaging/server/install.sh | sh
+polymate-server install                 # starts with the machine (systemd user unit, launchd agent or Run key)
+polymate-server install --tailnet       # same, also listening on Tailscale
+polymate-server status                  # lists its sessions
 ```
 
-Windows: `irm https://raw.githubusercontent.com/FloatBatti/batrix-ai/main/packaging/server/install.ps1 | iex`. Gentle Shell and its sign-ins must be set up on that machine: the server starts agents the way the app does (`$GENTLE_SHELL_BIN`, the self-contained install, else `gentle-shell` on the login PATH).
+Windows: `irm https://raw.githubusercontent.com/FloatBatti/polymate/main/packaging/server/install.ps1 | iex`. Gentle Shell and its sign-ins must be set up on that machine: the server starts agents the way the app does (`$GENTLE_SHELL_BIN`, the self-contained install, else `gentle-shell` on the login PATH).
 
 Then in the app: Configuration → Remote access → Machines → **Add a machine** → `ssh://user@host` or `tailscale://host` → **Add**.
 
@@ -376,17 +376,17 @@ A Windows machine works as one more machine: the app, a phone or another server 
 
 For a machine that has to be there while you're out (a host the phone reaches, for example), use a Mac that doesn't sleep or a Linux box or VPS. That is why a Windows machine doesn't offer **Make host**.
 
-After updating the server to a version with new messages, restart it there: `batrix-ai-server install` restarts the service. It brings its sessions back with their conversations; what was running in them at that moment is interrupted.
+After updating the server to a version with new messages, restart it there: `polymate-server install` restarts the service. It brings its sessions back with their conversations; what was running in them at that moment is interrupted.
 
 ## From a terminal
 
 The server's sessions without the app, on the machine itself or over SSH:
 
 ```sh
-batrix-ai-server list                    # ID, STATE, TITLE, CWD of this machine's sessions
-batrix-ai-server list --json             # [{"id":"…","state":"idle","title":"…","cwd":"…"}]
-batrix-ai-server rpc <id>                # one session in Pi's RPC protocol, on stdin and stdout
-ssh host batrix-ai-server rpc <id>       # the same from another machine
+polymate-server list                    # ID, STATE, TITLE, CWD of this machine's sessions
+polymate-server list --json             # [{"id":"…","state":"idle","title":"…","cwd":"…"}]
+polymate-server rpc <id>                # one session in Pi's RPC protocol, on stdin and stdout
+ssh host polymate-server rpc <id>       # the same from another machine
 ```
 
 `list` fails when no server runs (it never starts one); with none it prints `no sessions`, or `[]` with `--json`. `rpc` starts the server if needed and attaches to the session as one more client, beside any tab following it. It speaks Pi's RPC protocol (the JSONL of `gentle-shell --mode rpc`): each stdin line is a command and its `response` comes back with the command's own `id`; the agent's events go out as it writes them; the questions open when it attaches come first, as `extension_ui_request`, and an `extension_ui_response` answers one (the first answer from any client wins). It doesn't print the conversation: ask with `get_messages` or `get_state`. A line that isn't JSON gets Pi's parse error and the bridge goes on.

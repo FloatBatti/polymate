@@ -149,7 +149,12 @@ mod tests {
     fn the_repository_credits_link_every_contributor() {
         let groups = parse(include_str!("../../../CREDITS.md"));
         let titles: Vec<_> = groups.iter().map(|group| group.title.as_str()).collect();
-        assert_eq!(titles, ["Contributors"]);
+        // Polymate's maintainers, then the people who wrote the Gentle Shell
+        // desktop app Polymate is built on.
+        assert_eq!(
+            titles,
+            ["Polymate", "Gentle Shell desktop app (gentle-shell-gpui)"]
+        );
         for person in groups.iter().flat_map(|group| &group.people) {
             assert!(
                 person.login.is_some(),

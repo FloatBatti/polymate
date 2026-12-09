@@ -27,7 +27,7 @@ use pi_rpc::remote::relay::NotifyChannel;
 use crate::hub::Hub;
 
 /// Who the push services may contact about this sender (RFC 8292 `sub`).
-const CONTACT: &str = "https://github.com/FloatBatti/batrix-ai";
+const CONTACT: &str = "https://github.com/FloatBatti/polymate";
 /// How long a push service keeps a message for a phone that is offline.
 const TTL_SECONDS: u64 = 6 * 60 * 60;
 /// How long a VAPID token is good for (at most a day, RFC 8292).

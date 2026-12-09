@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# batrix bootstrap installer for macOS and Linux.
+# poly bootstrap installer for macOS and Linux.
 #
-#   curl -fsSL https://raw.githubusercontent.com/FloatBatti/batrix-ai/main/kit/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/FloatBatti/polymate/main/kit/install.sh | bash
 #
-# It checks git, PowerShell 7.5+ (pwsh) and Claude Code, clones batrix-ai (or updates an
-# existing clone), puts the batrix command on PATH and opens the batrix menu.
+# It checks git, PowerShell 7.5+ (pwsh) and Claude Code, clones polymate (or updates an
+# existing clone), puts the poly command on PATH and opens the poly menu.
 # It never installs packages itself: when git or pwsh is missing it prints the command to run.
 #
 # Options (environment variables):
-#   BATRIX_HOME        Folder to clone into. Default: $HOME/batrix
-#   BATRIX_REPO        Repository to clone. Default: https://github.com/FloatBatti/batrix-ai.git
-#   BATRIX_SKIP_RUN=1  Only clone or update; do not run kit/batrix.ps1.
+#   POLYMATE_HOME        Folder to clone into. Default: $HOME/poly
+#   POLYMATE_REPO        Repository to clone. Default: https://github.com/FloatBatti/polymate.git
+#   POLYMATE_SKIP_RUN=1  Only clone or update; do not run kit/poly.ps1.
 #
 # Everything runs inside main, called on the last line, so a partial download runs nothing.
 
@@ -18,8 +18,8 @@ set -u
 
 main() {
   local min_major=7 min_minor=5
-  local dir="${BATRIX_HOME:-$HOME/batrix}"
-  local repo="${BATRIX_REPO:-https://github.com/FloatBatti/batrix-ai.git}"
+  local dir="${POLYMATE_HOME:-$HOME/poly}"
+  local repo="${POLYMATE_REPO:-https://github.com/FloatBatti/polymate.git}"
   local os
   os="$(uname -s 2>/dev/null || echo unknown)"
 
@@ -51,7 +51,7 @@ main() {
     fi
   }
 
-  printf '\n%sbatrix installer%s\n\n' "$c_title" "$c_reset"
+  printf '\n%spoly installer%s\n\n' "$c_title" "$c_reset"
 
   # 1. git
   if command -v git >/dev/null 2>&1; then
@@ -94,26 +94,26 @@ main() {
   if command -v claude >/dev/null 2>&1; then
     step ok 'Claude Code (claude)'
   else
-    step warning 'Claude Code (claude) was not found; batrix sets it up, so install it too:'
+    step warning 'Claude Code (claude) was not found; poly sets it up, so install it too:'
     hint 'https://code.claude.com/docs/en/setup'
   fi
 
   # 4. Clone or update
-  if [ -d "$dir/.git" ] && [ -f "$dir/kit/batrix.ps1" ]; then
+  if [ -d "$dir/.git" ] && [ -f "$dir/kit/poly.ps1" ]; then
     step updating "$dir (git pull --ff-only)"
     if git -C "$dir" pull --ff-only --quiet </dev/null; then
-      step ok "batrix is up to date in $dir"
+      step ok "poly is up to date in $dir"
     else
       step warning 'Could not update (local changes or no network?); keeping the current copy.'
     fi
   else
     if [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
-      step failed "$dir exists and is not a batrix-ai clone."
-      hint 'Move it away, or choose another folder with BATRIX_HOME, and run this installer again.'
+      step failed "$dir exists and is not a polymate clone."
+      hint 'Move it away, or choose another folder with POLYMATE_HOME, and run this installer again.'
       return 1
     elif [ -e "$dir" ] && [ ! -d "$dir" ]; then
       step failed "$dir exists and is not a folder."
-      hint 'Choose another folder with BATRIX_HOME and run this installer again.'
+      hint 'Choose another folder with POLYMATE_HOME and run this installer again.'
       return 1
     fi
     step cloning "$repo -> $dir"
@@ -121,35 +121,35 @@ main() {
       step failed 'git clone failed'
       return 1
     fi
-    step ok "batrix-ai cloned into $dir"
+    step ok "polymate cloned into $dir"
   fi
 
-  # 5. batrix command and menu
-  # The kit lives in the kit/ folder of the batrix-ai repository.
-  local script="$dir/kit/batrix.ps1"
-  if [ "${BATRIX_SKIP_RUN:-}" = 1 ]; then
-    step skipped 'batrix.ps1 (BATRIX_SKIP_RUN=1)'
-    printf '\n%sDone. Open the menu with: pwsh %s   (or batrix, once linked)%s\n' "$c_title" "$script" "$c_reset"
+  # 5. poly command and menu
+  # The kit lives in the kit/ folder of the polymate repository.
+  local script="$dir/kit/poly.ps1"
+  if [ "${POLYMATE_SKIP_RUN:-}" = 1 ]; then
+    step skipped 'poly.ps1 (POLYMATE_SKIP_RUN=1)'
+    printf '\n%sDone. Open the menu with: pwsh %s   (or poly, once linked)%s\n' "$c_title" "$script" "$c_reset"
     return 0
   fi
 
   local link_code=0 on_path=0
   with_tty pwsh -NoProfile -File "$script" link || link_code=$?
   if [ "$link_code" -eq 0 ]; then
-    step ok 'batrix command added to PATH'
+    step ok 'poly command added to PATH'
     on_path=1
   elif [ "$link_code" -eq 3 ]; then
-    step warning 'batrix command written, but its folder is not on your PATH (see the line above).'
+    step warning 'poly command written, but its folder is not on your PATH (see the line above).'
   else
-    step warning "Could not add the batrix command (batrix.ps1 link exited with code $link_code)."
+    step warning "Could not add the poly command (poly.ps1 link exited with code $link_code)."
   fi
 
-  step opening 'batrix menu'
+  step opening 'poly menu'
   local menu_code=0
   with_tty pwsh -NoProfile -File "$script" || menu_code=$?
 
   if [ "$on_path" -eq 1 ]; then
-    printf '\n%sDone. Open the menu later with: batrix   (in a new terminal)%s\n' "$c_title" "$c_reset"
+    printf '\n%sDone. Open the menu later with: poly   (in a new terminal)%s\n' "$c_title" "$c_reset"
   else
     printf '\n%sDone. Open the menu later with: pwsh %s   (or add its folder to your PATH)%s\n' "$c_title" "$script" "$c_reset"
   fi

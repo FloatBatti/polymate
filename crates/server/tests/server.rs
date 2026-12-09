@@ -1,5 +1,5 @@
 //! The server end to end, as Gentle Shell Desktop reaches it over SSH: a
-//! client runs `batrix-ai-server stdio` (here directly, as ssh would on
+//! client runs `polymate-server stdio` (here directly, as ssh would on
 //! the other machine), which starts the server, and drives an agent through
 //! it. The agent is a stand-in script named by `GENTLE_SHELL_BIN`.
 #![cfg(unix)]
@@ -12,7 +12,7 @@ use pi_rpc::remote::relay;
 use pi_rpc::remote::{Connection, Stream, plain};
 use serde_json::{Value, json};
 
-const SERVER: &str = env!("CARGO_BIN_EXE_batrix-ai-server");
+const SERVER: &str = env!("CARGO_BIN_EXE_polymate-server");
 
 /// A stand-in for `gentle-shell --mode rpc`: it answers every command with
 /// success, `get_messages` with one message ("hello", or `$GENTLE_UI_MODE`
@@ -76,7 +76,7 @@ impl Scratch {
         let mut command = Command::new(SERVER);
         command
             .arg(arg)
-            .env("BATRIX_AI_SERVER_DIR", self.0.join("state"))
+            .env("POLYMATE_SERVER_DIR", self.0.join("state"))
             .env("GENTLE_SHELL_BIN", self.0.join("gentle-shell"));
         // A run from inside an agent tab inherits the tab's launch variables
         // (`GENTLE_UI_MODE`…), which the stand-in would answer with.
@@ -307,7 +307,7 @@ fn the_app_reaches_the_server_through_ssh_and_says_why_when_it_cant() {
     let empty = scratch.0.join("empty");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::create_dir_all(&empty).unwrap();
-    std::os::unix::fs::symlink(SERVER, bin.join("batrix-ai-server")).unwrap();
+    std::os::unix::fs::symlink(SERVER, bin.join("polymate-server")).unwrap();
     let fake_ssh = |body: &str| {
         let ssh = empty.join("ssh");
         let script = format!(
@@ -323,7 +323,7 @@ fn the_app_reaches_the_server_through_ssh_and_says_why_when_it_cant() {
         format!(
             "for last; do :; done\n\
              export HOME='{home}' PATH='{path}':/usr/bin:/bin \
-             BATRIX_AI_SERVER_DIR='{state}' GENTLE_SHELL_BIN='{agent}'\n\
+             POLYMATE_SERVER_DIR='{state}' GENTLE_SHELL_BIN='{agent}'\n\
              exec sh -c \"$last\"",
             home = scratch.0.display(),
             path = path.display(),
@@ -1562,7 +1562,7 @@ fn a_device_pairs_with_the_server_and_only_this_machine_manages_pairing() {
     );
 }
 
-/// `batrix-ai-server list` as a person or a script runs it.
+/// `polymate-server list` as a person or a script runs it.
 fn list(scratch: &Scratch, json: bool) -> std::process::Output {
     let mut command = scratch.command("list");
     if json {
@@ -1610,7 +1610,7 @@ fn list_names_this_machines_sessions_and_fails_when_no_server_answers() {
     assert_eq!(columns, [session.as_str(), "idle", "project", cwd]);
 }
 
-/// `batrix-ai-server rpc <session>` as a Pi RPC client runs it: lines go
+/// `polymate-server rpc <session>` as a Pi RPC client runs it: lines go
 /// to its stdin, and each line of its stdout must be a JSON record.
 struct Bridge {
     child: std::process::Child,
@@ -2624,14 +2624,14 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
     let host = Scratch::new("hubhost");
     let bin = host.0.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::os::unix::fs::symlink(SERVER, bin.join("batrix-ai-server")).unwrap();
+    std::os::unix::fs::symlink(SERVER, bin.join("polymate-server")).unwrap();
     let ssh = bin.join("ssh");
     std::fs::write(
         &ssh,
         format!(
             "#!/bin/sh\necho \"$*\" >> '{log}'\nfor last; do :; done\n\
              case \"$*\" in *me@self*) state='{host}' ;; *) state='{other}' ;; esac\n\
-             export BATRIX_AI_SERVER_DIR=\"$state\" GENTLE_SHELL_BIN='{agent}'\n\
+             export POLYMATE_SERVER_DIR=\"$state\" GENTLE_SHELL_BIN='{agent}'\n\
              exec sh -c \"$last\"\n",
             log = bin.join("ssh.log").display(),
             host = host.0.join("state").display(),

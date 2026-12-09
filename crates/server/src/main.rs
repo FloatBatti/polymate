@@ -1,10 +1,10 @@
-//! `batrix-ai-server`: Gentle Shell's agent sessions on a machine without
+//! `polymate-server`: Gentle Shell's agent sessions on a machine without
 //! a desktop, as Rex's server keeps terminals. The server starts each
 //! session's `gentle-shell --mode rpc`, keeps it running whether or not a
 //! client is connected, and serves the session relay
 //! (`pi_rpc::remote::relay`) on a local socket only its owner can open.
-//! Other machines reach it over SSH: batrix-ai runs
-//! `ssh HOST batrix-ai-server stdio`, which joins this socket, starting
+//! Other machines reach it over SSH: polymate runs
+//! `ssh HOST polymate-server stdio`, which joins this socket, starting
 //! the server when none runs. With `--tailnet`, or switched on from this
 //! machine, it also listens on the machine's Tailscale addresses, for its
 //! owner (`tailnet.rs`). Made host, it keeps the owner's machine list
@@ -15,16 +15,16 @@
 //! protocol for one of them (`rpc.rs`).
 //!
 //! ```text
-//! batrix-ai-server run [OPTIONS]      serve in the foreground (systemd runs this)
-//! batrix-ai-server start [OPTIONS]    serve in the background, unless one serves
-//! batrix-ai-server stop               stop the server and its sessions
-//! batrix-ai-server status             whether one serves, and its sessions
-//! batrix-ai-server stdio              bridge stdin and stdout to the server (SSH)
-//! batrix-ai-server list [--json]      this machine's sessions
-//! batrix-ai-server rpc <id>           one session in Pi's RPC protocol, on stdin and stdout
-//! batrix-ai-server install [OPTIONS]  start at boot and keep running logged out
-//! batrix-ai-server uninstall          undo install
-//! batrix-ai-server version
+//! polymate-server run [OPTIONS]      serve in the foreground (systemd runs this)
+//! polymate-server start [OPTIONS]    serve in the background, unless one serves
+//! polymate-server stop               stop the server and its sessions
+//! polymate-server status             whether one serves, and its sessions
+//! polymate-server stdio              bridge stdin and stdout to the server (SSH)
+//! polymate-server list [--json]      this machine's sessions
+//! polymate-server rpc <id>           one session in Pi's RPC protocol, on stdin and stdout
+//! polymate-server install [OPTIONS]  start at boot and keep running logged out
+//! polymate-server uninstall          undo install
+//! polymate-server version
 //! ```
 
 mod bridge;
@@ -47,9 +47,9 @@ use std::process::ExitCode;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const USAGE: &str = "\
-batrix-ai-server: Gentle Shell's agent sessions on a machine without a desktop
+polymate-server: Gentle Shell's agent sessions on a machine without a desktop
 
-Usage: batrix-ai-server <command> [options]
+Usage: polymate-server <command> [options]
 
 Commands:
   run        Serve in the foreground (what a service manager runs)
@@ -57,13 +57,13 @@ Commands:
   stop       Stop the server and every session it runs
   status     Say whether a server runs, and list its sessions
   stdio      Bridge stdin and stdout to the server, starting it if needed;
-             batrix-ai runs this over SSH
+             polymate runs this over SSH
   list       List this machine's sessions: id, state, title, folder
              (--json: a JSON array)
   rpc <id>   Speak Pi's RPC protocol (JSONL) on stdin and stdout for the
              session <id>, as one more client, starting the server if
              needed; end of input or Ctrl+C detaches, the agent runs on.
-             From another machine: ssh HOST batrix-ai-server rpc <id>
+             From another machine: ssh HOST polymate-server rpc <id>
   install    Start the server with this machine or session, and now, with
              the options given (systemd, launchd, or the Windows Run key)
   uninstall  Undo install
@@ -83,7 +83,7 @@ Options (run, start, install):
   --web-local                 Also serve requests that don't come through
                               tailscale serve (testing on this machine)
 
-Without --tailnet, the server listens on the tailnet when batrix-ai
+Without --tailnet, the server listens on the tailnet when polymate
 on this machine switched it on (Configuration > Remote access > Reachable from
 the tailnet); it keeps that choice across restarts. Phone access is kept the
 same way (Configuration > Remote access > Phone access).
@@ -98,7 +98,7 @@ fn main() -> ExitCode {
     let command = std::env::args().nth(1).unwrap_or_default();
     let result = match command.as_str() {
         "version" | "--version" | "-V" => {
-            println!("batrix-ai-server {VERSION}");
+            println!("polymate-server {VERSION}");
             Ok(())
         }
         "" | "help" | "--help" | "-h" => {
@@ -110,7 +110,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("batrix-ai-server: {error:#}");
+            eprintln!("polymate-server: {error:#}");
             ExitCode::FAILURE
         }
     }
@@ -119,7 +119,11 @@ fn main() -> ExitCode {
 fn run(command: &str) -> anyhow::Result<()> {
     let paths = paths::Paths::resolve()?;
     match command {
-        "run" => host::serve(&paths, &options()?),
+        "run" => {
+            let options = options()?;
+            service::adopt_former(&paths);
+            host::serve(&paths, &options)
+        }
         "start" => service::start(&paths, &options()?).map(|started| {
             let endpoint = paths.endpoint.display();
             if started {
@@ -134,15 +138,15 @@ fn run(command: &str) -> anyhow::Result<()> {
         "list" => match arguments().as_slice() {
             [] => service::list(&paths, false),
             [json] if json == "--json" => service::list(&paths, true),
-            _ => anyhow::bail!("usage: batrix-ai-server list [--json]"),
+            _ => anyhow::bail!("usage: polymate-server list [--json]"),
         },
         "rpc" => match arguments().as_slice() {
             [session] if !session.starts_with('-') => rpc::rpc(&paths, session),
-            _ => anyhow::bail!("usage: batrix-ai-server rpc <session id>"),
+            _ => anyhow::bail!("usage: polymate-server rpc <session id>"),
         },
         "install" => service::install(&paths, &options()?),
         "uninstall" => service::uninstall(&paths),
-        other => anyhow::bail!("unknown command {other:?}; see batrix-ai-server help"),
+        other => anyhow::bail!("unknown command {other:?}; see polymate-server help"),
     }
 }
 

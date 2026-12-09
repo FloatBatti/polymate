@@ -1,8 +1,8 @@
 {
   "_comment": "Policy for scripts/check-locales.mjs (hardcoded user-visible text). brands: never translated, ignored inside a literal. commands: exact literals that are commands, flags or key names. untranslatable: {file, literal, reason} text that legitimately stays as is. known_untranslated: {file, literal} real English UI text still to move into the catalogs; the list can only shrink (an entry whose text is gone fails the check). An entry covers every occurrence of that literal in that file.",
   "brands": [
-    "batrix-ai",
-    "batrix",
+    "polymate",
+    "poly",
     "Gentle Shell",
     "Gentle",
     "gentle-shell",

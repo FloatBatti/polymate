@@ -2473,7 +2473,7 @@ export default function gentleUi(pi: ExtensionAPI) {
 			}
 			const id = typeof event.id === "string" ? event.id : "";
 			const baseVersion = typeof event.version === "number" ? event.version : undefined;
-			// A relayed event's tag (batrix-ai-server adds it per client): the
+			// A relayed event's tag (polymate-server adds it per client): the
 			// outcome carries it back, so only the client that sent it takes it.
 			const reply = typeof event.reply === "string" ? { reply: event.reply } : {};
 			// Every event is answered, whatever its kind: the app's card shows

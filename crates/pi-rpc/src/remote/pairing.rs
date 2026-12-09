@@ -2,7 +2,7 @@
 //! the short code a device that presented it shows while the host's owner
 //! confirms it.
 //!
-//! The link is `batrix-ai://pair?v=1&host=<address>&port=<port>&code=<code>&fp=<fingerprint>`.
+//! The link is `polymate://pair?v=1&host=<address>&port=<port>&code=<code>&fp=<fingerprint>`.
 //! Every value is plain ASCII that needs no escaping: an address or host
 //! name, a decimal port, a base64url code and `SHA256:` + base64url. While it
 //! is valid, the link is an access token: whoever holds it can pair once.
@@ -21,7 +21,7 @@ pub const CODE_LIFETIME: Duration = Duration::from_secs(10 * 60);
 /// confirm it.
 pub const CONFIRM_LIFETIME: Duration = Duration::from_secs(2 * 60);
 
-const LINK_PREFIX: &str = "batrix-ai://pair?";
+const LINK_PREFIX: &str = "polymate://pair?";
 const LINK_VERSION: &str = "1";
 
 /// The code a host minted, not yet used.

@@ -123,7 +123,7 @@ static ANSI: LazyLock<regex::Regex> = LazyLock::new(|| {
 
 /// Every output line, without colors; a line redrawn with `\r` (progress
 /// bars, spinners) only reports its final state.
-fn pump(stream: impl Read, log: &Log) {
+pub(super) fn pump(stream: impl Read, log: &Log) {
     let mut reader = BufReader::new(stream);
     let mut buf = Vec::new();
     loop {

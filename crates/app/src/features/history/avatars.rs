@@ -18,7 +18,7 @@ use gentle_core::git::avatar::{
 };
 use gpui_kit::*;
 
-const USER_AGENT: &str = concat!("batrix-ai/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("polymate/", env!("CARGO_PKG_VERSION"));
 /// Lookups running at once.
 const PARALLEL: usize = 4;
 /// How long "no picture" holds before the address is asked about again.

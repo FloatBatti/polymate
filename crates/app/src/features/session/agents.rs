@@ -219,6 +219,14 @@ impl<'a> Helper<'a> {
         self.progress().step
     }
 
+    /// Tokens it used, where its host reports them.
+    pub(super) fn tokens(&self) -> Option<u64> {
+        match self {
+            Self::Structured(agent, _) => Some(agent.usage.total),
+            Self::Legacy(task) => task.summary.tokens,
+        }
+    }
+
     pub(super) fn elapsed_ms(&self, now: u64) -> Option<u64> {
         self.live()?.summary.elapsed_ms(now)
     }

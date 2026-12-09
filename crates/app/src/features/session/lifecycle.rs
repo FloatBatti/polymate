@@ -2165,7 +2165,7 @@ mod tests {
         });
         failed_with(local_agent_error(ServerTrouble::Down(&missing)), cx);
 
-        let down = "could not start /opt/batrix-ai-server: Permission denied (os error 13).";
+        let down = "could not start /opt/polymate-server: Permission denied (os error 13).";
         cx.update(|_, cx| set_this_machine(MachineState::Unreachable(down.into()), cx));
         view.update_in(cx, |view, window, cx| view.restart_stopped(window, cx));
         failed_with(local_agent_error(ServerTrouble::Down(down)), cx);

@@ -448,6 +448,9 @@ impl SessionView {
             builtins::Builtin::Reload => self.reload(cx),
             builtins::Builtin::Web(url) => self.open_web(url, cx),
             builtins::Builtin::UiTemplate(name) => self.ui_template(&name, cx),
+            builtins::Builtin::Voice => {
+                crate::features::voice::Voice::click(cx.entity_id(), cx);
+            }
         }
     }
 

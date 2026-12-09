@@ -287,7 +287,7 @@ impl NativeView {
             )
         };
         if let Err(error) = started {
-            eprintln!("batrix-ai: CapturePreview failed: {error}");
+            eprintln!("polymate: CapturePreview failed: {error}");
         }
     }
 

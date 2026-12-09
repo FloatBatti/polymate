@@ -1,7 +1,12 @@
-//! Gentle Shell itself: the launcher (`npm install -g gentle-pi`), its
-//! one-time `setup`, and the npm prefix decision that keeps sudo out of it.
+//! Gentle Shell itself: the launcher (Gentle Shell's own installer for a new
+//! install on Windows, otherwise `npm install -g gentle-pi`), its one-time
+//! `setup`, and the npm prefix decision that keeps sudo out of it.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -200,15 +205,37 @@ fn installation_action(
     )
 }
 
+/// How Gentle Shell is installed or brought up to date.
+#[derive(Debug, PartialEq)]
+enum Route {
+    /// `gentle-shell upgrade`, along the launcher's own channel.
+    Upgrade,
+    /// Gentle Shell's own installer: a new install on Windows.
+    Installer,
+    /// `npm install -g gentle-pi`.
+    Npm,
+}
+
+fn route(action: gentle_core::setup::InstallAction, found: bool, windows: bool) -> Route {
+    match action {
+        gentle_core::setup::InstallAction::Upgrade => Route::Upgrade,
+        gentle_core::setup::InstallAction::Npm if windows && !found => Route::Installer,
+        gentle_core::setup::InstallAction::Npm => Route::Npm,
+    }
+}
+
 fn install_found(found: Option<Launcher>, log: &Log, words: &Words) -> Result<(), String> {
-    match (installation_action(found.as_ref(), words)?, found.as_ref()) {
-        (gentle_core::setup::InstallAction::Upgrade, Some(launcher)) => {
+    let action = installation_action(found.as_ref(), words)?;
+    match (
+        route(action, found.is_some(), cfg!(windows)),
+        found.as_ref(),
+    ) {
+        (Route::Upgrade, Some(launcher)) => {
             return upgrade_gentle_shell(&launcher.spec, log, words);
         }
-        (gentle_core::setup::InstallAction::Upgrade, None) => {
-            unreachable!("an upgrade requires a resolved launcher")
-        }
-        (gentle_core::setup::InstallAction::Npm, _) => {}
+        (Route::Upgrade, None) => unreachable!("an upgrade requires a resolved launcher"),
+        (Route::Installer, _) => return install_with_installer(log, words),
+        (Route::Npm, _) => {}
     }
     if cfg!(windows) {
         let go = pi_rpc::find_program("go")
@@ -250,6 +277,112 @@ fn install_found(found: Option<Launcher>, log: &Log, words: &Words) -> Result<()
         .map_err(|_| words.shell_installed_off_path.clone())?;
     log(format!("{} {}.", words.shell_at, spec.launcher.display()));
     Ok(())
+}
+
+/// Gentle Shell's own installer, for a Windows computer with no Gentle
+/// Shell yet: it brings its own Node.js, pnpm and Go into
+/// `%LOCALAPPDATA%\gentle-shell` and runs `gentle-shell setup`, so neither
+/// npm nor Go is needed here. It asks for the user's OK in the browser.
+fn install_with_installer(log: &Log, words: &Words) -> Result<(), String> {
+    let (staging, bootstrap) = super::fetch::shell_installer(log, words)?;
+    run_installer(&bootstrap, log, words)?;
+    drop(staging);
+    refresh_paths();
+    let spec = pi_rpc::resolve_backend(&user_home())
+        .map_err(|_| words.shell_installer_not_found.clone())?;
+    log(format!("{} {}.", words.shell_at, spec.launcher.display()));
+    Ok(())
+}
+
+/// CMD's switch that stops it from running programs found in the current
+/// folder. Gentle Shell's bootstrap models CMD's search itself and refuses
+/// to run while it is set; a shell the app was started from may set it.
+const CWD_SEARCH: &str = "NoDefaultCurrentDirectoryInExePath";
+
+/// The bootstrap's command: the merged PATH, stdin closed, its output
+/// piped, and none of CMD's own search switch.
+fn installer_command(bootstrap: &Path) -> std::process::Command {
+    let mut command = pi_rpc::command(bootstrap);
+    // CMD looks for programs in the current folder first once that switch
+    // is gone: start where a double-click on `Install Gentle Shell.cmd`
+    // does: the verified installer's own folder, three levels above
+    // `installer/scripts/bootstrap.cmd`, not the profile folder
+    // `pi_rpc::command` picks.
+    if let Some(folder) = installer_folder(bootstrap) {
+        command.current_dir(folder);
+    }
+    command
+        .env("PATH", pi_rpc::child_path())
+        .env_remove(CWD_SEARCH)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+/// The folder holding `Install Gentle Shell.cmd`, for its bootstrap.
+fn installer_folder(bootstrap: &Path) -> Option<&Path> {
+    bootstrap.ancestors().nth(3)
+}
+
+/// Run the installer's bootstrap until its wizard is done, with its output
+/// in the log. The wizard waits for the user as long as it takes. The step
+/// ends when the bootstrap exits, not when its output closes: a process it
+/// started (Gentle Shell's own) may keep that open for longer.
+fn run_installer(bootstrap: &Path, log: &Log, words: &Words) -> Result<(), String> {
+    const WHAT: &str = "Gentle Shell installer";
+    const POLL: Duration = Duration::from_millis(100);
+    /// After the exit, the output still in flight: until it is quiet this
+    /// long, and never longer than `DRAIN_AT_MOST` in all.
+    const QUIET: Duration = Duration::from_millis(300);
+    const DRAIN_AT_MOST: Duration = Duration::from_secs(3);
+    log(words.shell_installer_opening.clone());
+    let mut child = installer_command(bootstrap)
+        .spawn()
+        .map_err(|e| format!("{} {WHAT}: {e}", words.error_start))?;
+    let didnt_finish = |e: std::io::Error| format!("{WHAT} {} {e}", words.error_didnt_finish);
+    // Detached readers: one blocked on a pipe a descendant still holds must
+    // not hold this step.
+    let (sender, lines) = mpsc::channel::<String>();
+    if let Some(out) = child.stdout.take() {
+        let sender = sender.clone();
+        std::thread::spawn(move || send_lines(out, &sender));
+    }
+    if let Some(err) = child.stderr.take() {
+        std::thread::spawn(move || send_lines(err, &sender));
+    }
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(didnt_finish)? {
+            break status;
+        }
+        match lines.recv_timeout(POLL) {
+            Ok(line) => log(line),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break child.wait().map_err(didnt_finish)?,
+        }
+    };
+    let drain_until = Instant::now() + DRAIN_AT_MOST;
+    while Instant::now() < drain_until
+        && let Ok(line) = lines.recv_timeout(QUIET)
+    {
+        log(line);
+    }
+    if status.success() {
+        Ok(())
+    } else {
+        Err(match status.code() {
+            Some(code) => format!("{WHAT} {} {code}).", words.error_failed_exit),
+            None => format!("{WHAT} {}", words.error_was_stopped),
+        })
+    }
+}
+
+/// Every line of `stream`, cleaned as `run_logged` cleans it, sent until
+/// the stream closes.
+fn send_lines(stream: impl Read, lines: &mpsc::Sender<String>) {
+    super::probe::pump(stream, &|line| {
+        let _ = lines.send(line);
+    });
 }
 
 /// `gentle-shell upgrade` along the launcher's own channel, then the same
@@ -471,6 +604,107 @@ pub fn claude_signed_in(claude: &Path) -> Option<bool> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A missing Gentle Shell on Windows comes from its own installer; an
+    /// existing one there, and any install elsewhere, keep npm or upgrade.
+    #[test]
+    fn a_new_install_on_windows_runs_gentle_shell_s_installer() {
+        use gentle_core::setup::InstallAction::{Npm, Upgrade};
+        assert_eq!(route(Npm, false, true), Route::Installer);
+        assert_eq!(route(Npm, true, true), Route::Npm);
+        assert_eq!(route(Npm, false, false), Route::Npm);
+        assert_eq!(route(Upgrade, true, true), Route::Upgrade);
+        assert_eq!(route(Upgrade, true, false), Route::Upgrade);
+    }
+
+    /// The installer's bootstrap runs with its output in the log, and its
+    /// exit code decides.
+    #[cfg(windows)]
+    #[test]
+    fn the_installer_s_output_is_logged_and_its_exit_code_decides() {
+        let dir = std::env::temp_dir().join(format!("gs-installer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let words = Words::english();
+        for (code, ok) in [(0, true), (1, false)] {
+            let script = dir.join(format!("bootstrap {code}.cmd"));
+            std::fs::write(
+                &script,
+                format!(
+                    "@echo off\r\necho wizard at http://127.0.0.1/session\r\nexit /b {code}\r\n"
+                ),
+            )
+            .unwrap();
+            let lines = std::sync::Mutex::new(Vec::new());
+            let log = |line: String| lines.lock().unwrap().push(line);
+            let result = run_installer(&script, &log, &words);
+            assert_eq!(result.is_ok(), ok, "{result:?}");
+            let lines = lines.into_inner().unwrap();
+            assert_eq!(lines.first(), Some(&words.shell_installer_opening));
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.contains("wizard at http://127.0.0.1/session")),
+                "{lines:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The bootstrap runs without CMD's cwd-search switch, which makes it
+    /// refuse to start, in its own folder, and with the merged PATH.
+    #[test]
+    fn the_installer_runs_without_cmd_s_cwd_search_switch() {
+        let folder = std::env::temp_dir().join("Gentle Shell Installer");
+        let bootstrap = folder
+            .join("installer")
+            .join("scripts")
+            .join("bootstrap.cmd");
+        let command = installer_command(&bootstrap);
+        assert_eq!(command.get_current_dir(), Some(folder.as_path()));
+        let envs: Vec<_> = command.get_envs().collect();
+        assert!(
+            envs.iter()
+                .any(|(key, value)| *key == std::ffi::OsStr::new(CWD_SEARCH) && value.is_none()),
+            "{envs:?}"
+        );
+        assert!(
+            envs.iter()
+                .any(|(key, value)| *key == std::ffi::OsStr::new("PATH") && value.is_some()),
+            "{envs:?}"
+        );
+    }
+
+    /// The installer step ends when the bootstrap exits, even while a
+    /// process it started still holds its output open.
+    #[cfg(windows)]
+    #[test]
+    fn the_installer_step_ends_when_the_bootstrap_exits() {
+        let dir = std::env::temp_dir().join(format!("gs-installer-exit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("boot strap.cmd");
+        std::fs::write(
+            &script,
+            "@echo off\r\necho wizard is done\r\nstart /b \"\" ping -n 8 127.0.0.1 >nul\r\nexit /b 0\r\n",
+        )
+        .unwrap();
+        let words = Words::english();
+        let lines = std::sync::Mutex::new(Vec::new());
+        let log = |line: String| lines.lock().unwrap().push(line);
+        let started = std::time::Instant::now();
+        let result = run_installer(&script, &log, &words);
+        let took = started.elapsed();
+        assert_eq!(result, Ok(()));
+        assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
+        let lines = lines.into_inner().unwrap();
+        assert_eq!(lines.first(), Some(&words.shell_installer_opening));
+        assert!(
+            lines.iter().any(|l| l.contains("wizard is done")),
+            "{lines:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     struct BrokenLauncher {
         dir: PathBuf,

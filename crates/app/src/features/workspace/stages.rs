@@ -1672,6 +1672,7 @@ mod tests {
                     _title_poll: Task::ready(()),
                     _lifecycle: Vec::new(),
                     shell_check: Default::default(),
+                    _claude_offer: Task::ready(()),
                     notices: cx.new(|_| Notices::default()),
                     renaming: None,
                     surge: None,
