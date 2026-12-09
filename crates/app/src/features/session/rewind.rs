@@ -306,6 +306,10 @@ mod tests {
             view.rewind_ask = Some(0);
             view.reset_conversation();
             assert_eq!(view.rewind_ask, None);
+            view.rewind_ask = Some(0);
+            view.backend.claude_session = None;
+            view.start(window, cx);
+            assert_eq!(view.rewind_ask, None, "a new conversation on a start");
         });
     }
 

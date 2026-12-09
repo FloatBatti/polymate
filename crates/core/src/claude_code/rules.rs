@@ -46,7 +46,12 @@ pub fn remove_allow_rule(file: &Path, rule: &str) -> io::Result<bool> {
     let linked;
     let file = match std::fs::symlink_metadata(file) {
         Ok(meta) if meta.file_type().is_symlink() => {
-            linked = std::fs::canonicalize(file)?;
+            linked = match std::fs::canonicalize(file) {
+                Ok(target) => target,
+                // A link to nothing holds no rule.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(error) => return Err(error),
+            };
             linked.as_path()
         }
         _ => file,
@@ -72,11 +77,19 @@ pub fn remove_allow_rule(file: &Path, rule: &str) -> io::Result<bool> {
     }
     let mut written = serde_json::to_string_pretty(&settings).map_err(io::Error::other)?;
     written.push('\n');
+    let permissions = std::fs::metadata(file)?.permissions();
+    // A read-only file is left alone: Windows refuses to replace it, and the
+    // person made it so.
+    if permissions.readonly() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the settings file is read-only",
+        ));
+    }
     let staged = file.with_extension("json.polymate-tmp");
     std::fs::write(&staged, written)?;
-    let kept = std::fs::metadata(file)
-        .and_then(|meta| std::fs::set_permissions(&staged, meta.permissions()));
-    kept.and_then(|()| std::fs::rename(&staged, file))
+    std::fs::set_permissions(&staged, permissions)
+        .and_then(|()| std::fs::rename(&staged, file))
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&staged);
         })?;
@@ -173,6 +186,25 @@ mod tests {
                 .is_symlink()
         );
         assert_eq!(allow_rules(&real), ["Read"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_read_only_file_is_left_alone() {
+        let dir = temp("read-only");
+        let file = dir.join("settings.json");
+        let text = r#"{"permissions": {"allow": ["Read"]}}"#;
+        std::fs::write(&file, text).unwrap();
+        let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&file, permissions.clone()).unwrap();
+        let refused = remove_allow_rule(&file, "Read").unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        assert!(!dir.join("settings.json.polymate-tmp").exists());
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&file, permissions).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

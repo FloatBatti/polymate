@@ -472,6 +472,8 @@ impl SessionView {
         self.shutdown_backend();
         self.backend.started = true;
         self.backend.starts += 1;
+        // A rewind's choice is for the message shown before the start.
+        self.rewind_ask = None;
         self.backend.status = BackendStatus::Starting;
         // A Claude Code tab restored with the window resumes the conversation
         // its saved transcript names.
