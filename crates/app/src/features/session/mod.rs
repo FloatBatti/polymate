@@ -342,9 +342,12 @@ pub struct SessionView {
     _provisional: Task<()>,
     /// Starts the backend once setup stops installing (`start_after_setup`).
     _after_setup: Task<()>,
-    /// Restarts a Claude Code tab with no models once its profile signs in
+    /// Restarts a signed-out Claude Code tab once its profile signs in
     /// (`watch_sign_in`).
     _sign_in_watch: Task<()>,
+    /// This Claude Code tab's profile answered that it is not signed in:
+    /// the tab offers the sign-in until it is (`watch_sign_in`).
+    pub(super) claude_signed_out: bool,
     _subscriptions: Vec<Subscription>,
     /// View-only state: live timers, the prompt in flight, picker highlights.
     live: view::Live,
@@ -363,6 +366,9 @@ pub struct SessionView {
     /// it had nothing to show: the chip is hidden without data, so it can't
     /// wait for its card to open (at most once per `PLAN_SEED_EVERY`).
     plan_seed_asked: std::cell::Cell<Option<std::time::Instant>>,
+    /// The subscription windows Claude Code last reported on this tab (a
+    /// Claude Code tab has no Desktop RPC to ask).
+    claude_plan: Option<pi_rpc::desktop_rpc::ProviderUsage>,
 }
 
 impl EventEmitter<SessionEvent> for SessionView {}
@@ -618,6 +624,7 @@ impl SessionView {
             _provisional: Task::ready(()),
             _after_setup: Task::ready(()),
             _sign_in_watch: Task::ready(()),
+            claude_signed_out: false,
             _subscriptions: subscriptions,
             live: view::Live::default(),
             model_search,
@@ -627,6 +634,7 @@ impl SessionView {
             window_handle: window.window_handle(),
             local_offset: std::cell::OnceCell::new(),
             plan_seed_asked: std::cell::Cell::new(None),
+            claude_plan: None,
         };
         // Gentle Tower's floor for a Claude Code tab; headless tests have no
         // hub to write to.

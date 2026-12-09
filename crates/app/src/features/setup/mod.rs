@@ -723,7 +723,7 @@ fn meta(id: CheckId) -> (&'static str, &'static str, Need) {
 }
 
 /// What a check takes when new tabs start on `engine`: with Claude Code
-/// (`POLYMATE_ENGINE=claude`), Claude Code and its sign-in are what the
+/// (chosen in setup, or `POLYMATE_ENGINE=claude`), Claude Code and its sign-in are what the
 /// first tab needs, and Gentle Shell's own checks are only recommended.
 fn need_for_new_tabs(id: CheckId, need: Need, engine: pi_rpc::Engine) -> Need {
     if !engine.is_claude() {
@@ -736,6 +736,12 @@ fn need_for_new_tabs(id: CheckId, need: Need, engine: pi_rpc::Engine) -> Need {
         }
         _ => need,
     }
+}
+
+/// What check `id` takes on this computer with new tabs on `engine`: what
+/// [`run_checks`] gives it, for the engine chosen after a look.
+pub fn need_on(id: CheckId, engine: pi_rpc::Engine) -> Need {
+    need_for_new_tabs(id, meta(id).2, engine)
 }
 
 /// The checks shown on `os` (`std::env::consts::OS`), in display order,

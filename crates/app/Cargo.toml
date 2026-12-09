@@ -53,6 +53,7 @@ qrcode = { version = "0.14", default-features = false }
 # the app and every process under it. The version another dependency
 # already locks; only process data, read on one thread.
 sysinfo = { version = "0.31", default-features = false, features = ["system"] }
+sys-locale = "0.3"
 
 # UI tests drive real views in headless windows (GPUI's `TestAppContext`):
 # the generative UI diagram's and panels' pointer and keyboard. Only GPUI's

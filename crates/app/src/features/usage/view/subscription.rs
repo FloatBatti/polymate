@@ -27,21 +27,10 @@ fn bar_color(percent: f64) -> Hsla {
     }
 }
 
-/// The minutes a fetch is old, for the card's freshness line.
-fn updated_minutes(fetched_at: i64, now: i64) -> i64 {
+/// The minutes a fetch is old, for the card's freshness line and the
+/// session's plan-limits chip.
+pub(crate) fn updated_minutes(fetched_at: i64, now: i64) -> i64 {
     (now - fetched_at) / 60_000
-}
-
-/// The Usage screen's "updated Nm ago" line, shared with the session's
-/// plan-limits chip. English, because that chip composes it with no `&App`
-/// (`session/view/plan_limits.rs`); the card draws [`updated_line`].
-pub(crate) fn updated_ago(fetched_at: i64, now: i64) -> String {
-    let minutes = updated_minutes(fetched_at, now);
-    if minutes < 1 {
-        "updated just now".into()
-    } else {
-        format!("updated {minutes}m ago")
-    }
 }
 
 /// The same line in the interface language.

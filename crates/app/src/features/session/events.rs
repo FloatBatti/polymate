@@ -76,7 +76,12 @@ impl SessionView {
         }
     }
 
-    fn handle_event(&mut self, event: &Value, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::features::session) fn handle_event(
+        &mut self,
+        event: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let answering = self.transcript.streaming_item();
         let effects = self.transcript.apply(event);
         if let Some(ix) = answering
@@ -86,6 +91,13 @@ impl SessionView {
         }
         match event["type"].as_str() {
             Some("queue_update") => self.activity.queued = queued_count(event),
+            // Claude Code's plan windows, for the plan-limits chip.
+            Some(gentle_core::claude_code::PLAN_LIMITS_EVENT) => {
+                match pi_rpc::desktop_rpc::ProviderUsage::from_json(&event["usage"]) {
+                    Ok(usage) => self.claude_plan = Some(usage),
+                    Err(err) => eprintln!("polymate: Claude Code's plan limits: {err}"),
+                }
+            }
             Some("compaction_start") => {
                 self.usage.compacting = true;
                 self.usage.context_details_open = false;

@@ -2376,6 +2376,12 @@ pub struct ProviderUsage {
 }
 
 impl ProviderUsage {
+    /// One provider entry as the subscription usage carries it: also what a
+    /// Claude Code tab reports for its plan (`claude_plan_limits`).
+    pub fn from_json(data: &Value) -> Result<Self, DesktopRpcError> {
+        Self::from_data(data)
+    }
+
     fn from_data(data: &Value) -> Result<Self, DesktopRpcError> {
         let provider = string_field(data, "provider")?;
         if provider.is_empty() {

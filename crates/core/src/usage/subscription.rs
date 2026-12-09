@@ -289,14 +289,27 @@ pub fn windows_by_length(limits: &[UsageLimit]) -> Vec<UsageWindow> {
     windows
 }
 
-/// A window's row label: friendly for the two windows a plan cares about —
-/// a 5-hour window reads "5-hour limit" and a week reads "Weekly · all
-/// models" — the payload's own label otherwise, and "period" for NaN's
-/// billing-period allowance (whose `window_seconds` counts down to the
-/// reset instead of naming a window length).
-pub fn window_display_label(window: &UsageWindow) -> String {
+/// What a window is, for its row label: the two windows a plan cares about
+/// (5 hours and a week), a model's own week ("Weekly · opus", as Claude Code
+/// tabs report it), NaN's billing-period allowance (an empty label, whose
+/// `window_seconds` counts down to the reset instead of naming a window
+/// length), or the payload's own label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowKind {
+    Period,
+    FiveHours,
+    Week,
+    ModelWeek(String),
+    Named(String),
+}
+
+/// [`WindowKind`] of `window`.
+pub fn window_kind(window: &UsageWindow) -> WindowKind {
     if window.label.is_empty() {
-        return "period".into();
+        return WindowKind::Period;
+    }
+    if let Some(model) = window.label.strip_prefix("Weekly · ") {
+        return WindowKind::ModelWeek(model.to_string());
     }
     // Exactly a week: a longer window (OpenCode Go's month) is not weekly.
     let week =
@@ -304,30 +317,62 @@ pub fn window_display_label(window: &UsageWindow) -> String {
     let five_hours = window.label == "5h"
         || (window.window_seconds > 0.0 && window.window_seconds == 5.0 * HOUR as f64);
     if week {
-        "Weekly · all models".into()
+        WindowKind::Week
     } else if five_hours {
-        "5-hour limit".into()
+        WindowKind::FiveHours
     } else {
-        window.label.clone()
+        WindowKind::Named(window.label.clone())
     }
 }
 
-/// When this window resets, in the reader's local clock (`offset_secs` from
-/// UTC): a reset later the same local day reads "resets at 5:30 p.m.", a
-/// later day reads "resets Sun 6:00 a.m.", and a past or unknown reset says
-/// nothing.
+/// A window's row label in English: "5-hour limit", "Weekly · all models",
+/// "period", or the payload's own label (see [`window_kind`]).
+pub fn window_display_label(window: &UsageWindow) -> String {
+    match window_kind(window) {
+        WindowKind::Period => "period".into(),
+        WindowKind::FiveHours => "5-hour limit".into(),
+        WindowKind::Week => "Weekly · all models".into(),
+        WindowKind::ModelWeek(model) => format!("Weekly · {model}"),
+        WindowKind::Named(label) => label,
+    }
+}
+
+/// When a window resets, in the reader's local clock: the clock, and the
+/// weekday (0 is Sunday) when it is a later local day than `now`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResetClock {
+    pub weekday: Option<usize>,
+    pub clock: String,
+}
+
+/// [`ResetClock`] of `reset_at` (`offset_secs` from UTC); `None` for a past
+/// or unknown reset.
+pub fn reset_clock(reset_at: Option<i64>, now: i64, offset_secs: i64) -> Option<ResetClock> {
+    let reset_at = reset_at.filter(|at| *at > now)?;
+    let day = local_day(reset_at, offset_secs);
+    // 1970-01-01 (day 0) was a Thursday, four days into the week.
+    let weekday = (day != local_day(now, offset_secs)).then(|| (day + 4).rem_euclid(7) as usize);
+    Some(ResetClock {
+        weekday,
+        clock: clock(reset_at, offset_secs),
+    })
+}
+
+/// When this window resets, in English and the reader's local clock: a
+/// reset later the same local day reads "resets at 5:30 p.m.", a later day
+/// reads "resets Sun 6:00 a.m.", and a past or unknown reset says nothing.
 pub fn reset_clock_label(reset_at: Option<i64>, now: i64, offset_secs: i64) -> String {
-    let Some(reset_at) = reset_at.filter(|at| *at > now) else {
-        return String::new();
-    };
-    let clock = |ms: i64| clock(ms, offset_secs);
-    if local_day(reset_at, offset_secs) == local_day(now, offset_secs) {
-        format!("resets at {}", clock(reset_at))
-    } else {
-        const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-        // 1970-01-01 (day 0) was a Thursday, four days into the table.
-        let weekday = (local_day(reset_at, offset_secs) + 4).rem_euclid(7) as usize;
-        format!("resets {} {}", WEEKDAYS[weekday], clock(reset_at))
+    const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    match reset_clock(reset_at, now, offset_secs) {
+        None => String::new(),
+        Some(ResetClock {
+            weekday: None,
+            clock,
+        }) => format!("resets at {clock}"),
+        Some(ResetClock {
+            weekday: Some(day),
+            clock,
+        }) => format!("resets {} {clock}", WEEKDAYS[day]),
     }
 }
 

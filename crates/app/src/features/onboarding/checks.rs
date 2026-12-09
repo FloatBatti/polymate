@@ -14,9 +14,10 @@ pub(super) fn is_ok(check: &Check) -> bool {
 
 /// A Required check that holds up Continue. Signing in to a provider is
 /// required to chat but can wait: Providers and the chat's own "Sign in"
-/// take care of it later.
+/// take care of it later. Claude Code's sign-in, required only with Claude
+/// Code chosen, holds it: a Claude Code tab does nothing signed out.
 pub(super) fn blocks(check: &Check) -> bool {
-    check.need == Need::Required && check.fix != Fix::SignIn && check.id != CheckId::ClaudeLogin
+    check.need == Need::Required && check.fix != Fix::SignIn
 }
 
 /// Every Required check that holds up Continue passes.
@@ -201,6 +202,37 @@ mod tests {
             &[ok(CheckId::Provider, Need::Required)],
             false
         ));
+    }
+
+    /// With Claude Code chosen its sign-in holds Continue: a Claude Code tab
+    /// does nothing signed out. A provider's sign-in can wait (it happens on
+    /// Providers, inside the app), and so can Claude's while only
+    /// recommended.
+    #[test]
+    fn a_required_claude_sign_in_holds_continue() {
+        let signed_out = |need| {
+            vec![
+                ok(CheckId::Claude, Need::Required),
+                check(
+                    CheckId::ClaudeLogin,
+                    need,
+                    Status::Missing("signed out".into()),
+                    Fix::Terminal("claude auth login".into()),
+                ),
+            ]
+        };
+        assert!(!required_ok(&signed_out(Need::Required)));
+        assert!(required_ok(&signed_out(Need::Recommended)));
+        assert!(required_ok(&[
+            ok(CheckId::Claude, Need::Required),
+            ok(CheckId::ClaudeLogin, Need::Required),
+        ]));
+        assert!(required_ok(&[check(
+            CheckId::Provider,
+            Need::Required,
+            Status::Missing("none".into()),
+            Fix::SignIn,
+        )]));
     }
 
     #[test]

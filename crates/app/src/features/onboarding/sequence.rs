@@ -62,6 +62,8 @@ impl OnboardingView {
         v_flex()
             .w_full()
             .gap_6()
+            // Which agent: what the steps below require follows from it.
+            .children(self.render_engine_choice(cx))
             .child(ui::appear_after(
                 "sequence-progress",
                 self.entrance,

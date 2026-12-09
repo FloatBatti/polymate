@@ -430,6 +430,7 @@ impl Translator {
     pub fn record(&mut self, record: &Value) -> Vec<Value> {
         let mut out = Vec::new();
         match record["type"].as_str() {
+            Some("rate_limit_event") => out.extend(plan_limits(&record["rate_limit_info"])),
             Some("system") => self.system(record, &mut out),
             Some("stream_event") if record["parent_tool_use_id"].is_null() => {
                 self.stream(&record["event"], &mut out)
@@ -514,13 +515,33 @@ impl Translator {
                 if record["status"] == "compacting" {
                     out.push(json!({"type": "compaction_start"}));
                 }
+                // A failed compaction ends it too, or the tab would keep
+                // saying it is compacting. A successful one ends with its
+                // `compact_boundary`.
+                if let Some(result) = record["compact_result"].as_str()
+                    && result != "success"
+                {
+                    let reason = record["compact_error"]
+                        .as_str()
+                        .filter(|reason| !reason.is_empty())
+                        .map_or_else(
+                            || format!("Claude Code could not compact ({result})"),
+                            str::to_string,
+                        );
+                    out.push(json!({"type": "compaction_end", "errorMessage": reason}));
+                }
             }
             Some("task_started" | "task_progress" | "task_updated" | "task_notification") => {
                 self.helpers.system(record)
             }
+            // The context before and after: the notice says both, and the
+            // context ring drops to the second at once.
             Some("compact_boundary") => out.push(json!({
                 "type": "compaction_end",
-                "result": {"tokensBefore": record["compact_metadata"]["pre_tokens"]},
+                "result": {
+                    "tokensBefore": record["compact_metadata"]["pre_tokens"],
+                    "estimatedTokensAfter": record["compact_metadata"]["post_tokens"],
+                },
             })),
             _ => {}
         }
@@ -666,6 +687,14 @@ impl Translator {
             // Claude Code's own messages to the model (a skill's
             // instructions, a local command's caveat) are not the user's.
             if record["isMeta"] == true {
+                return;
+            }
+            // Nor is the summary a compaction leaves (`isSynthetic`) or what
+            // `/compact` prints: the compaction notices say what happened.
+            if record["isSynthetic"] == true
+                || record["isCompactSummary"] == true
+                || record["local_command_run"]["command"] == "compact"
+            {
                 return;
             }
             // The prompt, echoed back by `--replay-user-messages`.
@@ -850,6 +879,68 @@ fn transcript_blocks(content: &Value, calls: &mut HashMap<String, (String, Value
         .collect()
 }
 
+/// The event a Claude Code tab gets with its subscription's windows: `usage`
+/// is one provider entry of Desktop RPC's subscription usage.
+pub const PLAN_LIMITS_EVENT: &str = "claude_plan_limits";
+
+/// The subscription usage in a `rate_limit_event`'s `rate_limit_info`: each
+/// of its `unifiedWindows` (`utilization` 0 to 1, `resetsAt` in seconds),
+/// the 5-hour and weekly ones first. `None` when it names no window.
+fn plan_limits(info: &Value) -> Option<Value> {
+    let windows = info["unifiedWindows"].as_object()?;
+    let order = |name: &str| match name {
+        "five_hour" => 0,
+        "seven_day" => 1,
+        _ => 2,
+    };
+    let mut names: Vec<&String> = windows.keys().collect();
+    names.sort_by_key(|name| (order(name), name.to_string()));
+    let mut reached = false;
+    let rows: Vec<Value> = names
+        .into_iter()
+        .filter_map(|name| {
+            let window = &windows[name];
+            let used = window["utilization"].as_f64()?;
+            reached |= window["status"] == "rejected";
+            let (label, seconds) = match name.as_str() {
+                "five_hour" => ("5h".to_string(), 5 * 3600),
+                "seven_day" => ("week".to_string(), 7 * 24 * 3600),
+                // A model's own weekly window: named, so it never reads as
+                // the all-models one.
+                other => match other.strip_prefix("seven_day_") {
+                    Some(model) => (format!("Weekly · {model}"), 0),
+                    None => (other.replace('_', " "), 0),
+                },
+            };
+            let reset = window["resetsAt"]
+                .as_f64()
+                .map_or(Value::Null, |at| json!((at * 1000.0) as u64));
+            Some(json!({
+                "label": label,
+                "usedPercent": (used * 100.0 * 100.0).round() / 100.0,
+                "windowSeconds": seconds,
+                "resetAt": reset,
+            }))
+        })
+        .collect();
+    if rows.is_empty() {
+        return None;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64);
+    Some(json!({
+        "type": PLAN_LIMITS_EVENT,
+        "usage": {
+            "provider": PROVIDER,
+            "status": "ok",
+            "fetchedAt": now,
+            "plan": null,
+            "limits": [{"name": "Claude", "limitReached": reached, "windows": rows}],
+        },
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -882,6 +973,124 @@ mod tests {
             "hi"
         );
         assert!(user_input(&json!({"type": "abort"})).is_none());
+    }
+
+    /// Claude Code's `rate_limit_event`, exactly as 2.1.337 prints it,
+    /// becomes the subscription usage the plan-limits chip shows: each
+    /// window's use in percent and its reset in milliseconds.
+    #[test]
+    fn a_rate_limit_event_reports_the_plan_s_windows() {
+        let mut t = Translator::default();
+        let out = feed(
+            &mut t,
+            &[json!({
+                "type": "rate_limit_event",
+                "rate_limit_info": {
+                    "status": "allowed", "resetsAt": 1796797800,
+                    "rateLimitType": "five_hour", "overageStatus": "rejected",
+                    "isUsingOverage": false,
+                    "unifiedWindows": {
+                        "five_hour": {"utilization": 0.75, "resetsAt": 1796797800, "status": "allowed"},
+                        "seven_day": {"utilization": 0.45, "resetsAt": 1796986800, "status": "allowed"},
+                        "seven_day_opus": {"utilization": 1.0, "resetsAt": 1796986800, "status": "rejected"},
+                    },
+                },
+                "session_id": "s1",
+            })],
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["type"], PLAN_LIMITS_EVENT);
+        let usage = &out[0]["usage"];
+        assert_eq!(usage["provider"], PROVIDER);
+        assert_eq!(usage["status"], "ok");
+        let limit = &usage["limits"][0];
+        assert_eq!(limit["limitReached"], true, "a window said rejected");
+        let windows = limit["windows"].as_array().unwrap();
+        assert_eq!(windows.len(), 3);
+        assert_eq!(
+            windows[0],
+            json!({"label": "5h", "usedPercent": 75.0, "windowSeconds": 18000, "resetAt": 1796797800000u64})
+        );
+        assert_eq!(windows[1]["label"], "week");
+        assert_eq!(windows[1]["usedPercent"], 45.0);
+        assert_eq!(windows[1]["windowSeconds"], 604800);
+        assert_eq!(windows[2]["label"], "Weekly · opus");
+        assert_eq!(windows[2]["usedPercent"], 100.0);
+
+        // A record without windows reports nothing.
+        assert!(
+            feed(
+                &mut t,
+                &[json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}})]
+            )
+            .is_empty()
+        );
+    }
+
+    /// A compaction, as Claude Code 2.1.337 reports `/compact` or its own:
+    /// it starts, then ends with the context before and after, which is what
+    /// the transcript's notice and the context ring show. A failure ends it
+    /// too, with the reason.
+    #[test]
+    fn a_compaction_starts_and_ends_with_its_sizes_or_its_failure() {
+        let mut t = Translator::default();
+        let status = |extra: Value| {
+            let mut record = json!({"type": "system", "subtype": "status", "status": null});
+            for (key, value) in extra.as_object().unwrap() {
+                record[key] = value.clone();
+            }
+            record
+        };
+        let out = feed(
+            &mut t,
+            &[
+                status(json!({"status": "compacting"})),
+                status(json!({"compact_result": "success"})),
+                json!({"type": "system", "subtype": "compact_boundary",
+                    "compact_metadata": {"trigger": "manual", "pre_tokens": 49370, "post_tokens": 8280}}),
+            ],
+        );
+        assert_eq!(
+            out,
+            vec![
+                json!({"type": "compaction_start"}),
+                json!({"type": "compaction_end",
+                    "result": {"tokensBefore": 49370, "estimatedTokensAfter": 8280}}),
+            ]
+        );
+
+        let out = feed(
+            &mut t,
+            &[
+                status(json!({"status": "compacting"})),
+                status(
+                    json!({"compact_result": "failed", "compact_error": "Not enough messages to compact."}),
+                ),
+            ],
+        );
+        assert_eq!(out[1]["type"], "compaction_end");
+        assert_eq!(out[1]["errorMessage"], "Not enough messages to compact.");
+
+        // The summary it leaves and `/compact`'s own output are Claude
+        // Code's, not the user's: the notices say what happened.
+        let echoes = feed(
+            &mut t,
+            &[
+                json!({"type": "user", "isReplay": false, "isSynthetic": true, "parent_tool_use_id": null,
+                    "message": {"role": "user", "content": "This session is being continued from a previous conversation…"}}),
+                json!({"type": "user", "isReplay": true, "parent_tool_use_id": null,
+                    "local_command_run": {"command": "compact", "args": ""},
+                    "message": {"role": "user", "content": "<local-command-stdout>Compacted </local-command-stdout>"}}),
+            ],
+        );
+        assert!(echoes.is_empty(), "{echoes:?}");
+        let out = feed(&mut t, &[status(json!({"compact_result": "failed"}))]);
+        assert!(
+            out[0]["errorMessage"]
+                .as_str()
+                .is_some_and(|e| !e.is_empty()),
+            "a reason anyway"
+        );
     }
 
     #[test]
