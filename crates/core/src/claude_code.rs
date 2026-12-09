@@ -12,15 +12,58 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
+pub mod conversations;
 mod helpers;
+pub mod skills;
 
 /// The provider name the app shows for Claude Code's models.
 pub const PROVIDER: &str = "anthropic";
 
 /// The app's `gentle_ui` tool as Claude Code names it: served to each tab as
-/// `ui` by the app's MCP server `batrix`. The transcript shows it under Pi's
+/// `ui` by the app's MCP server `polymate`. The transcript shows it under Pi's
 /// name, `gentle_ui`, so both engines draw the same panels.
-pub const GENUI_TOOL: &str = "mcp__batrix__ui";
+pub const GENUI_TOOL: &str = "mcp__polymate__ui";
+
+/// Gentle Shell's `gentle_design` and `gentle_design_comments`, served by
+/// the same server as `design` and `design_comments` when Gentle Shell is
+/// installed; the transcript shows them under Pi's names too.
+pub const DESIGN_TOOL: &str = "mcp__polymate__design";
+pub const DESIGN_COMMENTS_TOOL: &str = "mcp__polymate__design_comments";
+
+/// Whether `name` is a tool of the app's MCP server, whose results carry
+/// what the app shows in `_meta.polymate.details`.
+fn served(name: &str) -> bool {
+    matches!(name, GENUI_TOOL | DESIGN_TOOL | DESIGN_COMMENTS_TOOL)
+}
+
+/// The app's MCP server was `batrix` before the app was renamed polymate:
+/// transcripts saved then name its tools and their `_meta` under it.
+const FORMER_SERVER: &str = "batrix";
+
+/// `name` as the app names it today: a tool of the former server becomes
+/// the same tool of `polymate`.
+fn current_name(name: &str) -> &str {
+    match name
+        .strip_prefix("mcp__")
+        .and_then(|rest| rest.strip_prefix(FORMER_SERVER))
+    {
+        Some("__ui") => GENUI_TOOL,
+        Some("__design") => DESIGN_TOOL,
+        Some("__design_comments") => DESIGN_COMMENTS_TOOL,
+        _ => name,
+    }
+}
+
+/// What a served tool's `result` carries for the app, under today's server
+/// name or the former one.
+fn served_details(result: &Value) -> Value {
+    let meta = &result["_meta"];
+    if meta["polymate"]["details"].is_null() {
+        meta[FORMER_SERVER]["details"].clone()
+    } else {
+        meta["polymate"]["details"].clone()
+    }
+}
 
 /// Claude Code's stdin line for the app's `prompt` command
 /// (`{"type":"prompt","message":…,"images":[{"type":"image","data":…,"mimeType":…}]}`).
@@ -61,32 +104,36 @@ pub fn user_input(command: &Value) -> Option<Value> {
     }))
 }
 
+/// Pi's name for a Claude Code tool where Pi has the same tool, else Claude
+/// Code's own.
+pub fn tool_name(name: &str) -> &str {
+    match name {
+        GENUI_TOOL => crate::genui::TOOL,
+        DESIGN_TOOL => "gentle_design",
+        DESIGN_COMMENTS_TOOL => "gentle_design_comments",
+        "Bash" => "bash",
+        "Read" => "read",
+        "Write" => "write",
+        "Edit" => "edit",
+        "Grep" => "grep",
+        "Glob" => "find",
+        _ => name,
+    }
+}
+
 /// A Claude Code tool call as the app's tool cards know it: Pi's tool name
-/// and argument keys where Pi has the same tool, else Claude Code's own.
+/// ([`tool_name`]) and argument keys where Pi has the same tool, else Claude
+/// Code's own.
 pub fn tool_call(name: &str, input: &Value) -> (String, Value) {
     let path = || input["file_path"].clone();
-    match name {
-        GENUI_TOOL => (crate::genui::TOOL.into(), input.clone()),
-        "Bash" => (
-            "bash".into(),
-            json!({"command": input["command"], "description": input["description"]}),
-        ),
-        "Read" => ("read".into(), json!({"path": path()})),
-        "Write" => (
-            "write".into(),
-            json!({"path": path(), "content": input["content"]}),
-        ),
-        "Edit" => ("edit".into(), json!({"path": path()})),
-        "Grep" => (
-            "grep".into(),
-            json!({"pattern": input["pattern"], "path": input["path"]}),
-        ),
-        "Glob" => (
-            "find".into(),
-            json!({"pattern": input["pattern"], "path": input["path"]}),
-        ),
-        _ => (name.to_string(), input.clone()),
-    }
+    let args = match name {
+        "Bash" => json!({"command": input["command"], "description": input["description"]}),
+        "Read" | "Edit" => json!({"path": path()}),
+        "Write" => json!({"path": path(), "content": input["content"]}),
+        "Grep" | "Glob" => json!({"pattern": input["pattern"], "path": input["path"]}),
+        _ => input.clone(),
+    };
+    (tool_name(name).to_string(), args)
 }
 
 /// The diff an `Edit` card shows: the old lines removed, the new ones added.
@@ -206,6 +253,9 @@ pub struct Session {
     pub models: Vec<(String, String)>,
     /// `(name, description)` of each slash command.
     pub commands: Vec<(String, String)>,
+    /// The other names a command answers to, by name (a skill's folder,
+    /// when its frontmatter names it differently).
+    pub aliases: HashMap<String, Vec<String>>,
     /// `(model, effort levels low to high)` of each model with an effort
     /// setting, under its value (`opus`) and its resolved id
     /// (`claude-opus-5-5`), as the `initialize` answer lists them.
@@ -246,6 +296,7 @@ impl Session {
             .filter(|(_, levels)| !levels.is_empty())
             .collect();
         self.commands = commands(&answer["commands"]);
+        self.aliases = aliases(&answer["commands"]);
         if let Some(mode) = answer["current_permission_mode"].as_str() {
             self.permission_mode = Some(mode.to_string());
         }
@@ -311,6 +362,23 @@ fn commands(list: &Value) -> Vec<(String, String)> {
                     .unwrap_or_default()
                     .to_string(),
             )),
+        })
+        .collect()
+}
+
+/// Each command's `aliases`, for those that have some.
+fn aliases(list: &Value) -> HashMap<String, Vec<String>> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|command| {
+            let names: Vec<String> = command["aliases"]
+                .as_array()?
+                .iter()
+                .filter_map(|alias| alias.as_str().map(str::to_string))
+                .collect();
+            let name = command["name"].as_str()?.to_string();
+            (!names.is_empty()).then_some((name, names))
         })
         .collect()
 }
@@ -568,7 +636,7 @@ impl Translator {
             if self.calls.contains_key(call_id) {
                 continue;
             }
-            let name = block["name"].as_str().unwrap_or_default();
+            let name = current_name(block["name"].as_str().unwrap_or_default());
             if name == GENUI_TOOL {
                 self.open_genui = Some(call_id.to_string());
             }
@@ -618,19 +686,21 @@ impl Translator {
                 Some((name, input)) if name == "Edit" => {
                     edit_diff(input).map_or(Value::Null, |diff| json!({"diff": diff}))
                 }
-                // The surface, from the server's `_meta` (the model never
-                // sees it); the panel is drawn from it.
-                Some((name, _)) if name == GENUI_TOOL => {
+                // The surface (or the design canvas), from the server's
+                // `_meta` (the model never sees it); the app draws from it.
+                Some((name, _)) if served(name) => {
                     if self.open_genui.as_deref() == Some(call_id) {
                         self.open_genui = None;
                     }
-                    record["tool_use_result"]["_meta"]["batrix"]["details"].clone()
+                    served_details(&record["tool_use_result"])
                 }
                 _ => Value::Null,
             };
+            let name = self.calls.get(call_id).map(|(name, _)| tool_name(name));
             out.push(json!({
                 "type": "tool_execution_end",
                 "toolCallId": call_id,
+                "toolName": name,
                 "isError": result["is_error"].as_bool().unwrap_or(false),
                 "result": {"content": pi_content(&result["content"]), "details": details},
             }));
@@ -721,12 +791,12 @@ pub fn transcript_messages(text: &str) -> Vec<Value> {
                         Some((name, input)) if name == "Edit" => {
                             edit_diff(input).map_or(Value::Null, |diff| json!({"diff": diff}))
                         }
-                        Some((name, _)) if name == GENUI_TOOL => {
-                            let saved = &record["toolUseResult"]["_meta"]["batrix"]["details"];
+                        Some((name, _)) if served(name) => {
+                            let saved = served_details(&record["toolUseResult"]);
                             if saved.is_null() {
-                                record["tool_use_result"]["_meta"]["batrix"]["details"].clone()
+                                served_details(&record["tool_use_result"])
                             } else {
-                                saved.clone()
+                                saved
                             }
                         }
                         _ => Value::Null,
@@ -765,7 +835,7 @@ fn transcript_blocks(content: &Value, calls: &mut HashMap<String, (String, Value
                 .map(|thinking| json!({"type": "thinking", "thinking": thinking})),
             Some("tool_use") => {
                 let id = block["id"].as_str()?;
-                let name = block["name"].as_str().unwrap_or_default();
+                let name = current_name(block["name"].as_str().unwrap_or_default());
                 calls.insert(id.to_string(), (name.to_string(), block["input"].clone()));
                 let (pi_name, arguments) = tool_call(name, &block["input"]);
                 Some(json!({
@@ -1196,7 +1266,7 @@ mod tests {
         let end = t.record(&json!({"type": "user", "parent_tool_use_id": null,
             "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call-1",
                 "content": [{"type": "text", "text": "Board \"Sprint\" (sprint, v1) is shown"}]}]},
-            "tool_use_result": {"content": "Board", "_meta": {"batrix": {"details": surface}}}}));
+            "tool_use_result": {"content": "Board", "_meta": {"polymate": {"details": surface}}}}));
         assert_eq!(end[0]["result"]["details"], surface);
         assert_eq!(t.open_genui_call(), None);
 
@@ -1322,6 +1392,56 @@ mod tests {
         assert!(!items.contains("helper"), "{items}");
     }
 
+    /// Gentle Shell's design tools through the app's MCP server go by Pi's
+    /// names, and their results end with the tool's name and the canvas
+    /// `details` from `_meta`, which open the canvas in the app.
+    #[test]
+    fn a_design_call_by_mcp_ends_with_its_canvas() {
+        let mut t = Translator::default();
+        let canvas = json!({"url": "http://127.0.0.1:5000/t/d/login/", "opened": false, "browserDisabled": true});
+        let start = t.record(&json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m",
+            "content": [{"type": "tool_use", "id": "d-1", "name": DESIGN_TOOL, "input": {"action": "open", "slug": "login"}},
+                {"type": "tool_use", "id": "c-1", "name": DESIGN_COMMENTS_TOOL, "input": {"action": "list"}}]}}));
+        let names: Vec<_> = start
+            .iter()
+            .filter(|e| e["type"] == "tool_execution_start")
+            .map(|e| e["toolName"].clone())
+            .collect();
+        assert_eq!(
+            names,
+            [json!("gentle_design"), json!("gentle_design_comments")]
+        );
+        assert_eq!(
+            t.open_genui_call(),
+            None,
+            "only gentle_ui waits for panel updates"
+        );
+        let end = t.record(&json!({"type": "user", "parent_tool_use_id": null,
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "d-1",
+                "content": [{"type": "text", "text": "Design canvas: http://127.0.0.1:5000/t/d/login/"}]}]},
+            "tool_use_result": {"content": "Design canvas", "_meta": {"polymate": {"details": canvas}}}}));
+        assert_eq!(end[0]["toolName"], "gentle_design");
+        assert_eq!(end[0]["result"]["details"], canvas);
+        // Every tool's end names it, as Pi's do.
+        let bash = t.record(&json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m2",
+            "content": [{"type": "tool_use", "id": "b-1", "name": "Bash", "input": {"command": "ls"}}]}}));
+        assert!(!bash.is_empty());
+        let ended = t.record(&json!({"type": "user", "parent_tool_use_id": null,
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "b-1", "content": "ok"}]}}));
+        assert_eq!(ended[0]["toolName"], "bash");
+        assert_eq!(ended[0]["result"]["details"], Value::Null);
+
+        let text = saved(&[
+            json!({"type": "assistant", "message": {"id": "m1", "content": [
+                {"type": "tool_use", "id": "d1", "name": DESIGN_TOOL, "input": {"action": "open"}}]}}),
+            json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "d1", "content": [{"type": "text", "text": "open"}]}]},
+                "toolUseResult": {"_meta": {"polymate": {"details": canvas}}}}),
+        ]);
+        let messages = transcript_messages(&text);
+        assert_eq!(messages[0]["content"][0]["name"], "gentle_design");
+        assert_eq!(messages[1]["details"], canvas);
+    }
+
     #[test]
     fn a_saved_gentle_ui_call_keeps_its_panel_and_a_missing_result_fails() {
         let text = saved(&[
@@ -1330,7 +1450,7 @@ mod tests {
                 {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "ls"}},
             ]}}),
             json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "g1", "content": [{"type": "text", "text": "shown"}]}]},
-                "toolUseResult": {"_meta": {"batrix": {"details": {"surface": 1}}}}}),
+                "toolUseResult": {"_meta": {"polymate": {"details": {"surface": 1}}}}}),
         ]);
         let messages = transcript_messages(&text);
         assert_eq!(messages[0]["content"][0]["name"], crate::genui::TOOL);
@@ -1360,6 +1480,28 @@ mod tests {
         assert_eq!(messages.len(), 2, "{messages:?}");
         assert_eq!(messages[0]["content"], "Fix the login.");
         assert_eq!(messages[1]["role"], "assistant");
+    }
+
+    #[test]
+    fn a_session_saved_before_the_rename_keeps_its_panels_and_designs() {
+        let text = saved(&[
+            json!({"type": "assistant", "message": {"id": "m1", "content": [
+                {"type": "tool_use", "id": "g1", "name": "mcp__batrix__ui", "input": {"title": "T"}},
+                {"type": "tool_use", "id": "d1", "name": "mcp__batrix__design_comments", "input": {"action": "list"}},
+            ]}}),
+            json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "g1", "content": [{"type": "text", "text": "shown"}]}]},
+                "toolUseResult": {"_meta": {"batrix": {"details": {"surface": 1}}}}}),
+            json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "d1", "content": [{"type": "text", "text": "none"}]}]},
+                "toolUseResult": {"_meta": {"batrix": {"details": {"comments": []}}}}}),
+        ]);
+        let messages = transcript_messages(&text);
+        assert_eq!(messages[0]["content"][0]["name"], crate::genui::TOOL);
+        assert_eq!(messages[0]["content"][1]["name"], "gentle_design_comments");
+        assert_eq!(messages[1]["details"], json!({"surface": 1}));
+        assert_eq!(messages[2]["details"], json!({"comments": []}));
+        // Another server's tool keeps its own name.
+        assert_eq!(current_name("mcp__batrixx__ui"), "mcp__batrixx__ui");
+        assert_eq!(current_name("mcp__other__ui"), "mcp__other__ui");
     }
 
     #[test]

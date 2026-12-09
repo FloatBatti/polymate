@@ -1,4 +1,4 @@
-//! Reaching a headless server (`batrix-ai-server`) over Tailscale, as
+//! Reaching a headless server (`polymate-server`) over Tailscale, as
 //! Rex's tailnet listener: the server listens on its machine's tailnet
 //! addresses and asks that machine's Tailscale who each caller is
 //! (`tailscale whois`), letting in by default only the person who owns the
@@ -71,7 +71,7 @@ pub fn connect(host: &str, port: u16) -> Result<(Connection, Value)> {
     match greet(&connection, left)? {
         Some(hello) => Ok((connection, hello)),
         None => Err(anyhow!(
-            "{host}:{port} answered, but not as a batrix-ai-server"
+            "{host}:{port} answered, but not as a polymate-server"
         )),
     }
 }

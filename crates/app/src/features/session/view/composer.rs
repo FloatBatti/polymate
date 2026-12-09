@@ -58,7 +58,7 @@ impl SessionView {
     }
 
     /// Prefer the session feed's window, falling back to the current model.
-    pub(super) fn context_window(&self) -> Option<u64> {
+    pub(in crate::features::session) fn context_window(&self) -> Option<u64> {
         self.usage.context_window.or_else(|| {
             self.models
                 .current
@@ -652,12 +652,16 @@ impl SessionView {
             .tooltip(language::text(cx, "session.composer.attach_tooltip"))
             .disabled(!ready)
             .on_click(cx.listener(|this, _, window, cx| this.pick_attachments(window, cx)));
-        // Attach, Refine and Handoff: the tools beside the draft.
+        // Attach, dictation (while it records, its line, waveform and clock,
+        // follows the microphone), Refine and Handoff: the tools beside the
+        // draft.
         let tools = h_flex()
-            .flex_none()
+            .min_w_0()
             .gap_0p5()
             .items_center()
             .child(attach)
+            .child(self.render_voice_button(cx))
+            .children(self.render_voice_strip(narrow, cx))
             .child(self.render_refine(cx))
             .child(self.render_handoff(cx));
         // The model, effort and plan chips every style keeps together.
@@ -964,6 +968,7 @@ impl SessionView {
             .children(self.render_slash_menu(cx))
             .children(self.render_dialog(cx))
             .children(self.render_review_confirm(cx))
+            .children(self.render_voice_card(cx))
             .child(self.render_activity(rem_size, window, cx))
             // Drawer: the task list rises from behind the input box, so the
             // sheet goes first and the box paints over its tucked-in edge.

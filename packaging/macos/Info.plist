@@ -5,13 +5,13 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>batrix-ai</string>
+	<string>Polymate</string>
 	<key>CFBundleName</key>
-	<string>batrix-ai</string>
+	<string>Polymate</string>
 	<key>CFBundleExecutable</key>
-	<string>batrix-ai</string>
+	<string>polymate</string>
 	<key>CFBundleIdentifier</key>
-	<string>dev.floatbatti.batrix-ai</string>
+	<string>dev.floatbatti.polymate</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -30,6 +30,8 @@
 	<true/>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Voice dictation in the composer records from the microphone and transcribes on this computer.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>MIT License</string>
 </dict>

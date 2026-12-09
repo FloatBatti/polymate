@@ -7,7 +7,7 @@
 //! app, and "Restart now" relaunches it once this process has quit.
 //!
 //! The cache and the "Skip this version" choice live in
-//! `<data dir>/batrix-ai/app-update.json`.
+//! `<data dir>/polymate/app-update.json`.
 
 use std::io;
 use std::path::PathBuf;
@@ -34,15 +34,15 @@ use relaunch::{remove_leftovers, spawn_relaunch};
 use release::{Outcome, platform_asset};
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
-/// Whether the app looks for its own updates. Off while batrix-ai's
+/// Whether the app looks for its own updates. Off while polymate's
 /// repository is private and has no releases: GitHub answers an anonymous
 /// check only for public releases, so the check could never find one.
 /// Turn it on with the first public release.
 pub const CHECKS_ON: bool = false;
-pub const RELEASES_URL: &str = "https://github.com/FloatBatti/batrix-ai/releases";
+pub const RELEASES_URL: &str = "https://github.com/FloatBatti/polymate/releases";
 const SUMS: &str = "SHA256SUMS";
 /// The executable inside every archive (`.exe` on Windows).
-const BINARY: &str = "batrix-ai";
+const BINARY: &str = "polymate";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
@@ -326,7 +326,7 @@ pub fn status(cx: &App) -> &Status {
 pub fn badge(cx: &App) -> Option<(String, String)> {
     let available = |version: &str| {
         format!(
-            "batrix-ai {version} {}",
+            "polymate {version} {}",
             language::text(cx, "app_update.available")
         )
     };
@@ -346,7 +346,7 @@ pub fn badge(cx: &App) -> Option<(String, String)> {
         Status::Ready { release: r, .. } => Some((
             language::text(cx, "app_update.badge.restart"),
             format!(
-                "batrix-ai {} {}",
+                "polymate {} {}",
                 r.version,
                 language::text(cx, "app_update.installed")
             ),
@@ -483,7 +483,7 @@ pub fn restart(cx: &mut App) {
         Err(e) => set_status(
             Status::Failed {
                 problem: Problem::new(format!(
-                    "batrix-ai {} {} ({e}). {}",
+                    "polymate {} {} ({e}). {}",
                     release.version,
                     language::text(cx, "app_update.error.restart_prefix"),
                     language::text(cx, "app_update.error.restart_suffix")

@@ -2,26 +2,26 @@
 
 # Install
 
-How to install, run and update the batrix-ai app. The [README](../README.md) has the short version; [Features](features.md) covers what the app does.
+How to install, run and update the Polymate app. The [README](../README.md) has the short version; [Features](features.md) covers what the app does.
 
 ## Requirements
 
-- Gentle Shell: `npm install -g gentle-pi --allow-scripts=gentle-pi` (npm 11 blocks its postinstall otherwise), then `gentle-shell setup` once. Setup installs Engram through Homebrew; on macOS that may first need `brew trust gentleman-programming/tap`. On Windows, a Gentle Shell installed from the `gentle-ai` TUI (`%LOCALAPPDATA%\gentle-shell\install`) is found and used as it is, with its own Node, homes and config; gentle-ai keeps updating it.
-- Node.js on your PATH (not needed for gentle-ai's managed install on Windows). The app merges in your login shell's PATH, so nvm, fnm and mise work even when you launch the app from Finder; on Windows it reads the PATH saved in the registry, so tools installed after the app started are found too.
+- Gentle Shell: `npm install -g gentle-pi --allow-scripts=gentle-pi` (npm 11 blocks its postinstall otherwise), then `gentle-shell setup` once. Setup installs Engram through Homebrew; on macOS that may first need `brew trust gentleman-programming/tap`. On Windows, a Gentle Shell installed from the `gentle-ai` TUI (`%LOCALAPPDATA%\gentle-shell\install`) is found and used as it is, with its own Node, homes and config; gentle-ai keeps updating it. On Windows without Gentle Shell, the setup screen installs it with Gentle Shell's own installer instead of npm: it brings its own Node.js, pnpm and Go into `%LOCALAPPDATA%\gentle-shell`, and `gentle-shell upgrade` keeps it current.
+- Node.js on your PATH (not needed for gentle-ai's managed install on Windows). Gentle Shell's own installer brings a Node.js for Gentle Shell only: the app still needs one for Devices, Docs and Tower, so the setup screen installs Node 22 LTS into the app's own folder when yours is missing. The app merges in your login shell's PATH, so nvm, fnm and mise work even when you launch the app from Finder; on Windows it reads the PATH saved in the registry, so tools installed after the app started are found too.
 - Rust 1.88 or newer.
 - Linux also needs the GPUI system libraries and WebKitGTK (the in-app browser), for example on Debian or Ubuntu: `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libwebkit2gtk-4.1-dev libgtk-3-dev`.
 
 ## First run — Setup checks what's missing
 
-On first launch, or whenever something required is missing, a setup screen checks what the app needs on this system: Node.js ≥ 22.19 with npm, Go on Windows (gentle-pi builds Gentle AI with it), Gentle Shell (`gentle-pi`, with Pi inside), its one-time setup, and a signed-in provider; then Git, and optionally Engram (memory). What can be installed without your password is installed in place with a live log: Node 22 LTS from nodejs.org (checksum-verified) into the app's own folder when yours is missing or too old, gentle-pi into a user-owned npm prefix when the global one needs root, and Gentle Shell's setup itself. What needs `sudo` or an interactive login opens in a terminal tab with the command typed. Nothing touches your system Node or shell profile: the app adds its folders to the PATH it gives Gentle Shell. Install everything runs the missing steps in order; tabs that couldn't start retry once it's done. A step just installed shows Checking until the app has looked at it again; Node's first run gets two minutes to answer (an antivirus may scan the new files first), and a tool that doesn't answer in time is reported as such, not as missing. While it installs, no agent tab starts (it says "Waiting for setup to finish…"): Gentle Shell would set its home up a second time alongside. Reopen it any time from ⌘K → Setup & requirements or Configuration → Gentle Shell.
+On first launch, or whenever something required is missing, a setup screen checks what the app needs on this system: Node.js ≥ 22.19 with npm, Go on Windows for an npm install (gentle-pi builds Gentle AI with it), Gentle Shell (`gentle-pi`, with Pi inside), its one-time setup, and a signed-in provider; then Git, and optionally Engram (memory). What can be installed without your password is installed in place with a live log: Node 22 LTS from nodejs.org (checksum-verified) into the app's own folder when yours is missing or too old, gentle-pi into a user-owned npm prefix when the global one needs root, and Gentle Shell's setup itself. On Windows a missing Gentle Shell comes from Gentle Shell's own installer: the app downloads the latest release's `gentle-shell-installer-windows.zip`, checks it against the release's `gentle-shell-installers-SHA256SUMS.txt` and runs it; the installer asks for your OK in the browser, and the step finishes when it does. It brings its own Go, so the Go row reads Not needed and nothing is installed for it; the Node.js it brings serves Gentle Shell only, so a missing Node still gets Node 22 LTS in the app's own folder (Devices, Docs and Tower use it). What needs `sudo` or an interactive login opens in a terminal tab with the command typed. Nothing touches your system Node or shell profile: the app adds its folders to the PATH it gives Gentle Shell. Install everything runs the missing steps in order; tabs that couldn't start retry once it's done. A step just installed shows Checking until the app has looked at it again; Node's first run gets two minutes to answer (an antivirus may scan the new files first), and a tool that doesn't answer in time is reported as such, not as missing. While it installs, no agent tab starts (it says "Waiting for setup to finish…"): Gentle Shell would set its home up a second time alongside. Reopen it any time from ⌘K → Setup & requirements or Configuration → Gentle Shell.
 
 ## Easiest: download a release
 
-Download the asset for your system from [Releases](https://github.com/FloatBatti/batrix-ai/releases) (names under [Packages and releases](#packages-and-releases)).
+Download the asset for your system from [Releases](https://github.com/FloatBatti/polymate/releases) (names under [Packages and releases](#packages-and-releases)).
 
-- **macOS:** open `batrix-ai-<version>-macos-aarch64.dmg` (Apple silicon) or `…-macos-x86_64.dmg` (Intel) and drag **batrix-ai** onto **Applications**. The app is ad-hoc signed, not notarized, so the first launch is blocked: right-click the app → **Open** → **Open**, or allow it in System Settings → Privacy & Security → **Open Anyway**. From a terminal, `xattr -dr com.apple.quarantine /Applications/"batrix-ai.app"` does the same. Later versions install from inside the app ([Updating the app](#updating-the-app)).
-- **Windows:** run `batrix-ai-<version>-windows-x86_64-setup.exe`. It installs for your user only (no admin rights) into `%LOCALAPPDATA%\Programs\batrix-ai`, adds batrix-ai to the Start menu (and the desktop if you tick it) and to Apps → Installed apps for uninstalling, and puts the `gsd` command on your user PATH; installing a newer setup over it upgrades in place. SmartScreen may warn about an unknown publisher: **More info** → **Run anyway**. The `…-windows-x86_64.zip` holds the bare exe (the in-app updater uses it). Windows release builds link the MSVC C runtime statically, so the installer, portable executable and in-app updates do not need a separate Visual C++ Redistributable. The in-app browser uses the Microsoft Edge WebView2 Runtime, which Windows 11 and updated Windows 10 already have.
-- **Linux:** extract the tarball and run `batrix-ai-<version>/batrix-ai`. Open the command palette (Ctrl+K) and choose **Install desktop entry** to add the app and its icon to your launcher. Choose **Remove desktop entry** to remove the app-managed launcher and icon. A matching older, unmarked launcher and an existing unmarked icon are left in place; files that conflict with the installation are not overwritten. The app links WebKitGTK 4.1 for its in-app browser: on Debian or Ubuntu (22.04 or newer) `sudo apt install libwebkit2gtk-4.1-0` if it isn't installed yet.
+- **macOS:** open `polymate-<version>-macos-aarch64.dmg` (Apple silicon) or `…-macos-x86_64.dmg` (Intel) and drag **Polymate** onto **Applications**. The app is ad-hoc signed, not notarized, so the first launch is blocked: right-click the app → **Open** → **Open**, or allow it in System Settings → Privacy & Security → **Open Anyway**. From a terminal, `xattr -dr com.apple.quarantine /Applications/"polymate.app"` does the same. Later versions install from inside the app ([Updating the app](#updating-the-app)).
+- **Windows:** run `polymate-<version>-windows-x86_64-setup.exe`. It installs for your user only (no admin rights) into `%LOCALAPPDATA%\Programs\polymate`, adds Polymate to the Start menu (and the desktop if you tick it) and to Apps → Installed apps for uninstalling, and puts the `gsd` command on your user PATH; installing a newer setup over it upgrades in place. SmartScreen may warn about an unknown publisher: **More info** → **Run anyway**. The `…-windows-x86_64.zip` holds the bare exe (the in-app updater uses it). Windows release builds link the MSVC C runtime statically, so the installer, portable executable and in-app updates do not need a separate Visual C++ Redistributable. The in-app browser uses the Microsoft Edge WebView2 Runtime, which Windows 11 and updated Windows 10 already have.
+- **Linux:** extract the tarball and run `polymate-<version>/polymate`. Open the command palette (Ctrl+K) and choose **Install desktop entry** to add the app and its icon to your launcher. Choose **Remove desktop entry** to remove the app-managed launcher and icon. A matching older, unmarked launcher and an existing unmarked icon are left in place; files that conflict with the installation are not overwritten. The app links WebKitGTK 4.1 for its in-app browser: on Debian or Ubuntu (22.04 or newer) `sudo apt install libwebkit2gtk-4.1-0` if it isn't installed yet.
 
 ## From source (no release installed)
 
@@ -29,8 +29,8 @@ Download the asset for your system from [Releases](https://github.com/FloatBatti
 2. Build and run:
 
    ```bash
-   git clone https://github.com/FloatBatti/batrix-ai.git
-   cd batrix-ai
+   git clone https://github.com/FloatBatti/polymate.git
+   cd polymate
    cargo run --release -- .
    ```
 
@@ -39,8 +39,8 @@ Download the asset for your system from [Releases](https://github.com/FloatBatti
 
    ```bash
    packaging/macos/bundle.sh aarch64-apple-darwin 0.1.0   # x86_64-apple-darwin on Intel
-   cp -R "dist/batrix-ai.app" ~/Applications/
-   open ~/Applications/"batrix-ai.app"
+   cp -R "dist/polymate.app" ~/Applications/
+   open ~/Applications/"polymate.app"
    ```
 
 A build from source never updates itself; `git pull` and run `cargo run --release` again.
@@ -65,10 +65,10 @@ Gentle Shell's own variables (`GENTLE_PI_CONFIG_HOME`, `GENTLE_SHELL_NO_AUTO_SET
 On startup (at most every 6 hours) the app checks this repo's GitHub releases and shows an **Update** pill in the title bar when a newer version exists. Configuration → App shows the current version and has Check for updates, Release notes, **Download & install** and Skip this version. Nothing installs without your click; the download is verified against the release's `SHA256SUMS` first. Then **Restart now** saves your workspaces, quits and opens the new version.
 
 - macOS: the `.app` is replaced in place; if its folder isn't writable (e.g. `/Applications` without permission) the app says so. Builds run with `cargo run` don't self-update.
-- Windows: the old exe is kept as `batrix-ai.exe.old` until the next start.
+- Windows: the old exe is kept as `polymate.exe.old` until the next start.
 - Linux: the binary is replaced in place, keeping its permissions.
 
-The check cache and the skipped version are in `<data dir>/batrix-ai/app-update.json`.
+The check cache and the skipped version are in `<data dir>/polymate/app-update.json`.
 
 <a id="packages-and-releases"></a>
 
@@ -80,8 +80,8 @@ The app icon (the Gentle Shell pixel rose) lives in `packaging/icons/`. `generat
 
 Build packages locally:
 
-- macOS: `packaging/macos/bundle.sh aarch64-apple-darwin 0.1.0` → `dist/batrix-ai.app`, `dist/batrix-ai-0.1.0-macos-aarch64.zip` and `.dmg` (`x86_64-apple-darwin` for Intel; it cross-compiles from Apple silicon). `GENTLE_BIN=<path>` packages an existing build instead.
-- Linux: `packaging/linux/package.sh x86_64-unknown-linux-gnu 0.1.0` → `dist/batrix-ai-0.1.0-linux-x86_64.tar.gz`.
+- macOS: `packaging/macos/bundle.sh aarch64-apple-darwin 0.1.0` → `dist/polymate.app`, `dist/polymate-0.1.0-macos-aarch64.zip` and `.dmg` (`x86_64-apple-darwin` for Intel; it cross-compiles from Apple silicon). `GENTLE_BIN=<path>` packages an existing build instead.
+- Linux: `packaging/linux/package.sh x86_64-unknown-linux-gnu 0.1.0` → `dist/polymate-0.1.0-linux-x86_64.tar.gz`.
 - Windows: the icon and version info are embedded in the exe by `crates/app/build.rs`; the installer is `packaging/windows/installer.iss` (Inno Setup 6: `ISCC /DAppVersion=<v> /DSourceExe=<exe> /DOutputDir=dist /DIconFile=packaging\icons\icon.ico packaging\windows\installer.iss`).
 
 Build profiles: `cargo run --release` uses Cargo's default release settings, so local optimized builds stay quick. Packages use `--profile dist` (thin LTO, one codegen unit, stripped): about a third smaller, much slower to build. The scripts and the Release workflow build `dist`.
@@ -94,6 +94,6 @@ Cut a release:
 2. Optional dry run: Actions → Release → Run workflow. It builds all four targets and uploads the assets and `SHA256SUMS` as an artifact without publishing.
 3. `git tag v0.2.0 && git push origin main v0.2.0`. The Release workflow checks the tag against the workspace version, builds macOS (arm64 and x86_64), Windows and Linux, writes `SHA256SUMS` and publishes the GitHub release with generated notes. A version with `-` (`0.2.0-rc.1`) is a prerelease.
 
-Assets: `batrix-ai-<v>-macos-aarch64.dmg` / `.zip` and `…-macos-x86_64.dmg` / `.zip` (the same ad-hoc signed `batrix-ai.app`: the DMG to install by dragging, the zip for the in-app updater), `…-windows-x86_64-setup.exe` (the installer) and `…-windows-x86_64.zip` (the bare exe, for the in-app updater), `…-linux-x86_64.tar.gz` (binary, `.desktop`, icon) and `SHA256SUMS`. The in-app updater relies on these names.
+Assets: `polymate-<v>-macos-aarch64.dmg` / `.zip` and `…-macos-x86_64.dmg` / `.zip` (the same ad-hoc signed `polymate.app`: the DMG to install by dragging, the zip for the in-app updater), `…-windows-x86_64-setup.exe` (the installer) and `…-windows-x86_64.zip` (the bare exe, for the in-app updater), `…-linux-x86_64.tar.gz` (binary, `.desktop`, icon) and `SHA256SUMS`. The in-app updater relies on these names.
 
 <p align="right"><a href="#top">Back to top ↑</a></p>

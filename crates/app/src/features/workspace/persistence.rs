@@ -223,7 +223,7 @@ impl Workspace {
         self.save_task = None;
         self.rebind();
         if let Err(err) = workspaces::save(&self.snapshot(cx)) {
-            eprintln!("batrix-ai: could not save workspaces: {err}");
+            eprintln!("polymate: could not save workspaces: {err}");
         }
     }
 

@@ -4,9 +4,9 @@ use std::{fs, io, path::Path};
 mod transaction;
 use transaction::Update;
 
-const ENTRY: &str = "applications/batrix-ai.desktop";
-const ICON: &str = "icons/hicolor/512x512/apps/batrix-ai.png";
-const TEMPLATE: &str = include_str!("../../../../../packaging/linux/batrix-ai.desktop");
+const ENTRY: &str = "applications/polymate.desktop";
+const ICON: &str = "icons/hicolor/512x512/apps/polymate.png";
+const TEMPLATE: &str = include_str!("../../../../../packaging/linux/polymate.desktop");
 const ICON_BYTES: &[u8] = include_bytes!("../../../../../packaging/icons/icon-512.png");
 // Keep the original bundle frozen, just like launcher-v1.desktop. Ownership
 // requires an exact match to a marked release, not merely a PNG with the marker.
@@ -47,7 +47,7 @@ fn render_launcher(template: &str, path: &str, wrap: bool) -> String {
     }
     format!("{MARKER}{path}\n")
         + &template.replace(
-            "Exec=batrix-ai %f",
+            "Exec=polymate %f",
             &format!("Exec={prefix}\"{}\" %f", quoted.replace('\\', "\\\\")),
         )
 }
@@ -55,8 +55,7 @@ fn render_launcher(template: &str, path: &str, wrap: bool) -> String {
 fn marked_icon(bundle: &[u8]) -> Vec<u8> {
     // Insert a PNG tEXt ownership marker (length, type/data, CRC) before the final IEND.
     // The plain packaged image, even when identical in appearance, is not ours to remove.
-    const CHUNK: &[u8] =
-        b"\0\0\0\x29tEXtSoftware\0batrix-ai per-user launcher icon\x9d\x63\x8d\x80";
+    const CHUNK: &[u8] = b"\0\0\0\x28tEXtSoftware\0polymate per-user launcher icon\xd7\x0b\xaa\xaf";
     let (image, end) = bundle.split_at(bundle.len() - 12);
     [image, CHUNK, end].concat()
 }
@@ -216,7 +215,7 @@ fn lock_data(metadata: &fs::Metadata) -> io::Result<std::os::unix::net::UnixList
     };
     // Alias paths and different users of the same directory must contend for the
     // same name. Binding needs no directory read access and leaves no lock file.
-    let name = format!("batrix-ai-launcher:{}:{}", metadata.dev(), metadata.ino());
+    let name = format!("polymate-launcher:{}:{}", metadata.dev(), metadata.ino());
     let addr = SocketAddr::from_abstract_name(name.as_bytes())?;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -241,7 +240,7 @@ pub fn run(install: bool) -> Result<String, String> {
     let exe = std::env::current_exe().ok();
     if install {
         if !exe.as_deref().is_some_and(is_executable) {
-            return Err("The running executable is no longer available or executable. Restart batrix-ai from its current installation and try again.".into());
+            return Err("The running executable is no longer available or executable. Restart polymate from its current installation and try again.".into());
         }
         fs::create_dir_all(&data).map_err(|e| e.to_string())?;
     }

@@ -8,10 +8,11 @@ use crate::shared::language;
 /// The keymap pop-up: a new one replaces the previous one.
 struct KeymapToast;
 
-/// The screens only Gentle Shell fills (its persona, Gentle Tower, its model
-/// profiles): with Claude Code as the engine (`claude`) they do not open.
+/// The screens only Gentle Shell fills (its persona, its model profiles):
+/// with Claude Code as the engine (`claude`) they do not open. Gentle Tower
+/// opens from either: Claude Code tabs publish their floors too.
 pub(super) fn pi_only_screen(screen: Screen, claude: bool) -> bool {
-    claude && matches!(screen, Screen::Persona | Screen::Tower | Screen::Profiles)
+    claude && matches!(screen, Screen::Persona | Screen::Profiles)
 }
 
 impl Workspace {
@@ -861,6 +862,20 @@ impl Workspace {
                         ),
                     }
                 }
+                // A Claude Code conversation resumes in a new Claude Code tab
+                // in its folder.
+                SessionsEvent::OpenClaude { path, cwd } => {
+                    this.close_overlay(window, cx);
+                    this.open_tab_on(
+                        pi_rpc::Engine::Claude,
+                        PaneKind::Agent,
+                        cwd.clone(),
+                        None,
+                        Some(path.clone()),
+                        window,
+                        cx,
+                    );
+                }
                 SessionsEvent::Renamed { files, name } => this.show_renamed(files, name, cx),
             },
         );
@@ -1447,13 +1462,15 @@ mod tests {
 
     #[test]
     fn gentle_shell_only_screens_do_not_open_with_claude_code() {
-        for typed in ["/gentle:persona", "/gentle:tower", "/gentle:profiles"] {
+        for typed in ["/gentle:persona", "/gentle:profiles"] {
             let screen = gentle_core::commands::route(typed).unwrap();
             assert!(pi_only_screen(screen, true), "{typed}");
             // With Pi they open, as before.
             assert!(!pi_only_screen(screen, false), "{typed}");
         }
         for kept in [
+            // Claude Code tabs publish their floors too.
+            Screen::Tower,
             Screen::Music,
             Screen::Settings,
             Screen::Login,

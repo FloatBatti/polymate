@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use gentle_core::claude_code::conversations::Conversation;
 use gentle_core::sessions::{SessionSummary, listed_matches, project_name};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
@@ -12,7 +13,7 @@ use pi_rpc::desktop_rpc::{
 };
 
 use super::discovery::{find_session, list_sessions};
-use super::{OpenTab, Pending, RowKey, Scope, SessionsEvent, SessionsView, Source};
+use super::{Listing, OpenTab, Pending, RowKey, Scope, SessionsEvent, SessionsView, Source};
 use crate::features::session::{
     READ_DECIDE_WAIT, ReadFailure, ReadOutcome, ReadRequest, ReadSupport, SessionView,
 };
@@ -43,6 +44,7 @@ pub(super) fn current_rows(current: Option<&Path>, sessions: &[SessionSummary]) 
 pub(super) enum Row<'a> {
     File(&'a SessionSummary),
     Shell(&'a SessionEntry),
+    Claude(&'a Conversation),
 }
 
 impl Row<'_> {
@@ -51,6 +53,7 @@ impl Row<'_> {
         match self {
             Row::File(session) => Target::File(Box::new(session.clone())),
             Row::Shell(entry) => Target::Shell(Box::new(entry.clone())),
+            Row::Claude(conversation) => Target::Claude(Box::new(conversation.clone())),
         }
     }
 }
@@ -60,6 +63,7 @@ impl Row<'_> {
 pub(super) enum Target {
     File(Box<SessionSummary>),
     Shell(Box<SessionEntry>),
+    Claude(Box<Conversation>),
 }
 
 impl Target {
@@ -67,6 +71,7 @@ impl Target {
         match self {
             Target::File(session) => RowKey::File(session.path.clone()),
             Target::Shell(entry) => RowKey::Shell(entry.id.clone()),
+            Target::Claude(conversation) => RowKey::File(conversation.path.clone()),
         }
     }
 }
@@ -129,6 +134,16 @@ impl SessionsView {
     ) -> Self {
         let mut this = Self::empty(cwd, current_session_file, session, window, cx);
         this.open_tabs = open_tabs;
+        this.claude.profile = super::claude::profile_for(&this.cwd);
+        this.claude.source = crate::features::claude_profile::import::source_config();
+        // A Claude Code tab's screen lists Claude Code's conversations.
+        if this
+            .session
+            .as_ref()
+            .is_some_and(|tab| tab.read(cx).claude())
+        {
+            this.listing = Listing::Claude;
+        }
         this.source = this.decide(cx);
         this.reload(cx);
         this
@@ -161,6 +176,8 @@ impl SessionsView {
             cwd,
             current: current_session_file,
             scope: Scope::Project,
+            listing: Listing::Gentle,
+            claude: Default::default(),
             session,
             source: Source::Files,
             sessions: Vec::new(),
@@ -194,6 +211,13 @@ impl SessionsView {
 
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         self.error = None;
+        if self.listing == Listing::Claude {
+            // A finished import's result gives way to a fresh look.
+            if matches!(self.claude.import, super::claude::ImportState::Done(_)) {
+                self.claude.import = super::claude::ImportState::Hidden;
+            }
+            return self.reload_claude(cx);
+        }
         match self.source {
             Source::Files => self.reload_files(cx),
             Source::Shell => self.list_page(false, cx),
@@ -349,6 +373,7 @@ impl SessionsView {
             self.scope = scope;
             self.sessions.clear();
             self.entries.clear();
+            self.claude.conversations.clear();
             self.next_cursor = None;
             self.reload(cx);
         }
@@ -360,6 +385,7 @@ impl SessionsView {
         match row {
             Row::File(session) => self.current_rows.contains(&session.path),
             Row::Shell(entry) => entry.current,
+            Row::Claude(conversation) => self.claude.current_rows.contains(&conversation.path),
         }
     }
 
@@ -368,8 +394,19 @@ impl SessionsView {
         matches!(&self.pending, Some(Pending::Switch { entry: e, .. }) if e.id == entry.id)
     }
 
+    /// Whether the list shown is still loading.
+    pub(super) fn is_loading(&self) -> bool {
+        match self.listing {
+            Listing::Claude => self.claude.loading,
+            Listing::Gentle => self.loading,
+        }
+    }
+
     /// How many sessions are listed (loaded pages, for Gentle Shell).
     pub(super) fn count(&self) -> usize {
+        if self.listing == Listing::Claude {
+            return self.claude.conversations.len();
+        }
         match self.source {
             Source::Shell => self.entries.len(),
             Source::Undecided | Source::Files => self.sessions.len(),
@@ -378,11 +415,22 @@ impl SessionsView {
 
     /// Whether Gentle Shell has older sessions than the pages shown.
     pub(super) fn has_more(&self) -> bool {
-        self.source == Source::Shell && self.next_cursor.is_some()
+        self.listing == Listing::Gentle
+            && self.source == Source::Shell
+            && self.next_cursor.is_some()
     }
 
     pub(super) fn visible(&self, cx: &App) -> Vec<Row<'_>> {
         let query = self.filter.read(cx).value().trim().to_lowercase();
+        if self.listing == Listing::Claude {
+            return self
+                .claude
+                .conversations
+                .iter()
+                .filter(|c| c.matches(&query))
+                .map(Row::Claude)
+                .collect();
+        }
         match self.source {
             Source::Shell => self
                 .entries
@@ -410,6 +458,7 @@ impl SessionsView {
         match target {
             Target::File(session) => self.open(session, cx),
             Target::Shell(entry) => self.open_entry(entry, cx),
+            Target::Claude(conversation) => self.open_claude(conversation, cx),
         }
     }
 

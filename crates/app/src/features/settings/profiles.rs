@@ -41,6 +41,9 @@ pub(super) struct ProfilesUi {
     renaming: Option<Renaming>,
     /// The profile whose removal waits for confirmation.
     removing: Option<String>,
+    /// The profile the user's Claude Code conversations are being brought
+    /// into, and that import.
+    importing: Option<(String, Task<()>)>,
 }
 
 struct Renaming {
@@ -73,6 +76,7 @@ impl ProfilesUi {
             _new_name: subscription,
             renaming: None,
             removing: None,
+            importing: None,
         }
     }
 
@@ -122,6 +126,38 @@ impl SettingsView {
             }
         });
         self.profiles.checks.push(task);
+    }
+
+    /// Bring the user's own Claude Code conversations (`~/.claude`) into
+    /// profile `id`, then say what it did.
+    fn import_conversations(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.profiles.importing.is_some() {
+            return;
+        }
+        let (Some(profile), Some(from)) = (
+            claude_profile::engine_profile(&id),
+            claude_profile::import::source_config(),
+        ) else {
+            return;
+        };
+        self.profiles.note = Some((language::text(cx, "settings.profiles.import_running"), true));
+        let task = cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let items = claude_profile::import::plan(&from, &profile);
+                    claude_profile::import::run(&profile, &items, |_, _| {})
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.profiles.importing = None;
+                let text = claude_profile::import::describe(&outcome, cx);
+                this.profiles.note = Some((text, outcome.failed == 0 && outcome.error.is_none()));
+                cx.notify();
+            });
+        });
+        self.profiles.importing = Some((id, task));
+        cx.notify();
     }
 
     fn profiles_failed(&mut self, key: &'static str, error: impl std::fmt::Display, cx: &App) {
@@ -373,6 +409,12 @@ impl SettingsView {
                 ),
         };
         let sign_in = profile.id.clone();
+        let import = profile.id.clone();
+        let importing = self
+            .profiles
+            .importing
+            .as_ref()
+            .is_some_and(|(id, _)| *id == profile.id);
         let (rename, rename_name) = (profile.id.clone(), name);
         let remove = profile.id.clone();
         h_flex()
@@ -405,6 +447,17 @@ impl SettingsView {
                                 .tooltip(language::text(cx, "settings.profiles.sign_in_tooltip"))
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(SettingsEvent::SignInProfile(sign_in.clone()))
+                                })),
+                        )
+                        .child(
+                            ActionButton::new(("claude-profile-import", index))
+                                .ghost()
+                                .small()
+                                .icon(Icon::new(IconName::Download))
+                                .loading(importing)
+                                .tooltip(language::text(cx, "settings.profiles.import_tooltip"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.import_conversations(import.clone(), cx)
                                 })),
                         )
                         .child(

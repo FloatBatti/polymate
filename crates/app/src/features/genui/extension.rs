@@ -3,7 +3,8 @@
 //! user's edits through. Shipped inside the app and written to its data
 //! folder, where every Pi agent tab loads it with `--extension`. Claude Code
 //! tabs run the same file through `gentle-ui-mcp.mjs`, an MCP server under
-//! Node written next to it (`pi_rpc::genui`).
+//! Node written next to it (`pi_rpc::genui`), which also serves Gentle
+//! Shell's design tools from its installed package when there is one.
 
 use std::path::{Path, PathBuf};
 

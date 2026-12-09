@@ -17,12 +17,13 @@ use gpui_kit::{
 use pi_rpc::desktop_rpc::{DesktopErrorCode, SessionEntry, SessionsScope};
 use pi_rpc::file_cache::FileCache;
 
+use super::claude::ImportState;
 use super::discovery::{find_session, list_sessions};
 use super::manage::{DeleteError, RenameError, append_name, delete_blocker, trash_session};
 use super::render::first_message_line;
 use super::summary::{cached_summary_in, summarize};
 use super::view::{Row, choose_source, current_rows, opens_elsewhere, switch_scope};
-use super::{Scope, SessionsEvent, SessionsView, Source};
+use super::{Listing, Scope, SessionsEvent, SessionsView, Source};
 use crate::features::session::{ReadFailure, ReadSupport};
 
 fn read_summary(path: &Path) -> Option<SessionSummary> {
@@ -379,6 +380,7 @@ fn other_projects_open_in_a_new_tab() {
 struct Host {
     view: Entity<SessionsView>,
     closed: usize,
+    opened: Vec<(PathBuf, PathBuf)>,
     _subscription: Subscription,
 }
 
@@ -412,6 +414,7 @@ fn a_shell_listing_renders_and_its_current_session_closes(cx: &mut TestAppContex
         Host {
             view,
             closed: 0,
+            opened: Vec::new(),
             _subscription: subscription,
         }
     });
@@ -754,4 +757,148 @@ fn a_row_renames_its_session_file(cx: &mut TestAppContext) {
     let shown = cx.update(|_, cx| view.read(cx).sessions[0].name.clone());
     assert_eq!(shown.as_deref(), Some("Login fixes"));
     assert!(cx.update(|_, cx| view.read(cx).renaming.is_none()));
+}
+
+/// A Claude Code transcript under `config`, run in `cwd`.
+fn claude_transcript(config: &Path, folder: &str, id: &str, cwd: &Path, text: &str) -> PathBuf {
+    let path = config
+        .join("projects")
+        .join(folder)
+        .join(format!("{id}.jsonl"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let record = serde_json::json!({"type": "user", "cwd": cwd, "message": {"content": text}});
+    std::fs::write(&path, format!("{record}\n")).unwrap();
+    path
+}
+
+const CLAUDE_A: &str = "4101518f-899d-4c0a-a6f8-ebf23c162a12";
+const CLAUDE_B: &str = "510e7c5e-2126-4d9a-8fcb-b6d8d490c553";
+const CLAUDE_C: &str = "6ca95ea6-d1ba-47f2-9222-ae9b240d6243";
+
+/// The Claude Code listing of `work` on `profile`, importing from `from`.
+fn claude_view<'a>(
+    work: &Path,
+    profile: &crate::features::claude_profile::Profile,
+    from: &Path,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Host>, &'a mut gpui_kit::VisualTestContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (work, profile, from) = (work.to_path_buf(), profile.clone(), from.to_path_buf());
+    cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| {
+            let mut view = SessionsView::empty(work, None, None, window, cx);
+            view.claude.profile = Some(profile);
+            view.claude.source = Some(from);
+            view.set_listing(Listing::Claude, cx);
+            view
+        });
+        let subscription =
+            cx.subscribe(
+                &view,
+                |host: &mut Host, _, event: &SessionsEvent, _| match event {
+                    SessionsEvent::Close => host.closed += 1,
+                    SessionsEvent::OpenClaude { path, cwd } => {
+                        host.opened.push((path.clone(), cwd.clone()))
+                    }
+                    _ => {}
+                },
+            );
+        Host {
+            view,
+            closed: 0,
+            opened: Vec::new(),
+            _subscription: subscription,
+        }
+    })
+}
+
+#[gpui::test]
+fn claude_code_s_conversations_are_listed_and_imported(cx: &mut TestAppContext) {
+    let dir = TempDir::new("claude-listing");
+    let work = dir.0.join("work");
+    let other = dir.0.join("other");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let profile =
+        crate::features::claude_profile::Profile::at(&dir.0.join("profiles"), "default").unwrap();
+    let from = dir.0.join("home").join(".claude");
+    claude_transcript(
+        &profile.claude_dir(),
+        "C--work",
+        CLAUDE_A,
+        &work,
+        "Already here",
+    );
+    claude_transcript(&from, "C--work", CLAUDE_B, &work, "From Claude Desktop");
+    claude_transcript(&from, "C--other", CLAUDE_C, &other, "Another project");
+
+    let (host, cx) = claude_view(&work, &profile, &from, cx);
+    cx.run_until_parked();
+    let view = cx.update(|_, cx| host.read(cx).view.clone());
+    let read = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|_, cx| {
+            let view = view.read(cx);
+            let titles: Vec<String> = view
+                .claude
+                .conversations
+                .iter()
+                .map(|c| c.title())
+                .collect();
+            (titles, view.claude.import.clone())
+        })
+    };
+    // This project's conversation, and an offer to bring the other two.
+    let (titles, import) = read(cx);
+    assert_eq!(titles, ["Already here"]);
+    assert_eq!(import, ImportState::Ready { copy: 2, keep: 0 });
+    assert!(cx.debug_bounds("sessions-claude-import").is_some());
+    assert!(cx.debug_bounds("session-row-0").is_some());
+
+    cx.update(|_, cx| view.update(cx, |view, cx| view.start_import(cx)));
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    let (titles, import) = read(cx);
+    assert_eq!(titles.len(), 2, "{titles:?}");
+    assert!(
+        matches!(import, ImportState::Done(ref outcome) if outcome.copied == 2),
+        "{import:?}"
+    );
+    // The user's folder is as it was.
+    assert_eq!(
+        gentle_core::claude_code::conversations::list(&from).len(),
+        2
+    );
+
+    cx.update(|_, cx| view.update(cx, |view, cx| view.set_scope(Scope::All, cx)));
+    cx.run_until_parked();
+    let (titles, import) = read(cx);
+    assert_eq!(titles.len(), 3);
+    assert_eq!(import, ImportState::Ready { copy: 0, keep: 0 });
+
+    // A row resumes its conversation in its own folder.
+    let at = cx.debug_bounds("session-row-0").unwrap().center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+    let opened = cx.update(|_, cx| host.read(cx).opened.clone());
+    assert_eq!(opened.len(), 1);
+    assert!(opened[0].0.starts_with(profile.claude_dir()));
+    assert!(opened[0].1 == work || opened[0].1 == other);
+}
+
+#[gpui::test]
+fn a_claude_listing_without_conversations_of_the_user_offers_nothing(cx: &mut TestAppContext) {
+    let dir = TempDir::new("claude-nothing");
+    let profile =
+        crate::features::claude_profile::Profile::at(&dir.0.join("profiles"), "default").unwrap();
+    let (host, cx) = claude_view(&dir.0, &profile, &dir.0.join("no-claude"), cx);
+    cx.run_until_parked();
+    let import = cx.update(|_, cx| host.read(cx).view.read(cx).claude.import.clone());
+    assert_eq!(import, ImportState::Hidden);
+    assert!(cx.debug_bounds("sessions-claude-import").is_none());
+    assert!(cx.debug_bounds("session-row-0").is_none());
 }

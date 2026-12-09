@@ -6,7 +6,10 @@
 //! next to the server, and the tab's channel is in Claude Code's
 //! environment, which the server inherits: the command line carries no
 //! JSON, line break or token. Its results carry the surface in
-//! `_meta.batrix.details`, which the app reads and the model never sees.
+//! `_meta.polymate.details`, which the app reads and the model never sees.
+//! With Gentle Shell installed, the server also runs its design extension
+//! from Gentle Shell's own package (`design_extension`): `gentle_design` and
+//! `gentle_design_comments`, whose canvas the app shows from the result.
 //!
 //! What the user does in a panel goes back through a local channel: the app
 //! listens on `127.0.0.1` (a port per tab), the server connects with the
@@ -27,16 +30,37 @@ use crate::claude::Engine;
 use crate::{Incoming, PiProcess, UiMethod, UiRequest};
 
 /// The MCP server's name in the config, and so the tool's prefix.
-pub const SERVER: &str = "batrix";
+pub const SERVER: &str = "polymate";
 
 /// The tool as Claude Code names it.
 pub const TOOL: &str = gentle_core::claude_code::GENUI_TOOL;
+
+/// Gentle Shell's design tools as Claude Code names them.
+pub const DESIGN_TOOL: &str = gentle_core::claude_code::DESIGN_TOOL;
+pub const DESIGN_COMMENTS_TOOL: &str = gentle_core::claude_code::DESIGN_COMMENTS_TOOL;
+
+/// Where the server finds Gentle Shell's design extension
+/// (`extensions/gentle-design.ts` in its npm package), when it is installed.
+pub const DESIGN_ENV: &str = "POLYMATE_GENTLE_DESIGN";
+
+/// Gentle Shell's design extension for a tab in `cwd`: in the package of the
+/// Gentle Shell the app runs there, when it ships one.
+pub fn design_extension(cwd: &Path) -> Option<PathBuf> {
+    let spec = crate::resolve_backend(cwd).ok()?;
+    let extension = crate::gentle_pi_root(&spec)?
+        .join("extensions")
+        .join("gentle-design.ts");
+    extension.is_file().then_some(extension)
+}
 
 /// How long a tab waits for its server to connect back.
 const CONNECT_WITHIN: Duration = Duration::from_secs(60);
 
 /// How long one connection has to send its token line.
 const PROOF_WITHIN: Duration = Duration::from_secs(5);
+
+/// How long a write to the server may wait for it to read.
+const SEND_WITHIN: Duration = Duration::from_secs(2);
 
 /// The longest token line taken: `{"token":"<32 hex>"}` is 44 bytes.
 const PROOF_BYTES: usize = 256;
@@ -129,15 +153,19 @@ pub struct Launch {
 /// (`proactive`, `asked` or `off`): the server, the tool allowed without a
 /// prompt (it only shows things in the app), and what the model is told,
 /// after the app's own instructions (`host`), if any: Claude Code reads one
-/// `--append-system-prompt-file`, the last. The config and the prompt are
-/// files written next to the server; an error means they could not be
-/// written (the tab then has no panels).
+/// `--append-system-prompt-file`, the last. With `design`, Gentle Shell's
+/// design extension, the server runs it too: its tools need no prompt
+/// either (the canvas is local and the app shows it, never the system
+/// browser). The config and the prompt are files written next to the
+/// server; an error means they could not be written (the tab then has no
+/// panels).
 pub fn launch(
     server: &Server,
     channel: &Channel,
     mode: &str,
     cwd: &Path,
     host: Option<&str>,
+    design: Option<&Path>,
 ) -> std::io::Result<Launch> {
     let dir = server
         .adapter
@@ -157,40 +185,40 @@ pub fn launch(
         _ => "proactive",
     };
     let (said, app) = match host {
-        Some(host) => (
-            format!(
-                "{}
-
-{}",
-                host.trim_end(),
-                prompt(mode)
-            ),
-            "-app",
-        ),
+        Some(host) => (format!("{}\n\n{}", host.trim_end(), prompt(mode)), "-app"),
         None => (prompt(mode), ""),
     };
     let prompt_path = dir.join(format!("gentle-ui-prompt-{policy}{app}.md"));
     write_atomic(&prompt_path, &said)?;
+    let allowed = match design {
+        Some(_) => format!("{TOOL},{DESIGN_TOOL},{DESIGN_COMMENTS_TOOL}"),
+        None => TOOL.to_string(),
+    };
     let args = vec![
         "--mcp-config".into(),
         text(&config_path),
         "--allowedTools".into(),
-        TOOL.into(),
+        allowed,
         "--append-system-prompt-file".into(),
         text(&prompt_path),
     ];
     if args.iter().any(|arg| arg.contains(['\n', '\r'])) {
         return Err(std::io::Error::other("a path holds a line break"));
     }
-    Ok(Launch {
-        args,
-        env: vec![
-            (gentle_core::genui::mode::ENV.into(), mode.into()),
-            ("BATRIX_GENUI_CWD".into(), cwd.as_os_str().to_owned()),
-            ("BATRIX_GENUI_PORT".into(), channel.port.to_string().into()),
-            ("BATRIX_GENUI_TOKEN".into(), channel.token.clone().into()),
-        ],
-    })
+    let mut env: Vec<(String, OsString)> = vec![
+        (gentle_core::genui::mode::ENV.into(), mode.into()),
+        ("POLYMATE_GENUI_CWD".into(), cwd.as_os_str().to_owned()),
+        (
+            "POLYMATE_GENUI_PORT".into(),
+            channel.port.to_string().into(),
+        ),
+        ("POLYMATE_GENUI_TOKEN".into(), channel.token.clone().into()),
+    ];
+    if let Some(design) = design {
+        env.push((DESIGN_ENV.into(), design.as_os_str().to_owned()));
+        env.push(("GENTLE_DESIGN_OPEN_BROWSER".into(), "0".into()));
+    }
+    Ok(Launch { args, env })
 }
 
 /// Write `content` to `path` unless it is there already, through a
@@ -244,7 +272,7 @@ pub fn prompt(mode: &str) -> String {
         _ => PROACTIVE.iter().map(|rule| named(rule)).collect(),
     };
     format!(
-        "The user works in the batrix-ai desktop app, which can show interactive panels in the conversation: diagrams, sequence diagrams, data models, state machines, timelines, tables, forms, checklists, kanban boards, charts, change reviews and html pages. Its tool is `{TOOL}` (load it with ToolSearch before its first use; its description says how to use it).\n{}\n{PLAN_RULE}",
+        "The user works in the polymate desktop app, which can show interactive panels in the conversation: diagrams, sequence diagrams, data models, state machines, timelines, tables, forms, checklists, kanban boards, charts, change reviews and html pages. Its tool is `{TOOL}` (load it with ToolSearch before its first use; its description says how to use it).\n{}\n{PLAN_RULE}",
         policy.join("\n")
     )
 }
@@ -256,7 +284,7 @@ pub(crate) fn serve(channel: Channel, engine: Arc<Engine>, process: Weak<PiProce
     let Some(stream) = accept(&channel) else {
         return;
     };
-    let Ok(writer) = stream.try_clone() else {
+    let Ok(writer) = writer(&stream) else {
         return;
     };
     engine.connect_genui(writer);
@@ -335,10 +363,29 @@ fn proves(stream: &TcpStream, token: &str, until: Instant) -> bool {
     proved && stream.set_read_timeout(None).is_ok()
 }
 
+/// The writing end of the server's `stream`: a write the server does not
+/// read within `SEND_WITHIN` fails, so a stalled server never holds the
+/// thread that tells it a turn's state (the one reading Claude Code).
+fn writer(stream: &TcpStream) -> std::io::Result<TcpStream> {
+    let writer = stream.try_clone()?;
+    writer.set_write_timeout(Some(SEND_WITHIN))?;
+    Ok(writer)
+}
+
 /// One panel event for the server: the command's arguments, and whether
 /// the agent is between turns (a message then starts one).
 pub(crate) fn event_line(seq: u64, args: &str, idle: bool) -> Vec<u8> {
     let mut line = json!({"seq": seq, "args": args, "idle": idle})
+        .to_string()
+        .into_bytes();
+    line.push(b'\n');
+    line
+}
+
+/// The tab's turn started (`idle` false) or ended, for the server: what
+/// Gentle Shell's design tools take for Pi's `isIdle`.
+pub(crate) fn state_line(idle: bool) -> Vec<u8> {
+    let mut line = json!({"type": "state", "idle": idle})
         .to_string()
         .into_bytes();
     line.push(b'\n');
@@ -448,7 +495,7 @@ mod tests {
             adapter: dir.join("gentle-ui-mcp.mjs"),
             extension: dir.join("gentle-ui.ts"),
         };
-        let tab = launch(&server, &channel, "asked", Path::new("project"), None).unwrap();
+        let tab = launch(&server, &channel, "asked", Path::new("project"), None, None).unwrap();
         let args = &tab.args;
         assert_eq!(args[0], "--mcp-config");
         assert_eq!(Path::new(&args[1]), dir.join(CONFIG_FILE));
@@ -460,7 +507,7 @@ mod tests {
         assert_eq!(entry["args"][3], server.extension.to_str().unwrap());
         // Nothing of the tab's is in the config: no environment, port or token.
         assert_eq!(entry.get("env"), None);
-        assert!(!text.contains(&channel.token) && !text.contains("BATRIX_GENUI"));
+        assert!(!text.contains(&channel.token) && !text.contains("POLYMATE_GENUI"));
         assert_eq!(&args[2..4], ["--allowedTools", TOOL]);
         assert_eq!(args[4], "--append-system-prompt-file");
         assert_eq!(std::fs::read_to_string(&args[5]).unwrap(), prompt("asked"));
@@ -471,17 +518,17 @@ mod tests {
         }
         // The tab's channel is in Claude Code's environment.
         assert_eq!(env_of(&tab, "GENTLE_UI_MODE"), Some("asked"));
-        assert_eq!(env_of(&tab, "BATRIX_GENUI_CWD"), Some("project"));
+        assert_eq!(env_of(&tab, "POLYMATE_GENUI_CWD"), Some("project"));
         let port = channel.port.to_string();
-        assert_eq!(env_of(&tab, "BATRIX_GENUI_PORT"), Some(port.as_str()));
+        assert_eq!(env_of(&tab, "POLYMATE_GENUI_PORT"), Some(port.as_str()));
         assert_eq!(
-            env_of(&tab, "BATRIX_GENUI_TOKEN"),
+            env_of(&tab, "POLYMATE_GENUI_TOKEN"),
             Some(channel.token.as_str())
         );
 
         // Another tab shares the config, with its own prompt and token.
         let other = Channel::open().unwrap();
-        let off = launch(&server, &other, "off", Path::new("elsewhere"), None).unwrap();
+        let off = launch(&server, &other, "off", Path::new("elsewhere"), None, None).unwrap();
         assert_eq!(off.args[1], args[1]);
         assert_eq!(std::fs::read_to_string(&off.args[1]).unwrap(), text);
         assert_eq!(
@@ -489,7 +536,7 @@ mod tests {
             prompt("off")
         );
         assert_eq!(
-            env_of(&off, "BATRIX_GENUI_TOKEN"),
+            env_of(&off, "POLYMATE_GENUI_TOKEN"),
             Some(other.token.as_str())
         );
         // Tokens are fresh per tab.
@@ -507,6 +554,7 @@ mod tests {
                 "App rules.
 ",
             ),
+            None,
         )
         .unwrap();
         assert_eq!(hosted.args[4], "--append-system-prompt-file");
@@ -532,8 +580,72 @@ mod tests {
             adapter: PathBuf::from("gentle-ui-mcp.mjs"),
             ..server
         };
-        assert!(launch(&nowhere, &channel, "asked", Path::new("project"), None).is_err());
+        assert!(
+            launch(
+                &nowhere,
+                &channel,
+                "asked",
+                Path::new("project"),
+                None,
+                None
+            )
+            .is_err()
+        );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With Gentle Shell installed, a tab's server also runs its design
+    /// extension, named in the environment, and its tools need no prompt;
+    /// the canvas never opens the system browser (the app shows it).
+    #[test]
+    fn a_tab_with_gentle_shell_gets_its_design_tools() {
+        let dir = scratch("design-launch");
+        let channel = Channel::open().unwrap();
+        let server = Server {
+            node: PathBuf::from("node"),
+            adapter: dir.join("gentle-ui-mcp.mjs"),
+            extension: dir.join("gentle-ui.ts"),
+        };
+        let design = dir.join("gentle-pi/extensions/gentle-design.ts");
+        let tab = launch(
+            &server,
+            &channel,
+            "asked",
+            Path::new("project"),
+            None,
+            Some(&design),
+        )
+        .unwrap();
+        assert_eq!(
+            &tab.args[2..4],
+            [
+                "--allowedTools",
+                &format!("{TOOL},{DESIGN_TOOL},{DESIGN_COMMENTS_TOOL}")
+            ]
+        );
+        assert_eq!(env_of(&tab, DESIGN_ENV), design.to_str());
+        assert_eq!(env_of(&tab, "GENTLE_DESIGN_OPEN_BROWSER"), Some("0"));
+        // The config stays the same for every tab.
+        let plain = launch(&server, &channel, "asked", Path::new("project"), None, None).unwrap();
+        assert_eq!(plain.args[1], tab.args[1]);
+        assert_eq!(&plain.args[2..4], ["--allowedTools", TOOL]);
+        assert_eq!(env_of(&plain, DESIGN_ENV), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The server starts on every Node the app accepts (22.6 and later):
+    /// `stripTypeScriptTypes` (Node 22.13 and 23.2) is looked up, never
+    /// imported by name, which would fail the whole module on an older one.
+    #[test]
+    fn the_server_imports_no_newer_node_api_by_name() {
+        let source = include_str!("../../app/src/features/genui/gentle-ui-mcp.mjs");
+        for line in source.lines() {
+            assert!(
+                !(line.trim_start().starts_with("import") && line.contains("stripTypeScriptTypes")),
+                "{line}"
+            );
+        }
+        assert!(source.contains("typeof nodeModule.stripTypeScriptTypes === \"function\""));
     }
 
     /// Node 22.6 or later on this machine's PATH, else `None` (the test
@@ -549,6 +661,243 @@ mod tests {
         let major: u32 = parts.next()?.parse().ok()?;
         let minor: u32 = parts.next()?.parse().ok()?;
         (major > 22 || (major == 22 && minor >= 6)).then_some(node)
+    }
+
+    /// A design extension where Gentle Shell installs it (under
+    /// `node_modules`, whose TypeScript Node does not strip itself), with
+    /// what the server takes from the real one: its tools, the canvas URL in
+    /// a result, a comment for the session, the prompt hint and the stop at
+    /// shutdown.
+    fn fake_design(root: &Path) -> PathBuf {
+        let package = root.join("node_modules/gentle-pi");
+        std::fs::create_dir_all(package.join("extensions")).unwrap();
+        std::fs::create_dir_all(package.join("lib")).unwrap();
+        std::fs::write(
+            package.join("lib/gentle-design.ts"),
+            "export const DESIGN_PROMPT_HINT: string = \"Gentle Design: use the gentle-design skill; call the gentle_design tool (action \\\"list\\\") first.\";\n",
+        )
+        .unwrap();
+        let extension = package.join("extensions/gentle-design.ts");
+        std::fs::write(
+            &extension,
+            r#"import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Type } from "typebox";
+type Pi = { registerTool(tool: unknown): void; on(event: string, handler: () => void): void; sendUserMessage(content: unknown, options?: unknown): void };
+export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string | undefined> } = {}): void {
+	const env = deps.env ?? process.env;
+	let cwd = "";
+	// As the real one, it keeps the context of a call and asks it later.
+	let latest: { isIdle(): boolean } | undefined;
+	pi.registerTool({
+		name: "gentle_design",
+		description: "Drive the canvas; then call gentle_design_comments.",
+		parameters: Type.Object({ action: Type.Union([Type.Literal("open"), Type.Literal("stop"), Type.Literal("idle")]), ids: Type.Optional(Type.Array(Type.String())) }),
+		async execute(_id: string, params: { action: string }, _signal: unknown, _update: unknown, ctx: { cwd: string; isIdle(): boolean }) {
+			if (params.action === "idle") return { content: [{ type: "text", text: "idle" }], details: { idle: ctx.isIdle(), stored: latest?.isIdle() ?? null } };
+			cwd = ctx.cwd;
+			latest = ctx;
+			const url = "http://127.0.0.1:5000/t/d/login/";
+			pi.sendUserMessage([{ type: "text", text: "Canvas comment: bigger button. Resolve it with gentle_design_comments." }, { type: "image", data: "AAAA", mimeType: "image/png" }]);
+			return { content: [{ type: "text", text: `Design canvas: ${url} (gentle_design)` }], details: { url, opened: false, browserDisabled: env.GENTLE_DESIGN_OPEN_BROWSER === "0" } };
+		},
+	});
+	pi.registerTool({ name: "gentle_design_comments", description: "Comments.", parameters: Type.Object({ action: Type.String() }), async execute() { return { content: [{ type: "text", text: "none" }], details: {} }; } });
+	pi.on("session_shutdown", () => { if (cwd) writeFileSync(join(cwd, "stopped"), "yes"); });
+}
+"#,
+        )
+        .unwrap();
+        extension
+    }
+
+    /// The server with Gentle Shell's design extension: its tools served as
+    /// `design` and `design_comments` beside `ui`, every text naming them as
+    /// Claude Code does, the design skill's hint as instructions only while
+    /// the skill is installed, the canvas in `_meta`, a canvas comment sent
+    /// to the app as the user's message, the turn's state as the app reports
+    /// it, and the canvas stopped when the tab ends.
+    #[test]
+    fn the_server_runs_gentle_shells_design_and_relays_its_comments() {
+        use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+        let Some(node) = node() else {
+            eprintln!("skipped: Node.js 22.6+ is not on PATH");
+            return;
+        };
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/src/features/genui");
+        let dir = scratch("design-node");
+        for file in ["gentle-ui-mcp.mjs", "gentle-ui.ts"] {
+            std::fs::copy(source.join(file), dir.join(file)).unwrap();
+        }
+        let design = fake_design(&dir);
+        let project = dir.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        // Claude Code's folder, with the design skill and without it.
+        let with_skill = dir.join("claude");
+        std::fs::create_dir_all(with_skill.join("skills/design")).unwrap();
+        std::fs::write(
+            with_skill.join("skills/design/SKILL.md"),
+            "---\nname: design\n---\n",
+        )
+        .unwrap();
+        let without_skill = dir.join("claude-bare");
+        std::fs::create_dir_all(&without_skill).unwrap();
+        let mcp = Server {
+            node,
+            adapter: dir.join("gentle-ui-mcp.mjs"),
+            extension: dir.join("gentle-ui.ts"),
+        };
+        // Run it as Claude Code does, with Claude Code's folder `claude`.
+        let start = |channel: &Channel,
+                     claude: &Path|
+         -> (Child, ChildStdin, BufReader<ChildStdout>) {
+            let tab = launch(&mcp, channel, "proactive", &project, None, Some(&design)).unwrap();
+            let config: Value =
+                serde_json::from_str(&std::fs::read_to_string(&tab.args[1]).unwrap()).unwrap();
+            let entry = &config["mcpServers"][SERVER];
+            let mut child = Command::new(entry["command"].as_str().unwrap())
+                .args(
+                    entry["args"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|arg| arg.as_str().unwrap()),
+                )
+                .envs(tab.env.iter().map(|(key, value)| (key, value)))
+                .env("CLAUDE_CONFIG_DIR", claude)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let stdin = child.stdin.take().unwrap();
+            let stdout = BufReader::new(child.stdout.take().unwrap());
+            (child, stdin, stdout)
+        };
+        let ask = |stdin: &mut ChildStdin, stdout: &mut BufReader<ChildStdout>, request: Value| {
+            writeln!(stdin, "{request}").unwrap();
+            let mut line = String::new();
+            stdout.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+
+        // Without the design skill the model gets no hint about it.
+        let bare = Channel::open().unwrap();
+        let (mut other, mut other_in, mut other_out) = start(&bare, &without_skill);
+        let started = ask(
+            &mut other_in,
+            &mut other_out,
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        );
+        assert_eq!(started["result"].get("instructions"), None, "{started}");
+        drop(other_in);
+        let _ = other.wait();
+
+        let channel = Channel::open().unwrap();
+        let (mut server, mut stdin, mut stdout) = start(&channel, &with_skill);
+        let mut call = |request: Value| ask(&mut stdin, &mut stdout, request);
+
+        let started =
+            call(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}));
+        let hint = started["result"]["instructions"].as_str().unwrap();
+        assert!(
+            hint.contains(DESIGN_TOOL) && hint.contains("the design skill"),
+            "{hint}"
+        );
+        assert!(
+            !hint.contains("gentle_design") && !hint.contains("gentle-design"),
+            "{hint}"
+        );
+        let listed = call(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        let names: Vec<_> = tools.iter().map(|tool| tool["name"].clone()).collect();
+        assert_eq!(
+            names,
+            [json!("ui"), json!("design"), json!("design_comments")]
+        );
+        let described = tools[1]["description"].as_str().unwrap();
+        assert!(described.contains(DESIGN_COMMENTS_TOOL), "{described}");
+        assert!(!described.contains("gentle_design"), "{described}");
+        assert_eq!(
+            tools[1]["inputSchema"]["properties"]["action"]["anyOf"][0]["const"],
+            "open"
+        );
+
+        let opened = call(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "design", "arguments": {"action": "open"}}}));
+        let details = &opened["result"]["_meta"]["polymate"]["details"];
+        assert_eq!(details["url"], "http://127.0.0.1:5000/t/d/login/");
+        assert_eq!(
+            details["browserDisabled"], true,
+            "the system browser stays closed"
+        );
+        let text = opened["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains(DESIGN_TOOL) && !text.contains("gentle_design"),
+            "{text}"
+        );
+
+        // The comment goes up the channel as the user's message.
+        let link = accept(&channel).expect("the server connects with its token");
+        let mut line = String::new();
+        BufReader::new(link.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let message: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(message["type"], "message");
+        let said = message["content"][0]["text"].as_str().unwrap();
+        assert!(
+            said.contains(DESIGN_COMMENTS_TOOL) && !said.contains("gentle_design"),
+            "{said}"
+        );
+        assert_eq!(
+            message["content"][1],
+            json!({"type": "image", "data": "AAAA", "mimeType": "image/png"})
+        );
+
+        // Idle until the app says a turn runs, and again once it ends: in a
+        // new call's context and in the one kept from the `open` call, which
+        // reads the state when asked, as Pi's does.
+        let mut id = 10;
+        let mut idle = || {
+            id += 1;
+            let answer = call(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {"name": "design", "arguments": {"action": "idle"}}}));
+            let details = &answer["result"]["_meta"]["polymate"]["details"];
+            (details["idle"].clone(), details["stored"].clone())
+        };
+        assert_eq!(idle(), (json!(true), json!(true)));
+        let mut writer = link.try_clone().unwrap();
+        for state in [false, true] {
+            writeln!(writer, "{}", json!({"type": "state", "idle": state})).unwrap();
+            let heard = (0..100).any(|_| {
+                if idle() == (json!(state), json!(state)) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+                false
+            });
+            assert!(
+                heard,
+                "the server takes the app's state, in kept contexts too: idle {state}"
+            );
+        }
+
+        // The tab ends: the canvas stops before the server exits.
+        drop(stdin);
+        let _ = server.wait();
+        assert_eq!(
+            std::fs::read_to_string(project.join("stopped"))
+                .ok()
+                .as_deref(),
+            Some("yes")
+        );
+        // A state line is no panel event: nothing answered it.
+        let mut rest = String::new();
+        let _ = BufReader::new(link).read_to_string(&mut rest);
+        assert_eq!(rest, "");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The real server under Node: a kanban shown by the model carries its
@@ -578,6 +927,7 @@ mod tests {
             &channel,
             "proactive",
             Path::new(env!("CARGO_MANIFEST_DIR")),
+            None,
             None,
         )
         .unwrap();
@@ -625,7 +975,7 @@ mod tests {
             json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "ui",
             "arguments": {"action": "show", "id": "sprint", "kind": "kanban", "title": "Sprint", "spec": spec}}}),
         );
-        let details = &shown["result"]["_meta"]["batrix"]["details"];
+        let details = &shown["result"]["_meta"]["polymate"]["details"];
         assert_eq!(
             (&details["id"], &details["version"], &details["kind"]),
             (&json!("sprint"), &json!(1), &json!("kanban"))
@@ -678,7 +1028,7 @@ mod tests {
             json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "ui",
             "arguments": {"action": "update", "id": "sprint", "patch": {"cards": [{"id": "tests", "title": "Tests", "column": "todo"}]}}}}),
         );
-        let details = &updated["result"]["_meta"]["batrix"]["details"];
+        let details = &updated["result"]["_meta"]["polymate"]["details"];
         assert_eq!(details["version"], 3);
         let column = |id: &str| {
             details["spec"]["cards"]
@@ -710,6 +1060,27 @@ mod tests {
             .write_all(format!("{{\"token\":\"{token}\"}}\n").as_bytes())
             .unwrap();
         assert!(accepted.join().unwrap());
+    }
+
+    /// A server that stops reading does not hold whoever writes to it (the
+    /// thread reading Claude Code's output tells it a turn's state): the
+    /// write fails after a short while instead.
+    #[test]
+    fn a_server_that_stops_reading_does_not_hold_the_writer() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stalled = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let mut writer = writer(&stream).unwrap();
+        let (done, outcome) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let chunk = vec![b'x'; 1 << 20];
+            let failed = (0..1024).any(|_| send(&mut writer, &chunk).is_err());
+            let _ = done.send(failed);
+        });
+        let failed = outcome.recv_timeout(SEND_WITHIN * 10);
+        assert_eq!(failed, Ok(true), "the write gives up");
+        drop(stalled);
     }
 
     /// A line longer than a token's is refused as soon as it passes the

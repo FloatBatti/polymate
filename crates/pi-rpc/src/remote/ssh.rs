@@ -1,7 +1,7 @@
-//! Reaching a headless server (`batrix-ai-server`) over SSH, the way Rex
+//! Reaching a headless server (`polymate-server`) over SSH, the way Rex
 //! reaches its servers: this computer runs its own `ssh` (the person's keys,
 //! agent, `~/.ssh/config` and `known_hosts`) with the remote command
-//! `batrix-ai-server stdio`, which joins the person's server on that
+//! `polymate-server stdio`, which joins the person's server on that
 //! machine (starting it when none runs) and passes bytes both ways. The
 //! relay then runs in plain text over ssh's pipes: SSH already said who
 //! this is and encrypts, and nothing listens on the network but sshd.
@@ -23,8 +23,8 @@ use std::time::Duration;
 
 /// The server's program, on the remote PATH or where its installers put
 /// it: `~/.local/bin`, or on Windows
-/// `%LOCALAPPDATA%\Programs\batrix-ai-server`.
-pub const SERVER_PROGRAM: &str = "batrix-ai-server";
+/// `%LOCALAPPDATA%\Programs\polymate-server`.
+pub const SERVER_PROGRAM: &str = "polymate-server";
 
 /// The remote commands tried in turn, each only when the remote shell
 /// couldn't run the one before ([`missed`]):
@@ -36,10 +36,10 @@ pub const SERVER_PROGRAM: &str = "batrix-ai-server";
 ///    (`install.ps1` adds it to the account's).
 /// 3. For cmd: from where `install.ps1` puts it.
 const REMOTE_COMMANDS: [&str; 3] = [
-    "command -v batrix-ai-server >/dev/null 2>&1 && exec batrix-ai-server stdio || \
-     exec \"$HOME/.local/bin/batrix-ai-server\" stdio",
-    "batrix-ai-server stdio",
-    "\"%LOCALAPPDATA%\\Programs\\batrix-ai-server\\batrix-ai-server.exe\" stdio",
+    "command -v polymate-server >/dev/null 2>&1 && exec polymate-server stdio || \
+     exec \"$HOME/.local/bin/polymate-server\" stdio",
+    "polymate-server stdio",
+    "\"%LOCALAPPDATA%\\Programs\\polymate-server\\polymate-server.exe\" stdio",
 ];
 
 /// How long logging in and the server's `hello` may take. Starting the
@@ -218,7 +218,7 @@ mod tests {
         assert!(denied.to_string().contains("without a prompt"));
         let missing = failure(
             "box",
-            "sh: 1: exec: /home/me/.local/bin/batrix-ai-server: not found",
+            "sh: 1: exec: /home/me/.local/bin/polymate-server: not found",
         );
         assert!(missing.to_string().contains("is not installed on box"));
         // What cmd and Windows PowerShell say to the POSIX command: the
@@ -226,7 +226,7 @@ mod tests {
         for windows in [
             "'command' is not recognized as an internal or external command,",
             "The token '&&' is not a valid statement separator in this version.",
-            "The term 'batrix-ai-server' is not recognized as the name of a cmdlet",
+            "The term 'polymate-server' is not recognized as the name of a cmdlet",
         ] {
             assert!(missed(windows), "{windows}");
         }
