@@ -1,7 +1,8 @@
 //! The opening of a plain connection to a headless server, however it was
 //! reached (its local socket, SSH, the tailnet): each end sends `hello` in
 //! [`PROTOCOL_VERSION`] first; the server's adds its version,
-//! `"closeUndo": true` ([`closes_with_undo`]), the system it runs on
+//! `"closeUndo": true` ([`closes_with_undo`]), `"claude": true`
+//! ([`runs_claude`]), the system it runs on
 //! (`"os"`, [`server_os`]) and whether it keeps the machine list (`"host"`,
 //! [`is_host`]; with `"hostMoved"` where the host moved once it stepped
 //! down), and the id of this run of the server (`"instance"`, which a host
@@ -51,6 +52,14 @@ pub fn check_hello(message: &Value) -> Result<()> {
 /// say so stops the agent at once, whatever the `close` asks.
 pub fn closes_with_undo(hello: &Value) -> bool {
     hello["closeUndo"] == true
+}
+
+/// Whether the server whose `hello` this is starts Claude Code for a tab
+/// whose launch asks for it (`"claude": true`, `launch.claude` in
+/// [`super::relay::Launch`]). One that doesn't would start Gentle Shell
+/// instead, so a Claude Code tab runs from the app.
+pub fn runs_claude(hello: &Value) -> bool {
+    hello["claude"] == true
 }
 
 /// The system the server whose `hello` this is runs on, as Rust names it

@@ -33,7 +33,10 @@
 //!   ([`Launch`]: variables from [`LAUNCH_ENV`] only, never others; the
 //!   app's instructions, Pi extensions and toolchain folders, on top of the
 //!   server's own choice of `gentle-shell`), and `"resume":"<conversation
-//!   file>"` (`--session`).
+//!   file>"` (`--session`). A launch with `"claude":{"session","at","mode","hostPrompt"}`
+//!   ([`ClaudeLaunch`]) starts Claude Code instead, on the conversation the
+//!   `resume` transcript holds, else on `session` (from entry `at`), and may
+//!   add the variables of [`CLAUDE_LAUNCH_ENV`].
 //! - `{"type":"restart","session":"…","cwd":"…"}` (with `launch` and
 //!   `resume` as in `open`), to a server: stop the session's agent and start
 //!   it again, in `cwd`, under the same id. Attached clients get `detached`
@@ -159,6 +162,15 @@ pub const LAUNCH_ENV: [&str; 4] = [
     "POLYMATE_INSTANCE",
 ];
 
+/// The variables a Claude Code tab's launch may add to [`LAUNCH_ENV`]: its
+/// Claude profile (`CLAUDE_CONFIG_DIR`), the kit's state there
+/// (`POLYMATE_STATE_DIR`) and whether auto-compaction is off.
+pub const CLAUDE_LAUNCH_ENV: [&str; 3] = [
+    "CLAUDE_CONFIG_DIR",
+    "POLYMATE_STATE_DIR",
+    "DISABLE_AUTO_COMPACT",
+];
+
 /// The name `POLYMATE_INSTANCE` had before the app was renamed Polymate:
 /// a launch that names it is read as `POLYMATE_INSTANCE`, so a session saved
 /// then keeps the app's settings. It is not in [`LAUNCH_ENV`].
@@ -209,6 +221,73 @@ pub struct Launch {
     pub system_prompt: Option<String>,
     pub extensions: Vec<String>,
     pub path: Vec<String>,
+    /// Set when the agent is Claude Code rather than `gentle-shell`.
+    pub claude: Option<ClaudeLaunch>,
+}
+
+/// How a Claude Code tab's agent starts (`launch.claude`):
+/// `{"session":"…","at":"…","mode":"…","hostPrompt":"…"}`, each optional.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClaudeLaunch {
+    /// The conversation it resumes (`--resume`), unless the session's
+    /// `resume` file names one.
+    pub session: Option<String>,
+    /// The entry of `session` it goes on from, in a copy
+    /// (`--resume-session-at … --fork-session`).
+    pub at: Option<String>,
+    /// The permission mode it starts in (`--permission-mode`).
+    pub mode: Option<String>,
+    /// The app's instructions for Claude Code tabs, a file.
+    pub host_prompt: Option<String>,
+}
+
+impl ClaudeLaunch {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "session": self.session,
+            "at": self.at,
+            "mode": self.mode,
+            "hostPrompt": self.host_prompt,
+        })
+    }
+
+    /// A Claude launch as sent; why not, otherwise. Ids are Claude Code's
+    /// own (letters, digits and `-`), so none reads as another option.
+    fn parse(value: &Value) -> Result<Self, String> {
+        let id = |field: &str| match value.get(field).filter(|v| !v.is_null()) {
+            None => Ok(None),
+            Some(Value::String(id))
+                if !id.is_empty()
+                    && id.len() <= 128
+                    && !id.starts_with('-')
+                    && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') =>
+            {
+                Ok(Some(id.clone()))
+            }
+            Some(_) => Err(format!("a Claude launch's {field} must be an id")),
+        };
+        let host_prompt = match value.get("hostPrompt").filter(|v| !v.is_null()) {
+            None => None,
+            Some(Value::String(file)) if !file.is_empty() && file.len() <= PATH_LIMIT => {
+                Some(file.clone())
+            }
+            Some(_) => {
+                return Err(format!(
+                    "a Claude launch's hostPrompt must be text of 1 to {PATH_LIMIT} bytes"
+                ));
+            }
+        };
+        let launch = Self {
+            session: id("session")?,
+            at: id("at")?,
+            mode: id("mode")?,
+            host_prompt,
+        };
+        if launch.at.is_some() && launch.session.is_none() {
+            return Err("a Claude launch's at needs its session".into());
+        }
+        Ok(launch)
+    }
 }
 
 impl Launch {
@@ -227,6 +306,7 @@ impl Launch {
             "systemPrompt": self.system_prompt,
             "extensions": self.extensions,
             "path": self.path,
+            "claude": self.claude.as_ref().map(ClaudeLaunch::to_json),
         })
     }
 
@@ -245,6 +325,11 @@ impl Launch {
                 "a launch's {field} must be a list of up to {LAUNCH_LIMIT} entries"
             )),
         };
+        let claude = match value.get("claude").filter(|claude| !claude.is_null()) {
+            None => None,
+            Some(claude) if claude.is_object() => Some(ClaudeLaunch::parse(claude)?),
+            Some(_) => return Err("a launch's claude must be an object".into()),
+        };
         let env = list("env")?
             .iter()
             .map(|pair| match pair.as_array().map(Vec::as_slice) {
@@ -256,7 +341,9 @@ impl Launch {
                     if former {
                         key = "POLYMATE_INSTANCE".to_string();
                     }
-                    if !LAUNCH_ENV.contains(&key.as_str()) {
+                    let allowed = LAUNCH_ENV.contains(&key.as_str())
+                        || (claude.is_some() && CLAUDE_LAUNCH_ENV.contains(&key.as_str()));
+                    if !allowed {
                         return Err(format!("{key} is not a variable an agent may be given"));
                     }
                     let value = value
@@ -284,6 +371,7 @@ impl Launch {
             },
             extensions: texts("extensions", "extension")?,
             path: texts("path", "folder")?,
+            claude,
         })
     }
 }
@@ -2080,6 +2168,50 @@ mod tests {
         assert_eq!(ui_outcome_record(untagged.clone(), 14), Some(untagged));
     }
 
+    /// A Claude Code launch round-trips, may add its profile's variables,
+    /// and refuses ids that could read as options; without `claude`, those
+    /// variables are refused as before.
+    #[test]
+    fn a_claude_launch_round_trips_and_guards_its_fields() {
+        let launch = Launch {
+            env: vec![
+                ("GENTLE_UI_MODE".into(), "full".into()),
+                (
+                    "CLAUDE_CONFIG_DIR".into(),
+                    "/data/profiles/default/claude".into(),
+                ),
+            ],
+            claude: Some(ClaudeLaunch {
+                session: Some("0557f077-5c99".into()),
+                at: Some("c4571a60-0acd".into()),
+                mode: Some("acceptEdits".into()),
+                host_prompt: Some("/data/claude-instructions.md".into()),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(Launch::parse(&launch.to_json()), Ok(launch.clone()));
+        let plain = json!({"env": [["CLAUDE_CONFIG_DIR", "/x"]]});
+        assert!(
+            Launch::parse(&plain).is_err(),
+            "only a Claude launch sets it"
+        );
+        for claude in [
+            json!({"session": "--dangerously-skip-permissions"}),
+            json!({"session": "a b"}),
+            json!({"mode": "-x"}),
+            json!({"at": "e1"}),
+            json!({"hostPrompt": 3}),
+        ] {
+            assert!(
+                Launch::parse(&json!({"claude": claude})).is_err(),
+                "{claude}"
+            );
+        }
+        assert!(Launch::parse(&json!({"claude": "yes"})).is_err());
+        let old = json!({"env": [], "systemPrompt": null, "extensions": [], "path": []});
+        assert_eq!(Launch::parse(&old).unwrap().claude, None);
+    }
+
     #[test]
     fn a_launch_saved_before_the_rename_carries_the_instance_record() {
         let launch = Launch::parse(&json!({
@@ -2158,6 +2290,7 @@ mod tests {
             system_prompt: Some("/app/agent-instructions.md".into()),
             extensions: vec!["/app/extensions/gentle-ui.ts".into()],
             path: vec!["/app/toolchain/bin".into()],
+            claude: None,
         };
         let Ok(DeviceMessage::Open {
             launch: got,

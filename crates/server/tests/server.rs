@@ -105,6 +105,7 @@ impl Scratch {
         plain::check_hello(&hello).unwrap();
         assert_eq!(hello["server"], env!("CARGO_PKG_VERSION"));
         assert!(plain::closes_with_undo(&hello), "{hello}");
+        assert!(plain::runs_claude(&hello), "{hello}");
         (connection, hello)
     }
 

@@ -900,6 +900,8 @@ impl Server {
         hello["server"] = json!(crate::VERSION);
         // `close` with `undo` keeps the agent that long (plain::closes_with_undo).
         hello["closeUndo"] = json!(true);
+        // A launch's `claude` starts Claude Code (plain::runs_claude).
+        hello["claude"] = json!(true);
         hello["os"] = json!(std::env::consts::OS);
         let role = wire::machine_list(self.role.lock().unwrap().list());
         hello["host"] = role["host"].clone();
@@ -1559,6 +1561,11 @@ impl Server {
         launch: Option<&Launch>,
         resume: Option<&str>,
     ) -> Result<(Arc<PiProcess>, async_channel::Receiver<Incoming>), String> {
+        if let Some(launch) = launch
+            && let Some(claude) = &launch.claude
+        {
+            return Self::spawn_claude(cwd, launch, claude, resume);
+        }
         let mut spec = match launch {
             Some(launch) => pi_rpc::resolve_backend_with(cwd, &launch.options()),
             None => pi_rpc::resolve_backend(cwd),
@@ -1577,6 +1584,31 @@ impl Server {
             spec.args.push(file.to_string());
         }
         PiProcess::spawn(&spec).map_err(|err| format!("{err:#}"))
+    }
+
+    /// Start Claude Code in `cwd` for a Claude Code tab: on the conversation
+    /// the session's `resume` file holds (what it saved last), else on the
+    /// launch's own `session`, from its `at` entry when it names one.
+    fn spawn_claude(
+        cwd: &std::path::Path,
+        launch: &Launch,
+        claude: &pi_rpc::remote::relay::ClaudeLaunch,
+        resume: Option<&str>,
+    ) -> Result<(Arc<PiProcess>, async_channel::Receiver<Incoming>), String> {
+        let (session, at) = claude_start(claude, resume);
+        let mut spec = pi_rpc::claude::launch_spec(cwd, session.as_deref(), claude.mode.as_deref())
+            .map_err(|err| format!("{err:#}"))?;
+        if let Some(at) = &at {
+            spec.args.extend(pi_rpc::claude::branch_args(at));
+        }
+        spec.env.extend(
+            launch
+                .env
+                .iter()
+                .map(|(key, value)| (key.clone(), value.into())),
+        );
+        let host = claude.host_prompt.as_ref().map(std::path::PathBuf::from);
+        PiProcess::spawn_claude_with(&spec, host).map_err(|err| format!("{err:#}"))
     }
 
     /// Start a session's agent as `start` says, then list and save it and
@@ -2152,8 +2184,49 @@ fn is_question(record: &Value) -> bool {
             .is_ok_and(|request| request.method.is_dialog())
 }
 
+/// The conversation a Claude Code session starts on, and the entry it goes
+/// on from: the one its saved `resume` transcript holds (what Claude Code
+/// named last), else the launch's own, from its `at` entry.
+fn claude_start(
+    claude: &pi_rpc::remote::relay::ClaudeLaunch,
+    resume: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    match resume.and_then(|file| pi_rpc::claude::conversation_id(std::path::Path::new(file))) {
+        Some(id) => (Some(id), None),
+        None => (
+            claude.session.clone(),
+            claude.session.as_ref().and(claude.at.clone()),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// A Claude Code session resumes the transcript it saved last; without
+    /// one, the launch's conversation, from its entry when it names one.
+    #[test]
+    fn a_claude_session_starts_on_its_saved_conversation_first() {
+        use pi_rpc::remote::relay::ClaudeLaunch;
+        let launch = ClaudeLaunch {
+            session: Some("s1".into()),
+            at: Some("e7".into()),
+            ..Default::default()
+        };
+        let saved = "/p/projects/x/0557f077-5c99-474d-900d-14f21e6dbdf2.jsonl";
+        assert_eq!(
+            super::claude_start(&launch, Some(saved)),
+            (Some("0557f077-5c99-474d-900d-14f21e6dbdf2".into()), None)
+        );
+        assert_eq!(
+            super::claude_start(&launch, None),
+            (Some("s1".into()), Some("e7".into()))
+        );
+        assert_eq!(
+            super::claude_start(&ClaudeLaunch::default(), Some("/p/not-a-transcript.txt")),
+            (None, None)
+        );
+    }
     use super::*;
 
     #[test]
