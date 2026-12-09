@@ -8,10 +8,7 @@
 
 <p align="center"><strong>Un hogar de escritorio para agentes de programación con IA, con su propio kit adentro: configura Claude Code y mantenlo al día desde la misma ventana que tus agentes, terminales, archivos y vistas previas.</strong></p>
 
-<p align="center">
-  <a href="docs/media/polymate.mp4"><img src="docs/media/polymate.jpg" width="820" alt="Polymate en 48 segundos: mira el video"></a>
-  <br><a href="docs/media/polymate.mp4">▶ Mira Polymate en 48 segundos</a>
-</p>
+https://github.com/user-attachments/assets/d0983b5e-9054-4f1d-a82b-c5ab2751af4e
 
 Polymate es un fork de [gentle-shell-gpui](https://github.com/Gentleman-Programming/gentle-shell-gpui), la aplicación de escritorio nativa en Rust + [GPUI](https://gpui.rs) para [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell). Conserva todo lo que hace esa aplicación, agrega Claude Code como motor de agentes e incluye el kit poly (`kit/`), la herramienta que configura Claude Code, con una pantalla dentro de la aplicación. No está afiliado a Gentleman Programming ni cuenta con su respaldo; [FORK.md](FORK.md) explica en qué se diferencia del original y cómo se incorporan sus cambios.
 
