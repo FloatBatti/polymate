@@ -81,11 +81,13 @@ pub fn kept_text(kept: usize, cx: &gpui_kit::App) -> String {
 
 /// What an import did, in the interface's language.
 pub fn describe(outcome: &Outcome, cx: &gpui_kit::App) -> String {
-    let mut parts = vec![match outcome.copied {
-        0 => language::text(cx, "sessions.claude.import.up_to_date"),
-        1 => count(cx, "sessions.claude.import.done.one", 1),
-        n => count(cx, "sessions.claude.import.done.other", n),
-    }];
+    let mut parts = match outcome.copied {
+        // Not "all here" when some could not be brought.
+        0 if outcome.failed > 0 => Vec::new(),
+        0 => vec![language::text(cx, "sessions.claude.import.up_to_date")],
+        1 => vec![count(cx, "sessions.claude.import.done.one", 1)],
+        n => vec![count(cx, "sessions.claude.import.done.other", n)],
+    };
     if outcome.kept > 0 {
         parts.push(kept_text(outcome.kept, cx));
     }
@@ -142,8 +144,10 @@ pub fn run(profile: &Profile, items: &[Item], mut progress: impl FnMut(usize, us
                     .get_or_insert_with(|| format!("{}: {error}", item.id));
                 false
             }
-            // Every copy after it would go unrecorded too: stop here.
+            // Every copy after it would go unrecorded too: stop here, with
+            // this one and the rest not copied.
             Err(ImportError::Record(error)) => {
+                outcome.failed += total + 1 - done;
                 outcome.error.get_or_insert_with(|| error.to_string());
                 true
             }
@@ -277,9 +281,9 @@ mod tests {
 
         let items = plan(&from, &profile);
         let outcome = run(&profile, &items, |_, _| {});
-        // No copy is put in place without its record: none is made, and the
-        // import stops at the first.
-        assert_eq!((outcome.copied, outcome.failed), (0, 0), "{outcome:?}");
+        // No copy is put in place without its record: none is made, the
+        // import stops at the first, and both read as not copied.
+        assert_eq!((outcome.copied, outcome.failed), (0, 2), "{outcome:?}");
         assert!(outcome.error.is_some());
         let folder = profile.claude_dir().join("projects/C--work");
         assert_eq!(fs::read_dir(&folder).map_or(0, Iterator::count), 0);
@@ -313,7 +317,7 @@ mod tests {
         let items = plan(&from, &profile);
         assert_eq!(pending(&items), (1, 0));
         let outcome = run(&profile, &items, |_, _| {});
-        assert_eq!(outcome.copied, 0, "{outcome:?}");
+        assert_eq!((outcome.copied, outcome.failed), (0, 1), "{outcome:?}");
         assert!(outcome.error.is_some());
         let copy = profile
             .claude_dir()

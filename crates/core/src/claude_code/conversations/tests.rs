@@ -285,7 +285,10 @@ fn a_copy_continued_here_after_the_plan_is_kept() {
     text.push_str(&lines(&[answer("Said in Polymate")]));
     fs::write(&items[0].target, &text).unwrap();
 
-    assert!(!import(&items[0], &mut record).unwrap());
+    assert_eq!(
+        super::import(&items[0], &mut record, |_| Ok(())).unwrap(),
+        Imported::Continued
+    );
     assert_eq!(fs::read_to_string(&items[0].target).unwrap(), text);
     assert_eq!(
         fs::read_dir(items[0].target.parent().unwrap())
@@ -488,4 +491,95 @@ fn a_source_whose_last_line_never_ends_reads_as_copied_on_the_next_run() {
         import(&item, &mut record).unwrap();
     }
     assert_eq!(plan(&from, &into, &record)[0].step, Step::Same);
+}
+
+/// A conversation copied once, then grown at the source: its plan says
+/// Update. Returns the record and the plan.
+fn grown(dir: &TempDir) -> (Record, Vec<super::Item>) {
+    let (from, into) = (dir.0.join("home-claude"), dir.0.join("profile-claude"));
+    let source = write(
+        &from,
+        "C--work",
+        ID_A,
+        &lines(&[prompt("C:\\work", "One")]),
+        Duration::from_secs(7200),
+    );
+    let mut record = Record::default();
+    for item in plan(&from, &into, &record) {
+        assert!(import(&item, &mut record).unwrap());
+    }
+    fs::write(&source, lines(&[prompt("C:\\work", "One"), answer("More")])).unwrap();
+    set_age(&source, Duration::from_secs(60));
+    let items = plan(&from, &into, &record);
+    assert_eq!(items[0].step, Step::Update);
+    (record, items)
+}
+
+/// A copy continued here while the record is being saved is left as it
+/// is: the record goes back to what it said, and no part file is left.
+#[test]
+fn a_copy_continued_while_the_record_is_saved_is_kept() {
+    let dir = TempDir::new("import-continued-saving");
+    let (mut record, items) = grown(&dir);
+    let before = record.clone();
+    let target = items[0].target.clone();
+    let mut text = fs::read_to_string(&target).unwrap();
+    text.push_str(&lines(&[answer("Said in Polymate")]));
+    let mut saved = Vec::new();
+    let done = super::import(&items[0], &mut record, |record| {
+        if saved.is_empty() {
+            fs::write(&target, &text).unwrap();
+        }
+        saved.push(record.clone());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(done, Imported::Continued);
+    assert_eq!(fs::read_to_string(&target).unwrap(), text);
+    assert_eq!(record, before);
+    assert_eq!(saved.last(), Some(&before));
+    assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 1);
+}
+
+/// A copy that cannot be moved into place leaves the old one, and the
+/// record saved again says what it said before.
+#[test]
+fn a_copy_that_cannot_be_moved_into_place_leaves_the_record_as_it_was() {
+    let dir = TempDir::new("import-rename-fails");
+    let (mut record, items) = grown(&dir);
+    let before = record.clone();
+    let target = items[0].target.clone();
+    let old = fs::read_to_string(&target).unwrap();
+    let part = target.with_extension("jsonl.importing");
+    let mut saved = Vec::new();
+    let result = super::import(&items[0], &mut record, |record| {
+        // Gone before the move: the rename fails.
+        let _ = fs::remove_file(&part);
+        saved.push(record.clone());
+        Ok(())
+    });
+    assert!(matches!(result, Err(super::ImportError::Copy(_))));
+    assert_eq!(fs::read_to_string(&target).unwrap(), old);
+    assert_eq!(record, before);
+    assert_eq!(saved.last(), Some(&before));
+}
+
+/// An import that stopped after saving its record and before moving the
+/// copy in leaves the old copy: the next plan refreshes it again instead of
+/// taking it as continued here.
+#[test]
+fn a_copy_an_import_stopped_replacing_is_refreshed_again() {
+    let dir = TempDir::new("import-stopped");
+    let (mut record, items) = grown(&dir);
+    // What that import saved: the new copy's size and date, and the old one's.
+    let entry = record.conversations.get_mut(&items[0].key).unwrap();
+    entry.replaced = super::stamp(&items[0].target);
+    entry.len += 10;
+    entry.source_len += 10;
+    let from = dir.0.join("home-claude");
+    let into = dir.0.join("profile-claude");
+    assert_eq!(plan(&from, &into, &record)[0].step, Step::Update);
+    // Without that note, the same copy reads as continued here.
+    record.conversations.get_mut(&items[0].key).unwrap().replaced = None;
+    assert_eq!(plan(&from, &into, &record)[0].step, Step::Keep);
 }

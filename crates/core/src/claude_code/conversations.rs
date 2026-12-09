@@ -339,6 +339,12 @@ pub struct Copied {
     pub source_modified_ms: i64,
     pub len: u64,
     pub modified_ms: i64,
+    /// The size and date (ms) of the copy this one replaces, noted before
+    /// it is put in place: a target that still has them was never replaced
+    /// (the import stopped first), so it is refreshed again instead of
+    /// being taken as continued here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<(u64, i64)>,
 }
 
 impl Record {
@@ -423,6 +429,8 @@ fn step(source: &Path, target: &Path, copied: Option<&Copied>) -> Step {
                 Step::Update
             }
         }
+        // The copy an import was replacing when it stopped: still the old one.
+        Some(copied) if copied.replaced == Some(now) => Step::Update,
         // A copy made before any record, the same size and date as the
         // source, is that source.
         None if now == source_now => Step::Same,
@@ -467,8 +475,10 @@ impl std::fmt::Display for ImportError {
 /// last whole line (Claude Code may be writing the source), and takes the
 /// source's date, so lists sort it by when it was last used. It is noted in
 /// `record` and `save`d before it is moved into place: a copy the record
-/// cannot name is never put there. A target that changes meanwhile
-/// (continued at the destination) is left as it is.
+/// cannot name is never put there, and one that stops between the two
+/// leaves the old copy, which the record still knows by
+/// [`Copied::replaced`]. A target that changes meanwhile (continued at the
+/// destination), checked again right before the move, is left as it is.
 pub fn import(
     item: &Item,
     record: &mut Record,
@@ -533,6 +543,7 @@ pub fn import(
             source_modified_ms: millis(source_modified),
             len,
             modified_ms,
+            replaced: seen,
         },
     );
     let restore = |record: &mut Record| match previous {
@@ -546,6 +557,13 @@ pub fn import(
     if let Err(error) = save(record) {
         restore(record);
         return Err(drop_part(ImportError::Record(error)));
+    }
+    // Saving took time: the copy may have been continued meanwhile.
+    if stamp(&item.target) != seen {
+        restore(record);
+        let _ = save(record);
+        let _ = fs::remove_file(&part);
+        return Ok(Imported::Continued);
     }
     if let Err(error) = fs::rename(&part, &item.target) {
         // Back to what the record said: the copy is still the old one.
