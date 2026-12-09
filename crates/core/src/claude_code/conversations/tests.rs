@@ -351,6 +351,9 @@ fn a_failed_copy_leaves_no_part_file() {
     let dir = TempDir::new("import-failed");
     let source = dir.0.join("home-claude/projects/C--work").join(ID_A);
     fs::create_dir_all(&source).unwrap();
+    // Not empty: some file systems report an empty folder's size as 0, and
+    // then nothing would be read from it.
+    fs::write(source.join("inside"), "x").unwrap();
     let target = dir
         .0
         .join("profile-claude/projects/C--work")

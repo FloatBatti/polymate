@@ -114,14 +114,27 @@ pub fn run(profile: &Profile, items: &[Item], mut progress: impl FnMut(usize, us
         kept: pending(items).1,
         ..Outcome::default()
     };
+    // The planned copies handled so far, copied, kept or failed.
+    let mut done = 0;
     for item in items {
         match conversations::import(item, &mut record) {
             Ok(true) => {
                 outcome.copied += 1;
-                if let Err(error) = record.save(&path) {
+                done += 1;
+                let saved = record.save(&path);
+                progress(done, total);
+                // A copy the record cannot name would never be refreshed:
+                // stop before making more.
+                if let Err(error) = saved {
                     outcome.error.get_or_insert_with(|| error.to_string());
+                    break;
                 }
-                progress(outcome.copied + outcome.failed, total);
+            }
+            // Planned, but continued here since: kept as it is.
+            Ok(false) if matches!(item.step, Step::New | Step::Update) => {
+                outcome.kept += 1;
+                done += 1;
+                progress(done, total);
             }
             Ok(false) => {}
             Err(error) => {
@@ -129,7 +142,8 @@ pub fn run(profile: &Profile, items: &[Item], mut progress: impl FnMut(usize, us
                 outcome
                     .error
                     .get_or_insert_with(|| format!("{}: {error}", item.id));
-                progress(outcome.copied + outcome.failed, total);
+                done += 1;
+                progress(done, total);
             }
         }
     }
@@ -228,6 +242,35 @@ mod tests {
                 .conversations
                 .contains_key(&format!("C--work/{ID}.jsonl"))
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_import_stops_when_its_record_cannot_be_saved() {
+        const OTHER: &str = "510e7c5e-2126-4d9a-8fcb-b6d8d490c553";
+        let root =
+            std::env::temp_dir().join(format!("poly-claude-import-stop-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let from = root.join("home/.claude");
+        let folder = from.join("projects/C--work");
+        fs::create_dir_all(&folder).unwrap();
+        for id in [ID, OTHER] {
+            fs::write(
+                folder.join(format!("{id}.jsonl")),
+                "{\"type\":\"user\",\"cwd\":\"C:\\\\work\",\"message\":{\"content\":\"Hello\"}}\n",
+            )
+            .unwrap();
+        }
+        let profile = Profile::at(&root.join("profiles"), "work").unwrap();
+        // A folder where the record goes: it cannot be written.
+        fs::create_dir_all(root.join("profiles/work/claude-import.json/in-the-way")).unwrap();
+
+        let items = plan(&from, &profile);
+        let outcome = run(&profile, &items, |_, _| {});
+        assert_eq!(outcome.copied, 1, "{outcome:?}");
+        assert!(outcome.error.is_some());
+        let copies = fs::read_dir(profile.claude_dir().join("projects/C--work")).unwrap();
+        assert_eq!(copies.count(), 1);
         let _ = fs::remove_dir_all(&root);
     }
 }
