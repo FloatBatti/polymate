@@ -390,7 +390,8 @@ impl ExtensionUi {
 #[derive(Default)]
 pub(super) struct TurnActivity {
     pub(super) phase: Option<&'static str>,
-    pub(super) queued: usize,
+    /// The messages waiting behind the turn, oldest first.
+    pub(super) queued: Vec<String>,
     pub(super) jobs: Vec<gentle_core::gentle_state::Job>,
     /// `bash_background`/`monitor` commands by tool call, to label their jobs.
     pub(super) job_commands: HashMap<String, String>,

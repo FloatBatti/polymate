@@ -90,7 +90,7 @@ impl SessionView {
             self.answer_finished(ix, cx);
         }
         match event["type"].as_str() {
-            Some("queue_update") => self.activity.queued = queued_count(event),
+            Some("queue_update") => self.activity.queued = queued_texts(event),
             // Claude Code's plan windows, for the plan-limits chip.
             Some(gentle_core::claude_code::PLAN_LIMITS_EVENT) => {
                 match pi_rpc::desktop_rpc::ProviderUsage::from_json(&event["usage"]) {
@@ -198,7 +198,7 @@ impl SessionView {
         }
         if effects.settled {
             self.activity.phase = None;
-            self.activity.queued = 0;
+            self.activity.queued.clear();
             self.refresh_stats(cx);
             self.follow_claude_transcript(cx);
             // A stopped turn needs no alert: the user just stopped it.
@@ -1073,10 +1073,16 @@ impl TurnActivity {
     }
 }
 
-/// Messages waiting behind the turn (`queue_update`).
-fn queued_count(event: &Value) -> usize {
-    let count = |key: &str| event[key].as_array().map_or(0, Vec::len);
-    count("steering") + count("followUp")
+/// Messages waiting behind the turn (`queue_update`): steering first, then
+/// follow-ups, as Pi takes them.
+fn queued_texts(event: &Value) -> Vec<String> {
+    ["steering", "followUp"]
+        .into_iter()
+        .filter_map(|key| event[key].as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
 }
 
 /// The text a shell tool's result carries: the command's output.
@@ -1148,7 +1154,7 @@ mod tests {
 
     use super::{
         DesktopRoute, GIT_REFRESH_INTERVAL, NotifyTarget, design_canvas, git_refresh_wait,
-        notice_level, notify_target, queued_count, route_desktop_widget, tool_design_canvas,
+        notice_level, notify_target, queued_texts, route_desktop_widget, tool_design_canvas,
         tool_output,
     };
     use crate::features::browser::CanvasNotice;
@@ -1204,10 +1210,10 @@ mod tests {
     }
 
     #[test]
-    fn queue_counts_steering_and_follow_ups() {
+    fn the_queue_keeps_each_waiting_message_steering_first() {
         let event = json!({"type": "queue_update", "steering": ["a"], "followUp": ["b", "c"]});
-        assert_eq!(queued_count(&event), 3);
-        assert_eq!(queued_count(&json!({"type": "queue_update"})), 0);
+        assert_eq!(queued_texts(&event), ["a", "b", "c"]);
+        assert!(queued_texts(&json!({"type": "queue_update"})).is_empty());
     }
 
     #[test]

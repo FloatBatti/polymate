@@ -299,6 +299,10 @@ pub(crate) struct Engine {
     /// Prompts sent with deferred panel text before them, and what the user
     /// typed: their echo shows the typed part alone.
     typed: Mutex<Vec<(String, String)>>,
+    /// What the user typed while a turn ran: Claude Code keeps it until it
+    /// takes it (its echo), and the tab shows it waiting, as Gentle Shell's
+    /// `queue_update` does.
+    queued: Mutex<Vec<String>>,
     /// The permission mode last sent to the picker.
     shown_mode: Mutex<Option<String>>,
     /// The conversation this process was launched to resume.
@@ -522,6 +526,30 @@ impl Engine {
 
     /// Whether `record` echoes a panel message the engine wrote; the echo
     /// is dropped (once) instead of showing as the user's prompt.
+    /// A prompt's echo (`--replay-user-messages`) while some typed during
+    /// a turn wait: Claude Code took the oldest, and the queue says so.
+    fn take_queued(&self, record: &Value) -> Option<Value> {
+        if record["type"] != "user"
+            || !record["parent_tool_use_id"].is_null()
+            || record["isMeta"] == true
+            || record["isSynthetic"] == true
+        {
+            return None;
+        }
+        let tool_result = record["message"]["content"]
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_result"));
+        if tool_result {
+            return None;
+        }
+        let mut queued = self.queued.lock().unwrap();
+        if queued.is_empty() {
+            return None;
+        }
+        queued.remove(0);
+        Some(queue_update(&queued))
+    }
+
     fn quiet_echo(&self, record: &Value) -> bool {
         let Some(text) = record["message"]["content"].as_str() else {
             return false;
@@ -691,8 +719,14 @@ impl Engine {
                         message.split_whitespace().next().unwrap_or(message)
                     ));
                 }
-                user_input(&self.with_deferred(command))
-                    .map_or_else(|| Plan::Fail("empty prompt".into()), Plan::Write)
+                let plan = user_input(&self.with_deferred(command))
+                    .map_or_else(|| Plan::Fail("empty prompt".into()), Plan::Write);
+                if matches!(plan, Plan::Write(_)) && translator.running() {
+                    let mut queued = self.queued.lock().unwrap();
+                    queued.push(message.to_string());
+                    self.emit(Incoming::Event(queue_update(&queued)));
+                }
+                plan
             }
             // The context panel's Compact: Claude Code's own `/compact`, whose
             // progress and result come back as its compaction records.
@@ -932,6 +966,7 @@ impl Engine {
             Some("control_cancel_request") => self.withdrawn(record).into_iter().collect(),
             Some("user") if self.quiet_echo(record) => Vec::new(),
             _ => {
+                let taken = self.take_queued(record);
                 let shown = self.as_typed(record);
                 let mut translator = self.translator.lock().unwrap();
                 let was_running = translator.running();
@@ -946,6 +981,7 @@ impl Engine {
                 if running != was_running {
                     self.genui_state(!running);
                 }
+                out.extend(taken.map(Incoming::Event));
                 out.extend(self.mode_status());
                 let mut translator = self.translator.lock().unwrap();
                 // Subagents reach the Helpers chip and the Agents panel as
@@ -1097,6 +1133,11 @@ impl Engine {
             }
         }
     }
+}
+
+/// Gentle Shell's `queue_update` for what waits behind the running turn.
+fn queue_update(queued: &[String]) -> Value {
+    json!({"type": "queue_update", "steering": [], "followUp": queued})
 }
 
 /// What answering dialog `id` leads to: the control response for Claude
@@ -2231,6 +2272,56 @@ mod tests {
         assert_eq!(next(), json!({"type": "state", "idle": false}));
         engine.line(&result);
         assert_eq!(next(), json!({"type": "state", "idle": true}));
+    }
+
+    /// What the user types while a turn runs shows as queued until Claude
+    /// Code takes it.
+    #[test]
+    fn a_prompt_typed_during_a_turn_waits_in_the_queue_until_taken() {
+        let engine = Engine::default();
+        let (tx, rx) = async_channel::unbounded();
+        engine.set_incoming(tx);
+        let queue = || {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .filter_map(|incoming| match incoming {
+                    Incoming::Event(event) if event["type"] == "queue_update" => Some(event),
+                    _ => None,
+                })
+                .last()
+        };
+        let echo = |text: &str| {
+            json!({"type": "user", "parent_tool_use_id": null,
+                "message": {"role": "user", "content": text}})
+        };
+        let in_line = |incoming: Vec<Incoming>| {
+            incoming.into_iter().find_map(|incoming| match incoming {
+                Incoming::Event(event) if event["type"] == "queue_update" => Some(event),
+                _ => None,
+            })
+        };
+        // Idle: a prompt starts the turn, nothing waits.
+        let Plan::Write(_) = engine.plan(&json!({"type": "prompt", "message": "first"})) else {
+            panic!();
+        };
+        assert_eq!(queue(), None);
+        assert_eq!(in_line(engine.line(&echo("first"))), None);
+        // Running: two prompts wait, in order.
+        let Plan::Write(_) = engine.plan(&json!({"type": "prompt", "message": "second"})) else {
+            panic!();
+        };
+        let Plan::Write(_) = engine.plan(&json!({"type": "prompt", "message": "third"})) else {
+            panic!();
+        };
+        assert_eq!(queue().unwrap()["followUp"], json!(["second", "third"]));
+        // A tool result is not a prompt taken.
+        let result = json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}});
+        assert_eq!(in_line(engine.line(&result)), None);
+        // Claude Code takes them one by one.
+        let taken = in_line(engine.line(&echo("second"))).unwrap();
+        assert_eq!(taken["followUp"], json!(["third"]));
+        let taken = in_line(engine.line(&echo("third"))).unwrap();
+        assert_eq!(taken["followUp"], json!([]));
     }
 
     /// A message that must not start a turn (a template inserted between
