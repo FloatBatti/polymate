@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use gentle_core::claude_code::conversations::{self, Item, Record, Step};
 
 use super::{CONFIG_ENV, Profile};
+use crate::shared::language;
 
 /// Where the user's own Claude Code keeps its conversations: its
 /// `CLAUDE_CONFIG_DIR` when this app was started with one, else
@@ -58,6 +59,43 @@ pub struct Outcome {
     /// Could not be copied (the first error's text, and how many).
     pub failed: usize,
     pub error: Option<String>,
+}
+
+/// `key`'s text with `n` in place of `{}`.
+fn count(cx: &gpui_kit::App, key: &'static str, n: usize) -> String {
+    language::text(cx, key).replace("{}", &n.to_string())
+}
+
+/// What a line about the conversations continued here says.
+pub fn kept_text(kept: usize, cx: &gpui_kit::App) -> String {
+    count(
+        cx,
+        if kept == 1 {
+            "sessions.claude.import.kept.one"
+        } else {
+            "sessions.claude.import.kept.other"
+        },
+        kept,
+    )
+}
+
+/// What an import did, in the interface's language.
+pub fn describe(outcome: &Outcome, cx: &gpui_kit::App) -> String {
+    let mut parts = vec![match outcome.copied {
+        0 => language::text(cx, "sessions.claude.import.up_to_date"),
+        1 => count(cx, "sessions.claude.import.done.one", 1),
+        n => count(cx, "sessions.claude.import.done.other", n),
+    }];
+    if outcome.kept > 0 {
+        parts.push(kept_text(outcome.kept, cx));
+    }
+    if outcome.failed > 0 {
+        parts.push(count(cx, "sessions.claude.import.failed", outcome.failed));
+    }
+    if let Some(error) = &outcome.error {
+        parts.push(format!("({error})"));
+    }
+    parts.join(" ")
 }
 
 /// Copy `items` into `profile`, calling `progress(done, total)` after each

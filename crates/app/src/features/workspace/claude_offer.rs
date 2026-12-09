@@ -101,16 +101,7 @@ fn bring(profile: Profile, window: &mut Window, cx: &mut App) {
                 )
                 .await;
             let _ = cx.update(|window, cx| {
-                let count = |key: &'static str, n: usize| {
-                    language::text(cx, key).replace("{}", &n.to_string())
-                };
-                let mut text = count("sessions.claude.import.done", outcome.copied);
-                if outcome.failed > 0 {
-                    text = format!(
-                        "{text} {}",
-                        count("sessions.claude.import.failed", outcome.failed)
-                    );
-                }
+                let mut text = import::describe(&outcome, cx);
                 text = format!(
                     "{text} {}",
                     language::text(cx, "workspace.claude_import.where")

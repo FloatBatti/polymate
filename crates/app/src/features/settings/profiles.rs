@@ -151,25 +151,7 @@ impl SettingsView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.profiles.importing = None;
-                let count = |key: &'static str, n: usize| {
-                    language::text(cx, key).replace("{}", &n.to_string())
-                };
-                let mut text = count("sessions.claude.import.done", outcome.copied);
-                if outcome.kept > 0 {
-                    text = format!(
-                        "{text} {}",
-                        count("sessions.claude.import.kept", outcome.kept)
-                    );
-                }
-                if outcome.failed > 0 {
-                    text = format!(
-                        "{text} {}",
-                        count("sessions.claude.import.failed", outcome.failed)
-                    );
-                }
-                if let Some(error) = &outcome.error {
-                    text = format!("{text} ({error})");
-                }
+                let text = claude_profile::import::describe(&outcome, cx);
                 this.profiles.note = Some((text, outcome.failed == 0 && outcome.error.is_none()));
                 cx.notify();
             });

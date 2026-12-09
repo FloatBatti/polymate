@@ -20,6 +20,7 @@ use crate::shared::{language, ui};
 use super::claude::ImportState;
 use super::view::Row;
 use super::{Listing, Scope, SessionsEvent, SessionsView};
+use crate::features::claude_profile::import;
 
 /// Most rows rendered at once; the search box narrows the rest.
 const MAX_ROWS: usize = 200;
@@ -473,7 +474,7 @@ impl SessionsView {
             ImportState::Ready { copy: 0, keep } => {
                 let mut text = language::text(cx, "sessions.claude.import.up_to_date");
                 if *keep > 0 {
-                    text = format!("{text} {}", count("sessions.claude.import.kept", *keep));
+                    text = format!("{text} {}", import::kept_text(*keep, cx));
                 }
                 (false, text, None)
             }
@@ -487,7 +488,7 @@ impl SessionsView {
                     *copy,
                 );
                 if *keep > 0 {
-                    text = format!("{text} {}", count("sessions.claude.import.kept", *keep));
+                    text = format!("{text} {}", import::kept_text(*keep, cx));
                 }
                 (
                     false,
@@ -502,19 +503,7 @@ impl SessionsView {
                     .replacen("{}", &total.to_string(), 1),
                 None,
             ),
-            ImportState::Done(outcome) => {
-                let mut text = count("sessions.claude.import.done", outcome.copied);
-                if outcome.failed > 0 {
-                    text = format!(
-                        "{text} {}",
-                        count("sessions.claude.import.failed", outcome.failed)
-                    );
-                }
-                if let Some(error) = &outcome.error {
-                    text = format!("{text} ({error})");
-                }
-                (false, text, None)
-            }
+            ImportState::Done(outcome) => (false, import::describe(outcome, cx), None),
         };
         Some(
             h_flex()
