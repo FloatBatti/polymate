@@ -272,6 +272,9 @@ pub(crate) struct Engine {
     /// Claude Code's folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`): its
     /// `projects` hold each conversation's transcript.
     config: std::sync::OnceLock<PathBuf>,
+    /// The folder the tab works in: its repository's skills are found
+    /// from there.
+    folder: std::sync::OnceLock<PathBuf>,
     /// The transcript last found, by conversation id: asked after every
     /// turn, it is looked up once per conversation.
     found: Mutex<Option<(String, PathBuf)>>,
@@ -576,6 +579,23 @@ impl Engine {
         if kind == "get_messages" {
             return Plan::Saved;
         }
+        // The skills' files are looked up with the translator free: the
+        // reader thread needs it for every line Claude Code writes.
+        if kind == "get_commands" {
+            let (commands, aliases) = {
+                let translator = self.translator.lock().unwrap();
+                let session = &translator.session;
+                (session.commands.clone(), session.aliases.clone())
+            };
+            let none = Vec::new();
+            return Plan::Reply(json!({
+                "commands": commands.iter()
+                    .map(|(name, description)| {
+                        self.command_row(name, description, aliases.get(name).unwrap_or(&none))
+                    })
+                    .collect::<Vec<_>>(),
+            }));
+        }
         // Found before the translator is held: the conversation's id is
         // the translator's.
         let transcript = (kind == "get_state").then(|| self.transcript()).flatten();
@@ -626,11 +646,6 @@ impl Engine {
                 "sessionFile": transcript,
                 "sessionId": session.id,
                 "autoCompactionEnabled": true,
-            })),
-            "get_commands" => Plan::Reply(json!({
-                "commands": session.commands.iter().map(|(name, description)| {
-                    json!({"name": name, "description": description, "source": "extension"})
-                }).collect::<Vec<_>>(),
             })),
             "get_available_models" => {
                 let models: Vec<Value> = session
@@ -742,6 +757,37 @@ impl Engine {
     /// Claude Code's folder, where it saves its conversations.
     pub(crate) fn set_config(&self, dir: PathBuf) {
         let _ = self.config.set(dir);
+    }
+
+    /// The folder the tab works in.
+    pub(crate) fn set_folder(&self, dir: PathBuf) {
+        let _ = self.folder.set(dir);
+    }
+
+    /// A row of `get_commands`: a skill found on disk says where it comes
+    /// from, as Pi's skill rows do; anything else is the extension row it
+    /// always was.
+    fn command_row(&self, name: &str, description: &str, aliases: &[String]) -> Value {
+        use gentle_core::claude_code::skills::{Place, source_info};
+        let home = crate::home::home_dir();
+        let found = self
+            .folder
+            .get()
+            .zip(self.config.get())
+            .and_then(|(folder, config)| {
+                let place = Place {
+                    folder,
+                    config,
+                    home: Some(home.as_path()),
+                };
+                source_info(name, aliases, &place)
+            });
+        match found {
+            Some(info) => json!({
+                "name": name, "description": description, "source": "skill", "sourceInfo": info,
+            }),
+            None => json!({"name": name, "description": description, "source": "extension"}),
+        }
     }
 
     /// The saved transcript of this engine's conversation
@@ -1242,6 +1288,62 @@ mod tests {
         );
         assert_eq!(conversation_id(Path::new("s1.json")), None);
         let _ = std::fs::remove_dir_all(&config);
+    }
+
+    /// A skill Claude Code lists says where its `SKILL.md` is, as Pi's skill
+    /// rows do; a built-in command stays a plain row.
+    #[test]
+    fn a_claude_code_skill_row_says_where_it_comes_from() {
+        let dir = std::env::temp_dir().join(format!("gs-claude-rows-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (config, repo) = (dir.join("profile"), dir.join("repo"));
+        let skill = config.join("skills").join("docs").join("SKILL.md");
+        std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        std::fs::write(&skill, "---\nname: docs\n---\n").unwrap();
+        // Named apart from its folder: Claude Code gives the folder as an alias.
+        let renamed = repo
+            .join(".claude")
+            .join("skills")
+            .join("review-folder")
+            .join("SKILL.md");
+        std::fs::create_dir_all(renamed.parent().unwrap()).unwrap();
+        std::fs::write(&renamed, "---\nname: review\n---\n").unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let engine = Engine::default();
+        engine.set_config(config);
+        engine.set_folder(repo);
+        let init = engine.control("initialize", json!({"subtype": "initialize"}), None);
+        engine.line(&json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": init["request_id"],
+                "response": {"commands": [
+                    {"name": "docs", "description": "Writes docs"},
+                    {"name": "compact", "description": "Compact the conversation"},
+                    {"name": "review", "description": "Reviews", "aliases": ["review-folder"]},
+                ]},
+            },
+        }));
+        let Plan::Reply(commands) = engine.plan(&json!({"type": "get_commands"})) else {
+            panic!();
+        };
+        let rows = commands["commands"].as_array().unwrap();
+        assert_eq!(rows[0]["source"], "skill");
+        assert_eq!(rows[0]["sourceInfo"]["scope"], "user");
+        assert_eq!(
+            rows[0]["sourceInfo"]["path"],
+            skill.to_string_lossy().as_ref()
+        );
+        assert_eq!(rows[0]["description"], "Writes docs");
+        assert_eq!(rows[1]["source"], "extension");
+        assert!(rows[1].get("sourceInfo").is_none());
+        assert_eq!(rows[2]["sourceInfo"]["scope"], "project");
+        assert_eq!(
+            rows[2]["sourceInfo"]["path"],
+            renamed.to_string_lossy().as_ref()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

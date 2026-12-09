@@ -23,6 +23,22 @@ Polymate is a fork of [gentle-shell-gpui](https://github.com/Gentleman-Programmi
 
 Everything else, from agent tabs and workspaces to generative UI, music and the in-app browser, comes from upstream: the [features guide](docs/features.md) describes it, and [docs/upstream-README.md](docs/upstream-README.md) is the original README. [docs/gentle-parity.md](docs/gentle-parity.md) lists what Gentle Shell does and which of it Claude Code tabs get.
 
+## Two engines: what each tab has
+
+Claude Code is a separate engine, not a Gentle Shell provider, because a Claude subscription only runs in Anthropic's own `claude`: Anthropic does not allow its plan to be routed into other tools, so Gentle Shell cannot use it. Polymate runs Claude Code itself, in its own tabs, next to Gentle Shell's. Each tab keeps the engine it was opened with (**Agent tab** or **Claude agent tab** in the new-tab menu), and most of the app works the same on both, but some things belong to one engine only. Something you set up in one engine does not appear in the other:
+
+| | Gentle Shell tabs | Claude Code tabs |
+| --- | --- | --- |
+| Models | Copilot, ChatGPT and every provider Gentle Shell signs in to | Your Claude subscription |
+| Sign-in | Providers | Configuration › Agents › Claude profiles |
+| Skills, plugins, MCP and settings | Gentle Shell's home, plus the project's `.pi/` | The workspace's Claude profile, plus the repository's `.claude/` |
+| `/` commands | Gentle Shell's (`/gentle:…`) | Claude Code's, plus the app's `/mode`, `/music`, `/voice` and `/tower`; a `/gentle:…` command says it is Gentle Shell's instead of running |
+| Model and effort per agent | Gentle Shell's model profiles (`/gentle:profiles`) | The kit's subagent models (Configuration › Agents › Kit); the tab's model and effort pickers set the main agent's |
+| With the app closed | Agents keep working in `polymate-server` | Tabs stop, and resume their conversation when the app opens again |
+| Other machines and your phone | Yes (Configuration › Remote access) | No: this computer only |
+
+Both engines get the chat, the panels, helpers and subagents, voice dictation, the music player, Gentle Tower and the workspaces, files, terminals and browser around them. The poly kit (Configuration › Agents › Kit) installs its skills and settings into both engines at once, so a skill you add with it is there for both. A skill you add by hand goes to one engine only. In each tab, the `/` menu shows the skills that engine can use in that folder and where each one comes from. [docs/gentle-parity.md](docs/gentle-parity.md) lists Gentle Shell's features one by one and which of them Claude Code tabs get.
+
 ## Panels and UI templates
 
 Agents can answer with an interactive panel instead of text: a diagram, kanban board, checklist, table, form, chart, sequence diagram, data model (ERD), state machine, timeline, change review or a small html page. You don't open these yourself, the way you open the Canvas: ask the agent ("show me a kanban board for the login feature", "draw the architecture as a diagram") and it picks the kind. In Proactive mode (Configuration › Agent UI) it also shows one on its own when a panel says it better than prose.

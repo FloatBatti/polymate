@@ -23,6 +23,22 @@ Polymate es un fork de [gentle-shell-gpui](https://github.com/Gentleman-Programm
 
 Todo lo demás, desde las pestañas de agente y los espacios de trabajo hasta la UI generativa, la música y el navegador integrado, viene del original: la [guía de funciones](docs/features.md) lo describe y [docs/upstream-README.md](docs/upstream-README.md) es el README original. [docs/gentle-parity.md](docs/gentle-parity.md) enumera lo que hace Gentle Shell y qué parte reciben las pestañas de Claude Code. Estos documentos están en inglés.
 
+## Dos motores: qué tiene cada pestaña
+
+Claude Code es un motor aparte, no un proveedor de Gentle Shell, porque una suscripción de Claude solo funciona en el `claude` de Anthropic: Anthropic no permite usar su plan desde otras herramientas, así que Gentle Shell no puede usarla. Polymate ejecuta Claude Code por su cuenta, en sus propias pestañas, junto a las de Gentle Shell. Cada pestaña conserva el motor con el que se abrió (**Pestaña de agente** o **Pestaña de agente de Claude** en el menú de pestaña nueva), y la mayor parte de la app funciona igual en ambas, pero algunas cosas son de un solo motor. Lo que configures en un motor no aparece en el otro:
+
+| | Pestañas de Gentle Shell | Pestañas de Claude Code |
+| --- | --- | --- |
+| Modelos | Copilot, ChatGPT y cada proveedor en el que Gentle Shell inicia sesión | Tu suscripción de Claude |
+| Inicio de sesión | Proveedores | Configuración › Agentes › Perfiles de Claude |
+| Skills, plugins, MCP y ajustes | El home de Gentle Shell, más el `.pi/` del proyecto | El perfil de Claude del espacio de trabajo, más el `.claude/` del repositorio |
+| Comandos `/` | Los de Gentle Shell (`/gentle:…`) | Los de Claude Code, más `/mode`, `/music`, `/voice` y `/tower` de la app; un comando `/gentle:…` avisa que es de Gentle Shell en lugar de ejecutarse |
+| Modelo y esfuerzo por agente | Los perfiles de modelo de Gentle Shell (`/gentle:profiles`) | Los modelos de subagentes del kit (Configuración › Agentes › Kit); los selectores de modelo y esfuerzo de la pestaña fijan los del agente principal |
+| Con la app cerrada | Los agentes siguen trabajando en `polymate-server` | Las pestañas se detienen y retoman su conversación cuando la app vuelve a abrirse |
+| Otras máquinas y tu teléfono | Sí (Configuración › Acceso remoto) | No: solo esta computadora |
+
+Los dos motores tienen el chat, los paneles, los ayudantes y subagentes, el dictado por voz, el reproductor de música, Gentle Tower y, alrededor, los espacios de trabajo, archivos, terminales y el navegador. El kit poly (Configuración › Agentes › Kit) instala sus skills y ajustes en los dos motores a la vez, así que una skill que agregas con él está en ambos. Una skill que agregas a mano queda en un solo motor. En cada pestaña, el menú `/` muestra las skills que ese motor puede usar en esa carpeta y de dónde viene cada una. [docs/gentle-parity.md](docs/gentle-parity.md) enumera una por una las funciones de Gentle Shell y cuáles reciben las pestañas de Claude Code (en inglés).
+
 ## Paneles y plantillas de UI
 
 Los agentes pueden responder con un panel interactivo en lugar de texto: un diagrama, un tablero kanban, una lista de verificación, una tabla, un formulario, un gráfico, un diagrama de secuencia, un modelo de datos (ERD), una máquina de estados, una línea de tiempo, una revisión de cambios o una pequeña página html. No los abres tú, como abres el Canvas: se los pides al agente ("muéstrame un tablero kanban para la función de inicio de sesión", "dibuja la arquitectura como un diagrama") y él elige el tipo. En el modo Proactiva (Configuración › Agent UI) también muestra uno por su cuenta cuando un panel lo explica mejor que el texto.

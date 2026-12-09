@@ -283,7 +283,8 @@ pub struct SessionView {
     prompt_history: gentle_core::prompt_history::PromptHistory,
     /// Each skill's folder, by name (without `skill:`).
     skill_dirs: Vec<(String, PathBuf)>,
-    /// Where each skill comes from, by command name (`skill:…`).
+    /// Where each skill comes from, by command name: Gentle Shell's are
+    /// `skill:…`, Claude Code's have no prefix.
     skill_sources: HashMap<String, SkillSource>,
     session_name: Option<String>,
     session_file: Option<PathBuf>,
@@ -926,13 +927,14 @@ impl SessionView {
         let claude = self.claude();
         rows.retain(|row| !builtins::left_out(&row.name, claude));
         // Every skill row says where it comes from, or that Pi did not say.
-        for row in rows.iter_mut().filter(|row| row.name.starts_with("skill:")) {
-            row.source = Some(
-                self.skill_sources
-                    .get(&row.name)
-                    .cloned()
-                    .unwrap_or(SkillSource::Unknown),
-            );
+        // Claude Code's skills have no `skill:` prefix: a row is one when
+        // the engine located its `SKILL.md`.
+        for row in rows.iter_mut() {
+            if let Some(source) = self.skill_sources.get(&row.name) {
+                row.source = Some(source.clone());
+            } else if row.name.starts_with("skill:") {
+                row.source = Some(SkillSource::Unknown);
+            }
         }
         rows
     }
