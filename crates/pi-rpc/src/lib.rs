@@ -180,6 +180,7 @@ impl PiProcess {
         if let Some(id) = claude::resume_of(&spec.args) {
             engine.resuming(id);
         }
+        engine.set_folder(spec.cwd.clone());
         // Where Claude Code saves its conversations: the folder the launch
         // names, else the one it inherits from the app, else its default.
         engine.set_config(

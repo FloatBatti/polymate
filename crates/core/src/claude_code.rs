@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 mod helpers;
+pub mod skills;
 
 /// The provider name the app shows for Claude Code's models.
 pub const PROVIDER: &str = "anthropic";

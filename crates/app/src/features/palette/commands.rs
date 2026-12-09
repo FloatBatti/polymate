@@ -636,7 +636,9 @@ pub(super) fn command_row(command: SlashCommand, claude: bool, cx: &App) -> Opti
         Some(key) => language::text(cx, key),
         None => detail,
     };
-    let (group, icon) = if name.starts_with("skill:") {
+    // Gentle Shell names its skills `skill:…`; a Claude Code skill is one
+    // whose source the engine found.
+    let (group, icon) = if name.starts_with("skill:") || source.is_some() {
         (language::text(cx, "palette.group.skills"), IconName::Zap)
     } else if name.starts_with("gentle:") {
         (
@@ -866,6 +868,32 @@ mod tests {
                 (row.title.as_str(), row.detail.as_str(), row.meta.as_str()),
                 ("/gentle:stats", "Local stats", "")
             );
+        });
+    }
+
+    /// A Claude Code skill has no `skill:` prefix: the source the engine
+    /// found makes it a skill row; a command without one stays a command.
+    #[gpui::test]
+    fn a_claude_code_skill_row_is_a_skill_by_its_source(cx: &mut TestAppContext) {
+        use gentle_core::skill_source::{SkillScope, SkillSource};
+        cx.update(|cx| {
+            let mut skill = command("review", "Reviews a change", false);
+            skill.source = Some(SkillSource::Folder {
+                dir: "~/repo/.claude/skills".into(),
+                scope: Some(SkillScope::Project),
+            });
+            let row = command_row(skill, true, cx).unwrap();
+            assert_eq!(
+                row.group,
+                crate::shared::language::text(cx, "palette.group.skills")
+            );
+            assert_eq!(row.meta, "~/repo/.claude/skills · project");
+            let plain = command_row(command("compact", "Compact", false), true, cx).unwrap();
+            assert_eq!(
+                plain.group,
+                crate::shared::language::text(cx, "palette.group.commands")
+            );
+            assert_eq!(plain.meta, "");
         });
     }
 
