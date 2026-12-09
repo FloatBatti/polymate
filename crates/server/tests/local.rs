@@ -74,6 +74,30 @@ fn request(client: &Connection, message: serde_json::Value) -> serde_json::Value
     receive(client)
 }
 
+/// A local client asks how phone access stands with Tailscale and hears
+/// it apart, as one answer; serving before phone access serves says why,
+/// and nothing is forwarded.
+#[test]
+fn phone_setup_answers_a_local_client() {
+    let state = State::new("phone-setup");
+    let (client, _) = relay_client(&state);
+    for serve in [false, true] {
+        let setup = request(&client, pi_rpc::remote::relay::phone_setup(serve));
+        assert_eq!(setup["type"], "phone_setup", "{setup}");
+        assert!(
+            ["missing", "stopped", "running"].contains(&setup["tailscale"].as_str().unwrap()),
+            "{setup}"
+        );
+        assert_eq!(setup["served"], false, "{setup}");
+        if serve && setup["tailscale"] == "running" {
+            assert!(
+                setup["error"].as_str().unwrap().contains("not serving yet"),
+                "{setup}"
+            );
+        }
+    }
+}
+
 /// Windows: the server has no terminals, says so in no `hello`, and
 /// answers every terminal request why.
 #[cfg(windows)]

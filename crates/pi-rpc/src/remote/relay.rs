@@ -643,6 +643,12 @@ pub enum DeviceMessage {
         enabled: Option<bool>,
         port: Option<u16>,
     },
+    /// How this machine's Tailscale stands for phone access
+    /// ([`PhoneSetup`]); with `serve`, first put phone access on HTTPS
+    /// (`tailscale serve`).
+    PhoneSetup {
+        serve: bool,
+    },
     /// Each machine an object with `name`, `host`, `port` and `fingerprint`.
     MakeHost {
         machines: Vec<Value>,
@@ -1389,6 +1395,83 @@ impl WebStatus {
     }
 }
 
+/// Where this machine's Tailscale is, for phone access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TailscaleState {
+    /// Its CLI was not found.
+    Missing,
+    /// Installed, not connected (signed out, stopped).
+    Stopped,
+    Running,
+}
+
+impl TailscaleState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::Stopped => "stopped",
+            Self::Running => "running",
+        }
+    }
+}
+
+/// A server's `phone_setup`: what phone access still needs from this
+/// machine's Tailscale. `name` is its MagicDNS name, `https` whether the
+/// tailnet issues it certificates (MagicDNS and HTTPS on), `served` whether
+/// `tailscale serve` forwards HTTPS to phone access; `error` why the last
+/// step failed, and `link` the page it names (Tailscale's own, to enable
+/// Serve, say).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhoneSetup {
+    pub tailscale: TailscaleState,
+    pub name: Option<String>,
+    pub https: bool,
+    pub served: bool,
+    pub error: Option<String>,
+    pub link: Option<String>,
+}
+
+impl PhoneSetup {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "type": "phone_setup",
+            "tailscale": self.tailscale.as_str(),
+            "name": self.name,
+            "https": self.https,
+            "served": self.served,
+            "error": self.error,
+            "link": self.link,
+        })
+    }
+
+    /// A `phone_setup` message; `None` for another or a malformed one.
+    pub fn parse(message: &Value) -> Option<Self> {
+        if message["type"] != "phone_setup" {
+            return None;
+        }
+        let tailscale = match message["tailscale"].as_str()? {
+            "missing" => TailscaleState::Missing,
+            "stopped" => TailscaleState::Stopped,
+            "running" => TailscaleState::Running,
+            _ => return None,
+        };
+        let text = |key: &str| message[key].as_str().map(str::to_string);
+        Some(Self {
+            tailscale,
+            name: text("name"),
+            https: message["https"] == true,
+            served: message["served"] == true,
+            error: text("error"),
+            link: text("link"),
+        })
+    }
+
+    /// The address the phone opens: this machine's MagicDNS name on HTTPS.
+    pub fn url(&self) -> Option<String> {
+        self.name.as_ref().map(|name| format!("https://{name}/"))
+    }
+}
+
 /// ntfy as the host sends through it: a topic's URL, on ntfy.sh or a
 /// self-hosted server, and its access token.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1646,6 +1729,12 @@ impl DeviceMessage {
                             .filter(|port| *port > 0)
                             .ok_or("port must be a number from 1 to 65535")?,
                     ),
+                },
+            },
+            "phone_setup" => Self::PhoneSetup {
+                serve: match message.get("serve").filter(|serve| !serve.is_null()) {
+                    None => false,
+                    Some(serve) => serve.as_bool().ok_or("serve must be true or false")?,
                 },
             },
             "make_host" => Self::MakeHost {
@@ -2234,6 +2323,16 @@ pub fn web(enabled: Option<bool>) -> Value {
     }
 }
 
+/// `phone_setup`, to a server: how its Tailscale stands for phone access;
+/// with `serve`, put phone access on HTTPS first.
+pub fn phone_setup(serve: bool) -> Value {
+    if serve {
+        json!({"type": "phone_setup", "serve": true})
+    } else {
+        json!({"type": "phone_setup"})
+    }
+}
+
 /// `notify`, to a server: how its notification channels stand.
 pub fn notify() -> Value {
     json!({"type": "notify"})
@@ -2677,6 +2776,39 @@ mod tests {
         let hosting = json!({"type": "hosting", "web": status.to_json()});
         assert_eq!(WebStatus::parse(&hosting), Some(status));
         assert_eq!(WebStatus::parse(&json!({"type": "hosting"})), None);
+    }
+
+    /// `phone_setup` asks, or with `serve` serves first; its answer comes
+    /// back whole, and names the phone's address.
+    #[test]
+    fn phone_setup_asks_serves_and_answers() {
+        assert!(matches!(
+            DeviceMessage::parse(&phone_setup(false)),
+            Ok(DeviceMessage::PhoneSetup { serve: false })
+        ));
+        assert!(matches!(
+            DeviceMessage::parse(&phone_setup(true)),
+            Ok(DeviceMessage::PhoneSetup { serve: true })
+        ));
+        assert!(DeviceMessage::parse(&json!({"type": "phone_setup", "serve": "yes"})).is_err());
+        let setup = PhoneSetup {
+            tailscale: TailscaleState::Running,
+            name: Some("desk.tail1234.ts.net".into()),
+            https: true,
+            served: false,
+            error: Some("Serve is not enabled on your tailnet".into()),
+            link: Some("https://login.tailscale.com/f/serve?node=n1".into()),
+        };
+        assert_eq!(PhoneSetup::parse(&setup.to_json()), Some(setup.clone()));
+        assert_eq!(
+            setup.url().as_deref(),
+            Some("https://desk.tail1234.ts.net/")
+        );
+        let missing = json!({"type": "phone_setup", "tailscale": "missing"});
+        let missing = PhoneSetup::parse(&missing).unwrap();
+        assert_eq!(missing.tailscale, TailscaleState::Missing);
+        assert_eq!(missing.url(), None);
+        assert_eq!(PhoneSetup::parse(&json!({"type": "web"})), None);
     }
 
     #[test]
