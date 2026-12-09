@@ -11,8 +11,10 @@ Generated from the git history by `scripts/credits.sh` (bots left out; `.mailmap
 ## Gentle Shell desktop app (gentle-shell-gpui)
 
 - Alan Buscaglia (@Alan-TheGentleman)
+- Andresdotdev (@Andresdotdev)
 - Carlos Gómez (@carlosgomez0915)
 - cv-darkend (@cv-darkend)
+- Dylan Ospina (@SrDylanCol)
 - fAcuggod (@fAcuggod)
 - FrankiNarvaez (@FrankiNarvaez)
 - Ismael Osuna (@ismaelosuna7824)

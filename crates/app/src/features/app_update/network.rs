@@ -1,6 +1,6 @@
 //! GitHub requests: the release lookup (`releases/latest`, or the
-//! `releases` list for a prerelease build), `SHA256SUMS`, and the
-//! archive download, hashed while it streams to disk.
+//! `releases` list for a prerelease build, or a version's own release),
+//! `SHA256SUMS`, and the archive download, hashed while it streams to disk.
 
 use std::fs;
 use std::io::{Read as _, Write as _};
@@ -10,9 +10,8 @@ use std::time::Duration;
 use super::release::{Release, hex, is_prerelease, parse_newest, parse_release};
 use super::{Phase, Problem, Words, fail};
 
-const LATEST_API: &str = "https://api.github.com/repos/FloatBatti/polymate/releases/latest";
-/// The newest releases, prereleases included (GitHub lists them by date).
-const RELEASES_API: &str = "https://api.github.com/repos/FloatBatti/polymate/releases?per_page=30";
+/// The fork's releases, read by the update check and the server repair.
+const RELEASES_API: &str = "https://api.github.com/repos/FloatBatti/polymate/releases";
 const USER_AGENT: &str = concat!("polymate/", env!("CARGO_PKG_VERSION"));
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -53,11 +52,20 @@ fn get(
 /// one, or, for a prerelease build, the newest one of any kind.
 pub(super) fn fetch_release(current: &str, words: &Words) -> Result<Release, Problem> {
     if is_prerelease(current) {
-        let body = fetch_api(RELEASES_API, words)?;
+        // The newest releases, prereleases included (GitHub lists them by date).
+        let body = fetch_api(&format!("{RELEASES_API}?per_page=30"), words)?;
         return parse_newest(&body).ok_or_else(|| Problem::new(words.no_release.clone()));
     }
-    let body = fetch_api(LATEST_API, words)?;
+    let body = fetch_api(&format!("{RELEASES_API}/latest"), words)?;
     parse_release(&body).ok_or_else(|| Problem::new(words.not_stable.clone()))
+}
+
+/// The release tagged `v<version>`, a prerelease one included: the tag is
+/// this build's own, so a beta build finds its beta release.
+pub(super) fn fetch_tagged_release(version: &str, words: &Words) -> Result<Release, Problem> {
+    let body = fetch_api(&format!("{RELEASES_API}/tags/v{version}"), words)?;
+    // A one-release list, read as the newest of it, accepts a prerelease.
+    parse_newest(&format!("[{body}]")).ok_or_else(|| Problem::new(words.not_stable.clone()))
 }
 
 fn fetch_api(url: &str, words: &Words) -> Result<String, Problem> {

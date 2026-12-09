@@ -1041,6 +1041,20 @@ impl SessionView {
         self.conversation
     }
 
+    /// What the theme's scene reads of this conversation (`g.app`).
+    pub fn scene_app(&self) -> crate::shared::backdrop::AppState {
+        crate::shared::backdrop::AppState {
+            context: self
+                .usage
+                .context_percent
+                .map(|percent| (percent / 100.).clamp(0., 1.)),
+            tokens: self.usage.context_tokens,
+            window: self.usage.context_window,
+            compacting: self.usage.compacting,
+            compactions: self.usage.compactions,
+        }
+    }
+
     /// Current model, then the reported default, then by provider, keeping catalog order.
     fn ordered_models(&self) -> Vec<state::ModelInfo> {
         let mut models = self.models.available.clone();
@@ -1077,6 +1091,15 @@ impl SessionView {
                 )
             })
             .collect()
+    }
+
+    /// The session's model as its agent last reported it: provider, id and
+    /// name.
+    pub fn current_model(&self) -> Option<(String, String, String)> {
+        self.models
+            .current
+            .as_ref()
+            .map(|m| (m.provider.clone(), m.id.clone(), m.name.clone()))
     }
 
     /// Whether the session's Agents window is open.

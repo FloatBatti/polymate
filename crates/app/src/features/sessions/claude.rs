@@ -90,6 +90,12 @@ fn load(
 impl SessionsView {
     /// Show Gentle Shell's sessions or Claude Code's conversations.
     pub(super) fn set_listing(&mut self, listing: Listing, cx: &mut Context<Self>) {
+        // Another machine's tab never lists this computer's Claude Code.
+        let listing = if self.machine.is_some() {
+            Listing::Gentle
+        } else {
+            listing
+        };
         if self.listing != listing {
             self.listing = listing;
             self.error = None;
