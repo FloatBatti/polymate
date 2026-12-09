@@ -97,6 +97,9 @@ pub struct Machine {
     /// Its server said in its `hello` that a `close` with `undo` keeps the
     /// agent running that long; one that didn't stops it at once.
     close_undo: bool,
+    /// Its server said in its `hello` that it starts Claude Code for a
+    /// launch that asks for it.
+    claude: bool,
     /// The system its server runs on, as its `hello` said.
     os: Option<String>,
     /// When its connection was lost (Unix ms), while it is; `None` while
@@ -364,6 +367,7 @@ impl Machine {
             sessions: Vec::new(),
             closed: Vec::new(),
             close_undo: false,
+            claude: false,
             os: None,
             last_seen: None,
             listed: false,
@@ -458,6 +462,7 @@ fn attached(fingerprint: &str, connection: Arc<Connection>, hello: &Value, cx: &
         return;
     };
     let close_undo = plain::closes_with_undo(hello);
+    machine.claude = plain::runs_claude(hello);
     machine.os = plain::server_os(hello).map(str::to_string);
     for follower in machine.followers() {
         follower.attach(connection.clone());
@@ -1066,6 +1071,18 @@ pub fn this_machine(cx: &App) -> Option<State> {
     })
 }
 
+/// Whether this machine's server, connected, starts Claude Code tabs
+/// ([`plain::runs_claude`]): one from before that runs only Gentle Shell.
+pub fn this_machine_runs_claude(cx: &App) -> bool {
+    cx.try_global::<Remote>().is_some_and(|remote| {
+        remote
+            .machines
+            .list
+            .iter()
+            .any(|machine| machine.saved.is_this_machine() && machine.claude)
+    })
+}
+
 /// Put this machine first in the list as `state`, never reached: what local
 /// tabs do with its server in that state, without starting one.
 #[cfg(all(test, unix))]
@@ -1084,6 +1101,7 @@ fn unreached(saved: Saved, state: State) -> Machine {
         sessions: Vec::new(),
         closed: Vec::new(),
         close_undo: false,
+        claude: false,
         os: None,
         last_seen: None,
         listed: false,
@@ -1129,6 +1147,7 @@ pub(crate) fn serve_this_machine(connection: Connection, sessions: Vec<SessionIn
     let machine = &mut cx.global_mut::<Remote>().machines.list[0];
     machine.connection = Some(Arc::new(connection));
     machine.close_undo = true;
+    machine.claude = true;
     machine.list(sessions);
 }
 
@@ -1146,6 +1165,7 @@ pub(crate) fn serve_machine(
     let mut machine = unreached(saved, State::Connected);
     machine.connection = Some(Arc::new(connection));
     machine.close_undo = plain::closes_with_undo(hello);
+    machine.claude = plain::runs_claude(hello);
     machine.os = plain::server_os(hello).map(str::to_string);
     machine.list(sessions);
     cx.global_mut::<Remote>().machines.list.push(machine);

@@ -7361,6 +7361,19 @@ fn a_permission_prompt_offers_to_allow_from_now_on(cx: &mut TestAppContext) {
             },
         })
     };
+    // A Gentle Shell tab offers nothing from now on, whatever a relayed
+    // record says.
+    view.update_in(cx, |view, window, cx| {
+        view.handle_batch(vec![ask(Some("Bash(rm:*)"))], window, cx)
+    });
+    assert!(drawn(cx, "dialog-confirm-buttons"));
+    assert!(!drawn(cx, "dialog-always"));
+    view.update(cx, |view, _| {
+        view.extension.dialogs.clear();
+        let started = std::mem::replace(&mut view.backend.started, false);
+        view.set_engine(pi_rpc::Engine::Claude);
+        view.backend.started = started;
+    });
     view.update_in(cx, |view, window, cx| {
         view.handle_batch(vec![ask(None)], window, cx)
     });

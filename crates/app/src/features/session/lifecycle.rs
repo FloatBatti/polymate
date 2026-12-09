@@ -595,20 +595,19 @@ impl SessionView {
         let folder = cwd.to_string_lossy().into_owned();
         self._io = cx.spawn_in(window, async move |this, cx| {
             let started = if claude {
-                // Claude Code runs this tab here, from the app and never in
-                // this machine's server (it relays Gentle Shell's agents),
-                // nor on a saved WSL or SSH backend: on the conversation it
-                // held before a restart, else a new one.
-                cx.background_executor()
+                // Claude Code runs on this computer, never on a saved WSL or
+                // SSH backend: in its server when that one starts Claude Code
+                // (so the tab outlives the app and the phone reaches it),
+                // else from the app; on the conversation it held before a
+                // restart, else a new one.
+                let built = cx
+                    .background_executor()
                     .spawn(async move {
                         let mut spec = pi_rpc::claude::launch_spec(
                             &cwd,
                             claude_resume.as_deref(),
                             claude_mode,
                         )?;
-                        if let Some(at) = &claude_branch {
-                            spec.args.extend(pi_rpc::claude::branch_args(at));
-                        }
                         // Agent UI's mode, for the tab's gentle_ui server.
                         spec.env.extend(
                             env.iter()
@@ -623,12 +622,58 @@ impl SessionView {
                                 .into_iter()
                                 .map(|(key, value)| (key, value.into())),
                         );
-                        let resolved = std::time::Instant::now();
-                        let (process, rx) = PiProcess::spawn_claude(&spec)?;
-                        let runs_on = gentle_core::backend::Backend::Local;
-                        anyhow::Ok((Link::Local(process), rx, spec, runs_on, resolved))
+                        let launch =
+                            claude_launch(&spec, claude_resume, claude_branch.clone(), claude_mode);
+                        if let Some(at) = &claude_branch {
+                            spec.args.extend(pi_rpc::claude::branch_args(at));
+                        }
+                        anyhow::Ok((spec, launch))
                     })
+                    .await;
+                let (spec, launch) = match built {
+                    Ok(built) => built,
+                    Err(error) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.backend.status = BackendStatus::Failed(format!("{error:#}"));
+                            cx.notify();
+                        });
+                        return;
+                    }
+                };
+                let resolved = std::time::Instant::now();
+                let runs_on = gentle_core::backend::Backend::Local;
+                let server = this_machine_up(&this, cx).await.is_ok()
+                    && this
+                        .update(cx, |_, cx| {
+                            crate::features::remote::this_machine_runs_claude(cx)
+                        })
+                        .unwrap_or(false);
+                let started = if server {
+                    // The transcript a restart resumes, as the server saved it.
+                    let resume = resume.map(|path| path.to_string_lossy().into_owned());
+                    match serve_here(
+                        &this,
+                        served,
+                        attach,
+                        &folder,
+                        &launch,
+                        resume.as_deref(),
+                        title,
+                        cx,
+                    )
                     .await
+                    {
+                        Some(started) => started,
+                        None => return,
+                    }
+                } else {
+                    let spec = spec.clone();
+                    cx.background_executor()
+                        .spawn(async move { PiProcess::spawn_claude(&spec) })
+                        .await
+                        .map(|(process, rx)| (Link::Local(process), rx))
+                };
+                started.map(|(link, rx)| (link, rx, spec, runs_on, resolved))
             } else {
                 let (runs_on, cwd) = match runs_on {
                     Some(runs_on) => (runs_on, cwd),
@@ -686,54 +731,12 @@ impl SessionView {
                 };
                 let started = match launch {
                     Some(launch) => {
-                        let asked = this.update(cx, |_, cx| {
-                            crate::features::remote::start_here(
-                                served.as_deref(),
-                                attach,
-                                &folder,
-                                &launch,
-                                resume.as_deref(),
-                                cx,
-                            )
-                        });
-                        let started = match asked {
-                            Err(_) => return,
-                            Ok(Err(why)) => Err(local_agent_error(ServerTrouble::Down(&why))),
-                            Ok(Ok(answer)) => match answer.recv().await {
-                                Ok(started) => started
-                                    .map_err(|why| local_agent_error(ServerTrouble::Refused(&why))),
-                                Err(_) => Err(local_agent_error(ServerTrouble::Down(
-                                    "its connection closed",
-                                ))),
-                            },
-                        };
-                        let id = match started {
-                            Ok(id) => id,
-                            Err(why) => {
-                                let _ = this.update(cx, |this, cx| {
-                                    this.backend.status = BackendStatus::Failed(why);
-                                    cx.notify();
-                                });
-                                return;
-                            }
-                        };
-                        let followed = this.update(cx, |this, cx| {
-                            this.served = Some(id.clone());
-                            crate::features::remote::follow(
-                                &crate::features::remote::SessionRef {
-                                    machine: gentle_core::remote_machines::THIS_MACHINE.into(),
-                                    machine_name: "This machine".into(),
-                                    session: id,
-                                    title,
-                                },
-                                cx,
-                            )
-                        });
-                        match followed {
-                            Err(_) => return,
-                            Ok(followed) => followed
-                                .map(|(session, rx)| (Link::Remote(session), rx))
-                                .map_err(anyhow::Error::msg),
+                        let resume = resume.as_deref();
+                        match serve_here(&this, served, attach, &folder, &launch, resume, title, cx)
+                            .await
+                        {
+                            Some(started) => started,
+                            None => return,
                         }
                     }
                     None => {
@@ -1054,9 +1057,97 @@ impl SessionView {
     }
 }
 
-/// Whether a tab's agent runs in this machine's server: a Gentle Shell tab
-/// on this computer does. A Claude Code tab never does (it runs from the
-/// app), nor does a WSL distro or a container.
+/// Start the tab's agent in this machine's server with `launch`, resuming
+/// `resume`, and follow it: its link and records, or why not; `None` once
+/// the tab is gone.
+#[allow(clippy::too_many_arguments)]
+async fn serve_here(
+    this: &WeakEntity<SessionView>,
+    served: Option<String>,
+    attach: bool,
+    folder: &str,
+    launch: &pi_rpc::remote::relay::Launch,
+    resume: Option<&str>,
+    title: String,
+    cx: &mut AsyncWindowContext,
+) -> Option<anyhow::Result<(Link, async_channel::Receiver<pi_rpc::Incoming>)>> {
+    let asked = this.update(cx, |_, cx| {
+        crate::features::remote::start_here(served.as_deref(), attach, folder, launch, resume, cx)
+    });
+    let started = match asked {
+        Err(_) => return None,
+        Ok(Err(why)) => Err(local_agent_error(ServerTrouble::Down(&why))),
+        Ok(Ok(answer)) => match answer.recv().await {
+            Ok(started) => started.map_err(|why| local_agent_error(ServerTrouble::Refused(&why))),
+            Err(_) => Err(local_agent_error(ServerTrouble::Down(
+                "its connection closed",
+            ))),
+        },
+    };
+    let id = match started {
+        Ok(id) => id,
+        Err(why) => return Some(Err(anyhow::anyhow!(why))),
+    };
+    let followed = this.update(cx, |this, cx| {
+        this.served = Some(id.clone());
+        crate::features::remote::follow(
+            &crate::features::remote::SessionRef {
+                machine: gentle_core::remote_machines::THIS_MACHINE.into(),
+                machine_name: "This machine".into(),
+                session: id,
+                title,
+            },
+            cx,
+        )
+    });
+    match followed {
+        Err(_) => None,
+        Ok(followed) => Some(
+            followed
+                .map(|(session, rx)| (Link::Remote(session), rx))
+                .map_err(anyhow::Error::msg),
+        ),
+    }
+}
+
+/// What this machine's server is asked to start for a Claude Code tab
+/// launched as `spec`: its allowed variables, the app's instance record and
+/// instructions, and the conversation, entry and permission mode it goes on
+/// from.
+fn claude_launch(
+    spec: &pi_rpc::LaunchSpec,
+    session: Option<String>,
+    at: Option<String>,
+    mode: Option<&str>,
+) -> pi_rpc::remote::relay::Launch {
+    use pi_rpc::remote::relay::{CLAUDE_LAUNCH_ENV, ClaudeLaunch, LAUNCH_ENV};
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    let mut env: Vec<(String, String)> = spec
+        .env
+        .iter()
+        .filter(|(key, _)| {
+            LAUNCH_ENV.contains(&key.as_str()) || CLAUDE_LAUNCH_ENV.contains(&key.as_str())
+        })
+        .map(|(key, value)| (key.clone(), value.to_string_lossy().into_owned()))
+        .collect();
+    if let Some(record) = crate::platform::instance::record_path() {
+        env.push((crate::platform::instance::AGENT_ENV.into(), text(&record)));
+    }
+    pi_rpc::remote::relay::Launch {
+        env,
+        claude: Some(ClaudeLaunch {
+            at: session.as_ref().and(at),
+            session,
+            mode: mode.map(str::to_string),
+            host_prompt: crate::features::devices::claude_instructions().map(|file| text(&file)),
+        }),
+        ..Default::default()
+    }
+}
+
+/// Whether a Gentle Shell tab's agent runs in this machine's server: one on
+/// this computer does, a WSL distro or a container doesn't. (A Claude Code
+/// tab does too when that server starts Claude Code; see `start`.)
 fn runs_in_server(claude: bool, runs_on: &gentle_core::backend::Backend) -> bool {
     !claude && matches!(runs_on, gentle_core::backend::Backend::Local)
 }
@@ -1373,6 +1464,49 @@ mod tests {
     /// Only a Gentle Shell tab on this computer runs in this machine's
     /// server: a Claude Code tab never does, wherever it runs. (`start`
     /// launches a Claude Code tab from the app before it asks this.)
+    /// What a Claude Code tab asks this machine's server to start: only the
+    /// variables a launch may carry, and an entry only with its conversation.
+    #[test]
+    fn a_claude_launch_carries_only_what_the_server_accepts() {
+        let spec = pi_rpc::LaunchSpec {
+            program: "claude".into(),
+            args: Vec::new(),
+            cwd: std::env::temp_dir(),
+            env: vec![
+                ("GENTLE_UI_MODE".into(), "full".into()),
+                ("CLAUDE_CONFIG_DIR".into(), "/profiles/work/claude".into()),
+                ("DISABLE_AUTO_COMPACT".into(), "1".into()),
+                (
+                    "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING".into(),
+                    "1".into(),
+                ),
+                ("NODE_OPTIONS".into(), "--inspect".into()),
+            ],
+            launcher: "claude".into(),
+            bundled: None,
+        };
+        let launch =
+            super::claude_launch(&spec, Some("s1".into()), Some("e1".into()), Some("plan"));
+        let keys: Vec<&str> = launch.env.iter().map(|(key, _)| key.as_str()).collect();
+        assert!(keys.starts_with(&[
+            "GENTLE_UI_MODE",
+            "CLAUDE_CONFIG_DIR",
+            "DISABLE_AUTO_COMPACT"
+        ]));
+        assert!(!keys.contains(&"NODE_OPTIONS"));
+        let claude = launch.claude.clone().unwrap();
+        assert_eq!(claude.session.as_deref(), Some("s1"));
+        assert_eq!(claude.at.as_deref(), Some("e1"));
+        assert_eq!(claude.mode.as_deref(), Some("plan"));
+        assert_eq!(
+            pi_rpc::remote::relay::Launch::parse(&launch.to_json()),
+            Ok(launch),
+            "the server takes it as sent"
+        );
+        let fresh = super::claude_launch(&spec, None, Some("e1".into()), None);
+        assert_eq!(fresh.claude.unwrap().at, None);
+    }
+
     #[test]
     fn claude_code_tabs_never_run_in_this_machine_s_server() {
         use super::runs_in_server;
