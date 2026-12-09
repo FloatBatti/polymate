@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use super::network::fetch_release;
-use super::release::{Outcome, Release, decide};
+use super::release::{Outcome, Release, decide, is_prerelease};
 use super::{CURRENT, Problem, Words};
 
 /// A fresh answer is trusted for six hours.
@@ -24,6 +24,19 @@ struct Store {
     latest: Option<Release>,
     #[serde(default)]
     skipped: Option<String>,
+    /// The channel that asked ([`channel`]): a stable build and a beta build
+    /// share this file but ask GitHub different questions.
+    #[serde(default)]
+    channel: Option<String>,
+}
+
+/// `stable` asks `releases/latest`; `prerelease` asks the `releases` list.
+fn channel(current: &str) -> &'static str {
+    if is_prerelease(current) {
+        "prerelease"
+    } else {
+        "stable"
+    }
 }
 
 fn store_path() -> Option<PathBuf> {
@@ -53,11 +66,12 @@ pub(super) fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn cached(store: &Store, now: u64) -> Option<&Release> {
-    store
-        .latest
-        .as_ref()
-        .filter(|_| now.saturating_sub(store.checked_at) < TTL_MS)
+/// The cached answer, while it is fresh and was asked for `current`'s channel.
+fn cached<'a>(store: &'a Store, now: u64, current: &str) -> Option<&'a Release> {
+    store.latest.as_ref().filter(|_| {
+        now.saturating_sub(store.checked_at) < TTL_MS
+            && store.channel.as_deref() == Some(channel(current))
+    })
 }
 
 /// Blocking: the startup (cached) or manual (fresh) answer.
@@ -65,12 +79,13 @@ pub(super) fn check_blocking(manual: bool, words: &Words) -> Result<Outcome, Pro
     let path = store_path();
     let mut store = path.as_deref().map(read_store).unwrap_or_default();
     let now = now_ms();
-    let release = match cached(&store, now).filter(|_| !manual) {
+    let release = match cached(&store, now, CURRENT).filter(|_| !manual) {
         Some(release) => release.clone(),
         None => {
             let release = fetch_release(CURRENT, words)?;
             store.latest = Some(release.clone());
             store.checked_at = now;
+            store.channel = Some(channel(CURRENT).to_string());
             if let Some(path) = &path {
                 let _ = write_store(path, &store);
             }
@@ -98,9 +113,21 @@ mod tests {
             checked_at: 1_000,
             latest: Some(release("0.2.0")),
             skipped: None,
+            channel: Some("stable".into()),
         };
-        assert!(cached(&store, 1_000 + TTL_MS - 1).is_some());
-        assert!(cached(&store, 1_000 + TTL_MS).is_none());
+        assert!(cached(&store, 1_000 + TTL_MS - 1, "0.1.0").is_some());
+        assert!(cached(&store, 1_000 + TTL_MS, "0.1.0").is_none());
+        // A beta build asks another question: the stable answer is not its.
+        assert!(cached(&store, 1_000, "0.3.0-beta.2").is_none());
+        let unmarked = Store {
+            channel: None,
+            ..store
+        };
+        assert!(cached(&unmarked, 1_000, "0.1.0").is_none());
+        let store = Store {
+            channel: Some("stable".into()),
+            ..unmarked
+        };
         let dir = temp_dir("store");
         let path = dir.join("app-update.json");
         write_store(&path, &store).unwrap();

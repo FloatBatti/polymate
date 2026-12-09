@@ -328,8 +328,6 @@ It ignores the crates that move with GPUI: `gpui-kit` and `resvg`/`fontdb`/`gtk`
 
 Assets produced by `release.yml` (the updater consumes the `polymate-*` names; `install.sh` and `install.ps1` the `polymate-server-*` ones):
 
-The app's own update check (`crates/app/src/features/app_update/`) runs on startup in every published build and from Configuration → App: a stable build asks `releases/latest` (stable releases only), a prerelease build (`0.3.0-beta.2`) asks the `releases` list and takes the newest release by semantic-version order, betas and the stable release included. `0.0.0` and `-dev` builds don't check on startup.
-
 | Platform | Runner / target | Assets |
 | --- | --- | --- |
 | macOS Apple silicon | `macos-latest`, `aarch64-apple-darwin` | `polymate-<v>-macos-aarch64.dmg`, `.zip`; `polymate-server-<v>-macos-aarch64.tar.gz` |
@@ -338,6 +336,8 @@ The app's own update check (`crates/app/src/features/app_update/`) runs on start
 | Linux | `ubuntu-22.04`, `x86_64-unknown-linux-gnu` | `polymate-<v>-linux-x86_64.tar.gz` |
 | Linux server | `ubuntu-24.04` / `ubuntu-24.04-arm`, `x86_64`/`aarch64-unknown-linux-musl` | `polymate-server-<v>-linux-x86_64.tar.gz`, `…-linux-aarch64.tar.gz` (static) |
 | All | `ubuntu-latest` | `install.sh`, `install.ps1` (copied from `packaging/server/`), `SHA256SUMS` (`sha256sum` of the fourteen files) |
+
+The app's own update check (`crates/app/src/features/app_update/`) runs on startup in every published build and from Configuration → App: a stable build asks `releases/latest` (stable releases only), a prerelease build (`0.3.0-beta.2`) asks the `releases` list and takes the newest release by semantic-version order, betas and the stable release included. `0.0.0` and `-dev` builds don't check on startup. A build that installs the stable release follows stable releases from then on.
 
 Workflow steps:
 

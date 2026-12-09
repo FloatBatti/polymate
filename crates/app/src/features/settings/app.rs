@@ -289,16 +289,20 @@ pub(super) fn app_section(cx: &App) -> Div {
         version(cx),
     ))
     .child(state)
-    .child(
-        actions().mt_2().child(
-            ActionButton::new("app-update-check")
-                .secondary()
-                .small()
-                .icon(Icon::new(IconName::RefreshCw))
-                .label(language::text(cx, "settings.updates.check"))
-                .loading(matches!(status, app_update::Status::Checking))
-                .disabled(status.busy())
-                .on_click(|_, _, cx| app_update::check(true, cx)),
-        ),
-    )
+    // A development build would take any stable release, an older one
+    // included, so it offers no check.
+    .when(!app_update::is_dev(app_update::CURRENT), |d| {
+        d.child(
+            actions().mt_2().child(
+                ActionButton::new("app-update-check")
+                    .secondary()
+                    .small()
+                    .icon(Icon::new(IconName::RefreshCw))
+                    .label(language::text(cx, "settings.updates.check"))
+                    .loading(matches!(status, app_update::Status::Checking))
+                    .disabled(status.busy())
+                    .on_click(|_, _, cx| app_update::check(true, cx)),
+            ),
+        )
+    })
 }

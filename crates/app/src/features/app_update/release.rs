@@ -45,8 +45,13 @@ fn parts(version: &str) -> Option<([&str; 3], Option<Vec<&str>>)> {
         None => None,
         Some(pre) => {
             let ids: Vec<&str> = pre.split('.').collect();
+            // Semantic versioning: no empty identifier, and no leading zero
+            // in a numeric one (`beta.02`), which would sort out of order.
             let valid = |id: &&str| {
-                !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                let numeric = id.bytes().all(|b| b.is_ascii_digit());
+                !id.is_empty()
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    && !(numeric && id.len() > 1 && id.starts_with('0'))
             };
             if !ids.iter().all(valid) {
                 return None;
@@ -316,6 +321,7 @@ mod tests {
         assert!(!is_update("0.3.0-beta.2", "0.3.0-beta.1"));
         assert!(!is_update("0.3.0-beta.2", "0.2.9"));
         assert!(!is_update("0.3.0-beta.2", "0.3.0-beta..2"));
+        assert!(!is_update("0.3.0-beta.2", "0.3.0-beta.03"));
     }
 
     #[test]
@@ -334,6 +340,15 @@ mod tests {
             entry("v0.3.0-beta.9", false),
         );
         assert_eq!(parse_newest(&list).unwrap().version, "0.3.0-beta.10");
+        // The stable release beats its own prereleases, in any list order.
+        let stable =
+            entry("v0.3.0", false).replace("\"prerelease\": true", "\"prerelease\": false");
+        let mixed = format!(
+            "[{}, {stable}, {}]",
+            entry("v0.3.0-rc.1", false),
+            entry("v0.2.9", false)
+        );
+        assert_eq!(parse_newest(&mixed).unwrap().version, "0.3.0");
         assert_eq!(parse_newest("[]"), None);
         assert_eq!(parse_newest("not json"), None);
     }
