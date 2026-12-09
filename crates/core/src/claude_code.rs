@@ -689,6 +689,14 @@ impl Translator {
             if record["isMeta"] == true {
                 return;
             }
+            // Nor is the summary a compaction leaves (`isSynthetic`) or what
+            // `/compact` prints: the compaction notices say what happened.
+            if record["isSynthetic"] == true
+                || record["isCompactSummary"] == true
+                || record["local_command_run"]["command"] == "compact"
+            {
+                return;
+            }
             // The prompt, echoed back by `--replay-user-messages`.
             self.start(out);
             let content = match (content, typed_command(content)) {
@@ -1062,6 +1070,20 @@ mod tests {
         );
         assert_eq!(out[1]["type"], "compaction_end");
         assert_eq!(out[1]["errorMessage"], "Not enough messages to compact.");
+
+        // The summary it leaves and `/compact`'s own output are Claude
+        // Code's, not the user's: the notices say what happened.
+        let echoes = feed(
+            &mut t,
+            &[
+                json!({"type": "user", "isReplay": false, "isSynthetic": true, "parent_tool_use_id": null,
+                    "message": {"role": "user", "content": "This session is being continued from a previous conversation…"}}),
+                json!({"type": "user", "isReplay": true, "parent_tool_use_id": null,
+                    "local_command_run": {"command": "compact", "args": ""},
+                    "message": {"role": "user", "content": "<local-command-stdout>Compacted </local-command-stdout>"}}),
+            ],
+        );
+        assert!(echoes.is_empty(), "{echoes:?}");
         let out = feed(&mut t, &[status(json!({"compact_result": "failed"}))]);
         assert!(
             out[0]["errorMessage"]
