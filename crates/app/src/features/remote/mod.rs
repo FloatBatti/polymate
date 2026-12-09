@@ -734,7 +734,9 @@ pub(crate) fn heard_from_this_machine(message: &Value, cx: &mut App) -> bool {
         Some("error") if message.get("session").is_none() && id.is_none() => {
             let why = message["message"].as_str().map(str::to_string);
             if why.as_deref().is_some_and(|why| {
-                why.contains("phone_setup") || why.starts_with("could not ask Tailscale")
+                why.contains("phone_setup")
+                    || why.contains("set up phone access")
+                    || why.starts_with("could not ask Tailscale")
             }) {
                 remote.phone_asking = false;
                 remote.phone_error = why;

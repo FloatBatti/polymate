@@ -350,14 +350,27 @@ fn setup(
     // Only `https://<name>/` (port 443) is the phone's address: a site on
     // another port (`:8443`) is the user's own and neither serves phone
     // access nor stands in its way.
-    let proxy = running
+    let root = running
         .then_some(name.as_deref())
         .flatten()
-        .and_then(|name| served?["Web"][format!("{name}:443")]["Handlers"]["/"]["Proxy"].as_str());
+        .and_then(|name| Some(&served?["Web"][format!("{name}:443")]["Handlers"]["/"]));
+    let proxy = root.and_then(|root| root["Proxy"].as_str());
     let served = proxy.is_some_and(|proxy| url.is_some_and(|url| trimmed(proxy) == trimmed(url)));
-    // Something else answers there: `tailscale serve` for phone access
-    // would replace it.
-    let occupied = proxy.filter(|_| !served).map(str::to_string);
+    // Something else answers there (another program, a folder, a text):
+    // `tailscale serve` for phone access would replace it. Phone access's
+    // own earlier forward (the same secret path on a port it no longer
+    // uses) is not something else: replacing it is the step.
+    let ours = |proxy: &str| {
+        let path = |url: &str| trimmed(url).rsplit('/').next().map(str::to_string);
+        proxy.starts_with("http://127.0.0.1:") && url.is_some_and(|url| path(proxy) == path(url))
+    };
+    let occupied = root.filter(|_| !served).and_then(|root| match proxy {
+        Some(proxy) => (!ours(proxy)).then(|| proxy.to_string()),
+        None => root["Path"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| root["Text"].is_string().then(|| "text".to_string())),
+    });
     let error = failed.map(|failed| failed.output.trim().to_string());
     let link = error.as_deref().and_then(first_link);
     PhoneSetup {
@@ -618,6 +631,25 @@ mod tests {
         let elsewhere = super::setup(Some(&status(true)), Some(&elsewhere), Some(url), None);
         assert!(!elsewhere.served);
         assert_eq!(elsewhere.occupied.as_deref(), Some("http://127.0.0.1:3000"));
+        // A folder or a text served there is in the way too.
+        let root = |handler: serde_json::Value| {
+            let served = serde_json::json!({"Web": {"desk.tail1234.ts.net:443": {"Handlers": {"/": handler}}}});
+            super::setup(Some(&status(true)), Some(&served), Some(url), None).occupied
+        };
+        assert_eq!(
+            root(serde_json::json!({"Path": "/srv/site"})).as_deref(),
+            Some("/srv/site")
+        );
+        assert_eq!(
+            root(serde_json::json!({"Text": "hi"})).as_deref(),
+            Some("text")
+        );
+        // Phone access's own forward from a port it no longer uses is
+        // replaced as the step, not reported as someone else's.
+        assert_eq!(
+            root(serde_json::json!({"Proxy": "http://127.0.0.1:40000/abc"})),
+            None
+        );
         assert!(!super::setup(Some(&status(true)), Some(&served), None, None).served);
         // Another port is not the phone's address: neither served nor in
         // the way.

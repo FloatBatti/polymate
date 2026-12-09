@@ -872,7 +872,9 @@ mod host_role {
     /// refusal shows on the phone card rather than under Paired devices.
     #[gpui_kit::test]
     fn a_phone_setup_is_not_left_checking(cx: &mut TestAppContext) {
-        use super::super::super::{ask_phone_setup, heard_from_this_machine, this_machine_lost};
+        use super::super::super::{
+            ask_phone_setup, heard_from_this_machine, this_machine_connected, this_machine_lost,
+        };
         let scratch = Scratch::new("machines-phone-setup");
         start(&scratch, cx);
         let asking = |cx: &mut TestAppContext| {
@@ -885,11 +887,23 @@ mod host_role {
         assert!(asking(cx));
         cx.update(this_machine_lost);
         assert!(!asking(cx));
+        // Back, it is asked again by itself, since the card asked before.
+        let (back, from_back) = recorded();
+        cx.update(|cx| this_machine_connected(&back, cx));
+        assert!(sent(&from_back, "phone_setup").is_some());
+        assert!(asking(cx));
+        cx.update(this_machine_lost);
 
         let (here, from_here) = recorded();
         cx.update(|cx| super::super::super::serve_this_machine(here, Vec::new(), cx));
         cx.update(|cx| ask_phone_setup(None, cx));
         assert!(sent(&from_here, "phone_setup").is_some());
+        assert!(asking(cx));
+        // One check at a time, and a refusal of something else doesn't end it.
+        cx.update(|cx| ask_phone_setup(None, cx));
+        assert_eq!(sent(&from_here, "phone_setup"), None);
+        let unrelated = json!({"type": "error", "message": "no such device"});
+        assert!(cx.update(|cx| heard_from_this_machine(&unrelated, cx)));
         assert!(asking(cx));
         let refused = json!({"type": "error", "message": "unknown message type \"phone_setup\""});
         assert!(cx.update(|cx| heard_from_this_machine(&refused, cx)));
@@ -897,7 +911,7 @@ mod host_role {
         // It shows on the phone card, not under Paired devices.
         cx.update(|cx| {
             let remote = super::super::super::get(cx).unwrap();
-            assert_eq!(remote.devices_error(), None);
+            assert_eq!(remote.devices_error(), Some("no such device"));
             assert_eq!(
                 remote.phone_error(),
                 Some("unknown message type \"phone_setup\"")
