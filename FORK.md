@@ -29,6 +29,8 @@ These spots differ from upstream on purpose, so a merge may conflict there:
 | Icons, colors from Polymate's palette; `render.py` rasterizes them without macOS | `packaging/icons/` |
 | Installers and packages | `packaging/`, `.github/workflows/release.yml` |
 | Kit screen: Configuration › Agents › Kit, running `kit/poly.ps1 api` and its JSON events; the app finds the kit next to itself or above its build | `crates/core/src/kit.rs`, `crates/app/src/features/kit/`, `crates/app/src/features/settings/kit.rs`, the `settings.kit.*` texts |
+| Contributing: one maintainer reviews and merges; no `/take` or `/solve` (the solvers list is gone) and CODEOWNERS names the maintainer | `CONTRIBUTING.md`, `.github/CODEOWNERS`, `docs/security.md` |
+| Credits: Polymate's maintainer apart from the people who wrote the Gentle Shell desktop app | `CREDITS.md`, `scripts/credits.sh` |
 | Workflows: no community automation (`solvers.yml`, `issue-claims.yml`); CI tests on macOS, Linux and Windows, and cache-warm warms every release target | `.github/workflows/`, `.github/zizmor.yml` |
 | The app's own update check is off (`CHECKS_ON`) until the fork publishes public releases | `crates/app/src/features/app_update/mod.rs`, `crates/app/src/features/settings/app.rs` |
 | Look: the Matrix theme (phosphor greens over a code-rain scene) is the default, and the banner and icons are phosphor green | `crates/app/themes/examples/matrix.json`, `crates/app/themes/scenes/matrix.js`, `crates/app/src/shared/themes.rs` (`DEFAULT_THEME`, its terminal colors), `crates/app/src/shared/backdrop/mod.rs`, `crates/app/src/shared/banner.rs`, `packaging/icons/` |
