@@ -664,6 +664,12 @@ impl Engine {
         // Found before the translator is held: the conversation's id is
         // the translator's.
         let transcript = (kind == "get_state").then(|| self.transcript()).flatten();
+        // Its latest title (`/rename`, Claude Desktop, or the one Claude Code
+        // generated): what the tab is called, as with Gentle Shell's name.
+        let name = transcript
+            .as_deref()
+            .and_then(gentle_core::claude_code::conversations::read)
+            .and_then(|conversation| conversation.name);
         let translator = self.translator.lock().unwrap();
         let session = &translator.session;
         match kind {
@@ -711,7 +717,7 @@ impl Engine {
             "get_state" => Plan::Reply(json!({
                 "model": session.model_info(),
                 "thinkingLevel": thinking_level(session),
-                "sessionName": null,
+                "sessionName": name,
                 "sessionFile": transcript,
                 "sessionId": session.id,
                 "autoCompactionEnabled": !self.compaction_off.load(Ordering::Relaxed),
@@ -1607,10 +1613,26 @@ mod tests {
             panic!("state is a reply");
         };
         assert_eq!(state["sessionFile"], json!(file));
+        assert_eq!(state["sessionName"], Value::Null, "never named");
         assert_eq!(
             state["autoCompactionEnabled"], true,
             "on unless started off"
         );
+        // Its latest title names the tab, not its first message (which may
+        // be a harness note such as `<task-notification>`).
+        let mut named = std::fs::read_to_string(&file).unwrap();
+        for title in [
+            json!({"type": "custom-title", "customTitle": "First name"}),
+            json!({"type": "custom-title", "customTitle": "Quitar mod en Claude"}),
+        ] {
+            named.push('\n');
+            named.push_str(&title.to_string());
+        }
+        std::fs::write(&file, named).unwrap();
+        let Plan::Reply(state) = engine.plan(&json!({"type": "get_state"})) else {
+            panic!("state is a reply");
+        };
+        assert_eq!(state["sessionName"], "Quitar mod en Claude");
         engine.set_auto_compaction(false);
         let Plan::Reply(state) = engine.plan(&json!({"type": "get_state"})) else {
             panic!("state is a reply");
