@@ -13,7 +13,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use pi_rpc::remote::relay::TailscaleState;
+use pi_rpc::remote::relay::{PhoneRun, TailscaleState};
 
 use super::SettingsView;
 use super::layout::section_described;
@@ -117,7 +117,7 @@ impl Facts {
 }
 
 impl SettingsView {
-    /// The card, first on Remote access. Dimmed text alone while this
+    /// The card, first on Remote access; a line saying so while this
     /// machine's server isn't connected.
     pub(super) fn remote_phone_setup_section(&self, cx: &mut Context<Self>) -> Div {
         let card = section_described(
@@ -140,6 +140,9 @@ impl SettingsView {
             .iter()
             .find(|machine| machine.saved.is_this_machine())
             .map(|machine| machine.saved.fingerprint.clone());
+        if state.tailnet_on().is_none() {
+            return card.child(note(language::text(cx, "settings.remote.phone.offline")));
+        }
         let check = Button::new("remote-phone-check")
             .ghost()
             .small()
@@ -147,7 +150,7 @@ impl SettingsView {
             .label(language::text(cx, "settings.remote.phone.check"))
             .loading(asking)
             .disabled(asking)
-            .on_click(|_, _, cx| remote::ask_phone_setup(false, cx));
+            .on_click(|_, _, cx| remote::ask_phone_setup(None, cx));
         let Some((status, qr)) = setup else {
             let waiting = if asking {
                 "settings.remote.phone.checking"
@@ -181,22 +184,28 @@ impl SettingsView {
                     cx,
                     "settings.remote.machines.host_windows",
                 ))),
-                Step::SignIn if current && facts.tailscale == TailscaleState::Stopped => {
-                    Some(command_row("remote-phone-up", sign_in_command(), cx))
+                // Linux connects as root: the command to run by hand.
+                Step::SignIn if current => {
+                    let failed = failed.clone().map(error_line);
+                    let by_hand = cfg!(target_os = "linux")
+                        .then(|| command_row("remote-phone-up", "sudo tailscale up", cx));
+                    (failed.is_some() || by_hand.is_some())
+                        .then(|| v_flex().gap_2().children(failed).children(by_hand))
                 }
                 Step::PhoneAccess if current => web_error.clone().map(error_line),
                 Step::Serve if current => failed.clone().map(error_line),
                 _ => None,
             };
-            let link = (step == Step::Serve && current)
+            // The page Tailscale named (its sign-in, or enabling Serve).
+            let link = (current && matches!(step, Step::SignIn | Step::Serve))
                 .then(|| link.clone())
                 .flatten()
                 .map(|link| {
-                    Button::new("remote-phone-serve-link")
+                    Button::new("remote-phone-link")
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::ExternalLink))
-                        .label(language::text(cx, "settings.remote.phone.serve.enable"))
+                        .label(language::text(cx, "settings.remote.phone.open_link"))
                         .on_click(move |_, _, cx| cx.open_url(&link))
                 });
             let [title, hint, _] = step.keys();
@@ -242,14 +251,19 @@ impl SettingsView {
             )
             .on_click(|_, _, cx| cx.open_url(DOWNLOAD))
             .into_any_element(),
-            Step::SignIn => button(
-                "remote-phone-recheck",
-                IconName::RefreshCw,
-                Step::SignIn.keys()[2],
-                cx,
-            )
-            .on_click(|_, _, cx| remote::ask_phone_setup(false, cx))
-            .into_any_element(),
+            Step::SignIn => {
+                let asking = remote::get(cx).is_some_and(|state| state.phone_asking());
+                button(
+                    "remote-phone-connect",
+                    IconName::LogIn,
+                    Step::SignIn.keys()[2],
+                    cx,
+                )
+                .loading(asking)
+                .disabled(asking)
+                .on_click(|_, _, cx| remote::ask_phone_setup(Some(PhoneRun::Connect), cx))
+                .into_any_element()
+            }
             Step::Https => button(
                 "remote-phone-console",
                 IconName::ExternalLink,
@@ -292,7 +306,7 @@ impl SettingsView {
                 )
                 .loading(asking)
                 .disabled(asking)
-                .on_click(|_, _, cx| remote::ask_phone_setup(true, cx))
+                .on_click(|_, _, cx| remote::ask_phone_setup(Some(PhoneRun::Serve), cx))
                 .into_any_element()
             }
         }
@@ -357,15 +371,6 @@ impl SettingsView {
                         ),
                     ),
             )
-    }
-}
-
-/// How to connect Tailscale from a terminal here: Linux needs root.
-fn sign_in_command() -> &'static str {
-    if cfg!(target_os = "linux") {
-        "sudo tailscale up"
-    } else {
-        "tailscale up"
     }
 }
 

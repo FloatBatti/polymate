@@ -18,7 +18,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use pi_rpc::remote::relay::{PhoneSetup, TailscaleState};
+use pi_rpc::remote::relay::{PhoneRun, PhoneSetup, TailscaleState};
 use serde_json::Value;
 
 /// How long a `tailscale` command may take.
@@ -149,8 +149,9 @@ impl Tailscale {
 
     /// Run `tailscale args`, keeping what it prints. One still running at
     /// the deadline (`tailscale serve` waits while Serve isn't enabled on
-    /// the tailnet, after naming the page that enables it) is stopped, and
-    /// what it printed by then is its output.
+    /// the tailnet, `tailscale up` while its sign-in isn't done, each after
+    /// naming the page) is stopped, and what it printed by then is its
+    /// output.
     fn run(&self, args: &[&str]) -> Ran {
         use std::io::Read as _;
         use std::sync::mpsc;
@@ -198,18 +199,29 @@ impl Tailscale {
         drop(sender);
         let deadline = std::time::Instant::now() + CLI_DEADLINE;
         let mut output = Vec::new();
+        let mut closed = false;
         let ok = loop {
-            match printed.recv_timeout(Duration::from_millis(100)) {
-                Ok(chunk) => output.extend(chunk),
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    break child.wait().is_ok_and(|status| status.success());
+            if closed {
+                std::thread::sleep(Duration::from_millis(50));
+            } else {
+                match printed.recv_timeout(Duration::from_millis(100)) {
+                    Ok(chunk) => output.extend(chunk),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => closed = true,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            // Its pipes closed, it may still run: waited for only until
+            // the deadline too.
+            if closed && let Ok(Some(status)) = child.try_wait() {
+                break status.success();
             }
             if std::time::Instant::now() >= deadline {
                 let _ = child.kill();
                 let _ = child.wait();
-                output.extend(printed.try_iter().flatten());
+                // What the readers still had once its pipes closed.
+                while let Ok(chunk) = printed.recv_timeout(Duration::from_millis(200)) {
+                    output.extend(chunk);
+                }
                 break false;
             }
         };
@@ -256,34 +268,38 @@ fn installed_cli() -> Option<PathBuf> {
     }
 }
 
-/// What phone access still needs from this machine's Tailscale; with
-/// `serve`, `tailscale serve` is run first to forward HTTPS to `url` (phone
-/// access's loopback address, `None` while it doesn't serve).
-pub fn phone_setup(serve: bool, url: Option<&str>) -> PhoneSetup {
+/// What phone access still needs from this machine's Tailscale, after
+/// running `run` first: `tailscale up` (Connect), or `tailscale serve`
+/// (Serve) forwarding HTTPS to `url` (phone access's loopback address,
+/// `None` while it doesn't serve).
+pub fn phone_setup(run: Option<PhoneRun>, url: Option<&str>) -> PhoneSetup {
     let Ok(tailscale) = Tailscale::find() else {
         return setup(None, None, url, None);
     };
-    let status = tailscale.json(&["status", "--json", "--peers=false"]);
-    let failed = match (serve, url, &status) {
-        (false, _, _) | (_, _, Err(_)) => None,
-        (true, None, Ok(_)) => Some(Ran {
+    let failed = match (run, url) {
+        (None, _) => None,
+        (Some(PhoneRun::Connect), _) => Some(tailscale.run(&["up"])),
+        (Some(PhoneRun::Serve), None) => Some(Ran {
             ok: false,
             output: "phone access is not serving yet: switch it on first".into(),
         }),
-        (true, Some(url), Ok(_)) => Some(tailscale.run(&["serve", "--bg", url])),
+        (Some(PhoneRun::Serve), Some(url)) => Some(tailscale.run(&["serve", "--bg", url])),
     }
     .filter(|ran| !ran.ok);
+    // Read after the step: connecting changes how it stands.
+    let status = tailscale.json(&["status", "--json", "--peers=false"]);
     let served = tailscale.json(&["serve", "status", "--json"]).ok();
     match status {
         Ok(status) => setup(Some(&status), served.as_ref(), url, failed),
+        // Its daemon not running, say: not connected, and why.
         Err(error) => setup(
             Some(&Value::Null),
             None,
             url,
-            Some(Ran {
+            failed.or(Some(Ran {
                 ok: false,
                 output: format!("{error:#}"),
-            }),
+            })),
         ),
     }
 }

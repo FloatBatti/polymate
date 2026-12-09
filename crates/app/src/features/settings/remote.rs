@@ -196,7 +196,7 @@ impl RemoteUi {
         remote::ask_notify(cx);
         // Tailscale may have changed since (installed, signed in): read
         // afresh for the phone setup.
-        remote::ask_phone_setup(false, cx);
+        remote::ask_phone_setup(None, cx);
         Self {
             inputs,
             refused: [None; Field::ALL.len()],
@@ -1150,8 +1150,8 @@ impl SettingsView {
 
     /// One machine: its name (or the field renaming it), where it is, how
     /// its connection stands and whether it is the host, then Make host,
-    /// Rename and Remove, which never yield. A Windows machine says why it
-    /// can't be the host instead.
+    /// Rename and Remove, which never yield. A Windows machine's Make host
+    /// comes with its warning: it serves only while someone is signed in.
     fn machine_row(
         &self,
         ix: usize,

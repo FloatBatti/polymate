@@ -562,13 +562,14 @@ pub struct PhoneSetup {
 }
 
 /// Ask this machine's server what phone access still needs from its
-/// Tailscale; with `serve`, have it run `tailscale serve` first. Its answer
-/// comes apart (Tailscale may take seconds). Not connected, nothing.
-pub fn ask_phone_setup(serve: bool, cx: &mut App) {
+/// Tailscale, after running `run` first (`tailscale up`, `tailscale
+/// serve`). Its answer comes apart (Tailscale may take seconds). Not
+/// connected, nothing.
+pub fn ask_phone_setup(run: Option<wire::PhoneRun>, cx: &mut App) {
     if !cx.has_global::<Remote>() {
         return;
     }
-    if machines::tell_this_machine(&wire::phone_setup(serve), cx).is_ok() {
+    if machines::tell_this_machine(&wire::phone_setup(run), cx).is_ok() {
         cx.global_mut::<Remote>().phone_asking = true;
         cx.refresh_windows();
     }
@@ -620,6 +621,9 @@ pub(crate) fn this_machine_lost(cx: &mut App) {
     remote.web = None;
     remote.notify = None;
     remote.notify_test = None;
+    // Its answer won't come: asked afresh once it is back.
+    remote.phone = None;
+    remote.phone_asking = false;
     if remote.pairing_id.take().is_some() {
         remote.pairing = None;
     }
@@ -643,7 +647,7 @@ pub(crate) fn heard_from_this_machine(message: &Value, cx: &mut App) -> bool {
             let ask = web != remote.web && remote.phone.is_some() && !remote.phone_asking;
             remote.web = web;
             if ask {
-                let asked = machines::tell_this_machine(&wire::phone_setup(false), cx).is_ok();
+                let asked = machines::tell_this_machine(&wire::phone_setup(None), cx).is_ok();
                 cx.global_mut::<Remote>().phone_asking = asked;
             }
             let remote = cx.global_mut::<Remote>();
@@ -695,8 +699,10 @@ pub(crate) fn heard_from_this_machine(message: &Value, cx: &mut App) -> bool {
                 .to_string()));
         }
         // What it refused of its host has neither a session nor an id.
+        // A server too old for `phone_setup` refuses it this way too.
         Some("error") if message.get("session").is_none() && id.is_none() => {
             remote.devices_error = message["message"].as_str().map(str::to_string);
+            remote.phone_asking = false;
         }
         _ => return false,
     }

@@ -644,10 +644,9 @@ pub enum DeviceMessage {
         port: Option<u16>,
     },
     /// How this machine's Tailscale stands for phone access
-    /// ([`PhoneSetup`]); with `serve`, first put phone access on HTTPS
-    /// (`tailscale serve`).
+    /// ([`PhoneSetup`]), after running the step `run` names, if any.
     PhoneSetup {
-        serve: bool,
+        run: Option<PhoneRun>,
     },
     /// Each machine an object with `name`, `host`, `port` and `fingerprint`.
     MakeHost {
@@ -1395,6 +1394,25 @@ impl WebStatus {
     }
 }
 
+/// A step of phone access the server runs with Tailscale's CLI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneRun {
+    /// `tailscale up`: connect, signing in if Tailscale asks (it names the
+    /// page).
+    Connect,
+    /// `tailscale serve`: forward HTTPS on the tailnet to phone access.
+    Serve,
+}
+
+impl PhoneRun {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Connect => "connect",
+            Self::Serve => "serve",
+        }
+    }
+}
+
 /// Where this machine's Tailscale is, for phone access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TailscaleState {
@@ -1732,9 +1750,13 @@ impl DeviceMessage {
                 },
             },
             "phone_setup" => Self::PhoneSetup {
-                serve: match message.get("serve").filter(|serve| !serve.is_null()) {
-                    None => false,
-                    Some(serve) => serve.as_bool().ok_or("serve must be true or false")?,
+                run: match message.get("run").filter(|run| !run.is_null()) {
+                    None => None,
+                    Some(run) => Some(match run.as_str() {
+                        Some("connect") => PhoneRun::Connect,
+                        Some("serve") => PhoneRun::Serve,
+                        _ => return Err("run must be \"connect\" or \"serve\"".into()),
+                    }),
                 },
             },
             "make_host" => Self::MakeHost {
@@ -2323,13 +2345,12 @@ pub fn web(enabled: Option<bool>) -> Value {
     }
 }
 
-/// `phone_setup`, to a server: how its Tailscale stands for phone access;
-/// with `serve`, put phone access on HTTPS first.
-pub fn phone_setup(serve: bool) -> Value {
-    if serve {
-        json!({"type": "phone_setup", "serve": true})
-    } else {
-        json!({"type": "phone_setup"})
+/// `phone_setup`, to a server: how its Tailscale stands for phone access,
+/// after running `run` first, if any.
+pub fn phone_setup(run: Option<PhoneRun>) -> Value {
+    match run {
+        Some(run) => json!({"type": "phone_setup", "run": run.as_str()}),
+        None => json!({"type": "phone_setup"}),
     }
 }
 
@@ -2778,19 +2799,18 @@ mod tests {
         assert_eq!(WebStatus::parse(&json!({"type": "hosting"})), None);
     }
 
-    /// `phone_setup` asks, or with `serve` serves first; its answer comes
-    /// back whole, and names the phone's address.
+    /// `phone_setup` asks, or runs a step first (connect, serve); its
+    /// answer comes back whole, and names the phone's address.
     #[test]
-    fn phone_setup_asks_serves_and_answers() {
-        assert!(matches!(
-            DeviceMessage::parse(&phone_setup(false)),
-            Ok(DeviceMessage::PhoneSetup { serve: false })
-        ));
-        assert!(matches!(
-            DeviceMessage::parse(&phone_setup(true)),
-            Ok(DeviceMessage::PhoneSetup { serve: true })
-        ));
-        assert!(DeviceMessage::parse(&json!({"type": "phone_setup", "serve": "yes"})).is_err());
+    fn phone_setup_asks_runs_and_answers() {
+        for run in [None, Some(PhoneRun::Connect), Some(PhoneRun::Serve)] {
+            let parsed = DeviceMessage::parse(&phone_setup(run));
+            assert!(
+                matches!(parsed, Ok(DeviceMessage::PhoneSetup { run: parsed }) if parsed == run),
+                "{run:?}"
+            );
+        }
+        assert!(DeviceMessage::parse(&json!({"type": "phone_setup", "run": "reboot"})).is_err());
         let setup = PhoneSetup {
             tailscale: TailscaleState::Running,
             name: Some("desk.tail1234.ts.net".into()),

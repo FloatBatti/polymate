@@ -866,6 +866,35 @@ mod host_role {
         assert_eq!(saved(&scratch), [home]);
     }
 
+    /// A phone setup asked as this machine's server goes, or refused by a
+    /// server too old for it, isn't left checking (its buttons would stay
+    /// disabled): it is asked afresh once the server is back.
+    #[gpui_kit::test]
+    fn a_phone_setup_is_not_left_checking(cx: &mut TestAppContext) {
+        use super::super::super::{ask_phone_setup, heard_from_this_machine, this_machine_lost};
+        let scratch = Scratch::new("machines-phone-setup");
+        start(&scratch, cx);
+        let asking = |cx: &mut TestAppContext| {
+            cx.update(|cx| super::super::super::get(cx).unwrap().phone_asking())
+        };
+        let (here, from_here) = recorded();
+        cx.update(|cx| super::super::super::serve_this_machine(here, Vec::new(), cx));
+        cx.update(|cx| ask_phone_setup(None, cx));
+        assert!(sent(&from_here, "phone_setup").is_some());
+        assert!(asking(cx));
+        cx.update(this_machine_lost);
+        assert!(!asking(cx));
+
+        let (here, from_here) = recorded();
+        cx.update(|cx| super::super::super::serve_this_machine(here, Vec::new(), cx));
+        cx.update(|cx| ask_phone_setup(None, cx));
+        assert!(sent(&from_here, "phone_setup").is_some());
+        assert!(asking(cx));
+        let refused = json!({"type": "error", "message": "unknown message type \"phone_setup\""});
+        assert!(cx.update(|cx| heard_from_this_machine(&refused, cx)));
+        assert!(!asking(cx));
+    }
+
     /// A Windows machine is offered with its warning, and made host as any
     /// other once the person asks.
     #[gpui_kit::test]

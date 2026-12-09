@@ -1580,7 +1580,7 @@ impl Server {
             }
             // Asks this machine's Tailscale, which may take seconds: on a
             // thread of its own, so the shared connection never waits.
-            DeviceMessage::PhoneSetup { serve } => {
+            DeviceMessage::PhoneSetup { run } => {
                 only_here("set up phone access")?;
                 let url = {
                     let web = self.web.lock().unwrap();
@@ -1589,7 +1589,7 @@ impl Server {
                     })
                 };
                 self.answer_apart(number, "phone-setup", move |_| {
-                    crate::tailnet::phone_setup(serve, url.as_deref()).to_json()
+                    crate::tailnet::phone_setup(run, url.as_deref()).to_json()
                 })
                 .map(|()| None)
                 .map_err(|error| format!("could not ask Tailscale: {error}"))
