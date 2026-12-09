@@ -99,6 +99,9 @@ struct Taps {
     /// thread: what reaches the taps meanwhile, after the place its answer
     /// holds (`None`), in order.
     deferred: std::collections::VecDeque<(String, Option<Value>)>,
+    /// Sinks that tapped while [`Self::deferred`] held records, and how
+    /// many of them came before: those never reach them.
+    waiting: Vec<(async_channel::Sender<Value>, usize)>,
 }
 
 impl Taps {
@@ -130,9 +133,67 @@ impl Taps {
             slot.1 = Some(record);
         }
         while let Some((_, Some(_))) = self.deferred.front() {
-            if let Some((_, Some(record))) = self.deferred.pop_front() {
-                self.send(&record);
-            }
+            self.release_front();
+        }
+    }
+
+    /// Give the taps the first held record: a sink that tapped after it was
+    /// published doesn't get it, and gets every one after it.
+    fn release_front(&mut self) {
+        let Some((_, record)) = self.deferred.pop_front() else {
+            return;
+        };
+        let (ready, behind): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|(_, before)| *before == 0);
+        self.sinks.extend(ready.into_iter().map(|(sink, _)| sink));
+        self.waiting = behind
+            .into_iter()
+            .map(|(sink, before)| (sink, before - 1))
+            .collect();
+        if let Some(record) = record {
+            self.send(&record);
+        }
+        if self.deferred.is_empty() {
+            let waiting = std::mem::take(&mut self.waiting);
+            self.sinks.extend(waiting.into_iter().map(|(sink, _)| sink));
+        }
+    }
+
+    /// Add `sink` as [`PiProcess::tap`] says: the open dialogs now, then
+    /// what is published from now on.
+    fn join(&mut self, sink: async_channel::Sender<Value>) {
+        self.expire();
+        let fits = !self.ended
+            && self
+                .open
+                .iter()
+                .all(|(_, _, record)| sink.try_send(record.clone()).is_ok());
+        if fits && self.deferred.is_empty() {
+            self.sinks.push(sink);
+        } else if fits {
+            // Behind a pending read: what is held now came before it.
+            let before = self.deferred.len();
+            self.waiting.push((sink, before));
+        } else {
+            sink.close();
+        }
+    }
+
+    /// The backend's output ended: what is held goes out in order, without
+    /// the answers still being read, and every sink is closed.
+    fn finish(&mut self) {
+        self.ended = true;
+        while !self.deferred.is_empty() {
+            self.release_front();
+        }
+        let waiting = std::mem::take(&mut self.waiting);
+        for sink in self
+            .sinks
+            .drain(..)
+            .chain(waiting.into_iter().map(|(sink, _)| sink))
+        {
+            sink.close();
         }
     }
 
@@ -213,6 +274,31 @@ impl Taps {
             .collect();
         for id in expired {
             self.unanswered(&id);
+        }
+    }
+}
+
+/// The place [`Taps::reserve`] holds for a relayed read's answer: filled
+/// with the answer, or with `failed` when it is dropped unfilled.
+struct Slot {
+    taps: Arc<Mutex<Taps>>,
+    id: String,
+    failed: Option<Value>,
+}
+
+impl Slot {
+    fn fill(mut self, record: Value) {
+        self.failed = None;
+        let mut taps = self.taps.lock().unwrap_or_else(|e| e.into_inner());
+        taps.answer(&self.id, record);
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if let Some(record) = self.failed.take() {
+            let mut taps = self.taps.lock().unwrap_or_else(|e| e.into_inner());
+            taps.answer(&self.id, record);
         }
     }
 }
@@ -444,11 +530,7 @@ impl PiProcess {
                         None => read_records(stdout, &pending, &traffic, &taps, &tx),
                     }
                     {
-                        let mut taps = taps.lock().unwrap();
-                        taps.ended = true;
-                        for sink in taps.sinks.drain(..) {
-                            sink.close();
-                        }
+                        taps.lock().unwrap().finish();
                     }
                     // Unblock every caller still waiting for a response.
                     pending.lock().unwrap().clear();
@@ -697,26 +779,37 @@ impl PiProcess {
         if claude::SAVED_READS.contains(&command["type"].as_str().unwrap_or_default()) {
             let ours = command["id"].as_str().unwrap_or_default().to_string();
             self.taps.lock().unwrap().reserve(&ours);
-            let (taps, engine, command) = (self.taps.clone(), self.claude.clone(), command.clone());
-            let held = ours.clone();
+            // Whatever happens to the read, its place is filled: a failure
+            // when it never answers (its thread didn't start, or panicked).
+            let slot = Slot {
+                taps: self.taps.clone(),
+                id: ours.clone(),
+                failed: Some(record(Response {
+                    id: None,
+                    command: String::new(),
+                    success: false,
+                    data: Value::Null,
+                    error: Some("the conversation could not be read".into()),
+                })),
+            };
+            let (engine, command) = (self.claude.clone(), command.clone());
             std::thread::Builder::new()
                 .name("claude-relay".into())
                 .spawn(move || {
-                    let answer = engine
+                    let read = engine
                         .map(|engine| engine.saved(&command))
-                        .unwrap_or_else(|| Ok(json!({"messages": []})));
-                    let (success, data, error) = match answer {
+                        .unwrap_or_else(|| Err("Claude Code is gone".into()));
+                    let (success, data, error) = match read {
                         Ok(data) => (true, data, None),
                         Err(error) => (false, Value::Null, Some(error)),
                     };
-                    let record = record(Response {
+                    slot.fill(record(Response {
                         id: None,
                         command: String::new(),
                         success,
                         data,
                         error,
-                    });
-                    taps.lock().unwrap().answer(&held, record);
+                    }));
                 })?;
             return Ok(ours);
         }
@@ -774,18 +867,7 @@ impl PiProcess {
     /// and when the backend's output ends ([`Self::ended`]). The tab's own
     /// stream is not affected.
     pub fn tap(&self, sink: async_channel::Sender<Value>) {
-        let mut taps = self.taps.lock().unwrap();
-        taps.expire();
-        let fits = !taps.ended
-            && taps
-                .open
-                .iter()
-                .all(|(_, _, record)| sink.try_send(record.clone()).is_ok());
-        if fits {
-            taps.sinks.push(sink);
-        } else {
-            sink.close();
-        }
+        self.taps.lock().unwrap().join(sink);
     }
 
     /// Whether the backend's output has ended: no record comes any more.
@@ -1172,6 +1254,57 @@ mod tests {
         );
         taps.publish(&json!({"n": 3}));
         assert_eq!(tapped.try_recv().unwrap(), json!({"n": 3}));
+    }
+
+    /// A tap made while a read is pending gets the open dialogs once and
+    /// only what is published after it; a read that never answers leaves a
+    /// failure in its place instead of holding everything back; the end
+    /// gives out what is held and closes every sink.
+    #[test]
+    fn a_pending_read_neither_repeats_nor_holds_records_for_good() {
+        let taps = Arc::new(Mutex::new(Taps::default()));
+        let (first, one) = async_channel::bounded(16);
+        taps.lock().unwrap().join(first);
+        let dialog = UiRequest {
+            id: "p1".into(),
+            timeout: None,
+            method: UiMethod::Confirm {
+                title: "Bash".into(),
+                message: "ls".into(),
+                always: None,
+            },
+        };
+        {
+            let mut taps = taps.lock().unwrap();
+            taps.reserve("r1");
+            taps.claude(&Incoming::Ui(dialog));
+        }
+        let (second, two) = async_channel::bounded(16);
+        taps.lock().unwrap().join(second);
+        assert_eq!(two.try_recv().unwrap()["id"], "p1", "the open dialog, now");
+        taps.lock().unwrap().publish(&json!({"n": 1}));
+        let slot = Slot {
+            taps: taps.clone(),
+            id: "r1".into(),
+            failed: Some(json!({"id": "r1", "success": false})),
+        };
+        drop(slot);
+        let got: Vec<Value> = std::iter::from_fn(|| one.try_recv().ok()).collect();
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert_eq!(got[0]["id"], "r1");
+        assert_eq!(got[0]["success"], false);
+        assert_eq!(got[1]["id"], "p1");
+        assert_eq!(got[2], json!({"n": 1}));
+        let later: Vec<Value> = std::iter::from_fn(|| two.try_recv().ok()).collect();
+        assert_eq!(later, [json!({"n": 1})], "nothing from before its tap");
+        {
+            let mut taps = taps.lock().unwrap();
+            taps.reserve("r2");
+            taps.publish(&json!({"n": 2}));
+            taps.finish();
+        }
+        assert_eq!(one.try_recv().unwrap(), json!({"n": 2}));
+        assert!(one.is_closed() && two.is_closed());
     }
 
     /// A tap that comes while a Claude Code dialog is open gets it first; an
