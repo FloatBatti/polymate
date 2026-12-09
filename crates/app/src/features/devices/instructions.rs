@@ -114,16 +114,51 @@ pub fn agent_instructions(prefs: Prefs) -> Option<PathBuf> {
     if prefs.enabled && prefs.agents {
         text.push_str(DEVICES);
     }
-    if let Some(dir) = crate::shared::themes::app_themes_dir() {
-        let scenes: Vec<String> = crate::shared::backdrop::builtin_scene_names()
-            .map(|name| format!("`{name}`"))
-            .collect();
-        let guide = THEME_GUIDE.replace("BUILTIN_SCENES", &scenes.join(", "));
-        if write_if_changed(&dir.join("GUIDE.md"), &guide).is_some() {
-            write_examples(&dir);
-            text.push_str(&themes(&dir));
-        }
+    if let Some(dir) = theme_guide() {
+        text.push_str(&themes(&dir));
     }
     write_if_changed(&path, &text)?;
     Some(path)
+}
+
+/// What Claude Code tabs are told, written to the app's data folder: how
+/// to make app themes. Not the pages and devices part: its commands are on
+/// the PATH of Gentle Shell's agents only. The file, or `None` when there
+/// is nothing to tell or it can't be written.
+pub fn claude_instructions() -> Option<PathBuf> {
+    let path = crate::shared::data_dir::app()?.join("claude-instructions.md");
+    let text = format!("{CLAUDE_APP}{}", themes(&theme_guide()?));
+    write_if_changed(&path, &text)?;
+    Some(path)
+}
+
+/// Claude Code tabs' heading: where they run.
+const CLAUDE_APP: &str = "## Polymate app: themes
+You run in a Claude Code tab of the Polymate desktop app; \"this app\" means Polymate, not Claude Code. Its themes are files in its themes folder, not Claude Code settings or plugins.
+";
+
+/// Write the theme guide and the example themes into the app's themes
+/// folder; the folder, or `None` when they can't be written.
+fn theme_guide() -> Option<PathBuf> {
+    let dir = crate::shared::themes::app_themes_dir()?;
+    let scenes: Vec<String> = crate::shared::backdrop::builtin_scene_names()
+        .map(|name| format!("`{name}`"))
+        .collect();
+    let guide = THEME_GUIDE.replace("BUILTIN_SCENES", &scenes.join(", "));
+    write_if_changed(&dir.join("GUIDE.md"), &guide)?;
+    write_examples(&dir);
+    Some(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn claude_code_tabs_learn_where_this_app_s_themes_go() {
+        let dir = std::path::Path::new("themes");
+        let text = format!("{}{}", super::CLAUDE_APP, super::themes(dir));
+        assert!(text.contains("this app\" means Polymate, not Claude Code"));
+        assert!(text.contains(&dir.join("GUIDE.md").display().to_string()));
+        // Nothing of the commands only Gentle Shell's agents have.
+        assert!(!text.contains("gentle-open") && !text.contains("gentle-device"));
+    }
 }

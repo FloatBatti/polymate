@@ -22,7 +22,7 @@ use anyhow::{Result, anyhow};
 use gentle_core::claude_code::{Translator, user_input};
 use serde_json::{Value, json};
 
-use crate::{Incoming, LaunchSpec, Response, UiMethod, UiRequest};
+use crate::{Incoming, LaunchSpec, Response, UiAnswer, UiMethod, UiRequest};
 
 /// Set to `claude` to start new tabs on Claude Code when nothing else says
 /// which engine they take (a tab opened from no other one, a canvas agent).
@@ -30,6 +30,34 @@ pub const ENGINE_ENV: &str = "POLYMATE_ENGINE";
 
 /// Claude Code's own setting for its folder, where it saves conversations.
 pub const CONFIG_ENV: &str = "CLAUDE_CONFIG_DIR";
+
+/// Claude Code's variable that turns its auto-compaction off: read as it
+/// starts, so the switch restarts the tab.
+pub const AUTO_COMPACT_OFF: &str = "DISABLE_AUTO_COMPACT";
+
+static HOST_PROMPT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// The app's own instructions for Claude Code tabs (how to make app
+/// themes), a file appended to every new tab's system prompt; `None` for
+/// none. Tabs already running keep what they started with, and a resumed
+/// conversation the prompt it was first sent with.
+pub fn set_host_prompt(file: Option<PathBuf>) {
+    *HOST_PROMPT.lock().unwrap_or_else(|e| e.into_inner()) = file;
+}
+
+/// The file [`set_host_prompt`] set.
+pub(crate) fn host_prompt() -> Option<PathBuf> {
+    HOST_PROMPT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// Whether `value` of [`AUTO_COMPACT_OFF`] turns auto-compaction off: any
+/// value but none, empty, `0` or `false`.
+pub(crate) fn compaction_off(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| !value.is_empty() && value != "0" && value != "false")
+}
 
 /// Whether tabs with nothing else to go by start on Claude Code (see
 /// [`crate::Engine::for_new_tabs`]).
@@ -48,8 +76,11 @@ pub fn args(resume: Option<&str>) -> Vec<String> {
         "--verbose",
         "--include-partial-messages",
         "--replay-user-messages",
-        "--permission-prompts",
-        "host",
+        // Permission prompts reach the app as `can_use_tool` control
+        // requests; `--permission-prompts host` alone denies them, as if
+        // nobody could be asked.
+        "--permission-prompt-tool",
+        "stdio",
     ]
     .map(String::from)
     .into();
@@ -244,8 +275,8 @@ pub(crate) struct Engine {
     next: AtomicU64,
     /// Each control request still waiting, by id.
     control: Mutex<HashMap<String, Waiting>>,
-    /// Each permission dialog shown: its control request and the tool input.
-    prompts: Mutex<HashMap<String, (String, Value)>>,
+    /// Each dialog shown for a `can_use_tool` request, by its id.
+    prompts: Mutex<HashMap<String, Prompt>>,
     /// While a `STARTUP` request is unanswered (`Some`), the
     /// `STARTUP_READS` asked meanwhile; answered once none is (`release`).
     held: Mutex<Option<Vec<Held>>>,
@@ -278,6 +309,9 @@ pub(crate) struct Engine {
     /// The transcript last found, by conversation id: asked after every
     /// turn, it is looked up once per conversation.
     found: Mutex<Option<(String, PathBuf)>>,
+    /// Whether this process started with auto-compaction off
+    /// ([`AUTO_COMPACT_OFF`]).
+    compaction_off: std::sync::atomic::AtomicBool,
 }
 
 impl Engine {
@@ -645,7 +679,7 @@ impl Engine {
                 "sessionName": null,
                 "sessionFile": transcript,
                 "sessionId": session.id,
-                "autoCompactionEnabled": true,
+                "autoCompactionEnabled": !self.compaction_off.load(Ordering::Relaxed),
             })),
             "get_available_models" => {
                 let models: Vec<Value> = session
@@ -759,6 +793,11 @@ impl Engine {
         let _ = self.config.set(dir);
     }
 
+    /// Whether this process compacts by itself, as it was started.
+    pub(crate) fn set_auto_compaction(&self, enabled: bool) {
+        self.compaction_off.store(!enabled, Ordering::Relaxed);
+    }
+
     /// The folder the tab works in.
     pub(crate) fn set_folder(&self, dir: PathBuf) {
         let _ = self.folder.set(dir);
@@ -835,6 +874,7 @@ impl Engine {
                 self.mode_status().into_iter().collect()
             }
             Some("control_request") => self.asked(record).into_iter().collect(),
+            Some("control_cancel_request") => self.withdrawn(record).into_iter().collect(),
             Some("user") if self.quiet_echo(record) => Vec::new(),
             _ => {
                 let shown = self.as_typed(record);
@@ -921,8 +961,10 @@ impl Engine {
         }
     }
 
-    /// A control request from Claude Code: a tool waiting for permission
-    /// becomes a confirm dialog.
+    /// A control request from Claude Code: a tool waiting for the user
+    /// becomes a dialog. AskUserQuestion asks its questions, one dialog
+    /// each; ExitPlanMode shows the plan to start on; any other tool asks
+    /// for permission.
     fn asked(&self, record: &Value) -> Option<Incoming> {
         let request = &record["request"];
         if request["subtype"] != "can_use_tool" {
@@ -932,34 +974,267 @@ impl Engine {
         let tool = request["tool_name"].as_str().unwrap_or("a tool");
         let input = request["input"].clone();
         let id = format!("cc-{request_id}");
-        self.prompts
-            .lock()
-            .unwrap()
-            .insert(id.clone(), (request_id, input.clone()));
+        let (kind, method) = match tool {
+            "AskUserQuestion" if !questions(&input).is_empty() => (
+                Ask::Questions {
+                    at: 0,
+                    answers: serde_json::Map::new(),
+                    typing: false,
+                },
+                question_dialog(&questions(&input)[0], false),
+            ),
+            "ExitPlanMode" => (
+                Ask::Plan,
+                UiMethod::Confirm {
+                    title: "Leave plan mode and start on this plan?".into(),
+                    message: cut(input["plan"].as_str().unwrap_or_default(), 4000),
+                },
+            ),
+            _ => (
+                Ask::Permission,
+                UiMethod::Confirm {
+                    title: format!("Allow {tool}?"),
+                    message: subject(&input),
+                },
+            ),
+        };
+        let prompt = Prompt {
+            request_id,
+            input,
+            kind,
+            step: 0,
+        };
+        self.prompts.lock().unwrap().insert(id.clone(), prompt);
         Some(Incoming::Ui(UiRequest {
             id,
             timeout: None,
-            method: UiMethod::Confirm {
-                title: format!("Allow {tool}?"),
-                message: subject(&input),
-            },
+            method,
         }))
     }
 
-    /// The control response for a permission dialog's answer; `None` for a
-    /// dialog this engine did not show.
-    pub(crate) fn decided(&self, id: &str, allow: bool) -> Option<Value> {
-        let (request_id, input) = self.prompts.lock().unwrap().remove(id)?;
-        let decision = if allow {
-            json!({"behavior": "allow", "updatedInput": input})
-        } else {
-            json!({"behavior": "deny", "message": "The person declined this tool call."})
-        };
-        Some(json!({
-            "type": "control_response",
-            "response": {"subtype": "success", "request_id": request_id, "response": decision},
-        }))
+    /// Claude Code withdrew a request (the turn stopped while its dialog
+    /// was open): the app closes the dialog, and it can't be answered.
+    fn withdrawn(&self, record: &Value) -> Option<Incoming> {
+        let request_id = record["request_id"].as_str()?;
+        let mut prompts = self.prompts.lock().unwrap();
+        let id = prompts
+            .iter()
+            .find(|(_, prompt)| prompt.request_id == request_id)
+            .map(|(id, _)| id.clone())?;
+        prompts.remove(&id);
+        Some(Incoming::UiWithdrawn(id))
     }
+
+    /// Answer dialog `id`: the control response to write to Claude Code,
+    /// or `None` once the next question's dialog is sent (and for a dialog
+    /// this engine did not show, or one already answered). That dialog is
+    /// sent before the prompts are unlocked, so a withdrawal of its request
+    /// ([`Self::withdrawn`], on the reader thread) always reaches the app
+    /// after it and closes it.
+    pub(crate) fn decided(&self, id: &str, answer: &UiAnswer) -> Option<Value> {
+        let mut prompts = self.prompts.lock().unwrap();
+        match step(&mut prompts, id, answer)? {
+            Answered::Write(record) => Some(record),
+            Answered::Ask(next) => {
+                // The channel is unbounded: sending never waits.
+                self.emit(next);
+                None
+            }
+        }
+    }
+}
+
+/// What answering dialog `id` leads to: the control response for Claude
+/// Code, or the next question's dialog; `None` for a dialog not in
+/// `prompts`.
+fn step(prompts: &mut HashMap<String, Prompt>, id: &str, answer: &UiAnswer) -> Option<Answered> {
+    let mut prompt = prompts.remove(id)?;
+    let respond = |prompt: &Prompt, decision: Value| {
+        Answered::Write(json!({
+            "type": "control_response",
+            "response": {"subtype": "success", "request_id": prompt.request_id, "response": decision},
+        }))
+    };
+    let allow = |input: Value| json!({"behavior": "allow", "updatedInput": input});
+    let deny = |message: &str| json!({"behavior": "deny", "message": message});
+    let given = match answer {
+        UiAnswer::Value(value) => Some(value.clone()),
+        UiAnswer::Confirmed(true) => Some(String::new()),
+        UiAnswer::Confirmed(false) | UiAnswer::Cancelled => None,
+    };
+    let Ask::Questions {
+        at,
+        answers,
+        typing,
+    } = &mut prompt.kind
+    else {
+        let decision = match (&prompt.kind, given) {
+            (_, Some(_)) => allow(prompt.input.clone()),
+            (Ask::Plan, None) => deny("The person wants to keep planning: refine the plan."),
+            _ => deny("The person declined this tool call."),
+        };
+        return Some(respond(&prompt, decision));
+    };
+    let Some(value) = given else {
+        return Some(respond(&prompt, deny("The person dismissed the question.")));
+    };
+    let asked = questions(&prompt.input);
+    let question = asked.get(*at)?;
+    let multi = question["multiSelect"] == true;
+    let next = if !*typing && !multi && value == OTHER {
+        *typing = true;
+        Some(question_dialog(question, true))
+    } else {
+        let text = if *typing || multi {
+            value.trim().to_string()
+        } else {
+            option_label(question, &value)
+        };
+        let key = question["question"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        answers.insert(key, Value::String(text));
+        *at += 1;
+        *typing = false;
+        asked
+            .get(*at)
+            .map(|question| question_dialog(question, false))
+    };
+    match next {
+        Some(method) => {
+            prompt.step += 1;
+            let next_id = format!("cc-{}-{}", prompt.request_id, prompt.step);
+            prompts.insert(next_id.clone(), prompt);
+            Some(Answered::Ask(Incoming::Ui(UiRequest {
+                id: next_id,
+                timeout: None,
+                method,
+            })))
+        }
+        None => {
+            let Ask::Questions { answers, .. } = &prompt.kind else {
+                return None;
+            };
+            let mut input = prompt.input.clone();
+            input["answers"] = Value::Object(answers.clone());
+            Some(respond(&prompt, allow(input)))
+        }
+    }
+}
+
+/// A dialog shown for one of Claude Code's `can_use_tool` requests.
+struct Prompt {
+    request_id: String,
+    input: Value,
+    kind: Ask,
+    /// How many dialogs came before this one for the same request.
+    step: usize,
+}
+
+/// What a [`Prompt`] asks.
+enum Ask {
+    /// Whether the tool may run.
+    Permission,
+    /// Whether to leave plan mode and start on the plan (ExitPlanMode).
+    Plan,
+    /// AskUserQuestion's questions, `at` the one shown; `typing` once its
+    /// "Other…" was picked, for the user's own answer.
+    Questions {
+        at: usize,
+        answers: serde_json::Map<String, Value>,
+        typing: bool,
+    },
+}
+
+/// What answering a dialog leads to.
+#[derive(Debug)]
+enum Answered {
+    /// The control response to write to Claude Code.
+    Write(Value),
+    /// The next dialog to show.
+    Ask(Incoming),
+}
+
+/// The choice that lets the user type their own answer.
+const OTHER: &str = "Other…";
+
+/// AskUserQuestion's questions.
+fn questions(input: &Value) -> Vec<Value> {
+    input["questions"].as_array().cloned().unwrap_or_default()
+}
+
+/// How an option reads in the list: its label, then its description.
+fn option_text(option: &Value) -> String {
+    let label = option["label"].as_str().unwrap_or_default();
+    match option["description"].as_str().filter(|d| !d.is_empty()) {
+        Some(description) => format!("{label} — {description}"),
+        None => label.to_string(),
+    }
+}
+
+/// The label of the option shown as `picked`, else `picked` itself.
+fn option_label(question: &Value, picked: &str) -> String {
+    question["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|option| option_text(option) == picked)
+        .and_then(|option| option["label"].as_str())
+        .unwrap_or(picked)
+        .to_string()
+}
+
+/// The dialog for one question: its options and "Other…" to pick from,
+/// or a field to type in (`typing`, or a question that takes several
+/// options: comma-separated, as Claude Code reads them).
+fn question_dialog(question: &Value, typing: bool) -> UiMethod {
+    let title = question["question"]
+        .as_str()
+        .unwrap_or("Question")
+        .to_string();
+    let options: Vec<String> = question["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(option_text)
+        .collect();
+    if question["multiSelect"] == true {
+        let labels: Vec<&str> = question["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|option| option["label"].as_str())
+            .collect();
+        return UiMethod::Input {
+            title,
+            placeholder: Some(format!(
+                "One or more, comma-separated: {}",
+                labels.join(", ")
+            )),
+        };
+    }
+    if typing || options.is_empty() {
+        return UiMethod::Input {
+            title,
+            placeholder: Some("Your answer".into()),
+        };
+    }
+    let mut options = options;
+    options.push(OTHER.into());
+    UiMethod::Select { title, options }
+}
+
+/// `text` cut to `max` bytes at a character boundary, with an ellipsis.
+fn cut(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
 }
 
 /// The effort as Pi's `thinkingLevel`: the one applied, for a model with an
@@ -1202,6 +1477,10 @@ mod tests {
         }
         assert_eq!(args[args.len() - 2..], ["--resume", "abc"]);
         assert!(!super::args(None).contains(&"--resume".to_string()));
+        // Permission prompts come to the app over stdio (`can_use_tool`):
+        // without it Claude Code denies them, as nobody could be asked.
+        let tool = args.iter().position(|a| a == "--permission-prompt-tool");
+        assert_eq!(tool.map(|at| args[at + 1].as_str()), Some("stdio"));
         // Bypass permissions can be picked, where Claude Code allows it;
         // nothing on the command line starts the session in it.
         assert_eq!(
@@ -1210,6 +1489,21 @@ mod tests {
             bypass_allowed()
         );
         assert!(!args.iter().any(|a| a == "--dangerously-skip-permissions"));
+    }
+
+    #[test]
+    fn only_a_set_variable_turns_auto_compaction_off() {
+        for (value, off) in [
+            (None, false),
+            (Some(""), false),
+            (Some("0"), false),
+            (Some("false"), false),
+            (Some("1"), true),
+            (Some("true"), true),
+        ] {
+            let value = value.map(std::ffi::OsStr::new);
+            assert_eq!(compaction_off(value), off, "{value:?}");
+        }
     }
 
     #[test]
@@ -1278,6 +1572,15 @@ mod tests {
             panic!("state is a reply");
         };
         assert_eq!(state["sessionFile"], json!(file));
+        assert_eq!(
+            state["autoCompactionEnabled"], true,
+            "on unless started off"
+        );
+        engine.set_auto_compaction(false);
+        let Plan::Reply(state) = engine.plan(&json!({"type": "get_state"})) else {
+            panic!("state is a reply");
+        };
+        assert_eq!(state["autoCompactionEnabled"], false);
 
         assert_eq!(transcript_file(&config, "../etc"), None, "not an id");
         assert_eq!(transcript_file(&config, "missing"), None);
@@ -2054,7 +2357,7 @@ go on"
             (title.as_str(), message.as_str()),
             ("Allow Bash?", "rm -rf build")
         );
-        let allow = engine.decided(&request.id, true).unwrap();
+        let allow = written(engine.decided(&request.id, &UiAnswer::Confirmed(true)));
         assert_eq!(allow["response"]["request_id"], "r9");
         assert_eq!(allow["response"]["response"]["behavior"], "allow");
         assert_eq!(
@@ -2062,8 +2365,213 @@ go on"
             "rm -rf build"
         );
         assert!(
-            engine.decided(&request.id, false).is_none(),
+            engine
+                .decided(&request.id, &UiAnswer::Confirmed(false))
+                .is_none(),
             "answered once"
+        );
+    }
+
+    /// The control response an answer writes to Claude Code.
+    fn written(answered: Option<Value>) -> Value {
+        answered.expect("a control response")
+    }
+
+    /// An engine whose own events (the next question's dialog) land in
+    /// the receiver.
+    fn listening() -> (Engine, async_channel::Receiver<Incoming>) {
+        let engine = Engine::default();
+        let (tx, rx) = async_channel::unbounded();
+        engine.set_incoming(tx);
+        (engine, rx)
+    }
+
+    /// The next dialog answering `id` shows: sent by the time the answer
+    /// returns, with nothing written to Claude Code yet.
+    fn next_dialog(
+        engine: &Engine,
+        shown: &async_channel::Receiver<Incoming>,
+        id: &str,
+        answer: UiAnswer,
+    ) -> UiRequest {
+        assert!(engine.decided(id, &answer).is_none(), "nothing written yet");
+        match shown.try_recv() {
+            Ok(Incoming::Ui(request)) => request,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn can_use_tool(engine: &Engine, id: &str, tool: &str, input: Value) -> UiRequest {
+        let shown = engine.line(&json!({
+            "type": "control_request",
+            "request_id": id,
+            "request": {"subtype": "can_use_tool", "tool_name": tool, "input": input},
+        }));
+        let [Incoming::Ui(request)] = shown.as_slice() else {
+            panic!("{shown:?}");
+        };
+        request.clone()
+    }
+
+    /// A request Claude Code withdraws (a turn stopped mid-prompt) closes
+    /// its dialog, which can no longer be answered.
+    #[test]
+    fn a_withdrawn_permission_request_closes_its_dialog() {
+        let engine = Engine::default();
+        let request = can_use_tool(&engine, "r1", "Bash", json!({"command": "ls"}));
+        let closed = engine.line(&json!({"type": "control_cancel_request", "request_id": "r1"}));
+        assert!(
+            matches!(closed.as_slice(), [Incoming::UiWithdrawn(id)] if *id == request.id),
+            "{closed:?}"
+        );
+        assert!(
+            engine
+                .decided(&request.id, &UiAnswer::Confirmed(true))
+                .is_none()
+        );
+        let unknown = engine.line(&json!({"type": "control_cancel_request", "request_id": "zz"}));
+        assert!(unknown.is_empty(), "{unknown:?}");
+    }
+
+    /// The next question is on its way to the app before Claude Code can
+    /// withdraw it, so the withdrawal that follows closes it.
+    #[test]
+    fn a_follow_up_question_is_shown_before_its_withdrawal() {
+        let (engine, shown) = listening();
+        let input = json!({"questions": [
+            {"question": "First?", "multiSelect": false, "options": [{"label": "a"}]},
+            {"question": "Second?", "multiSelect": false, "options": [{"label": "b"}]},
+        ]});
+        let first = can_use_tool(&engine, "q1", "AskUserQuestion", input);
+        let second = next_dialog(&engine, &shown, &first.id, UiAnswer::Value("a".into()));
+        let closed = engine.line(&json!({"type": "control_cancel_request", "request_id": "q1"}));
+        assert!(
+            matches!(closed.as_slice(), [Incoming::UiWithdrawn(id)] if *id == second.id),
+            "{closed:?}"
+        );
+        assert!(
+            engine
+                .decided(&second.id, &UiAnswer::Value("b".into()))
+                .is_none()
+        );
+        assert!(shown.try_recv().is_err(), "nothing more to show");
+    }
+
+    /// The next question is sent while the prompts are still locked, so
+    /// Claude Code's withdrawal (on the reader thread) can't run between
+    /// the two. A full channel holds the send to look at the lock then.
+    #[test]
+    fn the_next_question_is_sent_before_the_prompts_unlock() {
+        let engine = Engine::default();
+        let (tx, shown) = async_channel::bounded(1);
+        tx.send_blocking(Incoming::UiWithdrawn("filler".into()))
+            .unwrap();
+        engine.set_incoming(tx);
+        let input = json!({"questions": [
+            {"question": "First?", "multiSelect": false, "options": [{"label": "a"}]},
+            {"question": "Second?", "multiSelect": false, "options": [{"label": "b"}]},
+        ]});
+        let first = can_use_tool(&engine, "q1", "AskUserQuestion", input);
+        std::thread::scope(|scope| {
+            let answering = scope.spawn(|| engine.decided(&first.id, &UiAnswer::Value("a".into())));
+            // By now the answer waits on the full channel.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let locked = engine.prompts.try_lock().is_err();
+            // Free the channel before asserting, so a failure can't hang.
+            assert!(matches!(
+                shown.recv_blocking(),
+                Ok(Incoming::UiWithdrawn(filler)) if filler == "filler"
+            ));
+            assert!(answering.join().unwrap().is_none());
+            assert!(
+                locked,
+                "the prompts stay locked until the next question is sent"
+            );
+        });
+        assert!(
+            matches!(shown.try_recv(), Ok(Incoming::Ui(UiRequest { id, .. })) if id == "cc-q1-1")
+        );
+    }
+
+    /// AskUserQuestion asks each question in turn, with its options (and
+    /// Other… to type one's own); the answers go back as Claude Code
+    /// reads them, question text to answer.
+    #[test]
+    fn ask_user_question_asks_each_question_and_returns_the_answers() {
+        let (engine, shown) = listening();
+        let input = json!({"questions": [
+            {"question": "Which theme?", "header": "Theme", "multiSelect": false, "options": [
+                {"label": "EVA-01", "description": "Purple and green"},
+                {"label": "Matrix", "description": ""},
+            ]},
+            {"question": "Which parts?", "header": "Parts", "multiSelect": true, "options": [
+                {"label": "Colors"}, {"label": "Scene"},
+            ]},
+            {"question": "Name?", "header": "Name", "multiSelect": false, "options": [
+                {"label": "eva"},
+            ]},
+        ]});
+        let first = can_use_tool(&engine, "q1", "AskUserQuestion", input.clone());
+        let UiMethod::Select { title, options } = &first.method else {
+            panic!("{first:?}");
+        };
+        assert_eq!(title, "Which theme?");
+        assert_eq!(options, &["EVA-01 — Purple and green", "Matrix", OTHER]);
+
+        let second = next_dialog(
+            &engine,
+            &shown,
+            &first.id,
+            UiAnswer::Value("EVA-01 — Purple and green".into()),
+        );
+        assert!(
+            matches!(&second.method, UiMethod::Input { title, placeholder: Some(hint) }
+                if title == "Which parts?" && hint.contains("Colors, Scene")),
+            "several options are typed: {second:?}"
+        );
+        let third = next_dialog(
+            &engine,
+            &shown,
+            &second.id,
+            UiAnswer::Value(" Colors, Scene ".into()),
+        );
+        // Other… lets the user type their own answer.
+        let typed = next_dialog(&engine, &shown, &third.id, UiAnswer::Value(OTHER.into()));
+        assert!(matches!(&typed.method, UiMethod::Input { title, .. } if title == "Name?"));
+        let done = written(engine.decided(&typed.id, &UiAnswer::Value("unit-01".into())));
+        let decision = &done["response"]["response"];
+        assert_eq!(done["response"]["request_id"], "q1");
+        assert_eq!(decision["behavior"], "allow");
+        assert_eq!(decision["updatedInput"]["questions"], input["questions"]);
+        assert_eq!(
+            decision["updatedInput"]["answers"],
+            json!({"Which theme?": "EVA-01", "Which parts?": "Colors, Scene", "Name?": "unit-01"})
+        );
+
+        // Dismissing a question answers none of them.
+        let asked = can_use_tool(&engine, "q2", "AskUserQuestion", input);
+        let dismissed = written(engine.decided(&asked.id, &UiAnswer::Cancelled));
+        assert_eq!(dismissed["response"]["response"]["behavior"], "deny");
+    }
+
+    /// ExitPlanMode shows the plan; yes starts on it, no keeps planning.
+    #[test]
+    fn exit_plan_mode_shows_the_plan_to_start_on() {
+        let engine = Engine::default();
+        let plan = json!({"plan": "1. Add the theme file."});
+        let shown = can_use_tool(&engine, "p1", "ExitPlanMode", plan.clone());
+        assert!(matches!(&shown.method, UiMethod::Confirm { title, message }
+            if title.starts_with("Leave plan mode") && message == "1. Add the theme file."));
+        let start = written(engine.decided(&shown.id, &UiAnswer::Confirmed(true)));
+        assert_eq!(start["response"]["response"]["updatedInput"], plan);
+        let again = can_use_tool(&engine, "p2", "ExitPlanMode", plan);
+        let keep = written(engine.decided(&again.id, &UiAnswer::Confirmed(false)));
+        assert_eq!(keep["response"]["response"]["behavior"], "deny");
+        assert!(
+            keep["response"]["response"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("keep planning")
         );
     }
 

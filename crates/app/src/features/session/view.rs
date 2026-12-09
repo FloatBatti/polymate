@@ -893,17 +893,9 @@ impl SessionView {
                 tail.push(Tail::PendingBubble(pending.base));
             }
             tail.push(Tail::Pending(pending.base));
-        } else if self.transcript.running {
+        } else if working_row(&self.transcript.items, self.transcript.running) == Working::After {
             // Between tool calls nothing streams; keep a pulse at the end.
-            let idle_tail = match self.transcript.items.last() {
-                Some(Item::Assistant { streaming, .. }) => !streaming,
-                Some(Item::Tool { status, .. }) => *status != ToolStatus::Running,
-                Some(Item::Shell { running, .. }) => !running,
-                _ => true,
-            };
-            if idle_tail {
-                tail.push(Tail::Between(count));
-            }
+            tail.push(Tail::Between(count));
         }
         tail
     }
@@ -1387,7 +1379,8 @@ impl SessionView {
                         _ => {}
                     }
                 }
-                if *streaming && !thinking_live {
+                let working = working_row(&self.transcript.items, self.transcript.running);
+                if working == Working::InMessage(ix) && !thinking_live {
                     let since = self.live.turn.map(|t| t.elapsed());
                     column = column.child(working_indicator(
                         &self.live_slots,
@@ -3924,6 +3917,32 @@ fn code_block_header(block: &gpui_kit::base::text::CodeBlock, cx: &App) -> Div {
         )
 }
 
+/// Where the conversation shows that the agent is at work, in one place at
+/// most: in the answer it writes while that answer is the last row; else,
+/// while the turn runs, after the last row when nothing there shows it (a
+/// finished tool, a closed answer); nowhere when the last row is a tool or
+/// command still running, which shows itself. Claude Code runs tools while
+/// their answer still streams, so a live answer can sit above finished
+/// tool rows: it no longer shows a second indicator there.
+#[derive(Debug, PartialEq)]
+enum Working {
+    InMessage(usize),
+    After,
+    Nowhere,
+}
+
+fn working_row(items: &[Item], running: bool) -> Working {
+    match items.last() {
+        Some(Item::Assistant {
+            streaming: true, ..
+        }) => Working::InMessage(items.len() - 1),
+        _ if !running => Working::Nowhere,
+        Some(Item::Tool { status, .. }) if *status == ToolStatus::Running => Working::Nowhere,
+        Some(Item::Shell { running: true, .. }) => Working::Nowhere,
+        _ => Working::After,
+    }
+}
+
 /// The petal-and-shimmer "agent is on it" row, its clock counting up once
 /// a second. With the composer's orbit, the turn's only moving indicators:
 /// the petal and the label move on the live overlay, under `key`.
@@ -3992,6 +4011,56 @@ mod tests {
         BubbleText, USER_LINES, USER_SLACK, command_language, engine_key, extension_caps,
         follows_step, head_slice, language_for_path, line_count, parse_diff_line, tail_slice,
     };
+
+    /// One working indicator at most: Claude Code's tools run while their
+    /// answer still streams, and that answer above them shows none.
+    #[test]
+    fn the_working_indicator_shows_in_one_place() {
+        use super::{Working, working_row};
+        use gentle_core::transcript::{Item, ToolStatus};
+        let answer = |streaming| Item::Assistant {
+            blocks: Vec::new(),
+            streaming,
+            error: None,
+        };
+        let tool = |status| Item::Tool {
+            call_id: "t".into(),
+            name: "Agent".into(),
+            args: serde_json::Value::Null,
+            status,
+            output: String::new(),
+            images: Vec::new(),
+            details: serde_json::Value::Null,
+            duration_ms: None,
+        };
+        let shell = |running| Item::Shell {
+            command: "ls".into(),
+            output: String::new(),
+            exit_code: None,
+            running,
+        };
+        // A live answer above finished tools: only after them.
+        let claude = [answer(true), tool(ToolStatus::Done), tool(ToolStatus::Done)];
+        assert_eq!(working_row(&claude, true), Working::After);
+        // The answer being written is the last row: in it.
+        assert_eq!(working_row(&[answer(true)], true), Working::InMessage(0));
+        assert_eq!(working_row(&[answer(true)], false), Working::InMessage(0));
+        // Running rows show themselves.
+        assert_eq!(
+            working_row(&[tool(ToolStatus::Running)], true),
+            Working::Nowhere
+        );
+        assert_eq!(working_row(&[shell(true)], true), Working::Nowhere);
+        // Gentle Shell between calls, as before: a pulse after the row.
+        assert_eq!(working_row(&[answer(false)], true), Working::After);
+        assert_eq!(working_row(&[shell(false)], true), Working::After);
+        assert_eq!(working_row(&[], true), Working::After);
+        // A turn that ended shows none.
+        assert_eq!(
+            working_row(&[tool(ToolStatus::Done)], false),
+            Working::Nowhere
+        );
+    }
 
     #[test]
     fn a_claude_code_tab_names_claude_code_and_its_profiles() {

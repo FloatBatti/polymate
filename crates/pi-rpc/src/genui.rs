@@ -151,17 +151,20 @@ pub struct Launch {
 
 /// Claude Code's launch for a tab in `cwd` whose Agent UI is `mode`
 /// (`proactive`, `asked` or `off`): the server, the tool allowed without a
-/// prompt (it only shows things in the app), and what the model is told.
-/// With `design`, Gentle Shell's design extension, the server runs it too:
-/// its tools need no prompt either (the canvas is local and the app shows
-/// it, never the system browser). The config and the prompt are files
-/// written next to the server; an error means they could not be written
-/// (the tab then has no panels).
+/// prompt (it only shows things in the app), and what the model is told,
+/// after the app's own instructions (`host`), if any: Claude Code reads one
+/// `--append-system-prompt-file`, the last. With `design`, Gentle Shell's
+/// design extension, the server runs it too: its tools need no prompt
+/// either (the canvas is local and the app shows it, never the system
+/// browser). The config and the prompt are files written next to the
+/// server; an error means they could not be written (the tab then has no
+/// panels).
 pub fn launch(
     server: &Server,
     channel: &Channel,
     mode: &str,
     cwd: &Path,
+    host: Option<&str>,
     design: Option<&Path>,
 ) -> std::io::Result<Launch> {
     let dir = server
@@ -181,8 +184,12 @@ pub fn launch(
         "off" | "asked" => mode,
         _ => "proactive",
     };
-    let prompt_path = dir.join(format!("gentle-ui-prompt-{policy}.md"));
-    write_atomic(&prompt_path, &prompt(mode))?;
+    let (said, app) = match host {
+        Some(host) => (format!("{}\n\n{}", host.trim_end(), prompt(mode)), "-app"),
+        None => (prompt(mode), ""),
+    };
+    let prompt_path = dir.join(format!("gentle-ui-prompt-{policy}{app}.md"));
+    write_atomic(&prompt_path, &said)?;
     let allowed = match design {
         Some(_) => format!("{TOOL},{DESIGN_TOOL},{DESIGN_COMMENTS_TOOL}"),
         None => TOOL.to_string(),
@@ -250,9 +257,9 @@ const PROACTIVE: [&str; 2] = [
 ];
 const ASKED: &str = "The user wants gentle_ui surfaces only on request: use gentle_ui only when they ask for one (a diagram, table, form, chart, review… or to see, map, draw or plan something visually), or to update a surface already open; otherwise answer in text.";
 const OFF_RULE: &str = "The user turned Agent UI off: gentle_ui is unavailable. Answer in text; gentle_ui surfaces earlier in the conversation are read-only for you.";
-/// A headless Claude Code session has no ExitPlanMode tool: in plan mode
-/// the model is told the app leaves it.
-const PLAN_RULE: &str = "The user picks the permission mode in the app. In plan mode there is no ExitPlanMode tool here: explore without editing, present the plan in your reply and stop; the user carries it out by picking another mode in the app.";
+/// How plan mode ends in the app: ExitPlanMode reaches the user as a
+/// dialog with the plan (`claude::Engine::asked`).
+const PLAN_RULE: &str = "The user picks the permission mode in the app. In plan mode, explore without editing; when the plan is ready, call ExitPlanMode with it: the app shows it to the user, who starts you on it or keeps you planning.";
 
 /// The system prompt's addition for Agent UI in `mode`.
 pub fn prompt(mode: &str) -> String {
@@ -488,7 +495,7 @@ mod tests {
             adapter: dir.join("gentle-ui-mcp.mjs"),
             extension: dir.join("gentle-ui.ts"),
         };
-        let tab = launch(&server, &channel, "asked", Path::new("project"), None).unwrap();
+        let tab = launch(&server, &channel, "asked", Path::new("project"), None, None).unwrap();
         let args = &tab.args;
         assert_eq!(args[0], "--mcp-config");
         assert_eq!(Path::new(&args[1]), dir.join(CONFIG_FILE));
@@ -521,7 +528,7 @@ mod tests {
 
         // Another tab shares the config, with its own prompt and token.
         let other = Channel::open().unwrap();
-        let off = launch(&server, &other, "off", Path::new("elsewhere"), None).unwrap();
+        let off = launch(&server, &other, "off", Path::new("elsewhere"), None, None).unwrap();
         assert_eq!(off.args[1], args[1]);
         assert_eq!(std::fs::read_to_string(&off.args[1]).unwrap(), text);
         assert_eq!(
@@ -534,6 +541,38 @@ mod tests {
         );
         // Tokens are fresh per tab.
         assert_ne!(other.token, channel.token);
+
+        // The app's own instructions come first, in the one file Claude
+        // Code reads; the panels' rules follow.
+        let third = Channel::open().unwrap();
+        let hosted = launch(
+            &server,
+            &third,
+            "asked",
+            Path::new("p"),
+            Some(
+                "App rules.
+",
+            ),
+            None,
+        )
+        .unwrap();
+        assert_eq!(hosted.args[4], "--append-system-prompt-file");
+        let text = std::fs::read_to_string(&hosted.args[5]).unwrap();
+        assert_eq!(
+            text,
+            format!(
+                "App rules.
+
+{}",
+                prompt("asked")
+            )
+        );
+        assert_eq!(
+            std::fs::read_to_string(&args[5]).unwrap(),
+            prompt("asked"),
+            "a tab without them keeps its own file"
+        );
         assert_eq!(channel.token.len(), 32);
 
         // Without a folder for the files there is no launch (and no panels).
@@ -541,7 +580,17 @@ mod tests {
             adapter: PathBuf::from("gentle-ui-mcp.mjs"),
             ..server
         };
-        assert!(launch(&nowhere, &channel, "asked", Path::new("project"), None).is_err());
+        assert!(
+            launch(
+                &nowhere,
+                &channel,
+                "asked",
+                Path::new("project"),
+                None,
+                None
+            )
+            .is_err()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -563,6 +612,7 @@ mod tests {
             &channel,
             "asked",
             Path::new("project"),
+            None,
             Some(&design),
         )
         .unwrap();
@@ -576,7 +626,7 @@ mod tests {
         assert_eq!(env_of(&tab, DESIGN_ENV), design.to_str());
         assert_eq!(env_of(&tab, "GENTLE_DESIGN_OPEN_BROWSER"), Some("0"));
         // The config stays the same for every tab.
-        let plain = launch(&server, &channel, "asked", Path::new("project"), None).unwrap();
+        let plain = launch(&server, &channel, "asked", Path::new("project"), None, None).unwrap();
         assert_eq!(plain.args[1], tab.args[1]);
         assert_eq!(&plain.args[2..4], ["--allowedTools", TOOL]);
         assert_eq!(env_of(&plain, DESIGN_ENV), None);
@@ -699,31 +749,32 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
             extension: dir.join("gentle-ui.ts"),
         };
         // Run it as Claude Code does, with Claude Code's folder `claude`.
-        let start =
-            |channel: &Channel, claude: &Path| -> (Child, ChildStdin, BufReader<ChildStdout>) {
-                let tab = launch(&mcp, channel, "proactive", &project, Some(&design)).unwrap();
-                let config: Value =
-                    serde_json::from_str(&std::fs::read_to_string(&tab.args[1]).unwrap()).unwrap();
-                let entry = &config["mcpServers"][SERVER];
-                let mut child = Command::new(entry["command"].as_str().unwrap())
-                    .args(
-                        entry["args"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .map(|arg| arg.as_str().unwrap()),
-                    )
-                    .envs(tab.env.iter().map(|(key, value)| (key, value)))
-                    .env("CLAUDE_CONFIG_DIR", claude)
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .unwrap();
-                let stdin = child.stdin.take().unwrap();
-                let stdout = BufReader::new(child.stdout.take().unwrap());
-                (child, stdin, stdout)
-            };
+        let start = |channel: &Channel,
+                     claude: &Path|
+         -> (Child, ChildStdin, BufReader<ChildStdout>) {
+            let tab = launch(&mcp, channel, "proactive", &project, None, Some(&design)).unwrap();
+            let config: Value =
+                serde_json::from_str(&std::fs::read_to_string(&tab.args[1]).unwrap()).unwrap();
+            let entry = &config["mcpServers"][SERVER];
+            let mut child = Command::new(entry["command"].as_str().unwrap())
+                .args(
+                    entry["args"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|arg| arg.as_str().unwrap()),
+                )
+                .envs(tab.env.iter().map(|(key, value)| (key, value)))
+                .env("CLAUDE_CONFIG_DIR", claude)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let stdin = child.stdin.take().unwrap();
+            let stdout = BufReader::new(child.stdout.take().unwrap());
+            (child, stdin, stdout)
+        };
         let ask = |stdin: &mut ChildStdin, stdout: &mut BufReader<ChildStdout>, request: Value| {
             writeln!(stdin, "{request}").unwrap();
             let mut line = String::new();
@@ -876,6 +927,7 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
             &channel,
             "proactive",
             Path::new(env!("CARGO_MANIFEST_DIR")),
+            None,
             None,
         )
         .unwrap();

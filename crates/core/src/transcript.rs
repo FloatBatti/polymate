@@ -268,7 +268,13 @@ impl Transcript {
     }
 
     fn push(&mut self, item: Item) {
-        self.touch(self.items.len());
+        // An answer still streaming above the new row no longer draws its
+        // working line (the app shows one, after the last row): measure it
+        // again too. Claude Code starts tools while their answer streams.
+        let from = self
+            .streaming
+            .map_or(self.items.len(), |ix| ix.min(self.items.len()));
+        self.touch(from);
         self.items.push(item);
     }
 
@@ -1225,8 +1231,15 @@ mod tests {
         t.apply(&json!({"type":"tool_execution_update","toolCallId":"zz","partialResult":{}}));
         assert_eq!(t.take_dirty(), None);
 
+        // A row landing after the answer still streaming (2) measures that
+        // answer again: it no longer draws its working line.
         t.notice(NoticeLevel::Info, "n".into());
-        assert_eq!(t.take_dirty().map(|d| d.from), Some(3));
+        assert_eq!(t.take_dirty().map(|d| d.from), Some(2));
+        // Claude Code starts a tool while its answer streams: same.
+        t.apply(
+            &json!({"type":"tool_execution_start","toolCallId":"b","toolName":"Agent","args":{}}),
+        );
+        assert_eq!(t.take_dirty().map(|d| d.from), Some(2));
 
         t.load_messages(&[json!({"role":"user","content":"again"})]);
         assert_eq!(

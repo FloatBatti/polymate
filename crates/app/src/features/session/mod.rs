@@ -21,6 +21,7 @@ mod agents_dock;
 mod attachments;
 pub(crate) mod builtins;
 pub mod chat_width;
+pub mod claude_compaction;
 mod events;
 mod fork;
 pub mod input_style;

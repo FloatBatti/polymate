@@ -1321,6 +1321,8 @@
   "session.lifecycle.mode_switch.prefix": "Permissions switch to",
   "session.lifecycle.mode_switch.suffix": "when the current turn ends.",
   "session.lifecycle.mode_now": "Permissions:",
+  "session.lifecycle.compaction_restart": "Auto-compaction changes in this tab when the current turn ends.",
+  "session.lifecycle.compaction_not_saved": "Could not save auto-compaction:",
   "genui.diagram.title": "Diagram",
   "genui.diagram.nodes.one": "node",
   "genui.diagram.nodes.other": "nodes",

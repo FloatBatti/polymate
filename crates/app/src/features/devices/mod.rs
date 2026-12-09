@@ -24,7 +24,7 @@ use gentle_core::devices::{Device, State};
 use gpui_kit::*;
 
 use crate::features::setup::devices as setup;
-pub use instructions::agent_instructions;
+pub use instructions::{agent_instructions, claude_instructions};
 pub(crate) use panel::DOCK_WIDTH;
 pub use panel::{DevicePanel, DevicePanelEvent};
 pub(crate) use sdk::{android_sdk, android_tool_dirs, simctl_path, xcode_developer_dir};

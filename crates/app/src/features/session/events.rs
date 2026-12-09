@@ -55,6 +55,7 @@ impl SessionView {
         match incoming {
             Incoming::Event(event) => self.handle_event(&event, window, cx),
             Incoming::Ui(request) => self.handle_ui(request, window, cx),
+            Incoming::UiWithdrawn(id) => self.withdraw_dialog(&id, window, cx),
             Incoming::Stderr(line) => {
                 if self.backend.stderr.len() == STDERR_LINES {
                     self.backend.stderr.pop_front();
@@ -625,6 +626,20 @@ impl SessionView {
     }
 
     /// Answer the front dialog and show the next one.
+    /// The backend withdrew dialog `id` unanswered: close it, and show the
+    /// next one if it was in front.
+    fn withdraw_dialog(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.extension.dialogs.iter().position(|d| d.id == id) else {
+            return;
+        };
+        self.extension.dialogs.remove(index);
+        if index == 0 {
+            self.prepare_dialog(window, cx);
+        }
+        self.sync_chrome(cx);
+        cx.notify();
+    }
+
     pub(crate) fn answer_dialog(
         &mut self,
         answer: UiAnswer,
@@ -1127,6 +1142,40 @@ mod tests {
     use crate::features::browser::CanvasNotice;
     use crate::features::session::state::TurnActivity;
     use gentle_core::transcript::NoticeLevel;
+
+    /// A dialog the backend withdraws closes; the others stay, the next
+    /// one in front.
+    #[gpui::test]
+    fn a_withdrawn_dialog_closes(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            super::SessionView::new(std::env::temp_dir(), None, window, cx, false)
+        });
+        view.update_in(cx, |view, window, cx| {
+            for id in ["cc-r1", "cc-r2"] {
+                view.extension.dialogs.push_back(super::Dialog {
+                    id: id.into(),
+                    method: UiMethod::Confirm {
+                        title: "Allow Bash?".into(),
+                        message: "ls".into(),
+                    },
+                });
+            }
+            view.handle(pi_rpc::Incoming::UiWithdrawn("cc-r1".into()), window, cx);
+            let left: Vec<&str> = view
+                .extension
+                .dialogs
+                .iter()
+                .map(|d| d.id.as_str())
+                .collect();
+            assert_eq!(left, ["cc-r2"]);
+            view.handle(pi_rpc::Incoming::UiWithdrawn("gone".into()), window, cx);
+            assert_eq!(view.extension.dialogs.len(), 1, "an unknown id closes none");
+        });
+    }
 
     #[test]
     fn git_refreshes_are_spaced_out() {

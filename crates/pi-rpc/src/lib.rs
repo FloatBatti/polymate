@@ -54,6 +54,9 @@ pub enum Incoming {
     Event(Value),
     /// An extension UI request (dialogs and fire-and-forget updates).
     Ui(UiRequest),
+    /// The backend withdrew the dialog with this id before it was answered
+    /// (Claude Code, when a turn stops while it waits): close it.
+    UiWithdrawn(String),
     /// One diagnostic line from stderr. Never protocol data.
     Stderr(String),
     /// The child exited; `None` when it was killed by a signal.
@@ -192,6 +195,15 @@ impl PiProcess {
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| home::home_dir().join(".claude")),
         );
+        // Auto-compaction as Claude Code reads it: the launch's variable,
+        // else the one it inherits from the app.
+        let compaction = spec
+            .env
+            .iter()
+            .find(|(key, _)| key == claude::AUTO_COMPACT_OFF)
+            .map(|(_, value)| value.clone())
+            .or_else(|| std::env::var_os(claude::AUTO_COMPACT_OFF));
+        engine.set_auto_compaction(!claude::compaction_off(compaction.as_deref()));
         // Agent UI: the tab's gentle_ui server and its channel back, when
         // Node is there to run it and its files can be written; with
         // Gentle Shell installed, it serves its design tools too. The token
@@ -203,11 +215,17 @@ impl PiProcess {
             .find(|(key, _)| key == gentle_core::genui::mode::ENV)
             .and_then(|(_, value)| value.to_str())
             .unwrap_or("proactive");
+        // The app's own instructions (how to make app themes): in Agent
+        // UI's prompt file, as Claude Code reads only the last one, else
+        // alone.
+        let host = claude::host_prompt()
+            .and_then(|file| Some((std::fs::read_to_string(&file).ok()?, file)));
         let genui = genui::server().and_then(|server| {
             let channel = genui::Channel::open().ok()?;
+            let text = host.as_ref().map(|(text, _)| text.as_str());
             let design = genui::design_extension(&spec.cwd);
             let extra =
-                genui::launch(&server, &channel, mode, &spec.cwd, design.as_deref()).ok()?;
+                genui::launch(&server, &channel, mode, &spec.cwd, text, design.as_deref()).ok()?;
             Some((channel, extra))
         });
         let mut launch = spec.clone();
@@ -236,6 +254,12 @@ impl PiProcess {
             launch.env.extend(extra.env);
             channel
         });
+        if genui.is_none()
+            && let Some((_, file)) = &host
+        {
+            launch.args.push("--append-system-prompt-file".into());
+            launch.args.push(file.to_string_lossy().into_owned());
+        }
         let (process, rx) = Self::start(&launch, Some(engine.clone()))?;
         if let Some(channel) = genui {
             let (engine, process) = (engine.clone(), Arc::downgrade(&process));
@@ -582,12 +606,7 @@ impl PiProcess {
     /// unless the dialog already ended (see [`Self::tap`]).
     pub fn respond_ui(&self, id: &str, answer: UiAnswer) -> Result<()> {
         if let Some(engine) = &self.claude {
-            let allow = match &answer {
-                UiAnswer::Confirmed(allow) => *allow,
-                UiAnswer::Value(_) => true,
-                UiAnswer::Cancelled => false,
-            };
-            return match engine.decided(id, allow) {
+            return match engine.decided(id, &answer) {
                 Some(record) => self.write(&record),
                 None => Ok(()),
             };

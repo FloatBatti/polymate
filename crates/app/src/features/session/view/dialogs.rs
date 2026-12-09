@@ -233,11 +233,18 @@ impl SessionView {
                         Some(KeyAction::Answer(UiAnswer::Cancelled)),
                     ),
                 ];
+                // A long message (a plan to start on) scrolls; the buttons
+                // stay in view.
                 v_flex()
+                    .min_h_0()
                     .gap_3()
                     .when(!message.is_empty(), |this| {
                         this.child(
                             div()
+                                .id(SharedString::from(format!("dialog-message-{}", dialog.id)))
+                                .debug_selector(|| "dialog-message".into())
+                                .min_h_0()
+                                .scroll_y()
                                 .text_size(rems(13. / 16.))
                                 .text_color(ui::muted())
                                 .whitespace_normal()
@@ -246,6 +253,8 @@ impl SessionView {
                     })
                     .child(
                         h_flex()
+                            .debug_selector(|| "dialog-confirm-buttons".into())
+                            .flex_shrink_0()
                             .gap_2()
                             .child(
                                 ActionButton::new("confirm-yes")
