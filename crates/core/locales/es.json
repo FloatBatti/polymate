@@ -2988,7 +2988,7 @@
   "setup.shell.npm_installing": "Instalando gentle-pi con npm…",
   "setup.shell.installed_off_path": "gentle-pi se instaló, pero gentle-shell todavía no está en el PATH.",
   "setup.shell.at": "gentle-shell está en",
-  "setup.shell.installer.opening": "El instalador de Gentle Shell se abre en tu navegador: confirma la instalación ahí. Este paso termina cuando termine el instalador.",
+  "setup.shell.installer.opening": "El instalador de Gentle Shell se abre en tu navegador: confirma la instalación ahí. Este paso termina cuando termine el instalador; si cierras la página sin confirmar, el instalador se da por vencido tras un rato sin actividad.",
   "setup.shell.installer.not_found": "El instalador de Gentle Shell terminó, pero la app no encuentra gentle-shell.",
   "setup.shell.upgrading_prefix": "Actualizando Gentle Shell con",
   "setup.shell.upgrading_suffix": "upgrade…",

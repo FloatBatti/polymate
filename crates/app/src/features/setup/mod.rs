@@ -835,9 +835,10 @@ fn for_managed_install(id: CheckId, status: Status, fix: Fix, words: &Words) -> 
 
 /// Gentle Shell brings its own Node.js and Go on Windows when it is not
 /// installed yet (Install all runs its own installer) or is one of its
-/// self-contained installs: only an npm install needs either here.
+/// self-contained installs (recognised as its repair is: by layout, path or
+/// generated launcher): only an npm install needs either here.
 fn brings_own_runtime(windows: bool, launcher: Option<&pi_rpc::LaunchSpec>) -> bool {
-    windows && launcher.is_none_or(|spec| spec.bundled.is_some())
+    windows && launcher.is_none_or(pi_rpc::LaunchSpec::requires_installer_repair)
 }
 
 /// The Node.js and Go rows when Gentle Shell brings its own: one found on
@@ -1070,6 +1071,23 @@ mod tests {
         assert!(!brings_own_runtime(true, Some(&spec(false))));
         assert!(!brings_own_runtime(false, None));
         assert!(!brings_own_runtime(false, Some(&spec(true))));
+        // A self-contained launcher whose layout `bundled_install` can't
+        // read is still recognised by its generated mark.
+        let dir = std::env::temp_dir().join(format!("gs-own-runtime-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marked = dir.join("gentle-shell.cmd");
+        std::fs::write(
+            &marked,
+            "@echo off\r\nrem gentle-shell bundled launcher (generated; do not edit)\r\n",
+        )
+        .unwrap();
+        let unread = pi_rpc::LaunchSpec {
+            launcher: marked.clone(),
+            program: marked,
+            ..spec(false)
+        };
+        assert!(brings_own_runtime(true, Some(&unread)));
+        let _ = std::fs::remove_dir_all(&dir);
 
         let words = Words::english();
         let missing = || Status::Missing("not here".into());
