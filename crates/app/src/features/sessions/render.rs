@@ -580,23 +580,27 @@ impl Render for SessionsView {
                     .child(Icon::new(IconName::Search).small().text_color(ui::faint()))
                     .child(Input::new(&self.filter).appearance(false).small()),
             )
-            .child(ui::segmented(
-                "sessions-listing",
-                &["Gentle Shell", "Claude Code"],
-                Some(if self.listing == Listing::Claude {
-                    1
-                } else {
-                    0
-                }),
-                cx.listener(|this, index: &usize, _, cx| {
-                    let listing = if *index == 1 {
-                        Listing::Claude
+            // Claude Code conversations are this computer's: another
+            // machine's tab lists only its own sessions.
+            .when(self.machine.is_none(), |row| {
+                row.child(ui::segmented(
+                    "sessions-listing",
+                    &["Gentle Shell", "Claude Code"],
+                    Some(if self.listing == Listing::Claude {
+                        1
                     } else {
-                        Listing::Gentle
-                    };
-                    this.set_listing(listing, cx)
-                }),
-            ))
+                        0
+                    }),
+                    cx.listener(|this, index: &usize, _, cx| {
+                        let listing = if *index == 1 {
+                            Listing::Claude
+                        } else {
+                            Listing::Gentle
+                        };
+                        this.set_listing(listing, cx)
+                    }),
+                ))
+            })
             .child(ui::segmented_icons(
                 "sessions-scope",
                 &scope_labels.map(|(_, icon, label)| (icon, label)),

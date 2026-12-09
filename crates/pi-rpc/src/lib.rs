@@ -24,7 +24,7 @@ pub use home::{
 };
 pub use login::{
     AuthEvent, AuthPrompt, LoginHelper, LoginMessage, LoginRequest, PromptOption, ProviderInfo,
-    sign_in_withheld,
+    WITHHELD_SIGN_IN, sign_in_withheld,
 };
 
 pub use engine::Engine;

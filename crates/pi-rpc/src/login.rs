@@ -42,12 +42,14 @@ fn withhold_sign_ins(mut list: Vec<ProviderInfo>) -> Vec<ProviderInfo> {
     list
 }
 
+/// Why a withheld account sign-in is refused: `provider` named in front.
+pub const WITHHELD_SIGN_IN: &str =
+    "allows its subscription sign-in only in its own apps: sign in with an API key";
+
 /// The helper's `login` request, refused for a withheld account sign-in.
 fn login_request(provider: &str, oauth: bool) -> Result<Value> {
     if oauth && sign_in_withheld(provider) {
-        return Err(anyhow!(
-            "{provider} allows its subscription sign-in only in its own apps: sign in with an API key"
-        ));
+        return Err(anyhow!("{provider} {WITHHELD_SIGN_IN}"));
     }
     Ok(LoginRequest::Login {
         provider: provider.to_string(),

@@ -319,8 +319,6 @@ pub fn hello(terminals: bool) -> Value {
     hello["server"] = json!(crate::VERSION);
     // `close` with `undo` keeps the agent that long (plain::closes_with_undo).
     hello["closeUndo"] = json!(true);
-    // A launch's `claude` starts Claude Code (plain::runs_claude).
-    hello["claude"] = json!(true);
     // It runs `exec` for the machine's owner (plain::runs_exec), reads its
     // Engram (plain::runs_engram) and its files (plain::runs_files) for the
     // same clients, and when it has terminals (Unix) opens them for them
@@ -995,6 +993,10 @@ impl Server {
         let mut hello = self::hello(self.terminals.is_some());
         #[cfg(not(unix))]
         let mut hello = self::hello(false);
+        // A launch's `claude` starts Claude Code (plain::runs_claude). Only
+        // this machine's clients may choose how an agent starts, so paired
+        // devices are not told.
+        hello["claude"] = json!(true);
         let role = wire::machine_list(self.role.lock().unwrap().list());
         hello["host"] = role["host"].clone();
         hello["hostMoved"] = role["hostMoved"].clone();
@@ -2518,6 +2520,14 @@ fn claude_start(
 
 #[cfg(test)]
 mod tests {
+
+    /// Only this machine's clients may choose how an agent starts, so the
+    /// `hello` paired devices get says nothing of Claude Code.
+    #[test]
+    fn a_paired_device_is_not_told_about_claude_code() {
+        assert!(super::hello(false).get("claude").is_none());
+        assert!(super::hello(true).get("claude").is_none());
+    }
 
     /// A conversation too big for one message keeps its newest messages that
     /// fit, in order, and says how many older ones it left out; the newest

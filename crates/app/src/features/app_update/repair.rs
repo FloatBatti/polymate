@@ -1,7 +1,7 @@
 //! Bringing back a missing `polymate-server`. An app updated by an
 //! updater that replaced only its program (0.1.31's, on Windows and Linux)
 //! has no server beside it, and local tabs run their agents only there.
-//! Once per run, such an installed app with a stable version downloads its
+//! Once per run, such an installed app with a stable or beta version downloads its
 //! own version's release archive, verifies it against that release's
 //! `SHA256SUMS` and puts the server it holds beside itself, as an update
 //! does. macOS's server is inside the bundle, which an update swaps whole.

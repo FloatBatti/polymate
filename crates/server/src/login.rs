@@ -153,7 +153,7 @@ impl Logins {
         };
         helper
             .request(request)
-            .map_err(|_| "the sign-in helper stopped".to_string())
+            .map_err(|error| request_failed(&error))
     }
 
     /// Stop client `client`'s helper `id` (`login_closed` follows); why
@@ -364,5 +364,33 @@ export class ModelRuntime {{
             .success();
         assert!(!alive, "helper {pid} still runs after it idled");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// Why a request to the sign-in helper failed: a withheld sign-in, refused
+/// before it reached the helper, says so; anything else means the helper
+/// stopped.
+fn request_failed(error: &anyhow::Error) -> String {
+    let error = format!("{error:#}");
+    if error.ends_with(pi_rpc::WITHHELD_SIGN_IN) {
+        error
+    } else {
+        "the sign-in helper stopped".to_string()
+    }
+}
+
+#[cfg(test)]
+mod request_failed_tests {
+    /// A withheld sign-in relayed from another device keeps its reason;
+    /// a helper that broke reads as stopped.
+    #[test]
+    fn a_withheld_sign_in_keeps_its_reason() {
+        let withheld = anyhow::anyhow!("anthropic {}", pi_rpc::WITHHELD_SIGN_IN);
+        assert_eq!(
+            super::request_failed(&withheld),
+            format!("anthropic {}", pi_rpc::WITHHELD_SIGN_IN)
+        );
+        let broken = anyhow::anyhow!("The pipe is being closed. (os error 232)");
+        assert_eq!(super::request_failed(&broken), "the sign-in helper stopped");
     }
 }
