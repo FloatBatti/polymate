@@ -2,7 +2,11 @@
 //! install on Windows, otherwise `npm install -g gentle-pi`), its one-time
 //! `setup`, and the npm prefix decision that keeps sudo out of it.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -291,15 +295,69 @@ fn install_with_installer(log: &Log, words: &Words) -> Result<(), String> {
 }
 
 /// Run the installer's bootstrap until its wizard is done, with its output
-/// in the log. The wizard waits for the user as long as it takes.
+/// in the log. The wizard waits for the user as long as it takes. The step
+/// ends when the bootstrap exits, not when its output closes: a process it
+/// started (Gentle Shell's own) may keep that open for longer.
 fn run_installer(bootstrap: &Path, log: &Log, words: &Words) -> Result<(), String> {
+    const WHAT: &str = "Gentle Shell installer";
+    const POLL: Duration = Duration::from_millis(100);
+    /// After the exit, the output still in flight: until it is quiet this
+    /// long, and never longer than `DRAIN_AT_MOST` in all.
+    const QUIET: Duration = Duration::from_millis(300);
+    const DRAIN_AT_MOST: Duration = Duration::from_secs(3);
     log(words.shell_installer_opening.clone());
-    run_logged(
-        pi_rpc::command(bootstrap),
-        "Gentle Shell installer",
-        log,
-        words,
-    )
+    let mut command = pi_rpc::command(bootstrap);
+    command
+        .env("PATH", pi_rpc::child_path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("{} {WHAT}: {e}", words.error_start))?;
+    let didnt_finish = |e: std::io::Error| format!("{WHAT} {} {e}", words.error_didnt_finish);
+    // Detached readers: one blocked on a pipe a descendant still holds must
+    // not hold this step.
+    let (sender, lines) = mpsc::channel::<String>();
+    if let Some(out) = child.stdout.take() {
+        let sender = sender.clone();
+        std::thread::spawn(move || send_lines(out, &sender));
+    }
+    if let Some(err) = child.stderr.take() {
+        std::thread::spawn(move || send_lines(err, &sender));
+    }
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(didnt_finish)? {
+            break status;
+        }
+        match lines.recv_timeout(POLL) {
+            Ok(line) => log(line),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break child.wait().map_err(didnt_finish)?,
+        }
+    };
+    let drain_until = Instant::now() + DRAIN_AT_MOST;
+    while Instant::now() < drain_until
+        && let Ok(line) = lines.recv_timeout(QUIET)
+    {
+        log(line);
+    }
+    if status.success() {
+        Ok(())
+    } else {
+        Err(match status.code() {
+            Some(code) => format!("{WHAT} {} {code}).", words.error_failed_exit),
+            None => format!("{WHAT} {}", words.error_was_stopped),
+        })
+    }
+}
+
+/// Every line of `stream`, cleaned as `run_logged` cleans it, sent until
+/// the stream closes.
+fn send_lines(stream: impl Read, lines: &mpsc::Sender<String>) {
+    super::probe::pump(stream, &|line| {
+        let _ = lines.send(line);
+    });
 }
 
 /// `gentle-shell upgrade` along the launcher's own channel, then the same
@@ -583,6 +641,37 @@ mod tests {
                 "{lines:?}"
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The installer step ends when the bootstrap exits, even while a
+    /// process it started still holds its output open.
+    #[cfg(windows)]
+    #[test]
+    fn the_installer_step_ends_when_the_bootstrap_exits() {
+        let dir = std::env::temp_dir().join(format!("gs-installer-exit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("boot strap.cmd");
+        std::fs::write(
+            &script,
+            "@echo off\r\necho wizard is done\r\nstart /b \"\" ping -n 8 127.0.0.1 >nul\r\nexit /b 0\r\n",
+        )
+        .unwrap();
+        let words = Words::english();
+        let lines = std::sync::Mutex::new(Vec::new());
+        let log = |line: String| lines.lock().unwrap().push(line);
+        let started = std::time::Instant::now();
+        let result = run_installer(&script, &log, &words);
+        let took = started.elapsed();
+        assert_eq!(result, Ok(()));
+        assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
+        let lines = lines.into_inner().unwrap();
+        assert_eq!(lines.first(), Some(&words.shell_installer_opening));
+        assert!(
+            lines.iter().any(|l| l.contains("wizard is done")),
+            "{lines:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

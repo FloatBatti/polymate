@@ -94,8 +94,7 @@ pub struct Words {
     // The managed install, and the two checks that are only a hand-off.
     managed_node: String,
     managed_go: String,
-    // Gentle Shell's own installer brings its own Node.js and Go.
-    own_node: String,
+    // Gentle Shell's own installer brings its own Go.
     own_go: String,
     go_windows_only: String,
     sign_in: String,
@@ -211,6 +210,7 @@ pub struct Words {
     shell_at: String,
     shell_installer_opening: String,
     shell_installer_not_found: String,
+    shell_installer_no_latest: String,
     shell_upgrading_prefix: String,
     shell_upgrading_suffix: String,
     shell_now_running: String,
@@ -347,7 +347,6 @@ impl Words {
         Self {
             managed_node: text("setup.managed.node"),
             managed_go: text("setup.managed.go"),
-            own_node: text("setup.own.node"),
             own_go: text("setup.own.go"),
             go_windows_only: text("setup.install.go_windows_only"),
             sign_in: text("setup.install.sign_in"),
@@ -452,6 +451,7 @@ impl Words {
             shell_at: text("setup.shell.at"),
             shell_installer_opening: text("setup.shell.installer.opening"),
             shell_installer_not_found: text("setup.shell.installer.not_found"),
+            shell_installer_no_latest: text("setup.shell.installer.no_latest"),
             shell_upgrading_prefix: text("setup.shell.upgrading_prefix"),
             shell_upgrading_suffix: text("setup.shell.upgrading_suffix"),
             shell_now_running: text("setup.shell.now_running"),
@@ -833,21 +833,21 @@ fn for_managed_install(id: CheckId, status: Status, fix: Fix, words: &Words) -> 
     }
 }
 
-/// Gentle Shell brings its own Node.js and Go on Windows when it is not
-/// installed yet (Install all runs its own installer) or is one of its
-/// self-contained installs (recognised as its repair is: by layout, path or
-/// generated launcher): only an npm install needs either here.
+/// Gentle Shell brings its own Go on Windows when it is not installed yet
+/// (Install all runs its own installer) or is one of its self-contained
+/// installs (recognised as its repair is: by layout, path or generated
+/// launcher): only an npm install needs Go here.
 fn brings_own_runtime(windows: bool, launcher: Option<&pi_rpc::LaunchSpec>) -> bool {
     windows && launcher.is_none_or(pi_rpc::LaunchSpec::requires_installer_repair)
 }
 
-/// The Node.js and Go rows when Gentle Shell brings its own: one found on
-/// this computer still reports its version, and a missing or outdated one
-/// is nothing to install.
+/// The Go row when Gentle Shell brings its own: one found on this computer
+/// still reports its version, and a missing or outdated one is nothing to
+/// install. Node.js keeps its own row and fix: the app's own Node (Devices,
+/// Docs, Tower) is still installed.
 fn with_own_runtime(id: CheckId, status: Status, fix: Fix, words: &Words) -> (Status, Fix) {
     let ok = matches!(status, Status::Ok(_));
     match id {
-        CheckId::Node if !ok => (Status::Ok(words.own_node.clone()), Fix::None),
         CheckId::Go if !ok => (Status::Ok(words.own_go.clone()), Fix::None),
         _ => (status, fix),
     }
@@ -1049,11 +1049,11 @@ mod tests {
         assert_eq!(prefix_bin(prefix, true), prefix.to_path_buf());
     }
 
-    /// On Windows Gentle Shell brings its own Node.js and Go when it is not
-    /// installed yet (its installer does) or is a self-contained install;
-    /// only an npm install, or another system, needs them.
+    /// On Windows Gentle Shell brings its own Go when it is not installed
+    /// yet (its installer does) or is a self-contained install; only an npm
+    /// install, or another system, needs it. Node keeps its row and fix.
     #[test]
-    fn gentle_shell_s_own_install_needs_no_node_or_go_on_windows() {
+    fn gentle_shell_s_own_install_needs_no_go_on_windows() {
         let spec = |bundled: bool| pi_rpc::LaunchSpec {
             program: PathBuf::from("gentle-shell"),
             args: Vec::new(),
@@ -1091,9 +1091,10 @@ mod tests {
 
         let words = Words::english();
         let missing = || Status::Missing("not here".into());
+        // The app's own Node is still installed (Devices, Docs, Tower).
         assert_eq!(
             with_own_runtime(Node, missing(), Fix::Auto, &words),
-            (Status::Ok(words.own_node.clone()), Fix::None)
+            (missing(), Fix::Auto)
         );
         let old_go = Status::Outdated("Go 1.22.0".into());
         assert_eq!(

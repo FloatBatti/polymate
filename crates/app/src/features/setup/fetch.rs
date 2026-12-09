@@ -704,17 +704,56 @@ pub fn install_maestro_into(target: &Path, log: &Log, words: &Words) -> Result<(
 
 // ── Gentle Shell's installer (Windows) ─────────────────────────────────────
 
-/// GitHub's link to an asset of Gentle Shell's latest release: a redirect,
-/// with no API call and so no API rate limit.
-const GENTLE_SHELL_LATEST: &str =
-    "https://github.com/Gentleman-Programming/gentle-shell/releases/latest/download";
+/// Gentle Shell's releases on GitHub. `<this>/latest` redirects to the
+/// latest release's tag page, with no API call and so no API rate limit.
+const GENTLE_SHELL_RELEASES: &str =
+    "https://github.com/Gentleman-Programming/gentle-shell/releases";
 /// The double-click installer and the checksums each Gentle Shell release
 /// publishes (its `scripts/build-installer-bundles.mjs`).
 const SHELL_INSTALLER: &str = "gentle-shell-installer-windows.zip";
 const SHELL_INSTALLER_SUMS: &str = "gentle-shell-installers-SHA256SUMS.txt";
 
-fn latest_shell_asset(name: &str) -> String {
-    format!("{GENTLE_SHELL_LATEST}/{name}")
+/// The link to an asset of the Gentle Shell release `tag`: every asset of
+/// one install comes from the same release.
+fn shell_asset(tag: &str, name: &str) -> String {
+    format!("{GENTLE_SHELL_RELEASES}/download/{tag}/{name}")
+}
+
+/// The tag in the `Location` GitHub answers `releases/latest` with
+/// (`<releases>/tag/<tag>`); only a plain tag (ASCII letters, digits, `.`,
+/// `-`, `_`, no `..`) is accepted.
+fn tag_from_location(location: &str) -> Option<String> {
+    let rest = location
+        .strip_prefix(GENTLE_SHELL_RELEASES)?
+        .strip_prefix("/tag/")?;
+    let tag = rest.split(['?', '#']).next()?.trim_end_matches('/');
+    let plain = tag
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    (!tag.is_empty() && plain && !tag.contains("..")).then(|| tag.to_string())
+}
+
+/// The tag of Gentle Shell's latest release, read from the redirect of
+/// `releases/latest` without following it.
+fn latest_shell_tag(words: &Words) -> Result<String, String> {
+    let url = format!("{GENTLE_SHELL_RELEASES}/latest");
+    let agent: ureq::Agent = crate::shared::http::config()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build()
+        .into();
+    let response = agent
+        .get(&url)
+        .header("User-Agent", USER_AGENT)
+        .call()
+        .map_err(|e| format!("{} {}: {e}", words.error_reach, host(&url)))?;
+    response
+        .headers()
+        .get("location")
+        .and_then(|value| value.to_str().ok())
+        .and_then(tag_from_location)
+        .ok_or_else(|| words.shell_installer_no_latest.clone())
 }
 
 /// The script the installer's `Install Gentle Shell.cmd` runs before it
@@ -734,10 +773,14 @@ pub(super) fn shell_bootstrap(unpacked: &Path) -> Option<PathBuf> {
 pub(super) fn shell_installer(log: &Log, words: &Words) -> Result<(Staging, PathBuf), String> {
     let toolchain = toolchain_dir().ok_or_else(|| words.no_data_dir.clone())?;
     let staging = Staging::new(&toolchain, "gentle-shell-installer", words)?;
+    let tag = latest_shell_tag(words)?;
     let archive = staging.0.join(SHELL_INSTALLER);
-    log(format!("{} {SHELL_INSTALLER}…", words.download_downloading));
-    let digest = download(&latest_shell_asset(SHELL_INSTALLER), &archive, log, words)?;
-    let sums = get_text(&latest_shell_asset(SHELL_INSTALLER_SUMS), false, words)?;
+    log(format!(
+        "{} {SHELL_INSTALLER} (Gentle Shell {tag})…",
+        words.download_downloading
+    ));
+    let digest = download(&shell_asset(&tag, SHELL_INSTALLER), &archive, log, words)?;
+    let sums = get_text(&shell_asset(&tag, SHELL_INSTALLER_SUMS), false, words)?;
     verify(SHELL_INSTALLER, &digest, &sums, words)?;
     log(words.download_verified.clone());
     let unpacked = staging.0.join("unpacked");
@@ -971,17 +1014,49 @@ mod tests {
         assert_eq!(node_asset(v, "freebsd", "x86_64"), None);
     }
 
-    /// The installer and its checksums come from the latest release's
-    /// download links, which need no GitHub API call.
+    /// The installer and its checksums both come from one release's tag.
     #[test]
-    fn gentle_shell_s_installer_comes_from_the_latest_release() {
+    fn gentle_shell_s_installer_and_sums_come_from_one_release() {
         assert_eq!(
-            latest_shell_asset(SHELL_INSTALLER),
-            "https://github.com/Gentleman-Programming/gentle-shell/releases/latest/download/gentle-shell-installer-windows.zip"
+            shell_asset("v4.9.0", SHELL_INSTALLER),
+            "https://github.com/Gentleman-Programming/gentle-shell/releases/download/v4.9.0/gentle-shell-installer-windows.zip"
         );
         assert_eq!(
-            latest_shell_asset(SHELL_INSTALLER_SUMS),
-            "https://github.com/Gentleman-Programming/gentle-shell/releases/latest/download/gentle-shell-installers-SHA256SUMS.txt"
+            shell_asset("v4.9.0", SHELL_INSTALLER_SUMS),
+            "https://github.com/Gentleman-Programming/gentle-shell/releases/download/v4.9.0/gentle-shell-installers-SHA256SUMS.txt"
+        );
+    }
+
+    /// The latest release's tag is read from GitHub's redirect, and only a
+    /// plain tag of Gentle Shell's own releases is accepted.
+    #[test]
+    fn reads_the_latest_tag_from_the_redirect() {
+        let at = |rest: &str| {
+            tag_from_location(&format!(
+                "https://github.com/Gentleman-Programming/gentle-shell/releases{rest}"
+            ))
+        };
+        assert_eq!(at("/tag/v4.9.0").as_deref(), Some("v4.9.0"));
+        assert_eq!(at("/tag/v4.9.0/").as_deref(), Some("v4.9.0"));
+        assert_eq!(at("/tag/v4.9.0?ref=latest").as_deref(), Some("v4.9.0"));
+        assert_eq!(at("/tag/v4.9.0-rc_1").as_deref(), Some("v4.9.0-rc_1"));
+        assert_eq!(at("/tag/"), None);
+        assert_eq!(at("/tag"), None);
+        assert_eq!(at(""), None);
+        assert_eq!(at("/tag/v4.9.0/../x"), None);
+        assert_eq!(at("/tag/v4/9"), None);
+        assert_eq!(at("/tag/.."), None);
+        assert_eq!(at("/tag/v4..9"), None);
+        assert_eq!(at("/tag/v4%2F9"), None);
+        assert_eq!(
+            tag_from_location(
+                "https://example.com/Gentleman-Programming/gentle-shell/releases/tag/v4.9.0"
+            ),
+            None
+        );
+        assert_eq!(
+            tag_from_location("https://github.com/someone/gentle-shell/releases/tag/v4.9.0"),
+            None
         );
     }
 
