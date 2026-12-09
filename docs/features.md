@@ -535,7 +535,7 @@ Sign in with a subscription (ChatGPT, Copilot, …) or an API key (Anthropic, De
 
 <br>
 
-A running backend only reads credentials when it starts, so signing in or out restarts the open agent tabs and resumes their conversations (a tab mid-turn waits for the turn to end); the model picker then lists that provider's models.
+A running backend only reads credentials when it starts, so signing in or out restarts the open agent tabs and resumes their conversations (a tab mid-turn waits for the turn to end); the model picker then lists that provider's models. While its list is still loading, an empty picker already offers the sign-in, since a first start can take a while to answer that no provider is signed in.
 
 </details>
 

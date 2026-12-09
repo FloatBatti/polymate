@@ -386,12 +386,13 @@ fn models_loading(loaded: bool, status: &BackendStatus) -> bool {
 }
 
 /// The text the list shows while it is empty, as its key, and whether the
-/// card offers to sign in to another provider.
+/// card offers to sign in to another provider. It offers it while the list
+/// loads too: a first start can take a while to answer that there is none.
 fn model_picker_empty_state(loading: bool, has_any: bool) -> (&'static str, bool) {
     if has_any {
         ("session.picker.no_models_match", true)
     } else if loading {
-        ("session.picker.loading", false)
+        ("session.picker.loading", true)
     } else {
         ("session.picker.no_models_yet", true)
     }
@@ -404,9 +405,11 @@ mod tests {
 
     #[test]
     fn model_picker_empty_state_loading() {
+        // A first start can take a while to list nothing: the way to a
+        // sign-in is there from the start.
         assert_eq!(
             model_picker_empty_state(true, false),
-            ("session.picker.loading", false)
+            ("session.picker.loading", true)
         );
     }
 
