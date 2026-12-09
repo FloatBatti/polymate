@@ -94,6 +94,9 @@ pub struct Words {
     // The managed install, and the two checks that are only a hand-off.
     managed_node: String,
     managed_go: String,
+    // Gentle Shell's own installer brings its own Node.js and Go.
+    own_node: String,
+    own_go: String,
     go_windows_only: String,
     sign_in: String,
     install_no_second_copy: String,
@@ -206,6 +209,8 @@ pub struct Words {
     shell_npm_installing: String,
     shell_installed_off_path: String,
     shell_at: String,
+    shell_installer_opening: String,
+    shell_installer_not_found: String,
     shell_upgrading_prefix: String,
     shell_upgrading_suffix: String,
     shell_now_running: String,
@@ -342,6 +347,8 @@ impl Words {
         Self {
             managed_node: text("setup.managed.node"),
             managed_go: text("setup.managed.go"),
+            own_node: text("setup.own.node"),
+            own_go: text("setup.own.go"),
             go_windows_only: text("setup.install.go_windows_only"),
             sign_in: text("setup.install.sign_in"),
             install_no_second_copy: text("setup.install.no_second_copy"),
@@ -443,6 +450,8 @@ impl Words {
             shell_npm_installing: text("setup.shell.npm_installing"),
             shell_installed_off_path: text("setup.shell.installed_off_path"),
             shell_at: text("setup.shell.at"),
+            shell_installer_opening: text("setup.shell.installer.opening"),
+            shell_installer_not_found: text("setup.shell.installer.not_found"),
             shell_upgrading_prefix: text("setup.shell.upgrading_prefix"),
             shell_upgrading_suffix: text("setup.shell.upgrading_suffix"),
             shell_now_running: text("setup.shell.now_running"),
@@ -765,6 +774,10 @@ pub fn run_checks(words: &Words) -> Vec<Check> {
     let managed = launcher
         .as_ref()
         .is_ok_and(|launcher| launcher.spec.managed_by_gentle_ai());
+    let own_runtime = brings_own_runtime(
+        cfg!(windows),
+        launcher.as_ref().ok().map(|launcher| &launcher.spec),
+    );
     let agent = pi_rpc::resolve_homes().agent;
     // The native install first: the one Claude Code tabs run.
     let claude = pi_rpc::claude::program();
@@ -786,6 +799,8 @@ pub fn run_checks(words: &Words) -> Vec<Check> {
             };
             let (status, fix) = if managed {
                 for_managed_install(id, status, fix, words)
+            } else if own_runtime {
+                with_own_runtime(id, status, fix, words)
             } else {
                 (status, fix)
             };
@@ -814,6 +829,25 @@ fn for_managed_install(id: CheckId, status: Status, fix: Fix, words: &Words) -> 
         CheckId::GentleShell | CheckId::Setup if fix == Fix::Auto => {
             (status, Fix::Terminal("gentle-ai".into()))
         }
+        _ => (status, fix),
+    }
+}
+
+/// Gentle Shell brings its own Node.js and Go on Windows when it is not
+/// installed yet (Install all runs its own installer) or is one of its
+/// self-contained installs: only an npm install needs either here.
+fn brings_own_runtime(windows: bool, launcher: Option<&pi_rpc::LaunchSpec>) -> bool {
+    windows && launcher.is_none_or(|spec| spec.bundled.is_some())
+}
+
+/// The Node.js and Go rows when Gentle Shell brings its own: one found on
+/// this computer still reports its version, and a missing or outdated one
+/// is nothing to install.
+fn with_own_runtime(id: CheckId, status: Status, fix: Fix, words: &Words) -> (Status, Fix) {
+    let ok = matches!(status, Status::Ok(_));
+    match id {
+        CheckId::Node if !ok => (Status::Ok(words.own_node.clone()), Fix::None),
+        CheckId::Go if !ok => (Status::Ok(words.own_go.clone()), Fix::None),
         _ => (status, fix),
     }
 }
@@ -1012,6 +1046,53 @@ mod tests {
         let prefix = Path::new("/data/toolchain/npm-global");
         assert_eq!(prefix_bin(prefix, false), prefix.join("bin"));
         assert_eq!(prefix_bin(prefix, true), prefix.to_path_buf());
+    }
+
+    /// On Windows Gentle Shell brings its own Node.js and Go when it is not
+    /// installed yet (its installer does) or is a self-contained install;
+    /// only an npm install, or another system, needs them.
+    #[test]
+    fn gentle_shell_s_own_install_needs_no_node_or_go_on_windows() {
+        let spec = |bundled: bool| pi_rpc::LaunchSpec {
+            program: PathBuf::from("gentle-shell"),
+            args: Vec::new(),
+            cwd: std::env::temp_dir(),
+            env: Vec::new(),
+            launcher: PathBuf::from("gentle-shell"),
+            bundled: bundled.then(|| pi_rpc::BundledInstall {
+                node: PathBuf::from("node.exe"),
+                package: PathBuf::from("gentle-pi"),
+                managed: false,
+            }),
+        };
+        assert!(brings_own_runtime(true, None));
+        assert!(brings_own_runtime(true, Some(&spec(true))));
+        assert!(!brings_own_runtime(true, Some(&spec(false))));
+        assert!(!brings_own_runtime(false, None));
+        assert!(!brings_own_runtime(false, Some(&spec(true))));
+
+        let words = Words::english();
+        let missing = || Status::Missing("not here".into());
+        assert_eq!(
+            with_own_runtime(Node, missing(), Fix::Auto, &words),
+            (Status::Ok(words.own_node.clone()), Fix::None)
+        );
+        let old_go = Status::Outdated("Go 1.22.0".into());
+        assert_eq!(
+            with_own_runtime(Go, old_go, Fix::Auto, &words),
+            (Status::Ok(words.own_go.clone()), Fix::None)
+        );
+        // A Node of this computer still reports its own version.
+        let found = Status::Ok("Node 24.1.0 · npm 11.0.0".into());
+        assert_eq!(
+            with_own_runtime(Node, found.clone(), Fix::None, &words),
+            (found, Fix::None)
+        );
+        // Gentle Shell itself is still installed by Install all.
+        assert_eq!(
+            with_own_runtime(GentleShell, missing(), Fix::Auto, &words),
+            (missing(), Fix::Auto)
+        );
     }
 
     /// A Windows machine with only gentle-ai's managed install: no Node or

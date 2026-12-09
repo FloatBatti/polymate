@@ -1,5 +1,6 @@
-//! Gentle Shell itself: the launcher (`npm install -g gentle-pi`), its
-//! one-time `setup`, and the npm prefix decision that keeps sudo out of it.
+//! Gentle Shell itself: the launcher (Gentle Shell's own installer for a new
+//! install on Windows, otherwise `npm install -g gentle-pi`), its one-time
+//! `setup`, and the npm prefix decision that keeps sudo out of it.
 
 use std::path::{Path, PathBuf};
 
@@ -200,15 +201,37 @@ fn installation_action(
     )
 }
 
+/// How Gentle Shell is installed or brought up to date.
+#[derive(Debug, PartialEq)]
+enum Route {
+    /// `gentle-shell upgrade`, along the launcher's own channel.
+    Upgrade,
+    /// Gentle Shell's own installer: a new install on Windows.
+    Installer,
+    /// `npm install -g gentle-pi`.
+    Npm,
+}
+
+fn route(action: gentle_core::setup::InstallAction, found: bool, windows: bool) -> Route {
+    match action {
+        gentle_core::setup::InstallAction::Upgrade => Route::Upgrade,
+        gentle_core::setup::InstallAction::Npm if windows && !found => Route::Installer,
+        gentle_core::setup::InstallAction::Npm => Route::Npm,
+    }
+}
+
 fn install_found(found: Option<Launcher>, log: &Log, words: &Words) -> Result<(), String> {
-    match (installation_action(found.as_ref(), words)?, found.as_ref()) {
-        (gentle_core::setup::InstallAction::Upgrade, Some(launcher)) => {
+    let action = installation_action(found.as_ref(), words)?;
+    match (
+        route(action, found.is_some(), cfg!(windows)),
+        found.as_ref(),
+    ) {
+        (Route::Upgrade, Some(launcher)) => {
             return upgrade_gentle_shell(&launcher.spec, log, words);
         }
-        (gentle_core::setup::InstallAction::Upgrade, None) => {
-            unreachable!("an upgrade requires a resolved launcher")
-        }
-        (gentle_core::setup::InstallAction::Npm, _) => {}
+        (Route::Upgrade, None) => unreachable!("an upgrade requires a resolved launcher"),
+        (Route::Installer, _) => return install_with_installer(log, words),
+        (Route::Npm, _) => {}
     }
     if cfg!(windows) {
         let go = pi_rpc::find_program("go")
@@ -250,6 +273,33 @@ fn install_found(found: Option<Launcher>, log: &Log, words: &Words) -> Result<()
         .map_err(|_| words.shell_installed_off_path.clone())?;
     log(format!("{} {}.", words.shell_at, spec.launcher.display()));
     Ok(())
+}
+
+/// Gentle Shell's own installer, for a Windows computer with no Gentle
+/// Shell yet: it brings its own Node.js, pnpm and Go into
+/// `%LOCALAPPDATA%\gentle-shell` and runs `gentle-shell setup`, so neither
+/// npm nor Go is needed here. It asks for the user's OK in the browser.
+fn install_with_installer(log: &Log, words: &Words) -> Result<(), String> {
+    let (staging, bootstrap) = super::fetch::shell_installer(log, words)?;
+    run_installer(&bootstrap, log, words)?;
+    drop(staging);
+    refresh_paths();
+    let spec = pi_rpc::resolve_backend(&user_home())
+        .map_err(|_| words.shell_installer_not_found.clone())?;
+    log(format!("{} {}.", words.shell_at, spec.launcher.display()));
+    Ok(())
+}
+
+/// Run the installer's bootstrap until its wizard is done, with its output
+/// in the log. The wizard waits for the user as long as it takes.
+fn run_installer(bootstrap: &Path, log: &Log, words: &Words) -> Result<(), String> {
+    log(words.shell_installer_opening.clone());
+    run_logged(
+        pi_rpc::command(bootstrap),
+        "Gentle Shell installer",
+        log,
+        words,
+    )
 }
 
 /// `gentle-shell upgrade` along the launcher's own channel, then the same
@@ -489,6 +539,52 @@ pub fn claude_signed_in(claude: &Path) -> Option<bool> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A missing Gentle Shell on Windows comes from its own installer; an
+    /// existing one there, and any install elsewhere, keep npm or upgrade.
+    #[test]
+    fn a_new_install_on_windows_runs_gentle_shell_s_installer() {
+        use gentle_core::setup::InstallAction::{Npm, Upgrade};
+        assert_eq!(route(Npm, false, true), Route::Installer);
+        assert_eq!(route(Npm, true, true), Route::Npm);
+        assert_eq!(route(Npm, false, false), Route::Npm);
+        assert_eq!(route(Upgrade, true, true), Route::Upgrade);
+        assert_eq!(route(Upgrade, true, false), Route::Upgrade);
+    }
+
+    /// The installer's bootstrap runs with its output in the log, and its
+    /// exit code decides.
+    #[cfg(windows)]
+    #[test]
+    fn the_installer_s_output_is_logged_and_its_exit_code_decides() {
+        let dir = std::env::temp_dir().join(format!("gs-installer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let words = Words::english();
+        for (code, ok) in [(0, true), (1, false)] {
+            let script = dir.join(format!("bootstrap {code}.cmd"));
+            std::fs::write(
+                &script,
+                format!(
+                    "@echo off\r\necho wizard at http://127.0.0.1/session\r\nexit /b {code}\r\n"
+                ),
+            )
+            .unwrap();
+            let lines = std::sync::Mutex::new(Vec::new());
+            let log = |line: String| lines.lock().unwrap().push(line);
+            let result = run_installer(&script, &log, &words);
+            assert_eq!(result.is_ok(), ok, "{result:?}");
+            let lines = lines.into_inner().unwrap();
+            assert_eq!(lines.first(), Some(&words.shell_installer_opening));
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.contains("wizard at http://127.0.0.1/session")),
+                "{lines:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     struct BrokenLauncher {
         dir: PathBuf,

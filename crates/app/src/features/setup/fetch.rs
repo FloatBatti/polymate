@@ -702,6 +702,55 @@ pub fn install_maestro_into(target: &Path, log: &Log, words: &Words) -> Result<(
     Ok(())
 }
 
+// ── Gentle Shell's installer (Windows) ─────────────────────────────────────
+
+/// GitHub's link to an asset of Gentle Shell's latest release: a redirect,
+/// with no API call and so no API rate limit.
+const GENTLE_SHELL_LATEST: &str =
+    "https://github.com/Gentleman-Programming/gentle-shell/releases/latest/download";
+/// The double-click installer and the checksums each Gentle Shell release
+/// publishes (its `scripts/build-installer-bundles.mjs`).
+const SHELL_INSTALLER: &str = "gentle-shell-installer-windows.zip";
+const SHELL_INSTALLER_SUMS: &str = "gentle-shell-installers-SHA256SUMS.txt";
+
+fn latest_shell_asset(name: &str) -> String {
+    format!("{GENTLE_SHELL_LATEST}/{name}")
+}
+
+/// The script the installer's `Install Gentle Shell.cmd` runs before it
+/// waits for a key: the bootstrap that opens the installation wizard.
+pub(super) fn shell_bootstrap(unpacked: &Path) -> Option<PathBuf> {
+    let script = unpacked
+        .join("Gentle Shell Installer")
+        .join("installer")
+        .join("scripts")
+        .join("bootstrap.cmd");
+    script.is_file().then_some(script)
+}
+
+/// Gentle Shell's latest installer for Windows, verified against its
+/// release's checksums and unpacked in a staging folder that lasts as long
+/// as the returned value; with the path of its bootstrap.
+pub(super) fn shell_installer(log: &Log, words: &Words) -> Result<(Staging, PathBuf), String> {
+    let toolchain = toolchain_dir().ok_or_else(|| words.no_data_dir.clone())?;
+    let staging = Staging::new(&toolchain, "gentle-shell-installer", words)?;
+    let archive = staging.0.join(SHELL_INSTALLER);
+    log(format!("{} {SHELL_INSTALLER}…", words.download_downloading));
+    let digest = download(&latest_shell_asset(SHELL_INSTALLER), &archive, log, words)?;
+    let sums = get_text(&latest_shell_asset(SHELL_INSTALLER_SUMS), false, words)?;
+    verify(SHELL_INSTALLER, &digest, &sums, words)?;
+    log(words.download_verified.clone());
+    let unpacked = staging.0.join("unpacked");
+    extract(&archive, &unpacked, words)?;
+    let bootstrap = shell_bootstrap(&unpacked).ok_or_else(|| {
+        format!(
+            "{SHELL_INSTALLER} {} installer/scripts/bootstrap.cmd.",
+            words.has_no
+        )
+    })?;
+    Ok((staging, bootstrap))
+}
+
 // ── uv (for gentle-stream) ─────────────────────────────────────────────────
 
 /// The uv that installs the music player: the version and checksums Gentle
@@ -920,6 +969,59 @@ mod tests {
         );
         assert_eq!(node_asset(v, "linux", "arm"), None);
         assert_eq!(node_asset(v, "freebsd", "x86_64"), None);
+    }
+
+    /// The installer and its checksums come from the latest release's
+    /// download links, which need no GitHub API call.
+    #[test]
+    fn gentle_shell_s_installer_comes_from_the_latest_release() {
+        assert_eq!(
+            latest_shell_asset(SHELL_INSTALLER),
+            "https://github.com/Gentleman-Programming/gentle-shell/releases/latest/download/gentle-shell-installer-windows.zip"
+        );
+        assert_eq!(
+            latest_shell_asset(SHELL_INSTALLER_SUMS),
+            "https://github.com/Gentleman-Programming/gentle-shell/releases/latest/download/gentle-shell-installers-SHA256SUMS.txt"
+        );
+    }
+
+    /// The installer's zip, laid out as Gentle Shell's releases publish it,
+    /// unpacks to the bootstrap that `Install Gentle Shell.cmd` runs.
+    #[test]
+    fn the_unpacked_installer_holds_its_bootstrap() {
+        use zip::write::SimpleFileOptions;
+        let dir = std::env::temp_dir().join(format!("gs-shell-installer-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join(SHELL_INSTALLER);
+        let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        let options = SimpleFileOptions::default();
+        zip.add_directory("Gentle Shell Installer/installer/scripts/", options)
+            .unwrap();
+        zip.start_file("Gentle Shell Installer/Install Gentle Shell.cmd", options)
+            .unwrap();
+        zip.write_all(b"@echo off\r\n").unwrap();
+        zip.start_file(
+            "Gentle Shell Installer/installer/scripts/bootstrap.cmd",
+            options,
+        )
+        .unwrap();
+        zip.write_all(b"@echo off\r\n").unwrap();
+        zip.finish().unwrap();
+        let unpacked = dir.join("unpacked");
+        assert_eq!(shell_bootstrap(&unpacked), None);
+        extract(&archive, &unpacked, &Words::english()).unwrap();
+        assert_eq!(
+            shell_bootstrap(&unpacked),
+            Some(
+                unpacked
+                    .join("Gentle Shell Installer")
+                    .join("installer")
+                    .join("scripts")
+                    .join("bootstrap.cmd")
+            )
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
