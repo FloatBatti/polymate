@@ -476,7 +476,7 @@ The activity rail's **Agents** tool docks the same list in the right sidebar, be
 
 <br>
 
-With an older Shell the list falls back to that widget alone (time, turns, tools) and "Ask to stop", which asks el Gentleman to run `subagent_cancel`. The Jobs tab lists every background job, newest first, with a cancel button on running ones when Shell offers `cancel_job`. Configuration → Background subagents (Off / On) runs Gentle Shell's own `/gentle:background-subagents enable|disable` in the active agent tab: with it on, helpers start in the background and their answers arrive when they finish. The row shows which source decides (project file, global file, `GENTLE_PI_BACKGROUND_SUBAGENTS`, default), in the shell's order.
+With an older Shell the list falls back to that widget alone (time, turns, tools) and "Ask to stop", which asks el Gentleman to run `subagent_cancel`. The Jobs tab lists every background job, newest first, with a cancel button on running ones when Shell offers `cancel_job`. On a Claude Code tab, the commands Claude leaves running in the background (`Bash` with `run_in_background`: a dev server, a watcher, a long build) list there and in the Jobs chip too, labeled by their description, running until Claude Code reports them completed, failed or stopped; Stop ends one through Claude Code (`stop_task`). Their output is not shown yet. Configuration → Background subagents (Off / On) runs Gentle Shell's own `/gentle:background-subagents enable|disable` in the active agent tab: with it on, helpers start in the background and their answers arrive when they finish. The row shows which source decides (project file, global file, `GENTLE_PI_BACKGROUND_SUBAGENTS`, default), in the shell's order.
 
 </details>
 

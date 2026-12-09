@@ -1314,7 +1314,7 @@ impl SessionView {
             },
             AgentsTab::Jobs if jobs.is_empty() => empty_state(IconName::Activity, no_jobs_text),
             AgentsTab::Jobs => {
-                let (cancel, view) = (self.desktop.cancel_job_supported(), cx.entity().downgrade());
+                let (cancel, view) = (self.can_stop_jobs(), cx.entity().downgrade());
                 v_flex()
                     .gap_0p5()
                     .children(jobs.iter().map(|job| {

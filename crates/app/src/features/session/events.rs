@@ -91,6 +91,12 @@ impl SessionView {
         }
         match event["type"].as_str() {
             Some("queue_update") => self.activity.queued = queued_texts(event),
+            // A Claude Code tab's background command, started or ended.
+            Some("job_update") => {
+                if let Some(job) = gentle_core::gentle_state::job_from_details(&event["details"]) {
+                    gentle_core::gentle_state::upsert_job(&mut self.activity.jobs, job, None);
+                }
+            }
             // Claude Code's plan windows, for the plan-limits chip.
             Some(gentle_core::claude_code::PLAN_LIMITS_EVENT) => {
                 match pi_rpc::desktop_rpc::ProviderUsage::from_json(&event["usage"]) {

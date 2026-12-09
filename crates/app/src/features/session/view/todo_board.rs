@@ -625,7 +625,7 @@ impl SessionView {
         }
         let all = self.todo.panel_all;
         let rows = self.job_rows(cx);
-        let can_stop = self.desktop.cancel_job_supported();
+        let can_stop = self.can_stop_jobs();
         let now = now_ms();
         let open = language::text(cx, "session.todo.board_open");
         let stop = language::text(cx, "session.agents.stop");

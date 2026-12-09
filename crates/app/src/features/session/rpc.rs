@@ -577,10 +577,27 @@ impl SessionView {
         self.desktop.reset();
     }
 
+    /// Whether a running job can be stopped from here: Claude Code stops
+    /// its own; a Gentle Shell that offers `cancel_job` does.
+    pub(super) fn can_stop_jobs(&self) -> bool {
+        self.claude() || self.desktop.cancel_job_supported()
+    }
+
     /// Cancel one running background job over `cancel_job`. There is no job
     /// start method and no restart: only the running job the user picked is
     /// affected, and the server's answer is the truth.
     pub(super) fn cancel_running_job(&mut self, id: String, cx: &mut Context<Self>) {
+        // Claude Code stops its background command as it stops a task.
+        if self.claude() {
+            self.request(
+                json!({"type": "stop_subagent", "id": id}),
+                cx,
+                |this, result, _| {
+                    this.report(result);
+                },
+            );
+            return;
+        }
         let applied = self.desktop.cancel_job(id);
         self.apply_supervision(applied, cx);
     }

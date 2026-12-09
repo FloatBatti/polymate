@@ -424,6 +424,9 @@ pub struct Translator {
     open_genui: Option<String>,
     /// Subagents, for the Helpers chip and the Agents panel.
     helpers: helpers::Helpers,
+    /// Background shell commands (`Bash` with `run_in_background`) still
+    /// known by task id: their label, for the job they end as.
+    shell_tasks: HashMap<String, String>,
 }
 
 impl Translator {
@@ -551,6 +554,7 @@ impl Translator {
                 }
             }
             Some("task_started" | "task_progress" | "task_updated" | "task_notification") => {
+                self.shell_task(record, out);
                 self.helpers.system(record)
             }
             // The context before and after: the notice says both, and the
@@ -564,6 +568,48 @@ impl Translator {
             })),
             _ => {}
         }
+    }
+
+    /// A background shell command reaches the Jobs list as Gentle Shell's
+    /// jobs do (`details.gentleJobs`): running when it starts, then how it
+    /// ended. Subagents are helpers instead.
+    fn shell_task(&mut self, record: &Value, out: &mut Vec<Value>) {
+        let Some(id) = record["task_id"].as_str() else {
+            return;
+        };
+        let agent = record["task_type"] == "local_agent" || record["subagent_type"].is_string();
+        let status = match record["subtype"].as_str() {
+            Some("task_started") if !agent => {
+                let label = record["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                self.shell_tasks.insert(id.to_string(), label);
+                "running"
+            }
+            Some("task_notification") if self.shell_tasks.contains_key(id) => {
+                match record["status"].as_str() {
+                    Some("completed") => "completed",
+                    Some("failed") => "failed",
+                    Some("stopped" | "killed") => "stopped",
+                    _ => return,
+                }
+            }
+            _ => return,
+        };
+        let Some(label) = self.shell_tasks.get(id).cloned() else {
+            return;
+        };
+        if status != "running" {
+            self.shell_tasks.remove(id);
+        }
+        out.push(json!({"type": "job_update", "details": {"gentleJobs": {
+            "jobId": id,
+            "kind": "bash",
+            "label": label,
+            "status": status,
+            "outputPath": record["output_file"],
+        }}}));
     }
 
     fn stream(&mut self, event: &Value, out: &mut Vec<Value>) {
@@ -1443,6 +1489,58 @@ mod tests {
             ] => assert_eq!(text, "There are 2 files."),
             other => panic!("tool then answer: {other:?}"),
         }
+    }
+
+    /// A background shell command is a job: running from its start, then
+    /// how it ended, with its output file when Claude Code names one.
+    #[test]
+    fn a_background_command_is_a_job_from_start_to_end() {
+        let mut t = Translator::default();
+        let jobs = |out: Vec<Value>| -> Vec<Value> {
+            out.into_iter()
+                .filter(|event| event["type"] == "job_update")
+                .map(|event| event["details"]["gentleJobs"].clone())
+                .collect()
+        };
+        let started = jobs(t.record(&json!({"type": "system", "subtype": "task_started",
+            "task_id": "b1", "tool_use_id": "t1", "task_type": "local_bash", "description": "npm run dev"})));
+        assert_eq!(
+            started,
+            [
+                json!({"jobId": "b1", "kind": "bash", "label": "npm run dev", "status": "running", "outputPath": null})
+            ]
+        );
+        // A subagent is no job.
+        let helper = jobs(
+            t.record(&json!({"type": "system", "subtype": "task_started",
+            "task_id": "s1", "task_type": "local_agent", "subagent_type": "worker"})),
+        );
+        assert!(helper.is_empty());
+        assert!(
+            jobs(
+                t.record(&json!({"type": "system", "subtype": "task_notification",
+            "task_id": "s1", "status": "completed"}))
+            )
+            .is_empty()
+        );
+        let ended = jobs(
+            t.record(&json!({"type": "system", "subtype": "task_notification",
+            "task_id": "b1", "status": "failed", "output_file": "/tmp/b1.output"})),
+        );
+        assert_eq!(ended[0]["status"], "failed");
+        assert_eq!(ended[0]["label"], "npm run dev");
+        assert_eq!(ended[0]["outputPath"], "/tmp/b1.output");
+        let job = crate::gentle_state::job_from_details(&json!({"gentleJobs": ended[0].clone()}))
+            .unwrap();
+        assert_eq!(job.outcome(), crate::gentle_state::JobOutcome::Failed);
+        // Ended once: a repeated notice adds nothing.
+        assert!(
+            jobs(
+                t.record(&json!({"type": "system", "subtype": "task_notification",
+            "task_id": "b1", "status": "failed"}))
+            )
+            .is_empty()
+        );
     }
 
     /// A stopped subagent reads as cancelled, a failed one keeps why, and a

@@ -664,6 +664,50 @@ mod tests {
         );
     }
 
+    /// A Claude Code tab's background command lists as a job, which the
+    /// tab can stop (Claude Code's `stop_task`), and ends as Claude Code says.
+    #[gpui::test]
+    fn a_claude_background_command_lists_as_a_job_the_tab_can_stop(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let starts = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| cx.set_global(crate::features::session::InertTestBackend(starts)));
+        let mut translator = gentle_core::claude_code::Translator::default();
+        let started = translator.record(&serde_json::json!({"type": "system",
+            "subtype": "task_started", "task_id": "b1", "task_type": "local_bash",
+            "description": "npm run dev"}));
+        let ended = translator.record(&serde_json::json!({"type": "system",
+            "subtype": "task_notification", "task_id": "b1", "status": "completed"}));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = crate::features::session::SessionView::new(
+                std::env::temp_dir(),
+                None,
+                window,
+                cx,
+                false,
+            );
+            view.set_engine(pi_rpc::Engine::Claude);
+            view
+        });
+        view.update_in(cx, |view, window, cx| {
+            assert!(view.can_stop_jobs());
+            for event in &started {
+                view.handle_event(event, window, cx);
+            }
+            let tally = view.job_tally();
+            assert_eq!((tally.running, tally.total), (1, 1));
+            let rows = view.job_rows(cx);
+            assert_eq!(rows[0].label(), "npm run dev");
+            for event in &ended {
+                view.handle_event(event, window, cx);
+            }
+            let tally = view.job_tally();
+            assert_eq!((tally.running, tally.total), (0, 1));
+        });
+    }
+
     /// A Claude Code tab has no Desktop RPC: the windows Claude Code reports
     /// with each turn are what its plan-limits chip shows. A Gentle Shell
     /// tab ignores them and keeps asking its Shell.
