@@ -3275,6 +3275,7 @@
   "usage.stats.notes.skipped.one_suffix": "archivo de sesión de más de 64 MiB.",
   "usage.stats.notes.skipped.other_prefix": "Se omitieron",
   "usage.stats.notes.skipped.other_suffix": "archivos de sesión de más de 64 MiB.",
+  "usage.stats.notes.claude_cost": "Las conversaciones de Claude Code cuentan solo tokens: sus transcripciones no guardan el costo.",
   "usage.stats.notes.unreadable": "archivos de sesión no se pudieron leer.",
   "usage.stats.notes.only_models": "Solo se listan los 50 modelos más grandes; los totales cuentan todos los modelos.",
   "usage.stats.notes.only_projects": "Solo se listan los 50 proyectos más grandes; los totales cuentan todos los proyectos.",

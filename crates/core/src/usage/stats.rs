@@ -81,6 +81,61 @@ pub fn usage_record(entry: &Value) -> Option<UsageRecord> {
     })
 }
 
+/// The provider Claude Code's records are counted under.
+pub const CLAUDE_PROVIDER: &str = "anthropic";
+
+/// One assistant record of a Claude Code transcript: the id of the message
+/// it belongs to (Claude Code writes a message's content blocks as several
+/// records that repeat its usage, so the caller keeps one per id) and its
+/// usage. The tokens are `usage.iterations`' sum when Claude Code lists
+/// them (it then leaves the top-level counts at zero), else the top-level
+/// counts. Transcripts record no cost, so it is zero.
+pub fn claude_usage_record(entry: &Value) -> Option<(String, UsageRecord)> {
+    if entry.get("type").and_then(Value::as_str) != Some("assistant") {
+        return None;
+    }
+    let message = entry.get("message")?;
+    let model = text_or(message.get("model"), UNKNOWN);
+    if model == "<synthetic>" {
+        return None;
+    }
+    let usage = message.get("usage")?.as_object()?;
+    let timestamp = parse_iso_ms(entry.get("timestamp")?.as_str()?)?;
+    let parts: Vec<&serde_json::Map<String, Value>> = match usage
+        .get("iterations")
+        .and_then(Value::as_array)
+        .filter(|list| !list.is_empty())
+    {
+        Some(list) => list.iter().filter_map(Value::as_object).collect(),
+        None => vec![usage],
+    };
+    let sum = |key: &str| parts.iter().map(|part| count(part.get(key))).sum::<u64>();
+    let (input, output) = (sum("input_tokens"), sum("output_tokens"));
+    let (cache_read, cache_write) = (
+        sum("cache_read_input_tokens"),
+        sum("cache_creation_input_tokens"),
+    );
+    let id = message
+        .get("id")
+        .or_else(|| entry.get("requestId"))
+        .and_then(Value::as_str)
+        .map_or_else(|| timestamp.to_string(), str::to_string);
+    Some((
+        id,
+        UsageRecord {
+            timestamp,
+            provider: CLAUDE_PROVIDER.to_string(),
+            model,
+            input,
+            output,
+            cache_read,
+            cache_write,
+            total: input + output + cache_read + cache_write,
+            cost: 0.0,
+        },
+    ))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StatsRange {
     All,
@@ -348,8 +403,57 @@ impl StatsRange {
 
 #[cfg(test)]
 mod tests {
-    use super::{StatsRange, chart_from_days, parse_day_key, today};
+    use super::{
+        CLAUDE_PROVIDER, StatsRange, chart_from_days, claude_usage_record, parse_day_key, today,
+    };
     use crate::usage::time::{DAY, days_from_civil};
+
+    #[test]
+    fn a_claude_code_record_sums_its_iterations_or_reads_its_top_level_counts() {
+        let entry = serde_json::json!({
+            "type": "assistant",
+            "timestamp": "2026-12-06T01:49:16.260Z",
+            "message": {
+                "id": "msg_1",
+                "model": "claude-opus-5-5",
+                "usage": {
+                    "input_tokens": 0, "output_tokens": 0,
+                    "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0,
+                    "iterations": [
+                        {"input_tokens": 2, "output_tokens": 30, "cache_read_input_tokens": 400, "cache_creation_input_tokens": 10},
+                        {"input_tokens": 1, "output_tokens": 5, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 0}
+                    ]
+                }
+            }
+        });
+        let (id, record) = claude_usage_record(&entry).unwrap();
+        assert_eq!(id, "msg_1");
+        assert_eq!(
+            (
+                record.input,
+                record.output,
+                record.cache_read,
+                record.cache_write,
+                record.total
+            ),
+            (3, 35, 500, 10, 548)
+        );
+        assert_eq!(
+            (record.provider.as_str(), record.cost),
+            (CLAUDE_PROVIDER, 0.0)
+        );
+
+        let mut flat = entry.clone();
+        flat["message"]["usage"] = serde_json::json!({"input_tokens": 7, "output_tokens": 8});
+        assert_eq!(claude_usage_record(&flat).unwrap().1.total, 15);
+
+        let mut synthetic = entry.clone();
+        synthetic["message"]["model"] = "<synthetic>".into();
+        assert!(claude_usage_record(&synthetic).is_none());
+        let mut user = entry;
+        user["type"] = "user".into();
+        assert!(claude_usage_record(&user).is_none());
+    }
 
     #[test]
     fn day_keys_parse_to_epoch_days() {

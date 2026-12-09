@@ -562,7 +562,7 @@ Subscription windows and local token/cost stats, in place of `/gentle:usage` and
 
 <br>
 
-With a Shell newer than 4.8 (its `main`), Local stats come from Shell's own `/gentle:stats` aggregation (`get_usage_stats`: totals, models, projects, daily tokens); 4.8 and older keep the app's scan of the session files.
+With a Shell newer than 4.8 (its `main`), Local stats come from Shell's own `/gentle:stats` aggregation (`get_usage_stats`: totals, models, projects, daily tokens); 4.8 and older keep the app's scan of the session files. On a Claude Code tab, or with no agent tab, Local stats scan the files at once: Gentle Shell's session files and the Claude Code conversations of every Claude profile, one count per message (Claude Code repeats a message's usage across its records). Claude Code's transcripts record tokens but no cost, so those conversations add tokens only, and a note says so. What was read stays cached for the app's life, so opening Usage again reads only new or changed files.
 
 </details>
 

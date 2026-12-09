@@ -3275,6 +3275,7 @@
   "usage.stats.notes.skipped.one_suffix": "session file larger than 64 MiB.",
   "usage.stats.notes.skipped.other_prefix": "Skipped",
   "usage.stats.notes.skipped.other_suffix": "session files larger than 64 MiB.",
+  "usage.stats.notes.claude_cost": "Claude Code conversations count tokens only: their transcripts don't record a cost.",
   "usage.stats.notes.unreadable": "session file(s) could not be read.",
   "usage.stats.notes.only_models": "Only the 50 largest models are listed; the totals count every model.",
   "usage.stats.notes.only_projects": "Only the 50 largest projects are listed; the totals count every project.",

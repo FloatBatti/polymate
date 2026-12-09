@@ -213,18 +213,6 @@
       "literal": "View changes"
     },
     {
-      "file": "crates/app/src/features/usage/view/stats.rs",
-      "literal": "Last {} days"
-    },
-    {
-      "file": "crates/app/src/features/usage/view/stats.rs",
-      "literal": "peak {}"
-    },
-    {
-      "file": "crates/app/src/features/usage/view/stats.rs",
-      "literal": "No usage in this range."
-    },
-    {
       "file": "crates/app/src/features/usage/view/subscription.rs",
       "literal": "in use"
     }
