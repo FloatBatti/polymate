@@ -138,6 +138,9 @@ pub enum ProfilesEvent {
     RunCommand(String),
     /// `profiles.json`, routing, pins or Pi settings were written.
     Changed,
+    /// Configuration on Agents' Kit page, where a Claude Code tab's
+    /// subagents get their models (this screen's routes are Gentle Shell's).
+    OpenKit,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -453,6 +456,14 @@ impl ProfilesView {
     /// The tab's session changed: follow its profile binding, decide the
     /// path once its Shell has said, and on the RPC path take the answers and
     /// store changes meant for the screen.
+    /// Whether the tab that opened the screen runs Claude Code, whose
+    /// subagents take their models from the kit, not from these routes.
+    pub(super) fn opened_from_claude(&self, cx: &App) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.read(cx).claude())
+    }
+
     fn session_changed(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.session.clone() else {
             return;

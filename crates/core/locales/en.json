@@ -2657,6 +2657,8 @@
   "profiles.footer.unsaved_suffix": "unsaved",
   "profiles.footer.use_session": "Use in this session",
   "profiles.footer.use_session_tip": "Switch this session's orchestrator to the profile (saves edits first)",
+  "profiles.claude_notice": "This tab runs Claude Code. These routes are Gentle Shell's and change only its tabs; Claude Code's subagents take their models from the kit.",
+  "profiles.claude_open_kit": "Kit models",
   "profiles.header.hint": "Agent-model routing snapshots, like /gentle:profiles.",
   "profiles.import.could_not_read_prefix": "Could not read",
   "profiles.import.dropped_prefix": " Left out invalid entries:",

@@ -458,6 +458,12 @@ impl SettingsView {
         self.navigate_to(SettingsPage::UpdatesApp, cx);
     }
 
+    /// Profiles on a Claude Code tab opens Agents' Kit, where Claude Code's
+    /// subagents get their models.
+    pub fn show_kit(&mut self, cx: &mut Context<Self>) {
+        self.navigate_to(SettingsPage::AgentsKit, cx);
+    }
+
     /// `/hotkeys` opens Keyboard's Shortcuts: the editable shortcuts and
     /// the default shortcut reference.
     pub(crate) fn show_hotkeys(&mut self, cx: &mut Context<Self>) {

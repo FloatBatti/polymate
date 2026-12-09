@@ -2657,6 +2657,8 @@
   "profiles.footer.unsaved_suffix": "sin guardar",
   "profiles.footer.use_session": "Usar en esta sesión",
   "profiles.footer.use_session_tip": "Cambia el orquestador de esta sesión al perfil (guarda los cambios primero)",
+  "profiles.claude_notice": "Esta pestaña corre Claude Code. Estas rutas son de Gentle Shell y solo cambian sus pestañas; los subagentes de Claude Code toman su modelo del kit.",
+  "profiles.claude_open_kit": "Modelos del kit",
   "profiles.header.hint": "Copias del ruteo modelo-agente, igual que /gentle:profiles.",
   "profiles.import.could_not_read_prefix": "No pude leer",
   "profiles.import.dropped_prefix": " Dejé afuera las entradas inválidas:",
