@@ -342,9 +342,12 @@ pub struct SessionView {
     _provisional: Task<()>,
     /// Starts the backend once setup stops installing (`start_after_setup`).
     _after_setup: Task<()>,
-    /// Restarts a Claude Code tab with no models once its profile signs in
+    /// Restarts a signed-out Claude Code tab once its profile signs in
     /// (`watch_sign_in`).
     _sign_in_watch: Task<()>,
+    /// This Claude Code tab's profile answered that it is not signed in:
+    /// the tab offers the sign-in until it is (`watch_sign_in`).
+    pub(super) claude_signed_out: bool,
     _subscriptions: Vec<Subscription>,
     /// View-only state: live timers, the prompt in flight, picker highlights.
     live: view::Live,
@@ -618,6 +621,7 @@ impl SessionView {
             _provisional: Task::ready(()),
             _after_setup: Task::ready(()),
             _sign_in_watch: Task::ready(()),
+            claude_signed_out: false,
             _subscriptions: subscriptions,
             live: view::Live::default(),
             model_search,

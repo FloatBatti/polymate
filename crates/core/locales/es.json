@@ -1027,7 +1027,7 @@
   "session.view.hero_open_claude_tip": "Claude corre en pestañas de Claude Code, con tu propia suscripción.",
   "session.view.hero_sign_in_action_claude": "Abrir los perfiles de Claude",
   "session.view.hero_sign_in_body": "Todavía no hay modelos disponibles. Inicia sesión con una suscripción o agrega una clave de API.",
-  "session.view.hero_sign_in_body_claude": "Aún no hay modelos disponibles. Inicia sesión en tu cuenta de Claude desde el perfil de Claude de este espacio de trabajo.",
+  "session.view.hero_sign_in_body_claude": "El perfil de Claude de esta pestaña no tiene la sesión iniciada. Inicia sesión en tu cuenta de Claude desde los perfiles de Claude; la pestaña vuelve a empezar cuando termines.",
   "session.view.hero_sign_in_title": "Inicia sesión para empezar a cocinar",
   "session.view.lines": "líneas",
   "session.view.new_in_workspace": "Conversación nueva en el espacio de trabajo",

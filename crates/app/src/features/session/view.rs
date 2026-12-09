@@ -998,8 +998,11 @@ impl SessionView {
 
     fn render_hero(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let version = self.backend.version.clone().unwrap_or_default();
-        let needs_sign_in =
-            self.backend.is_ready() && self.models.loaded && self.models.available.is_empty();
+        // No models, or a Claude Code tab whose profile is signed out
+        // (Claude Code lists its models either way).
+        let needs_sign_in = self.backend.is_ready()
+            && self.models.loaded
+            && (self.models.available.is_empty() || self.claude() && self.claude_signed_out);
         // The banner is ~175px per unit of scale; shrink it to fit the pane.
         let scale = ((self.pane_width.get() - 48.) / 175.).clamp(1.5, 4.0);
         v_flex()

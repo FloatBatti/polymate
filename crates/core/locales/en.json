@@ -1027,7 +1027,7 @@
   "session.view.hero_open_claude_tip": "Claude runs on Claude Code tabs, with your own subscription.",
   "session.view.hero_sign_in_action_claude": "Open Claude profiles",
   "session.view.hero_sign_in_body": "No models are available yet. Sign in with a subscription or add an API key.",
-  "session.view.hero_sign_in_body_claude": "No models are available yet. Sign in to your Claude account from this workspace's Claude profile.",
+  "session.view.hero_sign_in_body_claude": "This tab's Claude profile is not signed in. Sign in to your Claude account from Claude profiles; the tab starts again once you are.",
   "session.view.hero_sign_in_title": "Sign in to start cooking",
   "session.view.lines": "lines",
   "session.view.new_in_workspace": "New conversation in workspace",
