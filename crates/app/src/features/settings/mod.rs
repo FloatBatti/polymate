@@ -1,6 +1,6 @@
 //! Configuration: everything the user's Gentle Shell is already set up with,
 //! read from the same homes the launcher uses, plus package management
-//! (`gentle-shell install|remove`) and the Claude bridge's plan.
+//! (`gentle-shell install|remove`).
 
 use std::path::PathBuf;
 
@@ -56,7 +56,7 @@ mod upgrade;
 mod view;
 mod workspaces;
 
-pub use claude::{forget_claude_auth, profile_signed_in};
+pub use claude::profile_signed_in;
 pub use events::SettingsEvent;
 pub use snapshot::npm_name;
 

@@ -66,11 +66,9 @@ impl SettingsView {
             SettingsPage::ModelsDefaults => {
                 snapshot.map(|s| page_.child(models::models_section(s, cx)))
             }
-            SettingsPage::ModelsProviders => snapshot.map(|s| {
-                page_
-                    .child(models::providers_section(s, cx))
-                    .children(self.bridge_section(s, cx))
-            }),
+            SettingsPage::ModelsProviders => {
+                snapshot.map(|s| page_.child(models::providers_section(s, cx)))
+            }
             SettingsPage::DevicesDevices => Some(devices::devices(self, cx)),
             SettingsPage::DevicesBrowser => Some(page_.child(self.browser_section(cx))),
             SettingsPage::IntegrationsMcp => {

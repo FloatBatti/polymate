@@ -589,24 +589,6 @@ pub fn run_setup(log: &Log, words: &Words) -> Result<(), String> {
     }
 }
 
-// ── Claude bridge ──────────────────────────────────────────────────────────
-
-pub const BRIDGE: &str = "pi-claude-bridge";
-
-/// The bridge's version when it is listed and installed in the home;
-/// `Some(None)` when listed but its package is missing.
-pub fn bridge_version(agent: &Path) -> Option<Option<String>> {
-    if !lists_package(agent, BRIDGE) {
-        return None;
-    }
-    let package = agent
-        .join("npm")
-        .join("node_modules")
-        .join(BRIDGE)
-        .join("package.json");
-    Some(read_json(&package).map(|p| p["version"].as_str().unwrap_or("?").to_string()))
-}
-
 /// `claude auth status` → signed in?; `None` when Claude Code isn't installed
 /// or doesn't answer.
 pub fn claude_signed_in(claude: &Path) -> Option<bool> {
