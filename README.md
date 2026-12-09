@@ -8,10 +8,7 @@
 
 <p align="center"><strong>A desktop home for AI coding agents, with its own kit inside: set up and keep Claude Code in sync from the same window as your agents, terminals, files and previews.</strong></p>
 
-<p align="center">
-  <a href="docs/media/polymate.mp4"><img src="docs/media/polymate.jpg" width="820" alt="Polymate in 48 seconds: watch the video"></a>
-  <br><a href="docs/media/polymate.mp4">▶ Watch Polymate in 48 seconds</a>
-</p>
+https://github.com/user-attachments/assets/d0983b5e-9054-4f1d-a82b-c5ab2751af4e
 
 Polymate is a fork of [gentle-shell-gpui](https://github.com/Gentleman-Programming/gentle-shell-gpui), the native Rust + [GPUI](https://gpui.rs) desktop app for [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell). It keeps everything that app does, adds Claude Code as an agent engine, and ships the poly kit (`kit/`), the Claude Code setup tool, with a screen inside the app. It is not affiliated with or endorsed by Gentleman Programming; see [FORK.md](FORK.md) for what differs from upstream and how upstream changes come in.
 
