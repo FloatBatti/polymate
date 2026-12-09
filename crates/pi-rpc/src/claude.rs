@@ -582,10 +582,17 @@ impl Engine {
         // The skills' files are looked up with the translator free: the
         // reader thread needs it for every line Claude Code writes.
         if kind == "get_commands" {
-            let commands = self.translator.lock().unwrap().session.commands.clone();
+            let (commands, aliases) = {
+                let translator = self.translator.lock().unwrap();
+                let session = &translator.session;
+                (session.commands.clone(), session.aliases.clone())
+            };
+            let none = Vec::new();
             return Plan::Reply(json!({
                 "commands": commands.iter()
-                    .map(|(name, description)| self.command_row(name, description))
+                    .map(|(name, description)| {
+                        self.command_row(name, description, aliases.get(name).unwrap_or(&none))
+                    })
                     .collect::<Vec<_>>(),
             }));
         }
@@ -760,13 +767,20 @@ impl Engine {
     /// A row of `get_commands`: a skill found on disk says where it comes
     /// from, as Pi's skill rows do; anything else is the extension row it
     /// always was.
-    fn command_row(&self, name: &str, description: &str) -> Value {
+    fn command_row(&self, name: &str, description: &str, aliases: &[String]) -> Value {
+        use gentle_core::claude_code::skills::{Place, source_info};
+        let home = crate::home::home_dir();
         let found = self
             .folder
             .get()
             .zip(self.config.get())
             .and_then(|(folder, config)| {
-                gentle_core::claude_code::skills::source_info(name, folder, config)
+                let place = Place {
+                    folder,
+                    config,
+                    home: Some(home.as_path()),
+                };
+                source_info(name, aliases, &place)
             });
         match found {
             Some(info) => json!({
@@ -1286,6 +1300,14 @@ mod tests {
         let skill = config.join("skills").join("docs").join("SKILL.md");
         std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
         std::fs::write(&skill, "---\nname: docs\n---\n").unwrap();
+        // Named apart from its folder: Claude Code gives the folder as an alias.
+        let renamed = repo
+            .join(".claude")
+            .join("skills")
+            .join("review-folder")
+            .join("SKILL.md");
+        std::fs::create_dir_all(renamed.parent().unwrap()).unwrap();
+        std::fs::write(&renamed, "---\nname: review\n---\n").unwrap();
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         let engine = Engine::default();
         engine.set_config(config);
@@ -1299,6 +1321,7 @@ mod tests {
                 "response": {"commands": [
                     {"name": "docs", "description": "Writes docs"},
                     {"name": "compact", "description": "Compact the conversation"},
+                    {"name": "review", "description": "Reviews", "aliases": ["review-folder"]},
                 ]},
             },
         }));
@@ -1315,6 +1338,11 @@ mod tests {
         assert_eq!(rows[0]["description"], "Writes docs");
         assert_eq!(rows[1]["source"], "extension");
         assert!(rows[1].get("sourceInfo").is_none());
+        assert_eq!(rows[2]["sourceInfo"]["scope"], "project");
+        assert_eq!(
+            rows[2]["sourceInfo"]["path"],
+            renamed.to_string_lossy().as_ref()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

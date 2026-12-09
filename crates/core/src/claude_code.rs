@@ -252,6 +252,9 @@ pub struct Session {
     pub models: Vec<(String, String)>,
     /// `(name, description)` of each slash command.
     pub commands: Vec<(String, String)>,
+    /// The other names a command answers to, by name (a skill's folder,
+    /// when its frontmatter names it differently).
+    pub aliases: HashMap<String, Vec<String>>,
     /// `(model, effort levels low to high)` of each model with an effort
     /// setting, under its value (`opus`) and its resolved id
     /// (`claude-opus-5-5`), as the `initialize` answer lists them.
@@ -292,6 +295,7 @@ impl Session {
             .filter(|(_, levels)| !levels.is_empty())
             .collect();
         self.commands = commands(&answer["commands"]);
+        self.aliases = aliases(&answer["commands"]);
         if let Some(mode) = answer["current_permission_mode"].as_str() {
             self.permission_mode = Some(mode.to_string());
         }
@@ -357,6 +361,23 @@ fn commands(list: &Value) -> Vec<(String, String)> {
                     .unwrap_or_default()
                     .to_string(),
             )),
+        })
+        .collect()
+}
+
+/// Each command's `aliases`, for those that have some.
+fn aliases(list: &Value) -> HashMap<String, Vec<String>> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|command| {
+            let names: Vec<String> = command["aliases"]
+                .as_array()?
+                .iter()
+                .filter_map(|alias| alias.as_str().map(str::to_string))
+                .collect();
+            let name = command["name"].as_str()?.to_string();
+            (!names.is_empty()).then_some((name, names))
         })
         .collect()
 }
