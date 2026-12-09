@@ -2391,7 +2391,7 @@ dependencies = [
 
 [[package]]
 name = "gentle-core"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 dependencies = [
  "markdown",
  "regex",
@@ -5684,7 +5684,7 @@ dependencies = [
 
 [[package]]
 name = "pi-rpc"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5847,7 +5847,7 @@ dependencies = [
 
 [[package]]
 name = "polymate"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -5898,7 +5898,7 @@ dependencies = [
 
 [[package]]
 name = "polymate-server"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 dependencies = [
  "anyhow",
  "async-channel",
