@@ -132,6 +132,12 @@ const WINDOW: usize = 1024 * 1024;
 /// How often a forwarder waiting on its client looks again.
 const WAIT_STEP: Duration = Duration::from_millis(20);
 
+/// Bytes of conversation one snapshot carries at most. A message may be 32
+/// MiB and a connection may queue 64: past that the connection closes, and
+/// every tab on that machine shares it. A longer conversation's snapshot
+/// keeps its newest messages that fit.
+const SNAPSHOT_BUDGET: usize = 16 * 1024 * 1024;
+
 /// How long a tailnet listener sleeps with nothing to accept: its stop's wait.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 
@@ -2096,7 +2102,15 @@ impl Forwarder {
             let answers = |id: &str| record["type"] == "response" && record["id"] == id;
             match &conversation {
                 None if answers(messages) => {
-                    conversation = Some(record["data"]["messages"].clone());
+                    let all = record["data"]["messages"].clone();
+                    let (kept, left_out) = newest_that_fit(all, SNAPSHOT_BUDGET);
+                    if left_out > 0 {
+                        eprintln!(
+                            "session {}: its snapshot leaves out {left_out} older messages",
+                            self.session
+                        );
+                    }
+                    conversation = Some(kept);
                 }
                 None if is_question(&record) => questions.push(record),
                 None if record["type"] == "extension_ui_response" => {
@@ -2184,6 +2198,28 @@ impl Forwarder {
     }
 }
 
+/// The newest of `messages` whose JSON fits in `budget` bytes, oldest
+/// first, and how many older ones were left out. The tail is contiguous: it
+/// stops at the first message that does not fit. Anything but an array is
+/// kept as it is.
+fn newest_that_fit(messages: Value, budget: usize) -> (Value, usize) {
+    let Value::Array(messages) = messages else {
+        return (messages, 0);
+    };
+    let mut used = 0usize;
+    let mut first_kept = messages.len();
+    for (index, message) in messages.iter().enumerate().rev() {
+        let size = serde_json::to_vec(message).map_or(usize::MAX, |json| json.len() + 1);
+        match used.checked_add(size) {
+            Some(total) if total <= budget => used = total,
+            _ => break,
+        }
+        first_kept = index;
+    }
+    let kept = messages.into_iter().skip(first_kept).collect();
+    (Value::Array(kept), first_kept)
+}
+
 /// Whether `record` is a question the agent waits on: a dialog request.
 fn is_question(record: &Value) -> bool {
     record["type"] == "extension_ui_request"
@@ -2209,6 +2245,35 @@ fn claude_start(
 
 #[cfg(test)]
 mod tests {
+
+    /// A conversation too big for one message keeps its newest messages that
+    /// fit, in order, and says how many older ones it left out.
+    #[test]
+    fn a_snapshot_keeps_the_newest_messages_that_fit() {
+        let message =
+            |n: u32| serde_json::json!({"role": "user", "text": format!("message {n:04}")});
+        let size = serde_json::to_vec(&message(0)).unwrap().len() + 1;
+        let all = serde_json::Value::Array((0..10).map(message).collect());
+
+        let (kept, left_out) = super::newest_that_fit(all.clone(), size * 3);
+        assert_eq!(left_out, 7);
+        assert_eq!(
+            kept,
+            serde_json::json!([message(7), message(8), message(9)])
+        );
+
+        let (kept, left_out) = super::newest_that_fit(all.clone(), usize::MAX);
+        assert_eq!((kept, left_out), (all.clone(), 0));
+
+        let (kept, left_out) = super::newest_that_fit(all, size - 1);
+        assert_eq!((kept, left_out), (serde_json::json!([]), 10));
+
+        let not_a_list = serde_json::json!({"messages": "?"});
+        assert_eq!(
+            super::newest_that_fit(not_a_list.clone(), 1),
+            (not_a_list, 0)
+        );
+    }
 
     /// A Claude Code session resumes the transcript it saved last; without
     /// one, the launch's conversation, from its entry when it names one.
