@@ -132,11 +132,17 @@ const WINDOW: usize = 1024 * 1024;
 /// How often a forwarder waiting on its client looks again.
 const WAIT_STEP: Duration = Duration::from_millis(20);
 
-/// Bytes of conversation one snapshot carries at most. A message may be 32
-/// MiB and a connection may queue 64: past that the connection closes, and
-/// every tab on that machine shares it. A longer conversation's snapshot
-/// keeps its newest messages that fit.
-const SNAPSHOT_BUDGET: usize = 16 * 1024 * 1024;
+/// Bytes of conversation one snapshot or `get_messages` answer carries at
+/// most. A message may be 32 MiB and a connection may queue 64: past that
+/// the connection closes, and every tab on that machine shares it, so a
+/// longer conversation keeps its newest messages that fit. Small enough for
+/// several tabs attaching at once to stay under the queue's bound.
+const CONVERSATION_BUDGET: usize = 8 * 1024 * 1024;
+
+/// The newest message is kept up to this size even past the budget, so a
+/// tab never opens on an empty conversation while one message still fits
+/// in a line.
+const NEWEST_MESSAGE_LIMIT: usize = 24 * 1024 * 1024;
 
 /// How long a tailnet listener sleeps with nothing to accept: its stop's wait.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
@@ -2102,15 +2108,9 @@ impl Forwarder {
             let answers = |id: &str| record["type"] == "response" && record["id"] == id;
             match &conversation {
                 None if answers(messages) => {
-                    let all = record["data"]["messages"].clone();
-                    let (kept, left_out) = newest_that_fit(all, SNAPSHOT_BUDGET);
-                    if left_out > 0 {
-                        eprintln!(
-                            "session {}: its snapshot leaves out {left_out} older messages",
-                            self.session
-                        );
-                    }
-                    conversation = Some(kept);
+                    let mut record = record;
+                    let all = record["data"]["messages"].take();
+                    conversation = Some(self.within_budget(all));
                 }
                 None if is_question(&record) => questions.push(record),
                 None if record["type"] == "extension_ui_response" => {
@@ -2165,6 +2165,11 @@ impl Forwarder {
                 let Some(id) = self.pending.lock().unwrap().remove(ours) else {
                     return Ok(());
                 };
+                let mut record = record;
+                if record["command"] == "get_messages" && record["data"]["messages"].is_array() {
+                    let all = record["data"]["messages"].take();
+                    record["data"]["messages"] = self.within_budget(all);
+                }
                 wire::response(&self.session, &id, record)
             }
             Some("extension_ui_response") => {
@@ -2181,6 +2186,19 @@ impl Forwarder {
             _ => wire::event(&self.session, record),
         };
         self.send(&message)
+    }
+
+    /// `messages`, a conversation, cut to its newest messages within
+    /// [`CONVERSATION_BUDGET`]; the server's log says how many it left out.
+    fn within_budget(&self, messages: Value) -> Value {
+        let (kept, left_out) = newest_that_fit(messages, CONVERSATION_BUDGET, NEWEST_MESSAGE_LIMIT);
+        if left_out > 0 {
+            eprintln!(
+                "session {}: sent without its {left_out} oldest messages, too big for one message",
+                self.session
+            );
+        }
+        kept
     }
 
     /// Send `message` once the client has caught up to [`WINDOW`], unless
@@ -2200,9 +2218,10 @@ impl Forwarder {
 
 /// The newest of `messages` whose JSON fits in `budget` bytes, oldest
 /// first, and how many older ones were left out. The tail is contiguous: it
-/// stops at the first message that does not fit. Anything but an array is
-/// kept as it is.
-fn newest_that_fit(messages: Value, budget: usize) -> (Value, usize) {
+/// stops at the first message that does not fit. The newest message is
+/// kept alone when it passes the budget but not `newest_limit`. Anything
+/// but an array is kept as it is.
+fn newest_that_fit(messages: Value, budget: usize, newest_limit: usize) -> (Value, usize) {
     let Value::Array(messages) = messages else {
         return (messages, 0);
     };
@@ -2210,8 +2229,13 @@ fn newest_that_fit(messages: Value, budget: usize) -> (Value, usize) {
     let mut first_kept = messages.len();
     for (index, message) in messages.iter().enumerate().rev() {
         let size = serde_json::to_vec(message).map_or(usize::MAX, |json| json.len() + 1);
+        let newest = index + 1 == messages.len();
         match used.checked_add(size) {
             Some(total) if total <= budget => used = total,
+            _ if newest && size <= newest_limit => {
+                first_kept = index;
+                break;
+            }
             _ => break,
         }
         first_kept = index;
@@ -2247,30 +2271,34 @@ fn claude_start(
 mod tests {
 
     /// A conversation too big for one message keeps its newest messages that
-    /// fit, in order, and says how many older ones it left out.
+    /// fit, in order, and says how many older ones it left out; the newest
+    /// one is kept even past the budget, up to its own limit.
     #[test]
-    fn a_snapshot_keeps_the_newest_messages_that_fit() {
+    fn a_huge_conversation_keeps_its_newest_messages_that_fit() {
         let message =
             |n: u32| serde_json::json!({"role": "user", "text": format!("message {n:04}")});
         let size = serde_json::to_vec(&message(0)).unwrap().len() + 1;
         let all = serde_json::Value::Array((0..10).map(message).collect());
 
-        let (kept, left_out) = super::newest_that_fit(all.clone(), size * 3);
+        let fit = |budget, newest_limit| super::newest_that_fit(all.clone(), budget, newest_limit);
+
+        let (kept, left_out) = fit(size * 3, size * 3);
         assert_eq!(left_out, 7);
         assert_eq!(
             kept,
             serde_json::json!([message(7), message(8), message(9)])
         );
 
-        let (kept, left_out) = super::newest_that_fit(all.clone(), usize::MAX);
-        assert_eq!((kept, left_out), (all.clone(), 0));
+        assert_eq!(fit(usize::MAX, usize::MAX), (all.clone(), 0));
 
-        let (kept, left_out) = super::newest_that_fit(all, size - 1);
-        assert_eq!((kept, left_out), (serde_json::json!([]), 10));
+        // The newest message alone passes the budget: it is still kept,
+        // up to its own limit, and nothing older comes with it.
+        assert_eq!(fit(size - 1, size), (serde_json::json!([message(9)]), 9));
+        assert_eq!(fit(size - 1, size - 1), (serde_json::json!([]), 10));
 
         let not_a_list = serde_json::json!({"messages": "?"});
         assert_eq!(
-            super::newest_that_fit(not_a_list.clone(), 1),
+            super::newest_that_fit(not_a_list.clone(), 1, 1),
             (not_a_list, 0)
         );
     }
