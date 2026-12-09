@@ -580,6 +580,10 @@ fn a_copy_an_import_stopped_replacing_is_refreshed_again() {
     let into = dir.0.join("profile-claude");
     assert_eq!(plan(&from, &into, &record)[0].step, Step::Update);
     // Without that note, the same copy reads as continued here.
-    record.conversations.get_mut(&items[0].key).unwrap().replaced = None;
+    record
+        .conversations
+        .get_mut(&items[0].key)
+        .unwrap()
+        .replaced = None;
     assert_eq!(plan(&from, &into, &record)[0].step, Step::Keep);
 }
