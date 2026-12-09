@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gentle_core::claude_code::conversations::{self, Item, Record, Step};
+use gentle_core::claude_code::conversations::{self, ImportError, Imported, Item, Record, Step};
 
 use super::{CONFIG_ENV, Profile};
 use crate::shared::language;
@@ -99,9 +99,10 @@ pub fn describe(outcome: &Outcome, cx: &gpui_kit::App) -> String {
 }
 
 /// Copy `items` into `profile`, calling `progress(done, total)` after each
-/// one it copies, and keep the record of what was copied, saved after each
-/// copy so one that stops partway loses none. Blocking: call off the UI
-/// thread.
+/// planned copy it handles, and keep the record of what was copied, saved
+/// before each copy is put in place so none is ever there without it; an
+/// import whose record cannot be saved stops there. Blocking: call off the
+/// UI thread.
 pub fn run(profile: &Profile, items: &[Item], mut progress: impl FnMut(usize, usize)) -> Outcome {
     // One import at a time (Sessions, Claude profiles and the offer can each
     // start one): each loads and saves the record whole.
@@ -114,37 +115,42 @@ pub fn run(profile: &Profile, items: &[Item], mut progress: impl FnMut(usize, us
         kept: pending(items).1,
         ..Outcome::default()
     };
-    // The planned copies handled so far, copied, kept or failed.
+    // The planned copies handled so far, whatever became of them.
     let mut done = 0;
     for item in items {
-        match conversations::import(item, &mut record) {
-            Ok(true) => {
+        if !matches!(item.step, Step::New | Step::Update) {
+            continue;
+        }
+        let result = conversations::import(item, &mut record, |record| record.save(&path));
+        done += 1;
+        let stop = match result {
+            Ok(Imported::Copied) => {
                 outcome.copied += 1;
-                done += 1;
-                let saved = record.save(&path);
-                progress(done, total);
-                // A copy the record cannot name would never be refreshed:
-                // stop before making more.
-                if let Err(error) = saved {
-                    outcome.error.get_or_insert_with(|| error.to_string());
-                    break;
-                }
+                false
             }
-            // Planned, but continued here since: kept as it is.
-            Ok(false) if matches!(item.step, Step::New | Step::Update) => {
+            // Continued here since the plan: kept as it is.
+            Ok(Imported::Continued) => {
                 outcome.kept += 1;
-                done += 1;
-                progress(done, total);
+                false
             }
-            Ok(false) => {}
-            Err(error) => {
+            // Made by another import meanwhile, or its source is gone.
+            Ok(Imported::Skipped) => false,
+            Err(ImportError::Copy(error)) => {
                 outcome.failed += 1;
                 outcome
                     .error
                     .get_or_insert_with(|| format!("{}: {error}", item.id));
-                done += 1;
-                progress(done, total);
+                false
             }
+            // Every copy after it would go unrecorded too: stop here.
+            Err(ImportError::Record(error)) => {
+                outcome.error.get_or_insert_with(|| error.to_string());
+                true
+            }
+        };
+        progress(done, total);
+        if stop {
+            break;
         }
     }
     outcome
@@ -161,6 +167,9 @@ mod tests {
     use crate::features::claude_profile::Profile;
 
     const ID: &str = "4101518f-899d-4c0a-a6f8-ebf23c162a12";
+    /// One whole conversation line.
+    const LINE: &str =
+        "{\"type\":\"user\",\"cwd\":\"C:\\\\work\",\"message\":{\"content\":\"Hello\"}}\n";
 
     #[test]
     fn an_import_fills_the_profile_and_a_second_one_has_nothing_to_do() {
@@ -234,7 +243,8 @@ mod tests {
             recorded.push(Record::load(&record_path).conversations.len());
         });
 
-        assert_eq!((outcome.copied, outcome.failed), (1, 1));
+        // A source gone before its copy is nothing to copy, not a failure.
+        assert_eq!((outcome.copied, outcome.failed), (1, 0));
         // On disk by the time the first copy is reported.
         assert_eq!(recorded, [1, 1]);
         assert!(
@@ -267,10 +277,99 @@ mod tests {
 
         let items = plan(&from, &profile);
         let outcome = run(&profile, &items, |_, _| {});
-        assert_eq!(outcome.copied, 1, "{outcome:?}");
+        // No copy is put in place without its record: none is made, and the
+        // import stops at the first.
+        assert_eq!((outcome.copied, outcome.failed), (0, 0), "{outcome:?}");
         assert!(outcome.error.is_some());
-        let copies = fs::read_dir(profile.claude_dir().join("projects/C--work")).unwrap();
-        assert_eq!(copies.count(), 1);
+        let folder = profile.claude_dir().join("projects/C--work");
+        assert_eq!(fs::read_dir(&folder).map_or(0, Iterator::count), 0);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A refresh whose record cannot be saved leaves the old copy, so the
+    /// next import still sees it as one to refresh instead of one continued
+    /// here.
+    #[test]
+    fn a_refresh_whose_record_cannot_be_saved_is_offered_again() {
+        let root =
+            std::env::temp_dir().join(format!("poly-claude-import-again-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let from = root.join("home/.claude");
+        let source = from.join("projects/C--work").join(format!("{ID}.jsonl"));
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        let first = LINE;
+        fs::write(&source, first).unwrap();
+        aged(&source, 3600);
+        let profile = Profile::at(&root.join("profiles"), "work").unwrap();
+        assert_eq!(run(&profile, &plan(&from, &profile), |_, _| {}).copied, 1);
+
+        // The source grows, and the record cannot be written this time.
+        fs::write(&source, format!("{first}{first}")).unwrap();
+        aged(&source, 60);
+        // A folder where the record's temporary file goes: the record still
+        // reads, but cannot be written.
+        let part = root.join("profiles/work/claude-import.json.part");
+        fs::create_dir_all(part.join("in-the-way")).unwrap();
+        let items = plan(&from, &profile);
+        assert_eq!(pending(&items), (1, 0));
+        let outcome = run(&profile, &items, |_, _| {});
+        assert_eq!(outcome.copied, 0, "{outcome:?}");
+        assert!(outcome.error.is_some());
+        let copy = profile
+            .claude_dir()
+            .join("projects/C--work")
+            .join(format!("{ID}.jsonl"));
+        assert_eq!(fs::read_to_string(&copy).unwrap(), first);
+
+        // Once it can be written again, the copy is refreshed.
+        fs::remove_dir_all(&part).unwrap();
+        let items = plan(&from, &profile);
+        assert_eq!(pending(&items), (1, 0));
+        assert_eq!(run(&profile, &items, |_, _| {}).copied, 1);
+        assert_eq!(
+            fs::read_to_string(&copy).unwrap(),
+            format!("{first}{first}")
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Only copies continued here count as kept: one another import already
+    /// made, or one whose source is gone, is nothing to report.
+    #[test]
+    fn copies_already_made_or_whose_source_is_gone_are_not_counted_as_kept() {
+        const OTHER: &str = "510e7c5e-2126-4d9a-8fcb-b6d8d490c553";
+        let root =
+            std::env::temp_dir().join(format!("poly-claude-import-count-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let from = root.join("home/.claude");
+        let folder = from.join("projects/C--work");
+        fs::create_dir_all(&folder).unwrap();
+        for id in [ID, OTHER] {
+            let source = folder.join(format!("{id}.jsonl"));
+            fs::write(&source, LINE).unwrap();
+            aged(&source, 3600);
+        }
+        let profile = Profile::at(&root.join("profiles"), "work").unwrap();
+        let items = plan(&from, &profile);
+        assert_eq!(pending(&items), (2, 0));
+        // Another import copies the first meanwhile; the second's source goes.
+        run(&profile, &items[..1], |_, _| {});
+        fs::remove_file(folder.join(format!("{OTHER}.jsonl"))).unwrap();
+
+        let mut seen = Vec::new();
+        let outcome = run(&profile, &items, |done, total| seen.push((done, total)));
+        assert_eq!(outcome, Outcome::default());
+        assert_eq!(seen, [(1, 2), (2, 2)]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Date `path` `secs` seconds back.
+    fn aged(path: &std::path::Path, secs: u64) {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(secs))
+            .unwrap();
     }
 }

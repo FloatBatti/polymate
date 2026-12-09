@@ -4,7 +4,15 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::json;
 
-use super::{Record, Step, import, list, plan, read};
+use super::{Imported, Record, Step, list, plan, read};
+
+/// [`super::import`] with nowhere to save the record: whether it copied.
+fn import(item: &super::Item, record: &mut Record) -> std::io::Result<bool> {
+    match super::import(item, record, |_| Ok(())) {
+        Ok(done) => Ok(done == Imported::Copied),
+        Err(error) => Err(std::io::Error::other(error.to_string())),
+    }
+}
 
 /// A folder under the system's temp folder, removed when dropped.
 struct TempDir(PathBuf);

@@ -430,54 +430,100 @@ fn step(source: &Path, target: &Path, copied: Option<&Copied>) -> Step {
     }
 }
 
+/// What [`import`] did with one [`Item`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Imported {
+    /// Copied, and noted in the record.
+    Copied,
+    /// The copy was continued at the destination (before or during the
+    /// import): left as it is, so nothing said there is lost.
+    Continued,
+    /// Nothing to copy: the copy already holds what the source does
+    /// (another import made it), or the source is gone.
+    Skipped,
+}
+
+/// Why [`import`] failed.
+#[derive(Debug)]
+pub enum ImportError {
+    /// The transcript could not be copied; the copy was left as it was.
+    Copy(io::Error),
+    /// The record could not be saved; the copy was left as it was, as one
+    /// the record does not name would never be refreshed.
+    Record(io::Error),
+}
+
+impl std::fmt::Display for ImportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Copy(error) | Self::Record(error) => error.fmt(f),
+        }
+    }
+}
+
 /// Carry out one [`Item`]: copy its transcript when its step is
 /// [`Step::New`] or [`Step::Update`], and still is by the files and `record`
-/// as they are now, and note the copy in `record`. The copy is written
-/// beside the target first and moved into place, ends at the last whole
-/// line (Claude Code may be writing the source), and takes the source's
-/// date, so lists sort it by when it was last used. A target that changes
-/// meanwhile (continued at the destination) is left as it is: `Ok(false)`.
-pub fn import(item: &Item, record: &mut Record) -> io::Result<bool> {
+/// as they are now. The copy is written beside the target first, ends at the
+/// last whole line (Claude Code may be writing the source), and takes the
+/// source's date, so lists sort it by when it was last used. It is noted in
+/// `record` and `save`d before it is moved into place: a copy the record
+/// cannot name is never put there. A target that changes meanwhile
+/// (continued at the destination) is left as it is.
+pub fn import(
+    item: &Item,
+    record: &mut Record,
+    mut save: impl FnMut(&Record) -> io::Result<()>,
+) -> Result<Imported, ImportError> {
+    let unchanged = |step: Step| match step {
+        Step::Keep => Imported::Continued,
+        _ => Imported::Skipped,
+    };
     if !matches!(item.step, Step::New | Step::Update) {
-        return Ok(false);
+        return Ok(unchanged(item.step));
     }
-    // The plan may be old: the copy may have been continued since.
+    // The plan may be old: the copy may have been continued, or made by
+    // another import, since.
     let seen = stamp(&item.target);
-    if !matches!(
-        step(
-            &item.source,
-            &item.target,
-            record.conversations.get(&item.key)
-        ),
-        Step::New | Step::Update
-    ) {
-        return Ok(false);
+    let now = step(
+        &item.source,
+        &item.target,
+        record.conversations.get(&item.key),
+    );
+    if !matches!(now, Step::New | Step::Update) {
+        return Ok(unchanged(now));
     }
     let Some(parent) = item.target.parent() else {
-        return Err(io::Error::other("the target has no folder"));
+        return Err(ImportError::Copy(io::Error::other(
+            "the target has no folder",
+        )));
     };
-    fs::create_dir_all(parent)?;
-    let mut source = File::open(&item.source)?;
-    let meta = source.metadata()?;
-    let source_modified = meta.modified()?;
+    let mut source = match File::open(&item.source) {
+        Ok(source) => source,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Imported::Skipped),
+        Err(error) => return Err(ImportError::Copy(error)),
+    };
+    let copy = |error| ImportError::Copy(error);
+    fs::create_dir_all(parent).map_err(copy)?;
+    let meta = source.metadata().map_err(copy)?;
+    let source_modified = meta.modified().map_err(copy)?;
     let part = item.target.with_extension("jsonl.importing");
-    let copied_len = match write_part(&mut source, meta.len(), source_modified, &part) {
-        Ok(len) => len,
-        Err(error) => {
-            let _ = fs::remove_file(&part);
-            return Err(error);
-        }
+    let drop_part = |error| {
+        let _ = fs::remove_file(&part);
+        error
     };
+    write_part(&mut source, meta.len(), source_modified, &part)
+        .map_err(|error| drop_part(copy(error)))?;
     if stamp(&item.target) != seen {
         let _ = fs::remove_file(&part);
-        return Ok(false);
+        return Ok(Imported::Continued);
     }
-    if let Err(error) = fs::rename(&part, &item.target) {
-        let _ = fs::remove_file(&part);
-        return Err(error);
-    }
-    let (len, modified_ms) = stamp(&item.target).unwrap_or((copied_len, 0));
-    record.conversations.insert(
+    // Moving a file keeps its size and date: the copy's, once in place.
+    let Some((len, modified_ms)) = stamp(&part) else {
+        return Err(drop_part(copy(io::Error::other(
+            "the copy could not be read back",
+        ))));
+    };
+    let previous = record.conversations.insert(
         item.key.clone(),
         Copied {
             // The source as it was, not as copied: a last line still being
@@ -489,7 +535,25 @@ pub fn import(item: &Item, record: &mut Record) -> io::Result<bool> {
             modified_ms,
         },
     );
-    Ok(true)
+    let restore = |record: &mut Record| match previous {
+        Some(previous) => {
+            record.conversations.insert(item.key.clone(), previous);
+        }
+        None => {
+            record.conversations.remove(&item.key);
+        }
+    };
+    if let Err(error) = save(record) {
+        restore(record);
+        return Err(drop_part(ImportError::Record(error)));
+    }
+    if let Err(error) = fs::rename(&part, &item.target) {
+        // Back to what the record said: the copy is still the old one.
+        restore(record);
+        let _ = save(record);
+        return Err(drop_part(copy(error)));
+    }
+    Ok(Imported::Copied)
 }
 
 /// Write the first `len` bytes of `source` to `part`, cut back to the last
