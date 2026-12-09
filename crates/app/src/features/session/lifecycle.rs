@@ -188,6 +188,7 @@ impl SessionView {
         // A conversation still waiting to be resumed belongs to the old folder.
         self.backend.pending_session = None;
         self.backend.claude_session = None;
+        self.backend.claude_branch = None;
         self.restored_title = None;
         if self.backend.started {
             self.start(window, cx);
@@ -421,8 +422,34 @@ impl SessionView {
             if id.is_none() && self.claude() {
                 self.session_file = None;
             }
+            // A launch that went on from an entry and was not named yet
+            // goes on from it again.
+            self.backend.claude_branch = match (&id, exited) {
+                (Some(_), false) => process.as_ref().and_then(|process| process.branch_point()),
+                _ => None,
+            };
             self.backend.claude_session = id;
         }
+    }
+
+    /// Go on, in this Claude Code tab, from entry `at` of conversation
+    /// `session`, in a new conversation holding `at` and what it follows
+    /// (`None`: a new, empty one). The conversation shown goes, and the
+    /// backend restarts on the new one.
+    pub(super) fn branch_claude(
+        &mut self,
+        session: String,
+        at: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.backend.restart_pending = false;
+        self.backend.pending_session = None;
+        self.session_file = None;
+        self.backend.claude_session = at.is_some().then_some(session);
+        self.backend.claude_branch = at;
+        self.reset_conversation();
+        self.start(window, cx);
     }
 
     /// Ask the backend to stop, without waiting for it; whether one was
@@ -520,6 +547,10 @@ impl SessionView {
         // Kept until the new backend runs, which then holds it: a restart
         // while this one starts, or a launch that fails, still resumes it.
         let claude_resume = self.backend.claude_session.clone();
+        // Where in it, if not at its end.
+        let claude_branch = claude_resume
+            .as_ref()
+            .and(self.backend.claude_branch.clone());
         // The mode picked for the conversation it resumes.
         let claude_mode = claude_resume.as_ref().and(self.mode.map(|mode| mode.id()));
         // Auto-compaction as the context panel's switch left it.
@@ -572,6 +603,9 @@ impl SessionView {
                             claude_resume.as_deref(),
                             claude_mode,
                         )?;
+                        if let Some(at) = &claude_branch {
+                            spec.args.extend(pi_rpc::claude::branch_args(at));
+                        }
                         // Agent UI's mode, for the tab's gentle_ui server.
                         spec.env.extend(
                             env.iter()
@@ -734,6 +768,7 @@ impl SessionView {
             let ok = this.update(cx, |this, cx| {
                 this.backend.status = BackendStatus::Ready(link);
                 this.backend.claude_session = None;
+                this.backend.claude_branch = None;
                 this.backend.startup.spawned(resolved, spawned_at);
                 this.runs_on = Some(runs_on);
                 this.genui_mode = genui_mode;
@@ -1541,6 +1576,75 @@ mod tests {
             view.remember_claude_session(true);
             assert_eq!(view.backend.claude_session, None, "exit");
             assert_eq!(view.session_file(), None, "the transcript is forgotten");
+            view.shutdown_backend();
+        });
+    }
+
+    /// `/fork` and a rewind restart a Claude Code tab on a copy of its
+    /// conversation cut at an entry: a restart before Claude Code names the
+    /// copy goes on from that entry again, an exit does not.
+    #[gpui::test]
+    fn a_claude_tab_goes_on_from_an_entry_until_the_copy_is_named(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let starts = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| cx.set_global(super::super::InertTestBackend(starts.clone())));
+        let cwd = std::env::temp_dir();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = super::SessionView::new(cwd.clone(), None, window, cx, false);
+            view.set_engine(pi_rpc::Engine::Claude);
+            view
+        });
+        view.update_in(cx, |view, window, cx| {
+            view.session_file = Some(cwd.join("s1.jsonl"));
+            let before = starts.get();
+            view.branch_claude("s1".into(), Some("a1".into()), window, cx);
+            assert_eq!(starts.get(), before + 1, "the backend restarts");
+            assert_eq!(view.backend.claude_session.as_deref(), Some("s1"));
+            assert_eq!(view.backend.claude_branch.as_deref(), Some("a1"));
+            assert_eq!(view.session_file(), None, "the original is not this tab's");
+            view.branch_claude("s1".into(), None, window, cx);
+            assert_eq!(
+                view.backend.claude_session, None,
+                "the first prompt: a new one"
+            );
+            assert_eq!(view.backend.claude_branch, None);
+        });
+        let (program, wait) = if cfg!(windows) {
+            ("cmd.exe", "ping -n 6 127.0.0.1 > NUL & rem")
+        } else {
+            ("/bin/sh", "sleep 5 #")
+        };
+        let mut args: Vec<String> = if cfg!(windows) {
+            vec!["/C".into(), wait.into()]
+        } else {
+            vec!["-c".into(), wait.into()]
+        };
+        args.extend(["--resume".into(), "s1".into()]);
+        args.extend(pi_rpc::claude::branch_args("a1"));
+        let spec = pi_rpc::LaunchSpec {
+            program: program.into(),
+            args,
+            cwd: cwd.clone(),
+            env: Vec::new(),
+            launcher: program.into(),
+            bundled: None,
+        };
+        let (process, _incoming) = pi_rpc::PiProcess::spawn_claude(&spec).expect("spawn");
+        assert_eq!(process.branch_point().as_deref(), Some("a1"));
+        view.update(cx, |view, _| {
+            view.backend.status = super::BackendStatus::Ready(super::Link::Local(process));
+            view.remember_claude_session(false);
+            assert_eq!(
+                view.backend.claude_session.as_deref(),
+                Some("s1"),
+                "restart"
+            );
+            assert_eq!(view.backend.claude_branch.as_deref(), Some("a1"), "restart");
+            view.remember_claude_session(true);
+            assert_eq!(view.backend.claude_branch, None, "exit");
             view.shutdown_backend();
         });
     }

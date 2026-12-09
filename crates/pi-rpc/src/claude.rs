@@ -128,6 +128,47 @@ pub(crate) fn resume_of(args: &[String]) -> Option<String> {
     args.get(at + 1).cloned()
 }
 
+/// Keeps Claude Code's copies of the files it edits, so a rewind can put
+/// them back ([`rewind_files_spec`]): headless sessions keep none unless
+/// asked.
+pub const CHECKPOINTS_ENV: &str = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING";
+
+/// What a launch resuming a conversation adds to go on from entry `at`
+/// instead of its end: a new conversation holding `at` and the entries it
+/// follows, the one resumed left as it was.
+pub fn branch_args(at: &str) -> Vec<String> {
+    vec![
+        "--resume-session-at".into(),
+        at.into(),
+        "--fork-session".into(),
+    ]
+}
+
+/// The entry a launch with these `args` goes on from ([`branch_args`]).
+pub(crate) fn branch_of(args: &[String]) -> Option<String> {
+    let at = args.iter().position(|arg| arg == "--resume-session-at")?;
+    args.get(at + 1).cloned()
+}
+
+/// The run of `claude` that puts the files conversation `id` edited, in
+/// `cwd`, back as they were when the person sent `prompt` (its entry), and
+/// exits: an error on stderr and a failing exit when it cannot (no copies
+/// were kept, as before [`CHECKPOINTS_ENV`]).
+pub fn rewind_files_spec(cwd: &Path, id: &str, prompt: &str) -> Result<LaunchSpec> {
+    let program = program()
+        .ok_or_else(|| anyhow!("Claude Code is not installed: `claude` is not on PATH"))?;
+    Ok(LaunchSpec {
+        launcher: program.clone(),
+        program,
+        args: ["-p", "--resume", id, "--rewind-files", prompt]
+            .map(String::from)
+            .into(),
+        cwd: cwd.to_path_buf(),
+        env: vec![(CHECKPOINTS_ENV.into(), "1".into())],
+        bundled: None,
+    })
+}
+
 /// Where Claude Code's own installer puts `claude` under `home`, newest
 /// first: `~/.local/bin` (install.ps1 / install.sh), then the older
 /// `~/.claude/local`. Those folders are often missing from the login PATH
@@ -221,7 +262,7 @@ pub fn launch_spec(cwd: &Path, resume: Option<&str>, mode: Option<&str>) -> Resu
         program,
         args,
         cwd: cwd.to_path_buf(),
-        env: Vec::new(),
+        env: vec![(CHECKPOINTS_ENV.into(), "1".into())],
         bundled: None,
     })
 }
@@ -243,9 +284,9 @@ pub(crate) enum Plan {
     /// A prompt out of the chat (the Handoff button), sent with
     /// [`Engine::hidden`].
     Hidden(String),
-    /// The saved conversation (`get_messages`): read and parsed off the
-    /// caller's thread, as a long transcript takes a while
-    /// ([`Engine::saved_messages`]).
+    /// Read from the saved conversation (`get_messages`, and `/fork`'s
+    /// `get_fork_messages` and `fork`): off the caller's thread, as a long
+    /// transcript takes a while ([`Engine::saved`]).
     Saved,
 }
 
@@ -307,6 +348,10 @@ pub(crate) struct Engine {
     shown_mode: Mutex<Option<String>>,
     /// The conversation this process was launched to resume.
     resumed: Mutex<Option<String>>,
+    /// The entry of [`Self::resumed`] it goes on from ([`branch_args`]):
+    /// until Claude Code names the new conversation, its history is the
+    /// resumed one's cut there.
+    branch: Mutex<Option<String>>,
     /// Claude Code's folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`): its
     /// `projects` hold each conversation's transcript.
     config: std::sync::OnceLock<PathBuf>,
@@ -669,7 +714,7 @@ impl Engine {
 
     pub(crate) fn plan(&self, command: &Value) -> Plan {
         let kind = command["type"].as_str().unwrap_or_default();
-        if kind == "get_messages" {
+        if matches!(kind, "get_messages" | "get_fork_messages" | "fork") {
             return Plan::Saved;
         }
         // The skills' files are looked up with the translator free: the
@@ -880,6 +925,20 @@ impl Engine {
         *self.resumed.lock().unwrap() = Some(id);
     }
 
+    /// The entry of the resumed conversation this launch goes on from.
+    pub(crate) fn branching(&self, at: String) {
+        *self.branch.lock().unwrap() = Some(at);
+    }
+
+    /// The entry this launch goes on from while Claude Code has not named
+    /// the new conversation yet: a restart before that goes on from it too.
+    pub(crate) fn branch_point(&self) -> Option<String> {
+        if self.named_session_id().is_some() {
+            return None;
+        }
+        self.branch.lock().unwrap().clone()
+    }
+
     /// Claude Code's folder, where it saves its conversations.
     pub(crate) fn set_config(&self, dir: PathBuf) {
         let _ = self.config.set(dir);
@@ -939,10 +998,60 @@ impl Engine {
     /// What the saved transcript holds, as Pi messages: none while there is
     /// no transcript, or it cannot be read.
     pub(crate) fn saved_messages(&self) -> Vec<Value> {
-        self.transcript()
-            .and_then(|file| std::fs::read_to_string(file).ok())
+        self.saved_text()
             .map(|text| gentle_core::claude_code::transcript_messages(&text))
             .unwrap_or_default()
+    }
+
+    /// The saved transcript's text: cut at [`Self::branch_point`] while
+    /// there is one.
+    fn saved_text(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.transcript()?).ok()?;
+        Some(match self.branch_point() {
+            Some(at) => gentle_core::claude_code::branch::until(&text, &at),
+            None => text,
+        })
+    }
+
+    /// The answer to a command read from the saved transcript (see
+    /// [`Plan::Saved`]).
+    pub(crate) fn saved(&self, command: &Value) -> std::result::Result<Value, String> {
+        use gentle_core::claude_code::branch::prompts;
+        match command["type"].as_str().unwrap_or_default() {
+            // `/fork`'s list: every prompt sent, by its entry.
+            "get_fork_messages" => {
+                let prompts = self
+                    .saved_text()
+                    .map(|text| prompts(&text))
+                    .unwrap_or_default();
+                Ok(json!({"messages": prompts.iter()
+                    .map(|prompt| json!({"entryId": prompt.id, "text": prompt.text}))
+                    .collect::<Vec<_>>()}))
+            }
+            // Where a new launch goes on from, to send that prompt again:
+            // the entry before it, in the same conversation (none for the
+            // first prompt, which a new conversation sends again). The app
+            // starts that launch; this process is left as it is.
+            "fork" => {
+                let id = command["entryId"].as_str().unwrap_or_default();
+                let session = self
+                    .session_id()
+                    .ok_or("this conversation is not saved yet")?;
+                let prompt = self
+                    .saved_text()
+                    .map(|text| prompts(&text))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|prompt| prompt.id == id)
+                    .ok_or_else(|| format!("no prompt {id} in this conversation"))?;
+                Ok(json!({
+                    "cancelled": false,
+                    "text": prompt.text,
+                    "claude": {"session": session, "at": prompt.parent, "entryId": prompt.id},
+                }))
+            }
+            _ => Ok(json!({"messages": self.saved_messages()})),
+        }
     }
 
     /// The conversation to resume after a restart: the one Claude Code
@@ -1621,9 +1730,117 @@ mod tests {
             Plan::Control(request) if request["subtype"] == "interrupt"
         ));
         assert!(matches!(
-            engine.plan(&json!({"type": "fork"})),
+            engine.plan(&json!({"type": "navigate_tree"})),
             Plan::Fail(_)
         ));
+        for kind in ["get_fork_messages", "fork"] {
+            assert_eq!(engine.plan(&json!({"type": kind})), Plan::Saved, "{kind}");
+        }
+    }
+
+    #[test]
+    fn fork_lists_the_prompts_and_goes_on_from_the_entry_before_the_chosen_one() {
+        let config =
+            std::env::temp_dir().join(format!("pi-rpc-claude-fork-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&config);
+        let folder = config.join("projects").join("C--work");
+        std::fs::create_dir_all(&folder).unwrap();
+        let id = "5c0f5b1e-1111-4c0a-a6f8-ebf23c162a12";
+        let lines = [
+            json!({"type": "user", "uuid": "u1", "parentUuid": null, "message": {"role": "user", "content": "first"}}),
+            json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1", "message": {"id": "m1", "content": [{"type": "text", "text": "one"}]}}),
+            json!({"type": "user", "uuid": "u2", "parentUuid": "a1", "message": {"role": "user", "content": "second"}}),
+            json!({"type": "assistant", "uuid": "a2", "parentUuid": "u2", "message": {"id": "m2", "content": [{"type": "text", "text": "two"}]}}),
+        ];
+        let text: String = lines
+            .iter()
+            .map(|line| {
+                format!(
+                    "{line}
+"
+                )
+            })
+            .collect();
+        std::fs::write(folder.join(format!("{id}.jsonl")), text).unwrap();
+
+        let engine = Engine::default();
+        engine.set_config(config.clone());
+        assert!(
+            engine
+                .saved(&json!({"type": "fork", "entryId": "u2"}))
+                .is_err(),
+            "nothing saved yet"
+        );
+        engine.resuming(id.into());
+        let listed = engine.saved(&json!({"type": "get_fork_messages"})).unwrap();
+        assert_eq!(
+            listed["messages"],
+            json!([{"entryId": "u1", "text": "first"}, {"entryId": "u2", "text": "second"}])
+        );
+        let fork = engine
+            .saved(&json!({"type": "fork", "entryId": "u2"}))
+            .unwrap();
+        assert_eq!(fork["cancelled"], false);
+        assert_eq!(fork["text"], "second");
+        assert_eq!(
+            fork["claude"],
+            json!({"session": id, "at": "a1", "entryId": "u2"})
+        );
+        let first = engine
+            .saved(&json!({"type": "fork", "entryId": "u1"}))
+            .unwrap();
+        assert_eq!(
+            first["claude"]["at"],
+            Value::Null,
+            "the first prompt follows nothing"
+        );
+        assert!(
+            engine
+                .saved(&json!({"type": "fork", "entryId": "a1"}))
+                .is_err()
+        );
+
+        // A launch going on from `a1` shows the conversation cut there until
+        // Claude Code names the new one, and a restart goes on from it too.
+        let branched = Engine::default();
+        branched.set_config(config.clone());
+        branched.resuming(id.into());
+        branched.branching("a1".into());
+        assert_eq!(branched.branch_point().as_deref(), Some("a1"));
+        let roles: Vec<String> = branched
+            .saved_messages()
+            .iter()
+            .filter_map(|m| m["role"].as_str().map(String::from))
+            .collect();
+        assert_eq!(roles, ["user", "assistant"]);
+        let listed = branched
+            .saved(&json!({"type": "get_fork_messages"}))
+            .unwrap();
+        assert_eq!(
+            listed["messages"],
+            json!([{"entryId": "u1", "text": "first"}])
+        );
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn a_launch_keeps_file_copies_and_can_go_on_from_an_entry() {
+        let mut args = args(Some("s1"));
+        args.extend(branch_args("a1"));
+        assert_eq!(
+            args[args.len() - 3..],
+            ["--resume-session-at", "a1", "--fork-session"]
+        );
+        assert_eq!(branch_of(&args).as_deref(), Some("a1"));
+        assert_eq!(resume_of(&args).as_deref(), Some("s1"));
+        assert_eq!(branch_of(&super::args(Some("s1"))), None);
+        if let Ok(spec) = launch_spec(Path::new("."), None, None) {
+            assert!(spec.env.contains(&(CHECKPOINTS_ENV.into(), "1".into())));
+        }
+        if let Ok(spec) = rewind_files_spec(Path::new("."), "s1", "u2") {
+            assert_eq!(spec.args, ["-p", "--resume", "s1", "--rewind-files", "u2"]);
+            assert!(spec.env.contains(&(CHECKPOINTS_ENV.into(), "1".into())));
+        }
     }
 
     #[test]

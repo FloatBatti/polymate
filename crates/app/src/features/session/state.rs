@@ -134,6 +134,9 @@ pub(super) struct Backend {
     /// The Claude Code conversation the tab held when its backend restarted
     /// or exited: the next start resumes it (`--resume`).
     pub(super) claude_session: Option<String>,
+    /// The entry of [`Self::claude_session`] the next start goes on from
+    /// instead of its end, in a new conversation (`/fork`, a rewind).
+    pub(super) claude_branch: Option<String>,
     /// How far its last start got, for the diagnostics.
     pub(super) startup: crate::features::diagnostics::StartupClock,
     /// The resumed conversation, read from its session file while the
@@ -180,6 +183,7 @@ impl Backend {
             pending_session: None,
             restart_pending: false,
             claude_session: None,
+            claude_branch: None,
             startup: Default::default(),
             preload: Preload::Off,
         }

@@ -217,6 +217,7 @@ impl SessionView {
         self.handoff = Handoff::None;
         if self.claude() {
             self.backend.claude_session = None;
+            self.backend.claude_branch = None;
             self.backend.pending_session = None;
             self.session_file = None;
             self.conversation += 1;
