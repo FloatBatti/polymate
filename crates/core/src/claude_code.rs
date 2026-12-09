@@ -515,13 +515,33 @@ impl Translator {
                 if record["status"] == "compacting" {
                     out.push(json!({"type": "compaction_start"}));
                 }
+                // A failed compaction ends it too, or the tab would keep
+                // saying it is compacting. A successful one ends with its
+                // `compact_boundary`.
+                if let Some(result) = record["compact_result"].as_str()
+                    && result != "success"
+                {
+                    let reason = record["compact_error"]
+                        .as_str()
+                        .filter(|reason| !reason.is_empty())
+                        .map_or_else(
+                            || format!("Claude Code could not compact ({result})"),
+                            str::to_string,
+                        );
+                    out.push(json!({"type": "compaction_end", "errorMessage": reason}));
+                }
             }
             Some("task_started" | "task_progress" | "task_updated" | "task_notification") => {
                 self.helpers.system(record)
             }
+            // The context before and after: the notice says both, and the
+            // context ring drops to the second at once.
             Some("compact_boundary") => out.push(json!({
                 "type": "compaction_end",
-                "result": {"tokensBefore": record["compact_metadata"]["pre_tokens"]},
+                "result": {
+                    "tokensBefore": record["compact_metadata"]["pre_tokens"],
+                    "estimatedTokensAfter": record["compact_metadata"]["post_tokens"],
+                },
             })),
             _ => {}
         }
@@ -996,6 +1016,58 @@ mod tests {
                 &[json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}})]
             )
             .is_empty()
+        );
+    }
+
+    /// A compaction, as Claude Code 2.1.337 reports `/compact` or its own:
+    /// it starts, then ends with the context before and after, which is what
+    /// the transcript's notice and the context ring show. A failure ends it
+    /// too, with the reason.
+    #[test]
+    fn a_compaction_starts_and_ends_with_its_sizes_or_its_failure() {
+        let mut t = Translator::default();
+        let status = |extra: Value| {
+            let mut record = json!({"type": "system", "subtype": "status", "status": null});
+            for (key, value) in extra.as_object().unwrap() {
+                record[key] = value.clone();
+            }
+            record
+        };
+        let out = feed(
+            &mut t,
+            &[
+                status(json!({"status": "compacting"})),
+                status(json!({"compact_result": "success"})),
+                json!({"type": "system", "subtype": "compact_boundary",
+                    "compact_metadata": {"trigger": "manual", "pre_tokens": 49370, "post_tokens": 8280}}),
+            ],
+        );
+        assert_eq!(
+            out,
+            vec![
+                json!({"type": "compaction_start"}),
+                json!({"type": "compaction_end",
+                    "result": {"tokensBefore": 49370, "estimatedTokensAfter": 8280}}),
+            ]
+        );
+
+        let out = feed(
+            &mut t,
+            &[
+                status(json!({"status": "compacting"})),
+                status(
+                    json!({"compact_result": "failed", "compact_error": "Not enough messages to compact."}),
+                ),
+            ],
+        );
+        assert_eq!(out[1]["type"], "compaction_end");
+        assert_eq!(out[1]["errorMessage"], "Not enough messages to compact.");
+        let out = feed(&mut t, &[status(json!({"compact_result": "failed"}))]);
+        assert!(
+            out[0]["errorMessage"]
+                .as_str()
+                .is_some_and(|e| !e.is_empty()),
+            "a reason anyway"
         );
     }
 

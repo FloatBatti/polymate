@@ -1470,7 +1470,11 @@ impl SessionView {
                 };
                 self.render_command_output(ix, command, notices, lines, cx)
             }
-            Item::Notice { level, text } => notice_card(*level, text).into_any_element(),
+            Item::Notice { level, text } => {
+                let text = compaction_notice(text, |key| language::text(cx, key))
+                    .unwrap_or_else(|| text.clone());
+                notice_card(*level, &text).into_any_element()
+            }
         }
     }
 
@@ -3771,6 +3775,34 @@ fn folder_missing_action(
         .child(style(ActionButton::new(id).small()))
 }
 
+/// A compaction notice the transcript wrote in English ("Compacting
+/// context…", "Context compacted from 49.4k to ~8.3k", "Compaction failed:
+/// …", "Compaction cancelled"), in the words `text` gives; `None` for any
+/// other notice, which shows as written.
+fn compaction_notice(notice: &str, text: impl Fn(&'static str) -> String) -> Option<String> {
+    if notice == "Compacting context…" {
+        return Some(text("session.notice.compacting"));
+    }
+    if notice == "Compaction cancelled" {
+        return Some(text("session.notice.compaction_cancelled"));
+    }
+    if let Some(error) = notice.strip_prefix("Compaction failed: ") {
+        return Some(format!(
+            "{} {error}",
+            text("session.notice.compaction_failed")
+        ));
+    }
+    let sizes = notice.strip_prefix("Context compacted from ")?;
+    Some(match sizes.split_once(" to ") {
+        Some((before, after)) => format!(
+            "{} {before} {} {after}",
+            text("session.notice.compacted_from"),
+            text("session.notice.compacted_to")
+        ),
+        None => format!("{} {sizes}", text("session.notice.compacted_from")),
+    })
+}
+
 fn notice_card(level: NoticeLevel, text: &str) -> Div {
     let (icon, color) = match level {
         NoticeLevel::Info => (IconName::Info, ui::muted()),
@@ -4031,6 +4063,36 @@ mod tests {
         BubbleText, USER_LINES, USER_SLACK, command_language, engine_key, extension_caps,
         follows_step, head_slice, language_for_path, line_count, parse_diff_line, tail_slice,
     };
+
+    /// The compaction notices the transcript writes read in the interface
+    /// language; any other notice shows as written.
+    #[test]
+    fn compaction_notices_read_in_the_interface_language() {
+        let catalog = gentle_core::locale::Catalog::builtin();
+        let es = |key: &'static str| catalog.text("es", key).to_string();
+        let notice = |text: &str| super::compaction_notice(text, es);
+        assert_eq!(
+            notice("Compacting context…").as_deref(),
+            Some("Compactando el contexto…")
+        );
+        assert_eq!(
+            notice("Context compacted from 49.4k to ~8.3k").as_deref(),
+            Some("Contexto compactado de 49.4k a ~8.3k")
+        );
+        assert_eq!(
+            notice("Context compacted from 49.4k").as_deref(),
+            Some("Contexto compactado de 49.4k")
+        );
+        assert_eq!(
+            notice("Compaction failed: Not enough messages to compact.").as_deref(),
+            Some("No se pudo compactar: Not enough messages to compact.")
+        );
+        assert_eq!(
+            notice("Compaction cancelled").as_deref(),
+            Some("Compactación cancelada")
+        );
+        assert_eq!(notice("Retries exhausted"), None);
+    }
 
     /// One working indicator at most: Claude Code's tools run while their
     /// answer still streams, and that answer above them shows none.

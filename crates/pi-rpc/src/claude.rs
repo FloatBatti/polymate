@@ -694,6 +694,20 @@ impl Engine {
                 user_input(&self.with_deferred(command))
                     .map_or_else(|| Plan::Fail("empty prompt".into()), Plan::Write)
             }
+            // The context panel's Compact: Claude Code's own `/compact`, whose
+            // progress and result come back as its compaction records.
+            "compact" => {
+                let instructions = command["customInstructions"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty());
+                let message = match instructions {
+                    Some(text) => format!("/compact {text}"),
+                    None => "/compact".to_string(),
+                };
+                user_input(&json!({"type": "prompt", "message": message}))
+                    .map_or_else(|| Plan::Fail("empty prompt".into()), Plan::Write)
+            }
             "abort" => Plan::Control(json!({"subtype": "interrupt"})),
             // A helper's Stop, by the task id its widget entry carries.
             "stop_subagent" => match command["id"].as_str() {
@@ -2324,6 +2338,23 @@ go on"
             line["message"]["content"],
             "The user inserted a board\n\ngo on"
         );
+    }
+
+    /// The context panel's Compact runs Claude Code's `/compact`, with the
+    /// instructions given; it is never refused as unavailable.
+    #[test]
+    fn compact_runs_claude_code_s_own_compact() {
+        let engine = Engine::default();
+        let Plan::Write(line) = engine.plan(&json!({"type": "compact"})) else {
+            panic!("compact is written to Claude Code");
+        };
+        assert_eq!(line["message"]["content"], "/compact");
+        let Plan::Write(line) =
+            engine.plan(&json!({"type": "compact", "customInstructions": "keep the API notes"}))
+        else {
+            panic!();
+        };
+        assert_eq!(line["message"]["content"], "/compact keep the API notes");
     }
 
     /// A review waiting for the user's decisions shows from its partial
