@@ -253,6 +253,120 @@ fn an_import_refreshes_a_grown_conversation_and_keeps_one_continued_here() {
 }
 
 #[test]
+fn a_copy_continued_here_after_the_plan_is_kept() {
+    let dir = TempDir::new("import-continued-late");
+    let (from, into) = (dir.0.join("home-claude"), dir.0.join("profile-claude"));
+    let source = write(
+        &from,
+        "C--work",
+        ID_A,
+        &lines(&[prompt("C:\\work", "One")]),
+        Duration::from_secs(7200),
+    );
+    let mut record = Record::default();
+    for item in plan(&from, &into, &record) {
+        import(&item, &mut record).unwrap();
+    }
+    fs::write(&source, lines(&[prompt("C:\\work", "One"), answer("More")])).unwrap();
+    set_age(&source, Duration::from_secs(60));
+    let items = plan(&from, &into, &record);
+    assert_eq!(items[0].step, Step::Update);
+
+    // Continued in Polymate between the plan and the copy.
+    let mut text = fs::read_to_string(&items[0].target).unwrap();
+    text.push_str(&lines(&[answer("Said in Polymate")]));
+    fs::write(&items[0].target, &text).unwrap();
+
+    assert!(!import(&items[0], &mut record).unwrap());
+    assert_eq!(fs::read_to_string(&items[0].target).unwrap(), text);
+    assert_eq!(
+        fs::read_dir(items[0].target.parent().unwrap())
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn the_same_id_in_two_project_folders_is_refreshed_in_each() {
+    let dir = TempDir::new("import-same-id");
+    let (from, into) = (dir.0.join("home-claude"), dir.0.join("profile-claude"));
+    let first = write(
+        &from,
+        "C--a",
+        ID_A,
+        &lines(&[prompt("C:\\a", "In a")]),
+        Duration::from_secs(7200),
+    );
+    let second = write(
+        &from,
+        "C--b",
+        ID_A,
+        &lines(&[prompt("C:\\b", "In b")]),
+        Duration::from_secs(7200),
+    );
+    let mut record = Record::default();
+    for item in plan(&from, &into, &record) {
+        assert!(import(&item, &mut record).unwrap());
+    }
+    assert_eq!(record.conversations.len(), 2);
+    assert!(
+        record
+            .conversations
+            .contains_key(&format!("C--a/{ID_A}.jsonl"))
+    );
+
+    fs::write(&first, lines(&[prompt("C:\\a", "In a"), answer("More a")])).unwrap();
+    set_age(&first, Duration::from_secs(60));
+    fs::write(
+        &second,
+        lines(&[prompt("C:\\b", "In b"), answer("More in b")]),
+    )
+    .unwrap();
+    set_age(&second, Duration::from_secs(60));
+
+    let items = plan(&from, &into, &record);
+    assert_eq!(
+        items.iter().map(|item| item.step).collect::<Vec<_>>(),
+        [Step::Update, Step::Update]
+    );
+    for item in &items {
+        assert!(import(item, &mut record).unwrap());
+    }
+    for item in &items {
+        assert_eq!(
+            fs::read(&item.target).unwrap(),
+            fs::read(&item.source).unwrap()
+        );
+    }
+}
+
+/// Reading a folder as a file fails only after the part file exists on
+/// Unix (Windows refuses to open it at all).
+#[cfg(unix)]
+#[test]
+fn a_failed_copy_leaves_no_part_file() {
+    use super::Item;
+
+    let dir = TempDir::new("import-failed");
+    let source = dir.0.join("home-claude/projects/C--work").join(ID_A);
+    fs::create_dir_all(&source).unwrap();
+    let target = dir
+        .0
+        .join("profile-claude/projects/C--work")
+        .join(format!("{ID_A}.jsonl"));
+    let item = Item {
+        id: ID_A.to_string(),
+        key: format!("C--work/{ID_A}.jsonl"),
+        source,
+        target: target.clone(),
+        step: Step::New,
+    };
+    assert!(import(&item, &mut Record::default()).is_err());
+    assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 0);
+}
+
+#[test]
 fn a_copy_that_was_here_before_any_import_is_kept() {
     let dir = TempDir::new("import-existing");
     let (from, into) = (dir.0.join("home-claude"), dir.0.join("profile-claude"));

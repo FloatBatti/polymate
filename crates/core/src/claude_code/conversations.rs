@@ -313,14 +313,19 @@ pub enum Step {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub id: String,
+    /// Its entry in the [`Record`]: the transcript's path under `projects`,
+    /// with `/` between its parts on every system (`C--work/<id>.jsonl`), as
+    /// the same id can sit in two project folders.
+    pub key: String,
     pub source: PathBuf,
     pub target: PathBuf,
     pub step: Step,
 }
 
 /// What each import copied: the source's size and date it copied, and the
-/// copy's size and date right after, by conversation id. A copy that still
-/// has its size and date was not continued at the destination.
+/// copy's size and date right after, by the transcript's path under
+/// `projects` ([`Item::key`]). A copy that still has its size and date was
+/// not continued at the destination.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     #[serde(default)]
@@ -372,10 +377,16 @@ pub fn plan(from: &Path, into: &Path, record: &Record) -> Vec<Item> {
         .filter_map(|source| {
             let relative = source.strip_prefix(&projects).ok()?.to_path_buf();
             let id = conversation_id(&source)?;
+            let key = relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
             let target = into.join("projects").join(relative);
-            let step = step(&source, &target, record.conversations.get(&id));
+            let step = step(&source, &target, record.conversations.get(&key));
             Some(Item {
                 id,
+                key,
                 source,
                 target,
                 step,
@@ -420,12 +431,26 @@ fn step(source: &Path, target: &Path, copied: Option<&Copied>) -> Step {
 }
 
 /// Carry out one [`Item`]: copy its transcript when its step is
-/// [`Step::New`] or [`Step::Update`] and note the copy in `record`. The copy
-/// is written beside the target first and moved into place, ends at the
-/// last whole line (Claude Code may be writing the source), and takes the
-/// source's date, so lists sort it by when it was last used.
+/// [`Step::New`] or [`Step::Update`], and still is by the files and `record`
+/// as they are now, and note the copy in `record`. The copy is written
+/// beside the target first and moved into place, ends at the last whole
+/// line (Claude Code may be writing the source), and takes the source's
+/// date, so lists sort it by when it was last used. A target that changes
+/// meanwhile (continued at the destination) is left as it is: `Ok(false)`.
 pub fn import(item: &Item, record: &mut Record) -> io::Result<bool> {
     if !matches!(item.step, Step::New | Step::Update) {
+        return Ok(false);
+    }
+    // The plan may be old: the copy may have been continued since.
+    let seen = stamp(&item.target);
+    if !matches!(
+        step(
+            &item.source,
+            &item.target,
+            record.conversations.get(&item.key)
+        ),
+        Step::New | Step::Update
+    ) {
         return Ok(false);
     }
     let Some(parent) = item.target.parent() else {
@@ -436,24 +461,24 @@ pub fn import(item: &Item, record: &mut Record) -> io::Result<bool> {
     let meta = source.metadata()?;
     let source_modified = meta.modified()?;
     let part = item.target.with_extension("jsonl.importing");
-    let copied_len = {
-        let mut out = File::create(&part)?;
-        let copied = io::copy(&mut (&mut source).take(meta.len()), &mut out)?;
-        let whole = whole_lines_len(&part, copied)?;
-        if whole < copied {
-            out.set_len(whole)?;
+    let copied_len = match write_part(&mut source, meta.len(), source_modified, &part) {
+        Ok(len) => len,
+        Err(error) => {
+            let _ = fs::remove_file(&part);
+            return Err(error);
         }
-        out.flush()?;
-        out.set_modified(source_modified)?;
-        whole
     };
+    if stamp(&item.target) != seen {
+        let _ = fs::remove_file(&part);
+        return Ok(false);
+    }
     if let Err(error) = fs::rename(&part, &item.target) {
         let _ = fs::remove_file(&part);
         return Err(error);
     }
     let (len, modified_ms) = stamp(&item.target).unwrap_or((copied_len, 0));
     record.conversations.insert(
-        item.id.clone(),
+        item.key.clone(),
         Copied {
             // The source as it was, not as copied: a last line still being
             // written is left out of the copy, and an unchanged source must
@@ -465,6 +490,21 @@ pub fn import(item: &Item, record: &mut Record) -> io::Result<bool> {
         },
     );
     Ok(true)
+}
+
+/// Write the first `len` bytes of `source` to `part`, cut back to the last
+/// whole line and dated `modified`; the length it kept. The caller removes
+/// `part` when this fails.
+fn write_part(source: &mut File, len: u64, modified: SystemTime, part: &Path) -> io::Result<u64> {
+    let mut out = File::create(part)?;
+    let copied = io::copy(&mut source.take(len), &mut out)?;
+    let whole = whole_lines_len(part, copied)?;
+    if whole < copied {
+        out.set_len(whole)?;
+    }
+    out.flush()?;
+    out.set_modified(modified)?;
+    Ok(whole)
 }
 
 /// The length of the file's first `len` bytes up to and including their

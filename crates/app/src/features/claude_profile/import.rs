@@ -99,8 +99,9 @@ pub fn describe(outcome: &Outcome, cx: &gpui_kit::App) -> String {
 }
 
 /// Copy `items` into `profile`, calling `progress(done, total)` after each
-/// one it copies, and keep the record of what was copied. Blocking: call off
-/// the UI thread.
+/// one it copies, and keep the record of what was copied, saved after each
+/// copy so one that stops partway loses none. Blocking: call off the UI
+/// thread.
 pub fn run(profile: &Profile, items: &[Item], mut progress: impl FnMut(usize, usize)) -> Outcome {
     // One import at a time (Sessions, Claude profiles and the offer can each
     // start one): each loads and saves the record whole.
@@ -117,6 +118,9 @@ pub fn run(profile: &Profile, items: &[Item], mut progress: impl FnMut(usize, us
         match conversations::import(item, &mut record) {
             Ok(true) => {
                 outcome.copied += 1;
+                if let Err(error) = record.save(&path) {
+                    outcome.error.get_or_insert_with(|| error.to_string());
+                }
                 progress(outcome.copied + outcome.failed, total);
             }
             Ok(false) => {}
@@ -129,11 +133,6 @@ pub fn run(profile: &Profile, items: &[Item], mut progress: impl FnMut(usize, us
             }
         }
     }
-    if outcome.copied > 0
-        && let Err(error) = record.save(&path)
-    {
-        outcome.error.get_or_insert_with(|| error.to_string());
-    }
     outcome
 }
 
@@ -141,6 +140,8 @@ pub fn run(profile: &Profile, items: &[Item], mut progress: impl FnMut(usize, us
 mod tests {
     use std::fs;
     use std::time::{Duration, SystemTime};
+
+    use gentle_core::claude_code::conversations::Record;
 
     use super::{Outcome, pending, plan, run};
     use crate::features::claude_profile::Profile;
@@ -188,6 +189,45 @@ mod tests {
         assert!(root.join("profiles/work/claude-import.json").is_file());
 
         assert_eq!(pending(&plan(&from, &profile)), (0, 0));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn each_copy_is_recorded_as_soon_as_it_is_made() {
+        const OTHER: &str = "510e7c5e-2126-4d9a-8fcb-b6d8d490c553";
+        let root =
+            std::env::temp_dir().join(format!("poly-claude-import-each-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let from = root.join("home/.claude");
+        let folder = from.join("projects/C--work");
+        fs::create_dir_all(&folder).unwrap();
+        for id in [ID, OTHER] {
+            fs::write(
+                folder.join(format!("{id}.jsonl")),
+                "{\"type\":\"user\",\"cwd\":\"C:\\\\work\",\"message\":{\"content\":\"Hello\"}}\n",
+            )
+            .unwrap();
+        }
+        let profile = Profile::at(&root.join("profiles"), "work").unwrap();
+        let record_path = root.join("profiles/work/claude-import.json");
+
+        let items = plan(&from, &profile);
+        assert_eq!(pending(&items), (2, 0));
+        // The second one's source goes away before it is copied.
+        fs::remove_file(folder.join(format!("{OTHER}.jsonl"))).unwrap();
+        let mut recorded = Vec::new();
+        let outcome = run(&profile, &items, |_, _| {
+            recorded.push(Record::load(&record_path).conversations.len());
+        });
+
+        assert_eq!((outcome.copied, outcome.failed), (1, 1));
+        // On disk by the time the first copy is reported.
+        assert_eq!(recorded, [1, 1]);
+        assert!(
+            Record::load(&record_path)
+                .conversations
+                .contains_key(&format!("C--work/{ID}.jsonl"))
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }
