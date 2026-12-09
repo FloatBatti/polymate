@@ -1,8 +1,8 @@
 //! Read and enrich one configuration snapshot, in phases.
 //!
 //! Runs only on the background executor. The files come first, so
-//! Configuration shows at once; then the launcher probe; the Claude Code and
-//! update checks run only for the pages that show them. Each phase keeps the
+//! Configuration shows at once; then the launcher probe; the update checks
+//! run only for the page that shows them. Each phase keeps the
 //! order and rules of the prior single `load`.
 
 use std::path::Path;
@@ -49,15 +49,6 @@ pub(in crate::features::settings) fn probe_launcher(cwd: &Path) -> Probed {
         .as_ref()
         .is_some_and(pi_rpc::LaunchSpec::managed_by_gentle_ai);
     probed
-}
-
-/// Claude Code's sign-in, only for an installed Claude bridge.
-pub(in crate::features::settings) fn claude_code(
-    has_bridge: bool,
-) -> Option<super::super::claude::ClaudeAuth> {
-    has_bridge
-        .then(super::super::claude::claude_auth_status)
-        .flatten()
 }
 
 /// A newer Gentle Shell (the npm path, only when gentle-ai doesn't manage

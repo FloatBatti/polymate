@@ -10,7 +10,6 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::claude::forget_claude_auth;
 use super::layout::{Tone, note, row, section, setting};
 use super::snapshot::Snapshot;
 use super::{SettingsEvent, SettingsView};
@@ -79,7 +78,6 @@ impl SettingsView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.package.running = None;
-                forget_claude_auth();
                 let (ok, text) = match result {
                     Ok(text) => (true, text),
                     Err(text) => (false, text),

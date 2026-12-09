@@ -1,8 +1,7 @@
 //! Configuration's snapshot, loaded in phases so the dialog never waits on
 //! processes or the network: the files first (shown at once), then the
 //! launcher probe, then the checks only the page that shows them needs
-//! (Claude Code's sign-in for Models, the Gentle Shell and Engram update
-//! checks for Updates).
+//! (the Gentle Shell and Engram update checks for Updates).
 //!
 //! Every reload bumps a generation and replaces the phase tasks. Dropping a
 //! task only discards its result: blocking work already running on a
@@ -26,20 +25,16 @@ pub(super) struct Phases {
     /// The generation each phase last finished for; 0 for never. A nonzero
     /// value means the snapshot holds that phase's answer (a reload keeps
     /// the last one until its own arrives).
-    files_in: u64,
     probed_in: u64,
-    claude_in: u64,
     updates_in: u64,
-    /// Models / Updates (or a refresh asking for updates) was opened in
-    /// this dialog: its checks run, and run again on each reload.
-    claude_wanted: bool,
+    /// Updates (or a refresh asking for updates) was opened in this dialog:
+    /// its checks run, and run again on each reload.
     updates_wanted: bool,
 }
 
 /// A per-page check to start now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Check {
-    Claude,
     Updates,
 }
 
@@ -52,14 +47,10 @@ impl Phases {
         self.generation
     }
 
-    /// The files of `generation` were read. `None`: a newer reload started,
-    /// drop them. Otherwise the probe starts, and Claude Code's check too
-    /// when the value is `true`.
-    pub(super) fn files_arrived(&mut self, generation: u64) -> Option<bool> {
-        (generation == self.generation).then(|| {
-            self.files_in = generation;
-            self.claude_wanted
-        })
+    /// The files of `generation` were read. `false`: a newer reload
+    /// started, drop them. Otherwise the probe starts.
+    pub(super) fn files_arrived(&self, generation: u64) -> bool {
+        generation == self.generation
     }
 
     /// The launcher probe of `generation` answered. `None`: drop it.
@@ -69,15 +60,6 @@ impl Phases {
             self.probed_in = generation;
             self.updates_wanted
         })
-    }
-
-    /// Claude Code's check of `generation` answered; `false`: drop it.
-    pub(super) fn claude_arrived(&mut self, generation: u64) -> bool {
-        let current = generation == self.generation;
-        if current {
-            self.claude_in = generation;
-        }
-        current
     }
 
     /// The update checks of `generation` answered; `false`: drop them.
@@ -95,10 +77,6 @@ impl Phases {
     pub(super) fn open(&mut self, page: SettingsPage) -> Option<Check> {
         let loading = self.generation != 0;
         match page.category() {
-            Category::Models if !self.claude_wanted => {
-                self.claude_wanted = true;
-                (loading && self.files_in == self.generation).then_some(Check::Claude)
-            }
             Category::Updates if !self.updates_wanted => {
                 self.updates_wanted = true;
                 (loading && self.probed_in == self.generation).then_some(Check::Updates)
@@ -110,11 +88,6 @@ impl Phases {
     /// The launcher probe answered (for this or an earlier reload).
     pub(super) fn probed(&self) -> bool {
         self.probed_in != 0
-    }
-
-    /// Claude Code's sign-in was checked.
-    pub(super) fn claude_checked(&self) -> bool {
-        self.claude_in != 0
     }
 
     /// The Gentle Shell and Engram update checks answered.
@@ -131,7 +104,6 @@ pub(super) struct SnapshotLoad {
     npm_updates: bool,
     _files: Task<()>,
     _probe: Task<()>,
-    _claude: Task<()>,
     _updates: Task<()>,
 }
 
@@ -142,7 +114,6 @@ impl Default for SnapshotLoad {
             npm_updates: false,
             _files: Task::ready(()),
             _probe: Task::ready(()),
-            _claude: Task::ready(()),
             _updates: Task::ready(()),
         }
     }
@@ -152,11 +123,6 @@ impl SnapshotLoad {
     /// The launcher probe answered (for this or an earlier reload).
     pub(super) fn probed(&self) -> bool {
         self.phases.probed()
-    }
-
-    /// Claude Code's sign-in was checked.
-    pub(super) fn claude_checked(&self) -> bool {
-        self.phases.claude_checked()
     }
 
     /// The Gentle Shell and Engram update checks answered.
@@ -179,7 +145,6 @@ impl SettingsView {
         let generation = load.phases.begin_reload(refresh_updates);
         load.npm_updates = npm_updates;
         load._probe = Task::ready(());
-        load._claude = Task::ready(());
         load._updates = Task::ready(());
         let cwd = self.cwd.clone();
         load._files = cx.spawn(async move |this, cx| {
@@ -188,9 +153,9 @@ impl SettingsView {
                 .spawn(async move { services::snapshot::read_files(&cwd) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let Some(claude) = this.load.phases.files_arrived(generation) else {
+                if !this.load.phases.files_arrived(generation) {
                     return;
-                };
+                }
                 let mut snapshot = snapshot;
                 if let Some(previous) = &this.snapshot {
                     snapshot.keep_checks_of(previous, this.load.npm_updates);
@@ -198,9 +163,6 @@ impl SettingsView {
                 this.snapshot = Some(snapshot);
                 this.adopt_shell(cx);
                 this.start_probe(generation, cx);
-                if claude {
-                    this.start_claude(generation, cx);
-                }
             });
         });
     }
@@ -210,7 +172,6 @@ impl SettingsView {
     pub(super) fn page_opened(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         let generation = self.load.phases.generation;
         match self.load.phases.open(page) {
-            Some(Check::Claude) => self.start_claude(generation, cx),
             Some(Check::Updates) => self.start_updates(generation, cx),
             None => {}
         }
@@ -232,28 +193,6 @@ impl SettingsView {
                 }
                 if updates {
                     this.start_updates(generation, cx);
-                }
-                cx.notify();
-            });
-        });
-    }
-
-    fn start_claude(&mut self, generation: u64, cx: &mut Context<Self>) {
-        let has_bridge = self
-            .snapshot
-            .as_ref()
-            .is_some_and(|s| s.has_package("npm:pi-claude-bridge"));
-        self.load._claude = cx.spawn(async move |this, cx| {
-            let claude_code = cx
-                .background_executor()
-                .spawn(async move { services::snapshot::claude_code(has_bridge) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if !this.load.phases.claude_arrived(generation) {
-                    return;
-                }
-                if let Some(snapshot) = this.snapshot.as_mut() {
-                    snapshot.claude_code = claude_code;
                 }
                 cx.notify();
             });
@@ -298,26 +237,24 @@ mod tests {
         let mut phases = Phases::default();
         let first = phases.begin_reload(false);
         let second = phases.begin_reload(false);
-        assert_eq!(phases.files_arrived(first), None);
+        assert!(!phases.files_arrived(first));
         assert_eq!(phases.probe_arrived(first), None);
-        assert!(!phases.claude_arrived(first));
         assert!(!phases.updates_arrived(first));
         assert!(!phases.probed());
-        assert!(!phases.claude_checked());
         assert!(!phases.updates_checked());
-        assert_eq!(phases.files_arrived(second), Some(false));
+        assert!(phases.files_arrived(second));
         assert_eq!(phases.probe_arrived(second), Some(false));
         assert!(phases.probed());
     }
 
     #[test]
-    fn models_opened_before_the_files_checks_when_they_arrive() {
+    fn models_pages_start_no_check() {
         let mut phases = Phases::default();
         let generation = phases.begin_reload(false);
         assert_eq!(phases.open(SettingsPage::ModelsProviders), None);
-        assert_eq!(phases.files_arrived(generation), Some(true));
-        assert!(phases.claude_arrived(generation));
-        assert!(phases.claude_checked());
+        assert!(phases.files_arrived(generation));
+        assert_eq!(phases.open(SettingsPage::ModelsDefaults), None);
+        assert_eq!(phases.probe_arrived(generation), Some(false));
     }
 
     #[test]
@@ -325,7 +262,7 @@ mod tests {
         let mut phases = Phases::default();
         let generation = phases.begin_reload(false);
         assert_eq!(phases.open(SettingsPage::UpdatesTools), None);
-        assert_eq!(phases.files_arrived(generation), Some(false));
+        assert!(phases.files_arrived(generation));
         assert_eq!(phases.probe_arrived(generation), Some(true));
         assert!(phases.updates_arrived(generation));
         assert!(phases.updates_checked());
@@ -336,11 +273,6 @@ mod tests {
         let mut phases = Phases::default();
         let generation = phases.begin_reload(false);
         phases.files_arrived(generation);
-        assert_eq!(
-            phases.open(SettingsPage::ModelsProviders),
-            Some(Check::Claude)
-        );
-        assert_eq!(phases.open(SettingsPage::ModelsDefaults), None);
         assert_eq!(phases.open(SettingsPage::UpdatesTools), None);
         phases.probe_arrived(generation);
         assert_eq!(
@@ -357,7 +289,7 @@ mod tests {
         assert_eq!(phases.open(SettingsPage::ModelsProviders), None);
         assert_eq!(phases.open(SettingsPage::UpdatesTools), None);
         let generation = phases.begin_reload(false);
-        assert_eq!(phases.files_arrived(generation), Some(true));
+        assert!(phases.files_arrived(generation));
         assert_eq!(phases.probe_arrived(generation), Some(true));
     }
 
@@ -367,17 +299,12 @@ mod tests {
         let first = phases.begin_reload(false);
         phases.files_arrived(first);
         phases.probe_arrived(first);
-        assert_eq!(
-            phases.open(SettingsPage::ModelsDefaults),
-            Some(Check::Claude)
-        );
         assert_eq!(phases.open(SettingsPage::UpdatesApp), Some(Check::Updates));
-        assert!(phases.claude_arrived(first));
         assert!(phases.updates_arrived(first));
 
         let second = phases.begin_reload(false);
-        assert!(phases.probed() && phases.claude_checked() && phases.updates_checked());
-        assert_eq!(phases.files_arrived(second), Some(true));
+        assert!(phases.probed() && phases.updates_checked());
+        assert!(phases.files_arrived(second));
         assert_eq!(phases.probe_arrived(second), Some(true));
     }
 

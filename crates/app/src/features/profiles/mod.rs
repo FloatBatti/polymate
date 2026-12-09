@@ -34,8 +34,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gentle_core::profiles::{
-    ClaudeAccounts, ORCHESTRATOR, OrchestratorMode, PinStatus, ProfilesFile, RouteEntry, Routing,
-    assignment_names, evaluate_pin,
+    ORCHESTRATOR, OrchestratorMode, PinStatus, ProfilesFile, RouteEntry, Routing, assignment_names,
+    evaluate_pin,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
@@ -61,7 +61,6 @@ pub use gentle_core::profiles::ModelChoice;
 
 use apply::DefaultPlan;
 use env::{ConfigPort, Env, Landed, Remote, SCREEN_STORES, discover_agents};
-pub(crate) use files::read_claude_accounts;
 use files::{
     Loaded, RpcLoad, load_screen, orchestrator_route, profiles_write, read_orchestrator_settings,
     reported_names, rpc_load,
@@ -216,11 +215,6 @@ pub struct ProfilesView {
     /// The profile the tab's session is bound to (see
     /// [`SessionView::session_profile`]).
     in_session: Option<String>,
-    /// Gentle Shell's Claude account per profile (names only), when its
-    /// `claude-profile-accounts.json` exists and reads.
-    claude_accounts: Option<ClaudeAccounts>,
-    /// The read of that file in flight.
-    _accounts_read: Task<()>,
     selected: Option<String>,
     stored: Routing,
     draft: Routing,
@@ -331,8 +325,6 @@ impl ProfilesView {
             notices: Vec::new(),
             pi_default: None,
             in_session,
-            claude_accounts: None,
-            _accounts_read: Task::ready(()),
             selected: None,
             stored: Routing::default(),
             draft: Routing::default(),
@@ -397,7 +389,6 @@ impl ProfilesView {
     /// profile survive when that profile still exists. Which path reads them
     /// is decided here, once, from what the tab's Shell reports.
     fn reload(&mut self, cx: &mut Context<Self>) {
-        self.read_claude_accounts(cx);
         match self.backend {
             Backend::Legacy => return self.reload_files(cx),
             Backend::Rpc(_) => return self.reload_rpc(cx),
@@ -436,24 +427,6 @@ impl ProfilesView {
             }
         }
         cx.notify();
-    }
-
-    /// Re-read which Claude account each profile uses. The file is Gentle
-    /// Shell's and never written here; a missing or unusable one shows
-    /// nothing.
-    fn read_claude_accounts(&mut self, cx: &mut Context<Self>) {
-        let agent = self.env.as_ref().map(|env| env.agent_home.clone());
-        let job = cx.background_executor().spawn(async move {
-            let agent = agent.unwrap_or_else(|| pi_rpc::resolve_homes().agent);
-            read_claude_accounts(&agent).and_then(Result::ok)
-        });
-        self._accounts_read = cx.spawn(async move |this, cx| {
-            let accounts = job.await;
-            let _ = this.update(cx, |this, cx| {
-                this.claude_accounts = accounts;
-                cx.notify();
-            });
-        });
     }
 
     /// The tab's session changed: follow its profile binding, decide the

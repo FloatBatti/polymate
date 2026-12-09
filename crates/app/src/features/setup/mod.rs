@@ -194,7 +194,6 @@ pub struct Words {
     // The provider sign-in.
     provider_signed_in: String,
     provider_key_set: String,
-    provider_claude_sign_in: String,
     provider_none: String,
     // Gentle Shell and its setup.
     shell_missing: String,
@@ -436,7 +435,6 @@ impl Words {
             engram_updated_but_no_run: text("setup.engram.updated_but_no_run"),
             provider_signed_in: text("setup.provider.signed_in"),
             provider_key_set: text("setup.provider.key_set"),
-            provider_claude_sign_in: text("setup.provider.claude_sign_in"),
             provider_none: text("setup.provider.none"),
             shell_missing: text("setup.shell.missing"),
             shell_no_pi: text("setup.shell.no_pi"),
@@ -790,7 +788,7 @@ pub fn run_checks(words: &Words) -> Vec<Check> {
                 CheckId::Go => extras::check_go(words),
                 CheckId::GentleShell => gentle::check_gentle_shell(&launcher, words),
                 CheckId::Setup => gentle::check_setup(&launcher, words),
-                CheckId::Provider => extras::check_provider(&agent, signed_in, words),
+                CheckId::Provider => extras::check_provider(&agent, words),
                 CheckId::Git => extras::check_git(words),
                 CheckId::Engram => extras::check_engram(words),
                 CheckId::Claude => claude::check_claude(claude.as_deref(), words),
@@ -944,7 +942,6 @@ pub fn install(
         CheckId::Claude | CheckId::ClaudeLogin | CheckId::Kit => Err(words.in_terminal.clone()),
     };
     refresh_paths();
-    crate::features::settings::forget_claude_auth();
     result
 }
 

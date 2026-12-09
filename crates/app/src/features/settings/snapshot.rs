@@ -32,13 +32,6 @@ pub struct Snapshot {
     pub background_subagents: BackgroundPolicy,
     /// The user's `banner.json`, in words where the screen draws it.
     pub banner: Option<Value>,
-    pub bridge_plan: Option<String>,
-    /// Gentle Shell's Claude accounts and the profiles bound to each, from
-    /// `claude-profile-accounts.json` (names only); `None` without the file.
-    pub claude_accounts: Option<
-        Result<gentle_core::profiles::ClaudeAccounts, gentle_core::profiles::AccountsProblem>,
-    >,
-    pub claude_code: Option<super::claude::ClaudeAuth>,
     /// A newer Gentle Shell release, checked as the launcher's startup does
     /// (only when the active tab's Shell does not report its update status).
     pub update: Option<crate::features::updates::UpdateOffer>,
@@ -48,15 +41,6 @@ pub struct Snapshot {
     pub skipped_release: Option<String>,
     /// A newer Engram release than the one the app runs.
     pub engram_update: Option<crate::features::updates::UpdateOffer>,
-}
-
-impl Snapshot {
-    /// `source` is among the packages, whatever version either names.
-    pub(super) fn has_package(&self, source: &str) -> bool {
-        self.packages
-            .iter()
-            .any(|p| npm_name(&p.source) == npm_name(source))
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -184,10 +168,6 @@ pub fn read_snapshot(agent: &Path, config: &Path, cwd: &Path) -> Snapshot {
         profiles: keys(profiles_file, "profiles"),
         background_subagents: background,
         banner,
-        bridge_plan: read_json(&agent.join("claude-bridge.json"))
-            .and_then(|v| str_of(&v["provider"]["plan"])),
-        claude_accounts: crate::features::profiles::read_claude_accounts(agent),
-        claude_code: None,
         update: None,
         managed: false,
         skipped_release: None,
@@ -221,7 +201,6 @@ impl Snapshot {
         self.launcher = previous.launcher.clone();
         self.versions = previous.versions.clone();
         self.managed = previous.managed;
-        self.claude_code = previous.claude_code.clone();
         if npm_updates {
             self.update = previous.update.clone();
         }
@@ -245,7 +224,6 @@ pub(super) fn probe(spec: &pi_rpc::LaunchSpec, probed: &mut Probed) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::claude::save_bridge_plan;
     use super::{Probed, Snapshot, npm_name, read_snapshot};
     use crate::features::updates::UpdateOffer;
     use std::path::PathBuf;
@@ -262,9 +240,6 @@ mod tests {
             launcher: Some(PathBuf::from("/bin/gentle-shell")),
             versions: vec!["gentle-shell 1.0.0".into()],
             managed: true,
-            claude_code: Some(super::super::claude::ClaudeAuth::SignedIn(
-                "claude.ai".into(),
-            )),
             update: Some(offer.clone()),
             engram_update: Some(offer.clone()),
             ..Snapshot::default()
@@ -276,7 +251,6 @@ mod tests {
         assert_eq!(reread.launcher, previous.launcher);
         assert_eq!(reread.versions, previous.versions);
         assert!(reread.managed);
-        assert_eq!(reread.claude_code, previous.claude_code);
         assert_eq!(reread.update, None, "the npm path is not in use");
         assert_eq!(reread.engram_update, Some(offer.clone()));
 
@@ -288,12 +262,11 @@ mod tests {
         assert_eq!(reread.launcher, None);
         assert!(!reread.managed);
         assert!(reread.versions.is_empty());
-        assert_eq!(reread.claude_code, previous.claude_code);
     }
 
     #[test]
     fn npm_names_drop_versions() {
-        assert_eq!(npm_name("npm:pi-claude-bridge"), Some("pi-claude-bridge"));
+        assert_eq!(npm_name("npm:pi-btw"), Some("pi-btw"));
         assert_eq!(npm_name("npm:pi-web-access@0.47.0"), Some("pi-web-access"));
         assert_eq!(npm_name("npm:@scope/tool@1"), Some("@scope/tool"));
         assert_eq!(npm_name("git:github.com/a/b"), None);
@@ -303,15 +276,15 @@ mod tests {
     fn snapshot_reads_existing_configuration() {
         let root = std::env::temp_dir().join(format!("gs-settings-test-{}", std::process::id()));
         let (agent, config) = (root.join("agent"), root.join("gentle-ai"));
-        std::fs::create_dir_all(agent.join("npm/node_modules/pi-claude-bridge")).unwrap();
+        std::fs::create_dir_all(agent.join("npm/node_modules/pi-web-access")).unwrap();
         std::fs::create_dir_all(&config).unwrap();
         std::fs::write(
             agent.join("settings.json"),
-            r#"{"defaultProvider":"claude-bridge","defaultModel":"claude-opus-5-5","packages":["npm:pi-claude-bridge",{"source":"npm:pi-btw"}]}"#,
+            r#"{"defaultProvider":"anthropic","defaultModel":"claude-opus-5-5","packages":["npm:pi-web-access",{"source":"npm:pi-btw"}]}"#,
         )
         .unwrap();
         std::fs::write(
-            agent.join("npm/node_modules/pi-claude-bridge/package.json"),
+            agent.join("npm/node_modules/pi-web-access/package.json"),
             r#"{"version":"0.10.0"}"#,
         )
         .unwrap();
@@ -330,12 +303,11 @@ mod tests {
             r#"{"schema":"gentle-pi.permission-mode/v1","mode":"yolo"}"#,
         )
         .unwrap();
-        save_bridge_plan(&agent, "max").unwrap();
 
         let s = read_snapshot(&agent, &config, &root);
         assert_eq!(
             s.default_model.as_deref(),
-            Some("claude-bridge/claude-opus-5-5")
+            Some("anthropic/claude-opus-5-5")
         );
         assert_eq!(s.packages.len(), 2);
         assert_eq!(s.packages[0].version.as_deref(), Some("0.10.0"));
@@ -346,7 +318,6 @@ mod tests {
         );
         assert_eq!(s.active_profile.as_deref(), Some("claude"));
         assert_eq!(s.permission_mode.as_deref(), Some("yolo"));
-        assert_eq!(s.bridge_plan.as_deref(), Some("max"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }
