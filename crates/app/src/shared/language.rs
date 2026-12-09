@@ -135,7 +135,11 @@ mod tests {
 
         assert_eq!(starting(Some(&path), Some("es-AR")), "es");
         assert_eq!(starting(Some(&path), Some("en-US")), "en");
-        assert_eq!(starting(Some(&path), Some("fr-FR")), "en", "one the app lacks");
+        assert_eq!(
+            starting(Some(&path), Some("fr-FR")),
+            "en",
+            "one the app lacks"
+        );
         assert_eq!(starting(Some(&path), None), "en", "no system language");
         assert_eq!(starting(None, Some("es-ES")), "es", "no data folder");
 
