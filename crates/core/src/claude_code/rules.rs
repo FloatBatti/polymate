@@ -166,6 +166,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A link to nothing holds no rule, as a missing file does.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_nothing_holds_no_rule() {
+        let dir = temp("dangling");
+        let link = dir.join("settings.json");
+        std::os::unix::fs::symlink(dir.join("gone.json"), &link).unwrap();
+        assert!(!remove_allow_rule(&link, "Read").unwrap());
+        assert!(allow_rules(&link).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// On Windows a link needs Developer Mode (or an elevated process):
     /// without one the check is skipped.
     #[cfg(windows)]

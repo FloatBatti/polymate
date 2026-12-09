@@ -170,6 +170,17 @@ fn pi_content(content: &Value) -> Value {
     }
 }
 
+/// A background command as Gentle Shell's job records it.
+fn shell_job(id: &str, label: &str, status: &str, output: Option<&str>) -> Value {
+    json!({"type": "job_update", "details": {"gentleJobs": {
+        "jobId": id,
+        "kind": "bash",
+        "label": label,
+        "status": status,
+        "outputPath": output,
+    }}})
+}
+
 /// The tags Claude Code echoes a slash command as, in place of the prompt.
 const COMMAND_TAGS: [&str; 3] = ["command-name", "command-message", "command-args"];
 
@@ -429,6 +440,9 @@ pub struct Translator {
     /// Background shell commands (`Bash` with `run_in_background`) still
     /// known by task id: their label, for the job they end as.
     shell_tasks: HashMap<String, String>,
+    /// Where each background command writes its output, by task id, as the
+    /// `Bash` call's result says (`backgroundTaskId`, `outputPath`).
+    shell_output: HashMap<String, String>,
 }
 
 impl Translator {
@@ -602,16 +616,31 @@ impl Translator {
         let Some(label) = self.shell_tasks.get(id).cloned() else {
             return;
         };
+        let output = record["output_file"]
+            .as_str()
+            .or_else(|| self.shell_output.get(id).map(String::as_str))
+            .map(str::to_string);
         if status != "running" {
             self.shell_tasks.remove(id);
+            self.shell_output.remove(id);
         }
-        out.push(json!({"type": "job_update", "details": {"gentleJobs": {
-            "jobId": id,
-            "kind": "bash",
-            "label": label,
-            "status": status,
-            "outputPath": record["output_file"],
-        }}}));
+        out.push(shell_job(id, &label, status, output.as_deref()));
+    }
+
+    /// A `Bash` call's result that sent its command to the background names
+    /// where its output goes: the running job takes it, so its output can be
+    /// read while it runs.
+    fn shell_output(&mut self, result: &Value, out: &mut Vec<Value>) {
+        let (Some(id), Some(path)) = (
+            result["backgroundTaskId"].as_str(),
+            result["outputPath"].as_str(),
+        ) else {
+            return;
+        };
+        self.shell_output.insert(id.to_string(), path.to_string());
+        if let Some(label) = self.shell_tasks.get(id) {
+            out.push(shell_job(id, label, "running", Some(path)));
+        }
     }
 
     fn stream(&mut self, event: &Value, out: &mut Vec<Value>) {
@@ -776,6 +805,7 @@ impl Translator {
             );
             return;
         }
+        self.shell_output(&record["tool_use_result"], out);
         for result in results {
             let call_id = result["tool_use_id"].as_str().unwrap_or_default();
             let details = match self.calls.get(call_id) {
@@ -1525,9 +1555,15 @@ mod tests {
             )
             .is_empty()
         );
+        // The `Bash` call's result says where its output goes.
+        let told = jobs(t.record(&json!({"type": "user",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "Command running in background"}]},
+            "tool_use_result": {"backgroundTaskId": "b1", "outputPath": "/tmp/b1.output"}})));
+        assert_eq!(told[0]["status"], "running");
+        assert_eq!(told[0]["outputPath"], "/tmp/b1.output");
         let ended = jobs(
             t.record(&json!({"type": "system", "subtype": "task_notification",
-            "task_id": "b1", "status": "failed", "output_file": "/tmp/b1.output"})),
+            "task_id": "b1", "status": "failed"})),
         );
         assert_eq!(ended[0]["status"], "failed");
         assert_eq!(ended[0]["label"], "npm run dev");
