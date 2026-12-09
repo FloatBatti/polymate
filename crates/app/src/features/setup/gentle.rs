@@ -294,6 +294,24 @@ fn install_with_installer(log: &Log, words: &Words) -> Result<(), String> {
     Ok(())
 }
 
+/// CMD's switch that stops it from running programs found in the current
+/// folder. Gentle Shell's bootstrap models CMD's search itself and refuses
+/// to run while it is set; a shell the app was started from may set it.
+const CWD_SEARCH: &str = "NoDefaultCurrentDirectoryInExePath";
+
+/// The bootstrap's command: the merged PATH, stdin closed, its output
+/// piped, and none of CMD's own search switch.
+fn installer_command(bootstrap: &Path) -> std::process::Command {
+    let mut command = pi_rpc::command(bootstrap);
+    command
+        .env("PATH", pi_rpc::child_path())
+        .env_remove(CWD_SEARCH)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
 /// Run the installer's bootstrap until its wizard is done, with its output
 /// in the log. The wizard waits for the user as long as it takes. The step
 /// ends when the bootstrap exits, not when its output closes: a process it
@@ -306,13 +324,7 @@ fn run_installer(bootstrap: &Path, log: &Log, words: &Words) -> Result<(), Strin
     const QUIET: Duration = Duration::from_millis(300);
     const DRAIN_AT_MOST: Duration = Duration::from_secs(3);
     log(words.shell_installer_opening.clone());
-    let mut command = pi_rpc::command(bootstrap);
-    command
-        .env("PATH", pi_rpc::child_path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command
+    let mut child = installer_command(bootstrap)
         .spawn()
         .map_err(|e| format!("{} {WHAT}: {e}", words.error_start))?;
     let didnt_finish = |e: std::io::Error| format!("{WHAT} {} {e}", words.error_didnt_finish);
@@ -642,6 +654,24 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The bootstrap runs without CMD's cwd-search switch, which makes it
+    /// refuse to start, and with the merged PATH.
+    #[test]
+    fn the_installer_runs_without_cmd_s_cwd_search_switch() {
+        let command = installer_command(Path::new("bootstrap.cmd"));
+        let envs: Vec<_> = command.get_envs().collect();
+        assert!(
+            envs.iter()
+                .any(|(key, value)| *key == std::ffi::OsStr::new(CWD_SEARCH) && value.is_none()),
+            "{envs:?}"
+        );
+        assert!(
+            envs.iter()
+                .any(|(key, value)| *key == std::ffi::OsStr::new("PATH") && value.is_some()),
+            "{envs:?}"
+        );
     }
 
     /// The installer step ends when the bootstrap exits, even while a

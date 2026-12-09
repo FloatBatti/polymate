@@ -2987,7 +2987,7 @@
   "setup.shell.npm_installing": "Installing gentle-pi with npm…",
   "setup.shell.installed_off_path": "gentle-pi was installed, but gentle-shell still isn't on the PATH.",
   "setup.shell.at": "gentle-shell is at",
-  "setup.shell.installer.opening": "Gentle Shell's installer opens in your browser: confirm the installation there. This step finishes when the installer does; if you close the page without confirming, the installer gives up after a while of no activity.",
+  "setup.shell.installer.opening": "Gentle Shell's installer opens in your browser: keep Latest release selected and confirm the installation there. This step finishes when the installer does; if you close the page without confirming, the installer gives up after a while of no activity.",
   "setup.shell.installer.not_found": "Gentle Shell's installer finished, but the app can't find gentle-shell.",
   "setup.shell.installer.no_latest": "GitHub didn't say which Gentle Shell release is the latest.",
   "setup.shell.upgrading_prefix": "Updating Gentle Shell with",

@@ -748,12 +748,13 @@ fn latest_shell_tag(words: &Words) -> Result<String, String> {
         .header("User-Agent", USER_AGENT)
         .call()
         .map_err(|e| format!("{} {}: {e}", words.error_reach, host(&url)))?;
+    let status = response.status().as_u16();
     response
         .headers()
         .get("location")
         .and_then(|value| value.to_str().ok())
         .and_then(tag_from_location)
-        .ok_or_else(|| words.shell_installer_no_latest.clone())
+        .ok_or_else(|| format!("{} (HTTP {status})", words.shell_installer_no_latest))
 }
 
 /// The script the installer's `Install Gentle Shell.cmd` runs before it
