@@ -87,7 +87,7 @@ mod tests {
 
     #[gpui::test]
     fn the_choice_is_saved_where_init_read_it(cx: &mut gpui::TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("batrix-compaction-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("polymate-compaction-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         std::fs::write(&path, r#"{"theme":"Matrix"}"#).unwrap();
