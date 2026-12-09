@@ -24,7 +24,7 @@ use super::{COMPOSER_MAX, FileStrip, NARROW, TINY, file_tile, image_tile, number
 use crate::features::session::attachments::{self, PastedText};
 use crate::features::session::submit::{IMAGE_TOKEN_ID, SKILL_TOKEN_ID};
 use crate::features::session::{CONTEXT, SessionView, Stop};
-use crate::shared::kisses::{HEART, LIPS, noise, paint_sprite};
+use crate::shared::kisses::{ONE, ZERO, noise, paint_sprite};
 use crate::shared::language;
 use crate::shared::ui;
 use gentle_core::input_style::InputStyle;
@@ -486,8 +486,9 @@ impl SessionView {
         self.composer_pulse.is_some()
     }
 
-    /// The kisses in the air: each rises from where it was blown, swaying,
-    /// pops in small, and fades. Every fourth one is a heart. Painted in
+    /// The bits in the air: each rises from where it was blown, swaying,
+    /// pops in small, and fades. About half are `1`s, in the theme's accent,
+    /// a few dimmer, like digital rain. Painted in
     /// window coordinates, over the composer, on the live layer: while one
     /// flies it asks for the layer's next frame, and the conversation is
     /// reused from its cache.
@@ -518,24 +519,18 @@ impl SessionView {
                             from.y - px(rise * travel),
                         );
                         let grow = ui::spring((age * 3.).min(1.));
-                        let dot = (1.1 + 0.4 * noise(i, 3)) * (0.5 + 0.5 * grow);
+                        let dot = (1.6 + 0.5 * noise(i, 3)) * (0.5 + 0.5 * grow);
                         let alpha = if age > 0.55 { (1. - age) / 0.45 } else { 1. };
-                        let heart = i % 4 == 3;
-                        let (body, line) = if heart {
-                            (ui::petal(), ui::petal())
-                        } else {
-                            (
-                                hsla(340. / 360., 0.85, 0.62, 1.),
-                                hsla(340. / 360., 0.70, 0.30, 1.),
-                            )
-                        };
+                        let one = noise(i, 4) < 0.5;
+                        let glow = if noise(i, 5) < 0.3 { 0.55 } else { 1. };
+                        let color = ui::accent().opacity(alpha * glow);
                         paint_sprite(
                             window,
-                            if heart { &HEART } else { &LIPS },
+                            if one { &ONE } else { &ZERO },
                             at,
                             dot,
-                            body.opacity(alpha),
-                            line.opacity(alpha),
+                            color,
+                            color,
                         );
                     }
                     // Only the layer's copy paints: the slot's is invisible.
@@ -657,15 +652,18 @@ impl SessionView {
             .tooltip(language::text(cx, "session.composer.attach_tooltip"))
             .disabled(!ready)
             .on_click(cx.listener(|this, _, window, cx| this.pick_attachments(window, cx)));
-        // Dictation sits beside attach in every style; while it records, its
-        // line (waveform, clock) follows the microphone.
-        let attach = h_flex()
+        // Attach, dictation (while it records, its line, waveform and clock,
+        // follows the microphone), Refine and Handoff: the tools beside the
+        // draft.
+        let tools = h_flex()
             .min_w_0()
             .gap_0p5()
             .items_center()
             .child(attach)
             .child(self.render_voice_button(cx))
-            .children(self.render_voice_strip(narrow, cx));
+            .children(self.render_voice_strip(narrow, cx))
+            .child(self.render_refine(cx))
+            .child(self.render_handoff(cx));
         // The model, effort and plan chips every style keeps together.
         let controls = h_flex()
             .min_w_0()
@@ -772,7 +770,7 @@ impl SessionView {
                             .child(text)
                             .child(
                                 row()
-                                    .child(attach)
+                                    .child(tools)
                                     .child(controls)
                                     .child(spacer())
                                     .children(ring)
@@ -803,7 +801,7 @@ impl SessionView {
                                 .mx_1()
                                 .bg(ui::border()),
                         )
-                        .child(attach)
+                        .child(tools)
                         .child(spacer())
                         .children(ring)
                         .children(usage)
@@ -845,7 +843,7 @@ impl SessionView {
                                 .child("❀"),
                         )
                         .child(segment(div()).min_w_0().flex_shrink(1.).child(controls))
-                        .child(segment(div()).px_1().child(attach))
+                        .child(segment(div()).px_1().child(tools))
                         .child(spacer())
                         .children(ring)
                         .children(usage.map(|usage| {
@@ -908,7 +906,7 @@ impl SessionView {
                         // Attach and send sit centered on the last line of
                         // text: each in a box as tall as one line with the
                         // text area's padding.
-                        .child(on_text_line(attach))
+                        .child(on_text_line(tools))
                         .child(
                             v_flex()
                                 .flex_1()
@@ -948,7 +946,7 @@ impl SessionView {
                     .child(
                         row()
                             .px_0p5()
-                            .child(attach)
+                            .child(tools)
                             .child(spacer())
                             .children(ring)
                             .children(usage)
@@ -1165,6 +1163,77 @@ fn on_text_line(element: impl IntoElement) -> Div {
             .items_center()
             .child(element),
     )
+}
+
+impl SessionView {
+    /// Refine: rewrite the draft into a well-structured prompt; while it
+    /// runs, a spinner; once done, Undo (in the accent) brings the draft
+    /// back.
+    fn render_refine(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::features::session::composer_tools::RefineButton;
+        let state = self.refine_button(cx);
+        let (icon, tip, color) = match state {
+            RefineButton::Undo => (
+                IconName::Undo2,
+                "session.composer.refine_undo",
+                ui::accent(),
+            ),
+            RefineButton::Running => (
+                IconName::WandSparkles,
+                "session.composer.refining",
+                ui::accent(),
+            ),
+            RefineButton::Refine { .. } => (
+                IconName::WandSparkles,
+                "session.composer.refine",
+                ui::muted(),
+            ),
+        };
+        Button::new("composer-refine")
+            .debug_selector(|| "composer-refine".into())
+            .ghost()
+            .xsmall()
+            .text_color(color)
+            .icon(Icon::new(icon))
+            .loading(state == RefineButton::Running)
+            .tooltip(language::text(cx, tip))
+            .disabled(matches!(state, RefineButton::Refine { enabled: false }))
+            .on_click(cx.listener(|this, _, window, cx| this.press_refine(window, cx)))
+    }
+
+    /// Handoff: the agent writes `handoff.md` for a fresh conversation,
+    /// asked out of the chat; it spins until the agent answers, then Start
+    /// fresh (in the accent) opens the next conversation.
+    fn render_handoff(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let waiting = self.handoff_waiting();
+        let handoff = Button::new("composer-handoff")
+            .debug_selector(|| "composer-handoff".into())
+            .ghost()
+            .xsmall()
+            .text_color(if waiting { ui::accent() } else { ui::muted() })
+            .icon(Icon::new(IconName::NotebookPen))
+            .loading(waiting)
+            .tooltip(language::text(cx, "session.composer.handoff"))
+            .disabled(!self.handoff_ready())
+            .on_click(cx.listener(|this, _, _, cx| this.send_handoff(cx)));
+        let fresh = self.handoff_written().then(|| {
+            Button::new("composer-start-fresh")
+                .debug_selector(|| "composer-start-fresh".into())
+                .ghost()
+                .xsmall()
+                .text_color(ui::accent())
+                .icon(Icon::new(IconName::Eraser))
+                .label(language::text(cx, "session.composer.start_fresh"))
+                .tooltip(language::text(cx, "session.composer.start_fresh_tooltip"))
+                .on_click(cx.listener(|this, _, window, cx| this.start_fresh(window, cx)))
+        });
+        h_flex()
+            .flex_none()
+            .gap_0p5()
+            .items_center()
+            .child(handoff)
+            .children(fresh)
+    }
 }
 
 /// The × in an attachment's top-right corner.

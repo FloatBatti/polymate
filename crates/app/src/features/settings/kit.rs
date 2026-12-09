@@ -11,8 +11,9 @@ use gentle_core::kit::{
     Action, CUSTOM_PRESET, Choices, Event, EventKind, Installed, SkillOption, State,
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -24,6 +25,27 @@ use crate::shared::{language, ui};
 
 /// Output lines kept on screen.
 const LOG_KEEP: usize = 400;
+
+/// The element ids of one Discard and Save row. Each section's row needs
+/// its own: two buttons with one id share their click state, and the second
+/// one's clicks are lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SaveRow {
+    discard: &'static str,
+    save: &'static str,
+}
+
+/// The row under "Your choices".
+const CHOICES_ROW: SaveRow = SaveRow {
+    discard: "poly-discard-choices",
+    save: "poly-save-choices",
+};
+
+/// The row under the subagents' models.
+const MODELS_ROW: SaveRow = SaveRow {
+    discard: "poly-discard-models",
+    save: "poly-save-models",
+};
 
 /// Each subagent's model and effort pickers (ids must be static).
 const MODEL_IDS: [&str; 12] = [
@@ -76,8 +98,12 @@ pub(super) struct KitUi {
     /// The action running, by its label.
     job: Option<String>,
     log: Vec<Event>,
-    /// The last save's or action's outcome: its text and whether it went well.
+    /// The last action's outcome, under the actions: its text and whether
+    /// it went well.
     note: Option<(String, bool)>,
+    /// The last save's outcome, beside Save: the button sits far below the
+    /// actions, so its answer is shown where it was pressed.
+    saved: Option<(String, bool)>,
     task: Option<Task<()>>,
 }
 
@@ -103,6 +129,18 @@ impl KitUi {
             _ => false,
         }
     }
+
+    /// A save ended with `outcome`; the last action's note stays.
+    fn finish_save(&mut self, outcome: (String, bool)) {
+        self.saving = false;
+        self.saved = Some(outcome);
+    }
+
+    /// Something new was edited or started: earlier outcomes no longer apply.
+    fn forget_outcomes(&mut self) {
+        self.note = None;
+        self.saved = None;
+    }
 }
 
 impl SettingsView {
@@ -127,7 +165,7 @@ impl SettingsView {
             return;
         }
         self.kit.profile = Some(id);
-        self.kit.note = None;
+        self.kit.forget_outcomes();
         self.kit.log.clear();
         self.load_kit(cx);
     }
@@ -208,11 +246,11 @@ impl SettingsView {
         };
         let draft = self.kit.draft.get_or_insert_with(|| state.choices.clone());
         edit(draft, &state);
-        self.kit.note = None;
+        self.kit.forget_outcomes();
         cx.notify();
     }
 
-    fn save_kit(&mut self, cx: &mut Context<Self>) {
+    fn save_kit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(Ok(found)), Some(draft)) = (&self.kit.found, &self.kit.draft) else {
             return;
         };
@@ -227,20 +265,27 @@ impl SettingsView {
         let project = self.kit_project();
         let language = language::code(cx);
         self.kit.saving = true;
-        self.kit.task = Some(cx.spawn(async move |this, cx| {
+        self.kit.saved = None;
+        self.kit.task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { found.save(&draft, project.as_deref(), &language) })
                 .await;
-            let _ = this.update(cx, |this, cx| {
-                this.kit.saving = false;
-                this.kit.note = Some(match result {
+            let _ = this.update_in(cx, |this, window, cx| {
+                let outcome = match result {
                     Ok(_) => (language::text(cx, "settings.kit.saved"), true),
                     Err(error) => (
                         format!("{} {error}", language::text(cx, "settings.kit.save_failed")),
                         false,
                     ),
-                });
+                };
+                let toast = if outcome.1 {
+                    Notification::success(outcome.0.clone())
+                } else {
+                    Notification::warning(outcome.0.clone())
+                };
+                window.push_notification(toast, cx);
+                this.kit.finish_save(outcome);
                 this.load_kit(cx);
             });
         }));
@@ -260,7 +305,7 @@ impl SettingsView {
         }
         self.kit.job = Some(label.clone());
         self.kit.log.clear();
-        self.kit.note = None;
+        self.kit.forget_outcomes();
         let project = self.kit_project();
         let language = language::code(cx);
         let reload = action.changes_state();
@@ -762,7 +807,7 @@ impl SettingsView {
                 ));
             }
         }
-        section.child(self.kit_save_row(cx))
+        section.child(self.kit_save_row(CHOICES_ROW, cx))
     }
 
     /// The subagents' model preset and, for the custom one, each agent's
@@ -867,34 +912,48 @@ impl SettingsView {
                     }),
             ));
         }
-        section.child(self.kit_save_row(cx))
+        section.child(self.kit_save_row(MODELS_ROW, cx))
     }
 
-    fn kit_save_row(&self, cx: &mut Context<Self>) -> Div {
+    /// Discard and Save under a section; `ids` are the row's own (see
+    /// [`SaveRow`]).
+    fn kit_save_row(&self, ids: SaveRow, cx: &mut Context<Self>) -> Div {
         let ui = &self.kit;
-        actions()
-            .mt_3()
+        let buttons = actions()
             .when(ui.edited(), |d| {
                 d.child(self.kit_button(
-                    "poly-discard",
+                    ids.discard,
                     IconName::Undo2,
                     language::text(cx, "settings.kit.discard"),
                     cx,
                     |this, cx| {
                         this.kit.draft = None;
+                        this.kit.forget_outcomes();
                         cx.notify();
                     },
                 ))
             })
             .child(
-                ActionButton::new("poly-save")
+                ActionButton::new(ids.save)
                     .small()
                     .primary()
                     .icon(Icon::new(IconName::Save))
                     .label(language::text(cx, "settings.kit.save"))
+                    .loading(ui.saving)
                     .disabled(!ui.edited() || ui.busy())
-                    .on_click(cx.listener(|this, _, _, cx| this.save_kit(cx))),
-            )
+                    .on_click(cx.listener(|this, _, window, cx| this.save_kit(window, cx))),
+            );
+        v_flex()
+            .mt_3()
+            .gap_2()
+            .child(buttons)
+            .when_some(ui.saved.clone(), |d, (text, ok)| {
+                d.child(
+                    div()
+                        .debug_selector(|| "kit-save-outcome".into())
+                        .child(note(if ok { Tone::Success } else { Tone::Danger }, text)),
+                )
+            })
     }
 }
 
@@ -1084,9 +1143,22 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        Mark, initial_profile, kept_profile, profile_ready, skill_groups, skill_marks,
-        with_profile_in,
+        CHOICES_ROW, KitUi, MODELS_ROW, Mark, initial_profile, kept_profile, profile_ready,
+        skill_groups, skill_marks, with_profile_in,
     };
+
+    #[test]
+    fn each_save_row_has_ids_of_its_own() {
+        let ids = [
+            CHOICES_ROW.discard,
+            CHOICES_ROW.save,
+            MODELS_ROW.discard,
+            MODELS_ROW.save,
+        ];
+        for (i, id) in ids.iter().enumerate() {
+            assert!(!ids[i + 1..].contains(id), "{id} is used twice");
+        }
+    }
     use crate::features::claude_profile::Profile;
     use crate::features::kit::Kit;
     use gentle_core::kit::{Installed, SkillInstalled, SkillOption};
@@ -1199,6 +1271,31 @@ mod tests {
         assert_eq!(untracked[0].state, "settings.kit.installed.untracked");
         assert_eq!(untracked[0].good, Some(false));
         assert!(marks(None).is_empty());
+    }
+
+    #[test]
+    fn a_save_reports_beside_save_and_keeps_the_last_action_s_note() {
+        let mut ui = KitUi {
+            saving: true,
+            note: Some(("Check: failed".into(), false)),
+            ..KitUi::default()
+        };
+        ui.finish_save(("Choices saved.".into(), true));
+        assert!(!ui.saving);
+        assert_eq!(ui.saved, Some(("Choices saved.".to_string(), true)));
+        assert_eq!(ui.note, Some(("Check: failed".to_string(), false)));
+    }
+
+    #[test]
+    fn a_new_edit_or_action_clears_both_outcomes() {
+        let mut ui = KitUi {
+            saved: Some(("Choices saved.".into(), true)),
+            note: Some(("Check: done".into(), true)),
+            ..KitUi::default()
+        };
+        ui.forget_outcomes();
+        assert_eq!(ui.saved, None);
+        assert_eq!(ui.note, None);
     }
 
     #[test]

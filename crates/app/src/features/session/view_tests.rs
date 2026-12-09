@@ -7165,3 +7165,147 @@ fn a_snapshot_of_another_conversation_resets_the_view(cx: &mut TestAppContext) {
     snapshot(cx, "d", &finished);
     assert!(kept(cx));
 }
+
+/// Refine replaces the draft with the model's rewrite; the button then
+/// reads Undo and brings the draft back, until the rewrite is edited.
+#[gpui::test]
+fn a_refined_draft_can_be_undone(cx: &mut TestAppContext) {
+    use super::composer_tools::RefineButton;
+    let (view, cx) = tab(cx);
+    type_in_composer(&view, cx, "arreglá el login");
+    view.update_in(cx, |view, window, cx| {
+        view.finish_refine(
+            "arreglá el login",
+            Some("```markdown\n# Objetivo\nArreglar el login.\n```"),
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "# Objetivo\nArreglar el login.");
+    let state = view.read_with(cx, |view, cx| view.refine_button(cx));
+    assert_eq!(state, RefineButton::Undo);
+    click(cx, "composer-refine");
+    assert_eq!(composer_text(&view, cx), "arreglá el login");
+
+    // Edited after the rewrite: the button refines again.
+    view.update_in(cx, |view, window, cx| {
+        view.finish_refine("arreglá el login", Some("Arreglar el login."), window, cx);
+    });
+    type_in_composer(&view, cx, "Arreglar el login y el registro.");
+    let state = view.read_with(cx, |view, cx| view.refine_button(cx));
+    assert!(matches!(state, RefineButton::Refine { .. }), "{state:?}");
+}
+
+/// A rewrite that fails, or arrives after the draft changed, leaves the
+/// draft as the person has it, and says why.
+#[gpui::test]
+fn a_failed_or_stale_refine_keeps_the_draft(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_tab(cx);
+    type_in_composer(&view, cx, "fix it");
+    view.update_in(cx, |view, window, cx| {
+        view.finish_refine("fix it", None, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "fix it");
+    assert_eq!(warnings(cx), 1, "the failure is shown");
+    type_in_composer(&view, cx, "fix it now");
+    view.update_in(cx, |view, window, cx| {
+        view.finish_refine("fix it", Some("Fix the bug."), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "fix it now");
+    assert_eq!(warnings(cx), 2, "so is the kept draft");
+}
+
+/// Refine and Handoff sit beside Attach; neither can run before the
+/// agent is up.
+#[gpui::test]
+fn refine_and_handoff_wait_for_the_agent(cx: &mut TestAppContext) {
+    use super::composer_tools::RefineButton;
+    let (view, cx) = tab(cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("composer-refine").is_some());
+    assert!(cx.debug_bounds("composer-handoff").is_some());
+    type_in_composer(&view, cx, "fix it");
+    let (refine, handoff) = view.read_with(cx, |view, cx| {
+        (view.refine_button(cx), view.handoff_ready())
+    });
+    assert_eq!(refine, RefineButton::Refine { enabled: false });
+    assert!(!handoff);
+}
+
+/// After Handoff, the button waits for the agent; once the agent answered,
+/// Start fresh opens a new conversation with the composer asking it to
+/// continue from handoff.md.
+#[gpui::test]
+fn a_written_handoff_offers_a_fresh_start(cx: &mut TestAppContext) {
+    use super::composer_tools::Handoff;
+    let (view, cx) = tab(cx);
+    view.update(cx, |view, cx| {
+        view.handoff = Handoff::Asked {
+            items: view.transcript.items.len(),
+        };
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| view.handoff_waiting()));
+    assert!(
+        cx.debug_bounds("composer-start-fresh").is_none(),
+        "not before the answer"
+    );
+    view.update(cx, |view, cx| {
+        view.transcript.notice(
+            gentle_core::transcript::NoticeLevel::Info,
+            "handoff.md is written.".into(),
+        );
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |view, _| view.handoff_waiting()));
+    click(cx, "composer-start-fresh");
+    assert_eq!(
+        composer_text(&view, cx),
+        "Read handoff.md and continue the work from where it left off."
+    );
+    assert!(view.read_with(cx, |view, _| view.handoff == Handoff::None));
+    assert!(cx.debug_bounds("composer-start-fresh").is_none());
+}
+
+/// On a Claude Code tab, Start fresh restarts Claude Code without resuming
+/// the conversation, and the old one leaves the screen.
+#[gpui::test]
+fn a_fresh_start_on_claude_code_resumes_nothing(cx: &mut TestAppContext) {
+    use super::composer_tools::Handoff;
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let starts = Rc::new(std::cell::Cell::new(0));
+    cx.update(|cx| cx.set_global(super::InertTestBackend(starts.clone())));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = SessionView::new(std::env::temp_dir(), None, window, cx, false);
+        view.set_engine(pi_rpc::Engine::Claude);
+        view.backend.started = true;
+        view
+    });
+    view.update_in(cx, |view, window, cx| {
+        view.backend.claude_session = Some("s1".into());
+        view.transcript.notice(
+            gentle_core::transcript::NoticeLevel::Info,
+            "handoff.md is written.".into(),
+        );
+        view.handoff = Handoff::Asked { items: 0 };
+        view.start_fresh(window, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.backend.claude_session, None);
+        assert!(view.transcript.items.is_empty());
+    });
+    assert_eq!(starts.get(), 1, "Claude Code started again");
+    assert_eq!(
+        composer_text(&view, cx),
+        "Read handoff.md and continue the work from where it left off."
+    );
+}

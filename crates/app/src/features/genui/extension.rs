@@ -35,3 +35,28 @@ pub(crate) fn write_if_changed(path: &Path, text: &str) -> Option<()> {
     }
     Some(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::SOURCE;
+
+    /// The Handoff button's prompt reaches Pi through the extension's
+    /// command, kept in the conversation unseen.
+    #[test]
+    fn the_extension_keeps_hidden_prompts_out_of_the_chat() {
+        let command = format!(
+            "const PROMPT_COMMAND = \"{}\";",
+            gentle_core::hidden_prompt::COMMAND
+        );
+        let message = format!(
+            "const PROMPT_MESSAGE = \"{}\";",
+            gentle_core::hidden_prompt::MESSAGE
+        );
+        assert!(SOURCE.contains(&command), "{command}");
+        assert!(SOURCE.contains(&message), "{message}");
+        assert!(SOURCE.contains("pi.registerCommand(PROMPT_COMMAND, {"));
+        assert!(
+            SOURCE.contains("{ customType: PROMPT_MESSAGE, display: false, content: text.trim() }")
+        );
+    }
+}

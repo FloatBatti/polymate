@@ -16,6 +16,10 @@ const EVENT_COMMAND = "gentle-ui:event";
 const OUTCOME_WIDGET = "gentle-ui.outcome";
 // Model context an html page shares: held until the next turn starts.
 const CONTEXT_MESSAGE = "gentle-ui.context";
+// A prompt the app sends out of the chat (the Handoff button):
+// `/gentle-ui:prompt {"text"}`, kept in the conversation unseen.
+const PROMPT_COMMAND = "gentle-ui:prompt";
+const PROMPT_MESSAGE = "gentle-ui.prompt";
 // Agent UI (the app's Configuration): how readily the agent uses the tool.
 // GENTLE_UI_MODE at launch, `/gentle-ui:event {"op":"mode","mode"}` live.
 const MODE_ENV = "GENTLE_UI_MODE";
@@ -2443,6 +2447,26 @@ export default function gentleUi(pi: ExtensionAPI) {
 			if (signal?.aborted) onAbort();
 			else signal?.addEventListener("abort", onAbort, { once: true });
 			return await promise;
+		},
+	});
+
+	pi.registerCommand(PROMPT_COMMAND, {
+		description: "Gentle Shell app: a prompt for the agent that stays out of the chat (sent by the app)",
+		handler: async (args, ctx) => {
+			let text: unknown;
+			try {
+				text = (JSON.parse(args.trim()) as { text?: unknown }).text;
+			} catch {
+				text = undefined;
+			}
+			if (typeof text !== "string" || text.trim() === "") {
+				ctx.ui.notify("gentle_ui: a hidden prompt needs its text", "error");
+				return;
+			}
+			pi.sendMessage(
+				{ customType: PROMPT_MESSAGE, display: false, content: text.trim() },
+				ctx.isIdle() ? { triggerTurn: true } : { deliverAs: "steer" },
+			);
 		},
 	});
 

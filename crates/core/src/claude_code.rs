@@ -770,7 +770,10 @@ pub fn transcript_messages(text: &str) -> Vec<Value> {
                     .filter(|block| block["type"] == "tool_result")
                     .collect();
                 if results.is_empty() {
-                    if record["isMeta"] == true {
+                    // The Handoff button's prompt was sent out of the chat.
+                    if record["isMeta"] == true
+                        || content.as_str().is_some_and(crate::handoff::is_prompt)
+                    {
                         continue;
                     }
                     let content = match (content, typed_command(content)) {
@@ -1454,6 +1457,29 @@ mod tests {
         assert_eq!(messages[0]["content"][1]["name"], "bash");
         assert_eq!(messages[1]["details"], json!({"surface": 1}));
         assert_eq!(messages.len(), 2, "the Bash call has no result");
+    }
+
+    /// The Handoff button's prompt went out of the chat: a restored
+    /// conversation leaves it out too, and keeps the agent's reply.
+    #[test]
+    fn a_restored_conversation_leaves_the_handoff_prompt_out() {
+        let records = [
+            json!({"type": "user", "message": {"role": "user", "content": "Fix the login."}}),
+            json!({"type": "user", "message": {"role": "user", "content": crate::handoff::prompt()}}),
+            // One sent by an earlier version, worded differently after its opening.
+            json!({"type": "user", "message": {"role": "user",
+                "content": format!("{} Write handoff.md.", crate::handoff::OPENING)}}),
+            json!({"type": "assistant", "message": {"id": "m1", "role": "assistant",
+                "content": [{"type": "text", "text": "handoff.md is written."}]}}),
+        ];
+        let text: Vec<String> = records.iter().map(Value::to_string).collect();
+        let messages = transcript_messages(&text.join(
+            "
+",
+        ));
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert_eq!(messages[0]["content"], "Fix the login.");
+        assert_eq!(messages[1]["role"], "assistant");
     }
 
     #[test]
