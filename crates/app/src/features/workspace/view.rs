@@ -719,12 +719,21 @@ impl Workspace {
                                 ui::action_keys(&OpenSessions, None, cx),
                                 |this, window, cx| this.open_sessions(window, cx),
                             ))
+                            // Each sign-in screen opens what it names,
+                            // whatever engine the active tab runs.
+                            .item(entry(
+                                IconName::KeyRound,
+                                language::text(cx, "workspace.screens.claude_profiles"),
+                                language::text(cx, "workspace.screens.claude_profiles_why"),
+                                None,
+                                |this, window, cx| this.open_claude_profiles(window, cx),
+                            ))
                             .item(entry(
                                 IconName::KeyRound,
                                 language::text(cx, "workspace.screens.providers"),
                                 language::text(cx, "workspace.screens.providers_why"),
-                                ui::action_keys(&OpenProviders, None, cx),
-                                |this, window, cx| this.open_providers(window, cx),
+                                None,
+                                |this, window, cx| this.open_gentle_providers(window, cx),
                             ))
                     })
                     .on_open_change(|open, window, cx| {

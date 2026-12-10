@@ -31,7 +31,13 @@ use sources::{Branch, list_branches};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaletteAction {
+    /// The active tab's sign-in: Claude profiles on a Claude Code tab,
+    /// Gentle Shell's Providers otherwise (the rail's key).
     Providers,
+    /// Configuration on the Claude profiles page, whatever the active tab.
+    ClaudeProfiles,
+    /// Gentle Shell's Providers, whatever the active tab.
+    GentleProviders,
     Profiles,
     Sessions,
     Usage,
