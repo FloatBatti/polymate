@@ -1578,6 +1578,22 @@ impl Server {
                 self.apply_web(enabled, port);
                 Ok(None)
             }
+            // Asks this machine's Tailscale, which may take seconds: on a
+            // thread of its own, so the shared connection never waits.
+            DeviceMessage::PhoneSetup { run } => {
+                only_here("set up phone access")?;
+                let url = {
+                    let web = self.web.lock().unwrap();
+                    web.running.as_ref().map(|running| {
+                        format!("http://127.0.0.1:{}/{}", running.port, running.prefix)
+                    })
+                };
+                self.answer_apart(number, "phone-setup", move |_| {
+                    crate::tailnet::phone_setup(run, url.as_deref()).to_json()
+                })
+                .map(|()| None)
+                .map_err(|error| format!("could not ask Tailscale: {error}"))
+            }
             DeviceMessage::MakeHost { machines } => {
                 owner("make this machine the host")?;
                 self.change_role(|role| role.make_host(machines))

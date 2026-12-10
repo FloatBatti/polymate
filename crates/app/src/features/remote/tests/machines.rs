@@ -866,8 +866,63 @@ mod host_role {
         assert_eq!(saved(&scratch), [home]);
     }
 
+    /// A phone setup asked as this machine's server goes, or refused by a
+    /// server too old for it, isn't left checking (its buttons would stay
+    /// disabled): it is asked afresh once the server is back, and the
+    /// refusal shows on the phone card rather than under Paired devices.
     #[gpui_kit::test]
-    fn a_windows_machine_is_not_offered_as_host(cx: &mut TestAppContext) {
+    fn a_phone_setup_is_not_left_checking(cx: &mut TestAppContext) {
+        use super::super::super::{
+            ask_phone_setup, heard_from_this_machine, this_machine_connected, this_machine_lost,
+        };
+        let scratch = Scratch::new("machines-phone-setup");
+        start(&scratch, cx);
+        let asking = |cx: &mut TestAppContext| {
+            cx.update(|cx| super::super::super::get(cx).unwrap().phone_asking())
+        };
+        let (here, from_here) = recorded();
+        cx.update(|cx| super::super::super::serve_this_machine(here, Vec::new(), cx));
+        cx.update(|cx| ask_phone_setup(None, cx));
+        assert!(sent(&from_here, "phone_setup").is_some());
+        assert!(asking(cx));
+        cx.update(this_machine_lost);
+        assert!(!asking(cx));
+        // Back, it is asked again by itself, since the card asked before.
+        let (back, from_back) = recorded();
+        cx.update(|cx| this_machine_connected(&back, cx));
+        assert!(sent(&from_back, "phone_setup").is_some());
+        assert!(asking(cx));
+        cx.update(this_machine_lost);
+
+        let (here, from_here) = recorded();
+        cx.update(|cx| super::super::super::serve_this_machine(here, Vec::new(), cx));
+        cx.update(|cx| ask_phone_setup(None, cx));
+        assert!(sent(&from_here, "phone_setup").is_some());
+        assert!(asking(cx));
+        // One check at a time, and a refusal of something else doesn't end it.
+        cx.update(|cx| ask_phone_setup(None, cx));
+        assert_eq!(sent(&from_here, "phone_setup"), None);
+        let unrelated = json!({"type": "error", "message": "no such device"});
+        assert!(cx.update(|cx| heard_from_this_machine(&unrelated, cx)));
+        assert!(asking(cx));
+        let refused = json!({"type": "error", "message": "unknown message type \"phone_setup\""});
+        assert!(cx.update(|cx| heard_from_this_machine(&refused, cx)));
+        assert!(!asking(cx));
+        // It shows on the phone card, not under Paired devices.
+        cx.update(|cx| {
+            let remote = super::super::super::get(cx).unwrap();
+            assert_eq!(remote.devices_error(), Some("no such device"));
+            assert_eq!(
+                remote.phone_error(),
+                Some("unknown message type \"phone_setup\"")
+            );
+        });
+    }
+
+    /// A Windows machine is offered with its warning, and made host as any
+    /// other once the person asks.
+    #[gpui_kit::test]
+    fn a_windows_machine_is_made_host_with_its_warning(cx: &mut TestAppContext) {
         let scratch = Scratch::new("machines-windows-host");
         start(&scratch, cx);
         let (pc, from_pc) = server("pc", "windows", cx);
@@ -878,9 +933,11 @@ mod host_role {
                 remote_machines::HostOffer::Windows
             )
         });
-        assert!(cx.update(|cx| make_host(&pc.fingerprint, cx)).is_err());
-        assert_eq!(sent(&from_pc, "make_host"), None);
-        assert_eq!(host(cx), None);
+        cx.update(|cx| make_host(&pc.fingerprint, cx)).unwrap();
+        let made = sent(&from_pc, "make_host").expect("make_host to the Windows machine");
+        let kept = json!({"type": "machines", "host": true, "machines": made["machines"]});
+        answer(&pc, kept, cx);
+        assert_eq!(host(cx), Some(pc.fingerprint.clone()));
     }
 }
 
