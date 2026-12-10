@@ -621,6 +621,7 @@ impl Workspace {
             }
             LayoutTool::Tower => self.shown_tower().is_some(),
             LayoutTool::Docs => matches!(self.overlay, Some((Overlay::Docs(_), _))),
+            LayoutTool::Poly => matches!(self.overlay, Some((Overlay::Poly(_), _))),
             LayoutTool::Usage => matches!(self.overlay, Some((Overlay::Usage(_), _))),
             LayoutTool::Profiles => matches!(self.overlay, Some((Overlay::Profiles(_), _))),
             LayoutTool::Sessions => matches!(self.overlay, Some((Overlay::Sessions(_), _))),
@@ -655,6 +656,7 @@ impl Workspace {
         let selected = self.shortcut_selected(tool, cx);
         let action = match tool {
             LayoutTool::Docs => PaletteAction::Docs,
+            LayoutTool::Poly => PaletteAction::Poly,
             LayoutTool::Devices => PaletteAction::Devices,
             LayoutTool::Usage => PaletteAction::Usage,
             LayoutTool::Tower => PaletteAction::Screen(Screen::Tower),

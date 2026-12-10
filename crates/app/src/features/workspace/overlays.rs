@@ -32,6 +32,8 @@ impl Workspace {
             // Their query took the keyboard as they were built.
             Overlay::Palette(_) | Overlay::Explorer(_) => {}
             Overlay::Review(view) => view.focus_handle(cx).focus(window, cx),
+            // The question field, so typing goes straight to Poly.
+            Overlay::Poly(view) => view.focus_handle(cx).focus(window, cx),
             Overlay::Welcome(view) => view.read(cx).focus_handle().clone().focus(window, cx),
             // No focusable root of their own: the workspace's, which the
             // root tracks while an overlay is shown.
@@ -227,6 +229,7 @@ impl Workspace {
             PaletteAction::Usage => self.open_usage(window, cx),
             PaletteAction::Memory => self.open_memory(None, Default::default(), window, cx),
             PaletteAction::Docs => self.open_docs(window, cx),
+            PaletteAction::Poly => self.open_poly(window, cx),
             PaletteAction::History => {
                 let cwd = self.active_cwd(cx);
                 self.open_history(cwd, window, cx)
@@ -1318,6 +1321,44 @@ impl Workspace {
             .into_iter()
             .chain(self.sessions())
             .find_map(|s| s.read(cx).skill_dir(crate::features::docs::SKILL))
+    }
+
+    /// Poly, the help assistant, on the engine of the tab in front (with
+    /// no agent in that tab, the one new tabs open on, from the window's
+    /// folder).
+    pub(super) fn open_poly(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let front = self.shown_session().map(|session| {
+            let session = session.read(cx);
+            crate::features::poly::FrontAgent {
+                claude: session.claude(),
+                cwd: session.cwd().clone(),
+                model: session
+                    .current_model()
+                    .map(|(provider, id, _)| format!("{provider}/{id}")),
+                remote: session.is_remote(),
+            }
+        });
+        // A remote tab's folder is a path on the other machine: this
+        // computer's workspace folder picks the Claude profile instead.
+        let cwd = if front.as_ref().is_some_and(|front| front.remote) {
+            self.root()
+        } else {
+            self.active_cwd(cx)
+        };
+        let engine = crate::features::poly::engine_for(
+            front,
+            cwd,
+            pi_rpc::Engine::for_new_tabs().is_claude(),
+        );
+        let view = cx.new(|cx| PolyView::new(engine, window, cx));
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, event: &PolyEvent, window, cx| match event {
+                PolyEvent::Close => this.close_overlay(window, cx),
+            },
+        );
+        self.show_overlay(Overlay::Poly(view), subscription, window, cx);
     }
 
     pub(super) fn open_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {

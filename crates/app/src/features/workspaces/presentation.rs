@@ -21,10 +21,11 @@ pub enum LayoutTool {
     Sessions,
     Providers,
     Configuration,
+    Poly,
 }
 
 impl LayoutTool {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Files,
         Self::Git,
         Self::History,
@@ -38,6 +39,7 @@ impl LayoutTool {
         Self::Sessions,
         Self::Providers,
         Self::Configuration,
+        Self::Poly,
     ];
     /// The text key of its name, in the interface language (`language::text`).
     pub fn label_key(self) -> &'static str {
@@ -55,6 +57,7 @@ impl LayoutTool {
             Self::Sessions => "settings.appearance.layout.tool.sessions",
             Self::Providers => "settings.appearance.layout.tool.providers",
             Self::Configuration => "settings.appearance.layout.tool.configuration",
+            Self::Poly => "settings.appearance.layout.tool.poly",
         }
     }
     pub fn icon(self) -> IconName {
@@ -72,6 +75,7 @@ impl LayoutTool {
             Self::Sessions => IconName::RotateCcwClock,
             Self::Providers => IconName::KeyRound,
             Self::Configuration => IconName::Settings,
+            Self::Poly => IconName::Bird,
         }
     }
     pub fn docked(self) -> bool {
