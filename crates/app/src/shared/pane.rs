@@ -44,6 +44,14 @@ pub struct AskAgent {
     pub prompt: String,
 }
 
+/// Open a new agent tab working in `cwd` (a folder chosen in the file
+/// tree, or in the palette's folder picker).
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = gentle, no_json)]
+pub struct OpenAgentAt {
+    pub cwd: PathBuf,
+}
+
 /// Open a terminal pane in `cwd`, beside the focused pane.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = gentle, no_json)]

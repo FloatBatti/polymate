@@ -45,6 +45,8 @@ pub enum PaletteAction {
     Docs,
     /// Poly, the help assistant.
     Poly,
+    /// A new agent tab in a folder the user picks.
+    TabInFolder,
     History,
     Devices,
     Settings,

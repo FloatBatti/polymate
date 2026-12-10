@@ -230,6 +230,7 @@ impl Workspace {
             PaletteAction::Memory => self.open_memory(None, Default::default(), window, cx),
             PaletteAction::Docs => self.open_docs(window, cx),
             PaletteAction::Poly => self.open_poly(window, cx),
+            PaletteAction::TabInFolder => self.new_tab_in_folder(window, cx),
             PaletteAction::History => {
                 let cwd = self.active_cwd(cx);
                 self.open_history(cwd, window, cx)

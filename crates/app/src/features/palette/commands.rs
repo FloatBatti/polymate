@@ -67,6 +67,12 @@ pub(super) fn screen_rows(tab_layout: TabLayout, claude: bool, cx: &App) -> Vec<
             PaletteAction::Docs,
         ),
         row(
+            IconName::FolderOpen,
+            t("palette.commands.tab_in_folder"),
+            t("palette.commands.tab_in_folder_why"),
+            PaletteAction::TabInFolder,
+        ),
+        row(
             IconName::Bird,
             t("palette.commands.poly"),
             t("palette.commands.poly_why"),
