@@ -48,15 +48,15 @@ pub struct PolyView {
     input: Entity<TextareaState>,
     scroll: ScrollHandle,
     task: Option<Task<()>>,
-    focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<PolyEvent> for PolyView {}
 
 impl Focusable for PolyView {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+    /// The question field.
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.focus_handle(cx)
     }
 }
 
@@ -74,14 +74,12 @@ impl PolyView {
                     this.submit(window, cx);
                 }
             });
-        input.update(cx, |input, cx| input.focus(window, cx));
         Self {
             engine,
             exchanges: Vec::new(),
             input,
             scroll: ScrollHandle::new(),
             task: None,
-            focus: cx.focus_handle(),
             _subscriptions: vec![subscription],
         }
     }
@@ -268,7 +266,6 @@ impl Render for PolyView {
             panel
                 .w_full()
                 .max_w(rems(760. / 16.))
-                .track_focus(&self.focus)
                 .child(
                     ui::screen_header()
                         .child(Icon::new(IconName::Bird).small().text_color(ui::accent()))

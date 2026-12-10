@@ -32,6 +32,8 @@ impl Workspace {
             // Their query took the keyboard as they were built.
             Overlay::Palette(_) | Overlay::Explorer(_) => {}
             Overlay::Review(view) => view.focus_handle(cx).focus(window, cx),
+            // The question field, so typing goes straight to Poly.
+            Overlay::Poly(view) => view.focus_handle(cx).focus(window, cx),
             Overlay::Welcome(view) => view.read(cx).focus_handle().clone().focus(window, cx),
             // No focusable root of their own: the workspace's, which the
             // root tracks while an overlay is shown.
