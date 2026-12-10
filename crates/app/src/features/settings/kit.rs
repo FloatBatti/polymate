@@ -12,6 +12,7 @@ use gentle_core::kit::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -98,9 +99,10 @@ pub(super) struct KitUi {
     /// The action running, by its label.
     job: Option<String>,
     log: Vec<Event>,
-    /// The last action's outcome, under the actions: its text and whether
-    /// it went well.
-    note: Option<(String, bool)>,
+    /// Keeps the log at its newest line while an action runs.
+    log_scroll: ScrollHandle,
+    /// The last action's outcome, under the actions: its text and tone.
+    note: Option<(String, Tone)>,
     /// The last save's outcome, beside Save: the button sits far below the
     /// actions, so its answer is shown where it was pressed.
     saved: Option<(String, bool)>,
@@ -235,7 +237,7 @@ impl SettingsView {
         if profile_ready(found) {
             return true;
         }
-        self.kit.note = Some((language::text(cx, "settings.kit.no_profile"), false));
+        self.kit.note = Some((language::text(cx, "settings.kit.no_profile"), Tone::Danger));
         cx.notify();
         false
     }
@@ -309,6 +311,7 @@ impl SettingsView {
         let project = self.kit_project();
         let language = language::code(cx);
         let reload = action.changes_state();
+        let check = matches!(action, Action::Doctor);
         let (tx, rx) = async_channel::unbounded::<Event>();
         self.kit.task = Some(cx.spawn(async move |this, cx| {
             let done = cx.background_executor().spawn(async move {
@@ -317,8 +320,15 @@ impl SettingsView {
                 };
                 found.run(&action, project.as_deref(), &language, &send)
             });
+            // A check's differences, counted apart from the log, which keeps
+            // only its last lines.
+            let mut differences = 0;
             while let Ok(event) = rx.recv().await {
+                if event.kind == EventKind::Drift {
+                    differences += 1;
+                }
                 let alive = this.update(cx, |this, cx| {
+                    this.kit.log_scroll.scroll_to_bottom();
                     let log = &mut this.kit.log;
                     log.push(event);
                     let extra = log.len().saturating_sub(LOG_KEEP);
@@ -332,19 +342,13 @@ impl SettingsView {
             let result = done.await;
             let _ = this.update(cx, |this, cx| {
                 this.kit.job = None;
-                this.kit.note = Some(match result {
-                    Ok(()) => (
-                        format!("{label}: {}", language::text(cx, "settings.kit.finished")),
-                        true,
-                    ),
-                    Err(error) => (
-                        format!(
-                            "{label}: {} ({error})",
-                            language::text(cx, "settings.kit.failed")
-                        ),
-                        false,
-                    ),
-                });
+                this.kit.log_scroll.scroll_to_bottom();
+                let words = NoteWords {
+                    finished: language::text(cx, "settings.kit.finished"),
+                    failed: language::text(cx, "settings.kit.failed"),
+                    differences: language::text(cx, "settings.kit.differences"),
+                };
+                this.kit.note = Some(action_note(&label, check, &result, differences, &words));
                 if reload {
                     this.load_kit(cx);
                 } else {
@@ -646,13 +650,11 @@ impl SettingsView {
                     .child(format!("{job}…")),
             )
         })
-        .when(!ui.log.is_empty(), |d| d.child(log_view(&ui.log)))
-        .when_some(ui.note.clone(), |d, (text, ok)| {
-            d.child(
-                div()
-                    .pt_2()
-                    .child(note(if ok { Tone::Success } else { Tone::Danger }, text)),
-            )
+        .when(!ui.log.is_empty(), |d| {
+            d.child(log_view(&ui.log, &ui.log_scroll))
+        })
+        .when_some(ui.note.clone(), |d, (text, tone)| {
+            d.child(div().pt_2().child(note(tone, text)))
         })
     }
 
@@ -1098,16 +1100,56 @@ fn group_title(text: String) -> Div {
         .child(text)
 }
 
-/// The action's output, one line per event, colored by kind.
-fn log_view(log: &[Event]) -> impl IntoElement {
+/// What an action's note says once it ends. A check (`doctor`) that ends
+/// with exit 1 after reporting `differences` found them, which Install
+/// brings in line: a warning, not a failure. Anything else that ends badly
+/// failed.
+struct NoteWords {
+    finished: String,
+    failed: String,
+    /// With `{}` for the count.
+    differences: String,
+}
+
+fn action_note(
+    label: &str,
+    check: bool,
+    result: &Result<(), String>,
+    differences: usize,
+    words: &NoteWords,
+) -> (String, Tone) {
+    match result {
+        Ok(()) => (format!("{label}: {}", words.finished), Tone::Success),
+        Err(error) if check && differences > 0 && error == "exit 1" => (
+            format!(
+                "{label}: {}",
+                words.differences.replace("{}", &differences.to_string())
+            ),
+            Tone::Warning,
+        ),
+        Err(error) => (format!("{label}: {} ({error})", words.failed), Tone::Danger),
+    }
+}
+
+/// The action's output, one line per event, colored by kind, with a
+/// scrollbar; `scroll` follows the newest line.
+fn log_view(log: &[Event], scroll: &ScrollHandle) -> impl IntoElement {
+    div()
+        .relative()
+        .mt_2()
+        .child(log_lines(log, scroll))
+        .vertical_scrollbar(scroll)
+}
+
+fn log_lines(log: &[Event], scroll: &ScrollHandle) -> impl IntoElement {
     ui::well_box()
         .id("poly-log")
-        .mt_2()
         .px_3()
         .py_2()
         .gap_0p5()
         .max_h(rems(22.))
         .overflow_y_scroll()
+        .track_scroll(scroll)
         .text_xs()
         .font_family(ui::mono())
         .children(log.iter().map(|event| {
@@ -1143,8 +1185,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        CHOICES_ROW, KitUi, MODELS_ROW, Mark, initial_profile, kept_profile, profile_ready,
-        skill_groups, skill_marks, with_profile_in,
+        CHOICES_ROW, KitUi, MODELS_ROW, Mark, NoteWords, Tone, action_note, initial_profile,
+        kept_profile, profile_ready, skill_groups, skill_marks, with_profile_in,
     };
 
     #[test]
@@ -1277,20 +1319,58 @@ mod tests {
     fn a_save_reports_beside_save_and_keeps_the_last_action_s_note() {
         let mut ui = KitUi {
             saving: true,
-            note: Some(("Check: failed".into(), false)),
+            note: Some(("Check: failed".into(), Tone::Danger)),
             ..KitUi::default()
         };
         ui.finish_save(("Choices saved.".into(), true));
         assert!(!ui.saving);
         assert_eq!(ui.saved, Some(("Choices saved.".to_string(), true)));
-        assert_eq!(ui.note, Some(("Check: failed".to_string(), false)));
+        assert_eq!(ui.note, Some(("Check: failed".to_string(), Tone::Danger)));
+    }
+
+    /// A check that finds differences says how many and that Install fixes
+    /// them, as a warning; a check that breaks, or any other action that
+    /// ends badly, still failed.
+    #[test]
+    fn a_check_with_differences_is_not_a_failure() {
+        let words = NoteWords {
+            finished: "finished.".into(),
+            failed: "failed".into(),
+            differences: "found {} difference(s); Install brings them in line.".into(),
+        };
+        let exit_1: Result<(), String> = Err("exit 1".into());
+        assert_eq!(
+            action_note("Check", true, &exit_1, 2, &words),
+            (
+                "Check: found 2 difference(s); Install brings them in line.".to_string(),
+                Tone::Warning
+            )
+        );
+        assert_eq!(
+            action_note("Check", true, &Ok(()), 0, &words),
+            ("Check: finished.".to_string(), Tone::Success)
+        );
+        // Exit 1 with nothing reported: the check itself broke.
+        assert_eq!(
+            action_note("Check", true, &exit_1, 0, &words),
+            ("Check: failed (exit 1)".to_string(), Tone::Danger)
+        );
+        // Install never reports differences as its outcome.
+        assert_eq!(
+            action_note("Install", false, &exit_1, 3, &words),
+            ("Install: failed (exit 1)".to_string(), Tone::Danger)
+        );
+        assert_eq!(
+            action_note("Check", true, &Err("exit 2".into()), 3, &words).1,
+            Tone::Danger
+        );
     }
 
     #[test]
     fn a_new_edit_or_action_clears_both_outcomes() {
         let mut ui = KitUi {
             saved: Some(("Choices saved.".into(), true)),
-            note: Some(("Check: done".into(), true)),
+            note: Some(("Check: done".into(), Tone::Success)),
             ..KitUi::default()
         };
         ui.forget_outcomes();
