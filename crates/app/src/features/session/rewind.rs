@@ -121,8 +121,8 @@ impl SessionView {
                                 agent.fork_pending = false;
                                 agent.note(error, cx);
                             }
-                            Ok(target) if files => agent.rewind_files(target, mark, cx),
-                            Ok(target) => agent.finish_rewind(target, mark, cx),
+                            Ok(target) if files => agent.rewind_files(target, ix, mark, cx),
+                            Ok(target) => agent.finish_rewind(target, ix, mark, cx),
                         }
                     },
                 );
@@ -133,7 +133,7 @@ impl SessionView {
     /// Put the files back as they were at the target's message, then go on
     /// from it; when Claude Code refuses, nothing is rewound and the tab
     /// says why.
-    fn rewind_files(&mut self, target: Target, mark: Mark, cx: &mut Context<Self>) {
+    fn rewind_files(&mut self, target: Target, ix: usize, mark: Mark, cx: &mut Context<Self>) {
         use pi_rpc::claude::RewindFailure;
         let cwd = self.cwd.clone();
         let (session, entry) = (target.session.clone(), target.entry.clone());
@@ -146,7 +146,7 @@ impl SessionView {
         cx.spawn(async move |this, cx| {
             let result = run.await;
             let _ = this.update(cx, move |agent, cx| match result {
-                Ok(()) => agent.finish_rewind(target, mark, cx),
+                Ok(()) => agent.finish_rewind(target, ix, mark, cx),
                 Err(failure) => {
                     if agent.backend.starts == mark.starts {
                         agent.fork_pending = false;
@@ -166,7 +166,9 @@ impl SessionView {
         .detach();
     }
 
-    fn finish_rewind(&mut self, target: Target, mark: Mark, cx: &mut Context<Self>) {
+    /// Go on from the target, the conversation shown before message `ix`
+    /// staying on screen while Claude Code restarts.
+    fn finish_rewind(&mut self, target: Target, ix: usize, mark: Mark, cx: &mut Context<Self>) {
         if self.rewind_mark() != mark {
             self.rewind_interrupted(&mark, cx);
             return;
@@ -177,7 +179,7 @@ impl SessionView {
             session, at, text, ..
         } = target;
         self.in_window(cx, move |agent, window, cx| {
-            agent.branch_claude(session, at, window, cx);
+            agent.rewind_claude(session, at, ix, window, cx);
             // What was typed meanwhile stays: the message goes back only
             // into an empty composer.
             if agent.composer.read(cx).value().is_empty() {
@@ -271,8 +273,115 @@ fn target(data: &Value) -> Option<Target> {
 
 #[cfg(test)]
 mod tests {
-    use super::{message_entry, target};
+    use super::{Target, message_entry, target};
+    use gentle_core::transcript::Item;
     use serde_json::json;
+
+    /// A Claude Code tab for a rewind, showing three exchanges.
+    fn claude_tab(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        gpui::Entity<super::SessionView>,
+        &mut gpui::VisualTestContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let starts = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| cx.set_global(super::super::InertTestBackend(starts)));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = super::SessionView::new(std::env::temp_dir(), None, window, cx, false);
+            view.set_engine(pi_rpc::Engine::Claude);
+            view
+        });
+        view.update(cx, |view, _| {
+            let answer = |text: &str| json!({"role": "assistant", "content": [{"type": "text", "text": text}]});
+            view.transcript.load_messages(&[
+                json!({"role": "user", "content": "one"}),
+                answer("first answer"),
+                json!({"role": "user", "content": "two"}),
+                answer("second answer"),
+                json!({"role": "user", "content": "three"}),
+                answer("third answer"),
+            ]);
+        });
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    fn users(items: &[Item]) -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                Item::User { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Rewinding to before a message keeps the conversation before it on
+    /// screen while Claude Code restarts (never an empty tab), and puts
+    /// the message back in the composer.
+    #[gpui::test]
+    fn a_rewind_keeps_the_messages_before_the_one_chosen(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = claude_tab(cx);
+        view.update(cx, |view, cx| {
+            view.expanded.insert(1);
+            view.expanded.insert(3);
+            let mark = view.rewind_mark();
+            view.fork_pending = true;
+            let target = Target {
+                session: "s1".into(),
+                at: Some("a1".into()),
+                entry: "u2".into(),
+                text: "two".into(),
+            };
+            view.finish_rewind(target, 2, mark, cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            assert_eq!(view.transcript.items.len(), 2, "the messages before it");
+            assert_eq!(users(&view.transcript.items), ["one"]);
+            assert!(
+                matches!(&view.transcript.items[1], Item::Assistant { .. }),
+                "its answer stays"
+            );
+            assert!(view.expanded.contains(&1));
+            assert!(!view.expanded.contains(&3), "state of a message cut goes");
+            assert_eq!(view.composer.read(cx).value().to_string(), "two");
+            assert_eq!(view.backend.claude_session.as_deref(), Some("s1"));
+            assert_eq!(view.backend.claude_branch.as_deref(), Some("a1"));
+            assert!(!view.fork_pending);
+
+            // Claude Code's saved messages then replace the ones kept.
+            let preload = super::super::state::Preload::Off;
+            view.conversation_answered(
+                preload,
+                &[
+                    json!({"role": "user", "content": "one"}),
+                    json!({"role": "assistant", "content": [{"type": "text", "text": "saved"}]}),
+                ],
+            );
+            assert_eq!(users(&view.transcript.items), ["one"]);
+            assert!(matches!(
+                &view.transcript.items[1],
+                Item::Assistant { blocks, .. }
+                    if blocks == &[gentle_core::transcript::Block::Text("saved".into())]
+            ));
+        });
+    }
+
+    /// `/fork` (the other way into `branch_claude`) still starts the view
+    /// over: the original reopens elsewhere.
+    #[gpui::test]
+    fn a_fork_still_clears_the_conversation_shown(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = claude_tab(cx);
+        view.update_in(cx, |view, window, cx| {
+            view.branch_claude("s1".into(), Some("a1".into()), window, cx);
+            assert!(view.transcript.items.is_empty());
+        });
+    }
 
     /// A rewind the tab moved on from stops: it releases the tab only on
     /// the backend it began on, and the choice under a message goes with

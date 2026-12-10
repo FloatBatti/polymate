@@ -443,12 +443,40 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.branch_claude_keeping(session, at, None, window, cx);
+    }
+
+    /// `branch_claude` for a rewind to before item `keep`, a message you
+    /// sent: the items before it stay on screen while Claude Code restarts
+    /// (never an empty tab), and its saved messages then replace them.
+    pub(super) fn rewind_claude(
+        &mut self,
+        session: String,
+        at: Option<String>,
+        keep: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.branch_claude_keeping(session, at, Some(keep), window, cx);
+    }
+
+    fn branch_claude_keeping(
+        &mut self,
+        session: String,
+        at: Option<String>,
+        keep: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.backend.restart_pending = false;
         self.backend.pending_session = None;
         self.session_file = None;
         self.backend.claude_session = at.is_some().then_some(session);
         self.backend.claude_branch = at;
-        self.reset_conversation();
+        match keep {
+            Some(keep) => self.cut_conversation(keep),
+            None => self.reset_conversation(),
+        }
         self.start(window, cx);
     }
 
@@ -1045,11 +1073,37 @@ impl SessionView {
     /// Forget the conversation shown, for another one on the same backend.
     pub(super) fn reset_conversation(&mut self) {
         self.transcript = Transcript::default();
+        self.markdown.clear();
+        self.expanded.clear();
+        self.forget_conversation_state();
+    }
+
+    /// Keep only the items before `keep`, a message you sent, with what the
+    /// view derived from them; the rest of the conversation's state goes as
+    /// in `reset_conversation`. Anything else at `keep` (the list changed
+    /// since) starts the view over instead.
+    fn cut_conversation(&mut self, keep: usize) {
+        if !matches!(
+            self.transcript.items.get(keep),
+            Some(gentle_core::transcript::Item::User { .. })
+        ) {
+            self.reset_conversation();
+            return;
+        }
+        self.transcript.truncate(keep);
+        self.markdown.retain(|&(ix, _), _| ix < keep);
+        self.expanded.retain(|&ix| ix < keep);
+        self.expanded_code.retain(|&(ix, _, _)| ix < keep);
+        self.tool_paths.retain(|&ix, _| ix < keep);
+        self.forget_conversation_state();
+    }
+
+    /// What `reset_conversation` forgets beyond the items themselves: the
+    /// turn's live state, tasks, activity, name and session stats.
+    fn forget_conversation_state(&mut self) {
         self.rewind_ask = None;
         self.handoff = super::composer_tools::Handoff::None;
         self.backend.preload = Preload::Off;
-        self.markdown.clear();
-        self.expanded.clear();
         self.todo.apply(Vec::new());
         self.activity.jobs.clear();
         self.activity.phase = None;

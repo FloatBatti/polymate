@@ -509,6 +509,19 @@ impl Transcript {
         }
     }
 
+    /// Keep only the first `len` items (a rewind to before item `len`):
+    /// nothing streams or runs anymore, and the items kept stay as they
+    /// are, so the view redraws only from the cut.
+    pub fn truncate(&mut self, len: usize) {
+        if len >= self.items.len() {
+            return;
+        }
+        self.interrupt();
+        self.items.truncate(len);
+        self.last_usage = None;
+        self.touch(len);
+    }
+
     /// Replace the conversation with persisted messages (`get_messages`).
     pub fn load_messages(&mut self, messages: &[Value]) {
         self.items.clear();
@@ -1303,6 +1316,40 @@ mod tests {
         ));
         assert!(matches!(t.items[shell], Item::Shell { running: false, .. }));
         assert_eq!(t.take_dirty().map(|d| d.from), Some(0));
+    }
+
+    #[test]
+    fn truncate_keeps_the_items_before_and_reports_the_cut() {
+        let mut t = Transcript::default();
+        t.load_messages(&[
+            json!({"role":"user","content":"one"}),
+            json!({"role":"assistant","content":[{"type":"text","text":"a"}]}),
+            json!({"role":"user","content":"two"}),
+            json!({"role":"assistant","content":[{"type":"text","text":"b"}]}),
+        ]);
+        t.apply(
+            &json!({"type":"tool_execution_start","toolCallId":"x","toolName":"bash","args":{}}),
+        );
+        t.start_shell("ls".into());
+        t.running = true;
+        t.take_dirty();
+        t.truncate(2);
+        assert_eq!(t.items.len(), 2);
+        assert!(matches!(&t.items[0], Item::User { text, .. } if text == "one"));
+        assert!(!t.running);
+        assert_eq!(t.streaming_item(), None);
+        assert_eq!(t.running_tools(), 0);
+        assert!(!t.shells_running());
+        assert_eq!(
+            t.take_dirty(),
+            Some(Dirty {
+                from: 2,
+                reset: false
+            }),
+            "the kept items stay as they are"
+        );
+        t.truncate(5);
+        assert_eq!(t.items.len(), 2, "nothing past the end to cut");
     }
 
     #[test]
