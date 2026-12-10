@@ -357,15 +357,20 @@ impl Render for PolyView {
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(PolyEvent::Close))),
                         ),
                 )
+                // The panel's height is its content's, up to the screen's:
+                // the log shrinks inside it as a flex item, so it scrolls
+                // once the conversation is taller than the screen (a
+                // percentage height there would grow with it instead).
                 .child(
-                    div()
+                    v_flex()
                         .relative()
                         .flex_1()
                         .min_h_0()
                         .child(
                             v_flex()
                                 .id("poly-log")
-                                .size_full()
+                                .flex_1()
+                                .min_h_0()
                                 .overflow_y_scroll()
                                 .track_scroll(&self.scroll)
                                 .px_4()
