@@ -2685,7 +2685,8 @@ mod tests {
         Tab {
             id,
             pinned: false,
-            state: TabState::Unbuilt(SavedTab {
+            parent: None,
+            state: TabState::Unbuilt(Box::new(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
                     engine: None,
                     claude_transcript: None,
@@ -2695,11 +2696,13 @@ mod tests {
                     session: None,
                     title: Some(served.into()),
                     served: Some(served.into()),
+                    claude_fork: None,
                 }),
                 pinned: false,
                 focused: 0,
                 stamps: Default::default(),
-            }),
+                parent: None,
+            })),
         }
     }
 
@@ -3063,7 +3066,8 @@ mod tests {
         space.tabs.push(Tab {
             id: 1,
             pinned: false,
-            state: TabState::Unbuilt(SavedTab {
+            parent: None,
+            state: TabState::Unbuilt(Box::new(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
                     engine: None,
                     claude_transcript: None,
@@ -3073,11 +3077,13 @@ mod tests {
                     session: None,
                     title: Some("held".into()),
                     served: Some("held".into()),
+                    claude_fork: None,
                 }),
                 pinned: false,
                 focused: 0,
                 stamps: Default::default(),
-            }),
+                parent: None,
+            })),
         });
         let (workspace, mut cx) = drawn_workspace(cx, space, 1280., 1.);
         let (store, dir) = (scratch.0.join("settings.json"), scratch.0.join("remote"));
@@ -3765,7 +3771,8 @@ mod tests {
         space.tabs.push(Tab {
             id: 1,
             pinned: false,
-            state: TabState::Unbuilt(SavedTab {
+            parent: None,
+            state: TabState::Unbuilt(Box::new(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
                     kind: PaneKind::Agent,
                     cwd: root.clone(),
@@ -3775,11 +3782,13 @@ mod tests {
                     served: None,
                     engine: None,
                     claude_transcript: None,
+                    claude_fork: None,
                 }),
                 pinned: false,
                 focused: 0,
                 stamps: Default::default(),
-            }),
+                parent: None,
+            })),
         });
         cx.update(|cx| {
             cx.set_global(crate::features::session::InertTestBackend(
@@ -4163,7 +4172,8 @@ mod tests {
         space.tabs.push(Tab {
             id: 1,
             pinned: false,
-            state: TabState::Unbuilt(SavedTab {
+            parent: None,
+            state: TabState::Unbuilt(Box::new(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
                     kind: PaneKind::Agent,
                     cwd: root.clone(),
@@ -4173,11 +4183,13 @@ mod tests {
                     served: None,
                     engine: None,
                     claude_transcript: None,
+                    claude_fork: None,
                 }),
                 pinned: false,
                 focused: 0,
                 stamps: Default::default(),
-            }),
+                parent: None,
+            })),
         });
         cx.update(|cx| {
             cx.set_global(crate::features::session::InertTestBackend(
@@ -4283,6 +4295,7 @@ mod tests {
                 served: None,
                 engine: None,
                 claude_transcript: None,
+                claude_fork: None,
             })
         };
         let mut space = Space::new("app".into(), root.clone());
@@ -4301,12 +4314,14 @@ mod tests {
             space.tabs.push(Tab {
                 id,
                 pinned: false,
-                state: TabState::Unbuilt(SavedTab {
+                parent: None,
+                state: TabState::Unbuilt(Box::new(SavedTab {
                     layout,
                     pinned: false,
                     focused: 0,
                     stamps: Default::default(),
-                }),
+                    parent: None,
+                })),
             });
         }
         cx.update(|cx| {
@@ -4579,7 +4594,8 @@ mod tests {
         space.tabs.push(Tab {
             id: 1,
             pinned: false,
-            state: TabState::Unbuilt(SavedTab {
+            parent: None,
+            state: TabState::Unbuilt(Box::new(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
                     kind: PaneKind::Agent,
                     cwd: root.clone(),
@@ -4589,11 +4605,13 @@ mod tests {
                     served: None,
                     engine: None,
                     claude_transcript: None,
+                    claude_fork: None,
                 }),
                 pinned: false,
                 focused: 0,
                 stamps: Default::default(),
-            }),
+                parent: None,
+            })),
         });
         cx.update(|cx| {
             cx.set_global(crate::features::session::InertTestBackend(

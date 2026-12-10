@@ -6,7 +6,7 @@
 //! workspace's folder list after the workspaces.
 
 use super::machines::Detached;
-use super::parts::INDENT;
+use super::parts::{INDENT, fork_indent};
 use gentle_core::remote_machines::Placement;
 
 /// Tallest one workspace's tab list grows in the Accordion (at 100%)
@@ -76,7 +76,7 @@ impl Workspace {
                 ));
             }
             for tab in &tabs {
-                guide = guide.child(self.tab_row(tab, INDENT - 14., cx));
+                guide = guide.child(self.tab_row(tab, INDENT - 14. + fork_indent(tab.depth), cx));
                 if tab.panes > 1 {
                     guide = guide.children(self.split_sidebar_rows(tab, cx));
                 }

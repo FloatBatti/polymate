@@ -365,6 +365,110 @@ pub fn next_stamp(last: u64, now_ms: u64) -> u64 {
 /// saved order, then the rest by `order`, newest first. Equal stamps keep
 /// their saved order.
 pub fn tab_display_order(tabs: &[(bool, TabStamps)], order: TabOrder) -> Vec<usize> {
+    tab_display_order_with_parents(tabs, &[], order)
+}
+
+/// [`tab_tree_order`]'s positions alone.
+pub fn tab_display_order_with_parents(
+    tabs: &[(bool, TabStamps)],
+    parents: &[Option<usize>],
+    order: TabOrder,
+) -> Vec<usize> {
+    tab_tree_order(tabs, parents, order)
+        .into_iter()
+        .map(|row| row.index)
+        .collect()
+}
+
+/// One tab as drawn: its position in the saved list and how many
+/// generations of forks it sits under (0: a root).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TabRow {
+    pub index: usize,
+    pub depth: usize,
+}
+
+/// The order a workspace's tabs are drawn in when some were forked from
+/// others: `parents[i]` is the position of the tab `tabs[i]` was forked
+/// from (missing entries: none). The roots go as [`tab_display_order`]
+/// puts them; each is followed by its children in their list order (the
+/// newest last), each child by its own, depth first. A pinned child of an
+/// unpinned tab, a parent that isn't in the list, the tab itself, or a
+/// link that loops back, make a root: every tab is drawn exactly once.
+pub fn tab_tree_order(
+    tabs: &[(bool, TabStamps)],
+    parents: &[Option<usize>],
+    order: TabOrder,
+) -> Vec<TabRow> {
+    let len = tabs.len();
+    let mut parent: Vec<Option<usize>> = (0..len)
+        .map(|i| {
+            parents
+                .get(i)
+                .copied()
+                .flatten()
+                .filter(|&p| p < len && p != i && !(tabs[i].0 && !tabs[p].0))
+        })
+        .collect();
+    // Break any loop at the link that closes it.
+    for start in 0..len {
+        let mut seen = HashSet::from([start]);
+        let mut at = start;
+        while let Some(up) = parent[at] {
+            if !seen.insert(up) {
+                parent[at] = None;
+                break;
+            }
+            at = up;
+        }
+    }
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); len];
+    let mut roots = Vec::new();
+    for (i, up) in parent.iter().enumerate() {
+        match up {
+            Some(up) => children[*up].push(i),
+            None => roots.push(i),
+        }
+    }
+    let root_tabs: Vec<(bool, TabStamps)> = roots.iter().map(|&i| tabs[i]).collect();
+    let mut rows = Vec::with_capacity(len);
+    for at in flat_display_order(&root_tabs, order) {
+        let mut stack = vec![(roots[at], 0)];
+        while let Some((index, depth)) = stack.pop() {
+            rows.push(TabRow { index, depth });
+            stack.extend(
+                children[index]
+                    .iter()
+                    .rev()
+                    .map(|&child| (child, depth + 1)),
+            );
+        }
+    }
+    rows
+}
+
+/// The parent a tab keeps once tabs closed: `parent` while `present`, else
+/// the closest of its ancestors still present (`known` holds the parent each
+/// tab had), else none.
+pub fn surviving_parent(
+    parent: Option<usize>,
+    present: impl Fn(usize) -> bool,
+    known: &std::collections::HashMap<usize, Option<usize>>,
+) -> Option<usize> {
+    let mut seen = HashSet::new();
+    let mut at = parent?;
+    loop {
+        if present(at) {
+            return Some(at);
+        }
+        if !seen.insert(at) {
+            return None;
+        }
+        at = (*known.get(&at)?)?;
+    }
+}
+
+fn flat_display_order(tabs: &[(bool, TabStamps)], order: TabOrder) -> Vec<usize> {
     let mut indices: Vec<usize> = (0..tabs.len()).collect();
     indices.sort_by(|&a, &b| {
         let ((pinned_a, stamps_a), (pinned_b, stamps_b)) = (tabs[a], tabs[b]);
@@ -876,6 +980,122 @@ mod tab_order_tests {
         for order in TabOrder::ALL {
             assert_eq!(tab_display_order(&tabs, order), vec![2, 0, 1]);
         }
+    }
+
+    fn rows(rows: &[(usize, usize)]) -> Vec<TabRow> {
+        rows.iter()
+            .map(|&(index, depth)| TabRow { index, depth })
+            .collect()
+    }
+
+    /// Without parents the tree order is the flat order, every row a root.
+    #[test]
+    fn without_parents_the_tree_order_is_the_flat_order() {
+        let tabs = [
+            (true, stamps(1, 90)),
+            (false, stamps(3, 10)),
+            (false, stamps(4, 50)),
+            (true, stamps(2, 0)),
+        ];
+        for order in TabOrder::ALL {
+            let flat = tab_display_order(&tabs, order);
+            let tree = tab_tree_order(&tabs, &[None; 4], order);
+            assert_eq!(tree.iter().map(|row| row.index).collect::<Vec<_>>(), flat);
+            assert!(tree.iter().all(|row| row.depth == 0));
+            assert_eq!(tab_tree_order(&tabs, &[], order), tree, "no links given");
+        }
+    }
+
+    /// A child is drawn right under its parent, children in their list
+    /// order (the newest last), grandchildren under them; the family keeps
+    /// its root's place, whatever the children's own stamps.
+    #[test]
+    fn children_follow_their_parent_depth_first() {
+        let tabs = [
+            (false, stamps(1, 0)),  // 0: root, oldest
+            (false, stamps(2, 0)),  // 1: root
+            (false, stamps(3, 99)), // 2: child of 0, busiest of all
+            (false, stamps(4, 0)),  // 3: child of 2
+            (false, stamps(5, 0)),  // 4: second child of 0
+        ];
+        let parents = [None, None, Some(0), Some(2), Some(0)];
+        assert_eq!(
+            tab_tree_order(&tabs, &parents, TabOrder::Opened),
+            rows(&[(1, 0), (0, 0), (2, 1), (3, 2), (4, 1)])
+        );
+        assert_eq!(
+            tab_display_order_with_parents(&tabs, &parents, TabOrder::Opened),
+            vec![1, 0, 2, 3, 4]
+        );
+    }
+
+    /// A pinned child of an unpinned parent is a root among the pinned tabs;
+    /// an unpinned child of a pinned parent stays under it.
+    #[test]
+    fn a_pinned_child_of_an_unpinned_parent_is_a_root() {
+        let tabs = [
+            (false, stamps(1, 0)), // 0
+            (true, stamps(2, 0)),  // 1: pinned child of 0
+            (true, stamps(3, 0)),  // 2: pinned root
+            (false, stamps(4, 0)), // 3: unpinned child of 2
+        ];
+        let parents = [None, Some(0), None, Some(2)];
+        assert_eq!(
+            tab_tree_order(&tabs, &parents, TabOrder::Opened),
+            rows(&[(1, 0), (2, 0), (3, 1), (0, 0)])
+        );
+    }
+
+    /// A parent that isn't in the list, or the tab itself, makes a root.
+    #[test]
+    fn a_missing_parent_makes_a_root() {
+        let tabs = [(false, stamps(1, 0)), (false, stamps(2, 0))];
+        assert_eq!(
+            tab_tree_order(&tabs, &[Some(7), Some(1)], TabOrder::Opened),
+            rows(&[(1, 0), (0, 0)])
+        );
+    }
+
+    /// Links that loop never hide a tab nor loop forever: the loop breaks
+    /// and every tab is drawn once.
+    #[test]
+    fn a_loop_of_parents_still_draws_every_tab_once() {
+        let tabs = [
+            (false, stamps(1, 0)),
+            (false, stamps(2, 0)),
+            (false, stamps(3, 0)),
+            (false, stamps(4, 0)),
+        ];
+        // 0 → 1 → 2 → 0, and 3 hangs off the loop.
+        let parents = [Some(1), Some(2), Some(0), Some(0)];
+        let tree = tab_tree_order(&tabs, &parents, TabOrder::Opened);
+        let mut drawn: Vec<usize> = tree.iter().map(|row| row.index).collect();
+        drawn.sort_unstable();
+        assert_eq!(drawn, vec![0, 1, 2, 3]);
+        assert!(tree.iter().any(|row| row.depth == 0));
+        // A tab pointing at itself.
+        assert_eq!(
+            tab_tree_order(&tabs[..1], &[Some(0)], TabOrder::Opened),
+            rows(&[(0, 0)])
+        );
+    }
+
+    /// A closed tab's children go to its own parent, or become roots.
+    #[test]
+    fn orphans_climb_to_the_closest_ancestor_still_open() {
+        let known = std::collections::HashMap::from([(1, Some(0)), (2, Some(1)), (5, None)]);
+        let present = |id: usize| [0, 3, 4].contains(&id);
+        // 3's parent 2 closed, and 2's parent 1 too: 3 goes to 0.
+        assert_eq!(surviving_parent(Some(2), present, &known), Some(0));
+        // 4's parent 5 was a root: 4 becomes one.
+        assert_eq!(surviving_parent(Some(5), present, &known), None);
+        // A parent still open stays; an unknown one is dropped.
+        assert_eq!(surviving_parent(Some(0), present, &known), Some(0));
+        assert_eq!(surviving_parent(Some(9), present, &known), None);
+        assert_eq!(surviving_parent(None, present, &known), None);
+        // A loop among closed tabs ends.
+        let looped = std::collections::HashMap::from([(1, Some(2)), (2, Some(1))]);
+        assert_eq!(surviving_parent(Some(1), present, &looped), None);
     }
 
     #[test]
