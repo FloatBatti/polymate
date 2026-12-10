@@ -2,15 +2,34 @@
 //! tab in front, as the composer's Refine runs it. Claude Code runs
 //! `claude -p` with that folder's Claude profile; Gentle Shell runs in
 //! print mode. Neither can read a file, run a command or change anything.
+//! Both run from a neutral folder ([`neutral_folder`]), never the tab's
+//! project, with hooks, project settings and context files off, so nothing
+//! of the user's runs and no project's instructions reach the answer. A
+//! call ends when the user stops it ([`run`]).
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use gentle_core::poly::{self, Section, Turn};
 
 /// How long one call may take.
 const CALL_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// How often a running call checks whether it was stopped or ended.
+const POLL: Duration = Duration::from_millis(100);
+
+/// After a call exits, how long to wait for its stdout to close: a process
+/// it left in the background may hold the pipe open for good.
+const DRAIN_GRACE: Duration = Duration::from_millis(200);
+
+/// Claude Code's settings for Poly's calls, on top of the profile's: no
+/// hook runs.
+const CLAUDE_SETTINGS: &str = r#"{"disableAllHooks":true}"#;
 
 /// The Claude Code models: a quick one picks the sections, a stronger one
 /// answers.
@@ -55,18 +74,25 @@ pub fn sections() -> &'static [Section] {
 pub enum Failure {
     /// The engine is not installed or set up here.
     Missing,
-    /// It ran past [`CALL_TIMEOUT`] or could not start.
+    /// It ran past [`CALL_TIMEOUT`].
     NoAnswer,
+    /// It could not start (or its request could not be written), with the
+    /// error.
+    NotStarted(String),
+    /// The user stopped it.
+    Stopped,
     /// It ended badly, with what it said.
     Failed(String),
 }
 
-/// Poly's answer to `question`. Blocking: call off the UI thread.
+/// Poly's answer to `question`; setting `cancel` stops it. Blocking: call
+/// off the UI thread.
 pub fn answer(
     engine: &Engine,
     snapshot: &str,
     history: &[Turn],
     question: &str,
+    cancel: &AtomicBool,
 ) -> Result<String, Failure> {
     let docs = sections();
     let toc = poly::table_of_contents(docs);
@@ -74,12 +100,17 @@ pub fn answer(
         engine,
         Step::Route,
         &poly::route_prompt(&toc, snapshot, history, question),
+        cancel,
     )?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(Failure::Stopped);
+    }
     let picked = poly::parse_route(&routed, docs);
     let reply = call(
         engine,
         Step::Answer,
         &poly::answer_prompt(&picked, snapshot, history, question),
+        cancel,
     )?;
     let reply = reply.trim();
     if reply.is_empty() {
@@ -94,14 +125,19 @@ enum Step {
     Answer,
 }
 
-fn call(engine: &Engine, step: Step, request: &str) -> Result<String, Failure> {
+fn call(
+    engine: &Engine,
+    step: Step,
+    request: &str,
+    cancel: &AtomicBool,
+) -> Result<String, Failure> {
     let mut command = match engine {
         Engine::Claude { cwd } => claude_command(cwd, step, request)?,
         Engine::Gentle { cwd, model } => gentle_command(cwd, model.as_deref(), request)?,
     };
     let errors = ErrorsFile::new();
     command.stderr(errors.stdio());
-    let (ok, out) = pi_rpc::output_within(&mut command, CALL_TIMEOUT).ok_or(Failure::NoAnswer)?;
+    let (ok, out) = run(&mut command, CALL_TIMEOUT, cancel)?;
     if ok {
         Ok(out)
     } else {
@@ -117,18 +153,93 @@ fn call(engine: &Engine, step: Step, request: &str) -> Result<String, Failure> {
     }
 }
 
+/// `command` run with its stdout read, ended (with what it started) when
+/// `cancel` is set or it runs past `timeout`: whether it succeeded and
+/// what it printed. Stdout is read on a thread of its own, so a full pipe
+/// never blocks it, and the child is checked every [`POLL`].
+fn run(
+    command: &mut Command,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<(bool, String), Failure> {
+    // Its own process group, so a stop ends what it started too.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    let mut child = command
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|error| Failure::NotStarted(error.to_string()))?;
+    // Ends with the app at the latest (Windows; elsewhere a no-op).
+    pi_rpc::contain(&child);
+    let Some(mut stdout) = child.stdout.take() else {
+        pi_rpc::kill_tree(&mut child);
+        return Err(Failure::NotStarted("no output pipe".into()));
+    };
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        while let Ok(n) = stdout.read(&mut buf) {
+            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = Instant::now() + timeout;
+    let mut out = Vec::new();
+    let status = loop {
+        while let Ok(chunk) = rx.try_recv() {
+            out.extend_from_slice(&chunk);
+        }
+        if cancel.load(Ordering::SeqCst) {
+            pi_rpc::kill_tree(&mut child);
+            return Err(Failure::Stopped);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => {
+                pi_rpc::kill_tree(&mut child);
+                return Err(Failure::NoAnswer);
+            }
+            Ok(None) => std::thread::sleep(POLL),
+            Err(error) => {
+                pi_rpc::kill_tree(&mut child);
+                return Err(Failure::Failed(error.to_string()));
+            }
+        }
+    };
+    let drained_by = Instant::now() + DRAIN_GRACE;
+    // Until stdout closes (everything it printed is in) or the grace ends.
+    while let Ok(chunk) = rx.recv_timeout(drained_by.saturating_duration_since(Instant::now())) {
+        out.extend_from_slice(&chunk);
+    }
+    Ok((status.success(), String::from_utf8_lossy(&out).into_owned()))
+}
+
+/// The folder Poly's calls run in, outside any project: the app's neutral
+/// folder on Windows (the user's profile folder), else the temporary
+/// folder.
+fn neutral_folder() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(dir) = pi_rpc::neutral_dir() {
+        return dir.to_path_buf();
+    }
+    std::env::temp_dir()
+}
+
 /// `claude -p` on the folder's Claude profile, as Refine runs it: no tools,
-/// MCP servers, slash commands or saved session; Poly's system prompt; the
-/// request on stdin.
-fn claude_command(cwd: &Path, step: Step, request: &str) -> Result<std::process::Command, Failure> {
+/// MCP servers, slash commands, hooks, project settings or saved session;
+/// Poly's system prompt; the request on stdin. It runs from
+/// [`neutral_folder`], not `cwd`: `cwd` only picks the profile it signs in
+/// with.
+fn claude_command(cwd: &Path, step: Step, request: &str) -> Result<Command, Failure> {
     let program = pi_rpc::claude::program().ok_or(Failure::Missing)?;
     let mut command = pi_rpc::command(program);
     command
         .args(claude_args(step))
-        .current_dir(cwd)
+        .current_dir(neutral_folder())
         .env("PATH", pi_rpc::child_path())
         .envs(crate::features::claude_profile::for_folder_env(cwd))
-        .stdin(stdin_of(request).ok_or(Failure::NoAnswer)?);
+        .stdin(stdin_of(request)?);
     Ok(command)
 }
 
@@ -143,6 +254,11 @@ fn claude_args(step: Step) -> Vec<&'static str> {
         "--no-session-persistence",
         "--strict-mcp-config",
         "--disable-slash-commands",
+        // Only the profile's own settings, and no hook from them.
+        "--setting-sources",
+        "user",
+        "--settings",
+        CLAUDE_SETTINGS,
         "--system-prompt",
         poly::SYSTEM,
         // An empty list, closed by the next flag: no tools at all.
@@ -153,23 +269,44 @@ fn claude_args(step: Step) -> Vec<&'static str> {
     ]
 }
 
-/// Gentle Shell in print mode with no tools, session or thinking; Poly's
-/// instructions open the request (the system prompt is the Shell's), on
-/// stdin.
-fn gentle_command(
-    cwd: &Path,
-    model: Option<&str>,
-    request: &str,
-) -> Result<std::process::Command, Failure> {
-    let spec = crate::features::backend::shell_spec(cwd).map_err(|_| Failure::Missing)?;
+/// Gentle Shell in print mode with no tools, session, thinking,
+/// extensions, skills or context files; Poly's instructions open the
+/// request (the system prompt is the Shell's), on stdin.
+///
+/// It runs on the backend `cwd`'s tabs run on ([`for_tab`]), so a tab in a
+/// WSL folder still asks that distro's Gentle Shell, but from a neutral
+/// folder there, as [`home_shell_spec`] does: this computer's
+/// [`neutral_folder`], or a backend's root, which every backend has. A
+/// `current_dir` set on the built command would not reach a backend, which
+/// takes its folder as an argument.
+///
+/// [`for_tab`]: crate::features::backend::for_tab
+/// [`home_shell_spec`]: crate::features::backend::home_shell_spec
+fn gentle_command(cwd: &Path, model: Option<&str>, request: &str) -> Result<Command, Failure> {
+    use gentle_core::backend::Backend;
+    let spec = match crate::features::backend::for_tab(cwd) {
+        Backend::Local => pi_rpc::resolve_backend(&neutral_folder()),
+        choice => crate::features::backend::launch_spec(&choice, Path::new("/"), &[], &[]),
+    }
+    .map_err(|_| Failure::Missing)?;
     let mut command = spec.print_command(gentle_args(model));
     let request = format!("{}\n\n{request}", poly::SYSTEM);
-    command.stdin(stdin_of(&request).ok_or(Failure::NoAnswer)?);
+    command.stdin(stdin_of(&request)?);
     Ok(command)
 }
 
 fn gentle_args(model: Option<&str>) -> Vec<&str> {
-    let mut args = vec!["--print", "--no-session", "--no-tools", "--thinking", "off"];
+    let mut args = vec![
+        "--print",
+        "--no-session",
+        "--no-tools",
+        // Extensions stay: a provider an extension adds may be the tab's
+        // model. Run from the neutral folder, only the person's own load.
+        "--no-skills",
+        "--no-context-files",
+        "--thinking",
+        "off",
+    ];
     if let Some(model) = model {
         args.extend(["--model", model]);
     }
@@ -178,13 +315,12 @@ fn gentle_args(model: Option<&str>) -> Vec<&str> {
 
 /// `text` as a child's stdin, through a file opened and removed at once, so
 /// a long request never meets the command line's limits.
-fn stdin_of(text: &str) -> Option<std::fs::File> {
+fn stdin_of(text: &str) -> Result<std::fs::File, Failure> {
     let path = temp_file("request");
-    let written = std::fs::write(&path, text);
-    let file = written.ok().and_then(|()| std::fs::File::open(&path).ok());
+    let file = std::fs::write(&path, text).and_then(|()| std::fs::File::open(&path));
     // Removed while open; on Windows the handle keeps it readable.
     let _ = std::fs::remove_file(&path);
-    file
+    file.map_err(|error| Failure::NotStarted(error.to_string()))
 }
 
 fn temp_file(kind: &str) -> PathBuf {
@@ -242,6 +378,12 @@ mod tests {
             ] {
                 assert!(args.contains(&flag), "{flag}");
             }
+            // No hook runs and only the profile's own settings load.
+            let sources = args.iter().position(|a| *a == "--setting-sources").unwrap();
+            assert_eq!(args[sources + 1], "user");
+            let settings = args.iter().position(|a| *a == "--settings").unwrap();
+            let settings: serde_json::Value = serde_json::from_str(args[settings + 1]).unwrap();
+            assert_eq!(settings["disableAllHooks"], true);
             assert!(args.contains(&poly::SYSTEM));
         }
         assert!(claude_args(Step::Route).contains(&CLAUDE_ROUTE_MODEL));
@@ -252,6 +394,8 @@ mod tests {
                 "--print",
                 "--no-session",
                 "--no-tools",
+                "--no-skills",
+                "--no-context-files",
                 "--thinking",
                 "off",
                 "--model",
@@ -259,6 +403,82 @@ mod tests {
             ]
         );
         assert!(!gentle_args(None).contains(&"--model"));
+        assert!(neutral_folder().is_dir());
+    }
+
+    /// A slow command in its own shell, so stopping it must end the tree.
+    fn slow_command() -> Command {
+        if cfg!(windows) {
+            let mut command = pi_rpc::command("cmd");
+            command.args(["/c", "ping", "-n", "30", "127.0.0.1"]);
+            command
+        } else {
+            let mut command = Command::new("sh");
+            command.args(["-c", "sleep 30"]);
+            command
+        }
+    }
+
+    /// A stopped call ends at once, well before its timeout.
+    #[test]
+    fn a_set_cancel_flag_ends_a_running_call() {
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let setter = {
+            let cancel = cancel.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                cancel.store(true, Ordering::SeqCst);
+            })
+        };
+        let started = Instant::now();
+        let mut command = slow_command();
+        command.stdin(Stdio::null()).stderr(Stdio::null());
+        let result = run(&mut command, Duration::from_secs(60), &cancel);
+        setter.join().unwrap();
+        assert_eq!(result, Err(Failure::Stopped));
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    /// A call past its timeout is ended and says no answer came.
+    #[test]
+    fn a_call_past_its_timeout_gets_no_answer() {
+        let mut command = slow_command();
+        command.stdin(Stdio::null()).stderr(Stdio::null());
+        let started = Instant::now();
+        let result = run(
+            &mut command,
+            Duration::from_millis(300),
+            &AtomicBool::new(false),
+        );
+        assert_eq!(result, Err(Failure::NoAnswer));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A short command's output comes back; one that can't start says why.
+    #[test]
+    fn a_finished_call_returns_its_output_and_a_missing_program_did_not_start() {
+        let mut command = if cfg!(windows) {
+            let mut command = pi_rpc::command("cmd");
+            command.args(["/c", "echo", "poly-ok"]);
+            command
+        } else {
+            let mut command = Command::new("sh");
+            command.args(["-c", "echo poly-ok"]);
+            command
+        };
+        command.stdin(Stdio::null()).stderr(Stdio::null());
+        let (ok, out) = run(&mut command, CALL_TIMEOUT, &AtomicBool::new(false)).unwrap();
+        assert!(ok);
+        assert_eq!(out.trim(), "poly-ok");
+        let mut missing = Command::new("polymate-no-such-program-here");
+        assert!(matches!(
+            run(&mut missing, CALL_TIMEOUT, &AtomicBool::new(false)),
+            Err(Failure::NotStarted(error)) if !error.is_empty()
+        ));
     }
 
     /// The bundled documentation is there and splits into sections the

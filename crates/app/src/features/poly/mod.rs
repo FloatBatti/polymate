@@ -3,12 +3,16 @@
 //! of the tab in front (the one new tabs open on, with no tab), from the
 //! documentation built into the app and a read-only snapshot of this
 //! installation ([`snapshot`]). It has no tools, so it never changes
-//! anything: it says what to click or run.
+//! anything: it says what to click or run. A tab that follows another
+//! machine's session counts as no tab: Poly runs on this computer. A
+//! question runs until it is answered, stopped, or the screen closes.
 
 pub mod ask;
 pub mod snapshot;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gentle_core::poly::Turn;
 use gpui_kit::assets::IconName;
@@ -34,6 +38,8 @@ enum Answer {
     Waiting,
     Said(String),
     Failed(String),
+    /// The user stopped it.
+    Stopped,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,7 +54,16 @@ pub struct PolyView {
     input: Entity<TextareaState>,
     scroll: ScrollHandle,
     task: Option<Task<()>>,
+    /// Stops the running question: set by Stop and when the screen goes.
+    cancel: Arc<AtomicBool>,
     _subscriptions: Vec<Subscription>,
+}
+
+impl Drop for PolyView {
+    /// However the screen closes, a running question's calls end with it.
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
 }
 
 impl EventEmitter<PolyEvent> for PolyView {}
@@ -80,6 +95,7 @@ impl PolyView {
             input,
             scroll: ScrollHandle::new(),
             task: None,
+            cancel: Arc::new(AtomicBool::new(false)),
             _subscriptions: vec![subscription],
         }
     }
@@ -97,26 +113,35 @@ impl PolyView {
             answer: Answer::Waiting,
         });
         let engine = self.engine.clone();
+        let name = engine_name(&engine);
         let failed = language::text(cx, "poly.failed");
-        let missing = language::text(cx, "poly.missing").replace("{}", engine_name(&engine));
+        let failed_reason = language::text(cx, "poly.failed_reason");
+        let missing = language::text(cx, "poly.missing").replace("{}", name);
         let no_answer = language::text(cx, "poly.no_answer");
+        // Engine name, then the error.
+        let not_started = language::text(cx, "poly.not_started").replacen("{}", name, 1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = cancel.clone();
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
             let reply = cx
                 .background_executor()
                 .spawn(async move {
                     let snapshot = snapshot::render(&gather(&engine));
-                    ask::answer(&engine, &snapshot, &history, &question)
+                    ask::answer(&engine, &snapshot, &history, &question, &cancel)
                 })
                 .await;
             let answer = match reply {
                 Ok(text) => Answer::Said(text),
                 Err(ask::Failure::Missing) => Answer::Failed(missing),
                 Err(ask::Failure::NoAnswer) => Answer::Failed(no_answer),
-                Err(ask::Failure::Failed(said)) => Answer::Failed(if said.is_empty() {
-                    failed.replace(" ({})", "")
-                } else {
-                    failed.replace("{}", &said)
-                }),
+                Err(ask::Failure::NotStarted(error)) => {
+                    Answer::Failed(not_started.replacen("{}", &error, 1))
+                }
+                Err(ask::Failure::Stopped) => Answer::Stopped,
+                Err(ask::Failure::Failed(said)) if said.is_empty() => Answer::Failed(failed),
+                Err(ask::Failure::Failed(said)) => {
+                    Answer::Failed(failed_reason.replace("{}", &said))
+                }
             };
             let _ = this.update(cx, |this, cx| {
                 if let Some(last) = this.exchanges.last_mut() {
@@ -130,6 +155,12 @@ impl PolyView {
         self.scroll.scroll_to_bottom();
         cx.notify();
     }
+
+    /// Stop the running question; it ends as stopped.
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        self.cancel.store(true, Ordering::SeqCst);
+        cx.notify();
+    }
 }
 
 /// The agent of the tab in front, as Poly needs it.
@@ -139,12 +170,15 @@ pub struct FrontAgent {
     pub cwd: PathBuf,
     /// Its model (`provider/id`), if it reported one.
     pub model: Option<String>,
+    /// Whether the tab follows another machine's session.
+    pub remote: bool,
 }
 
 /// The engine Poly answers with: the front tab's agent's, else the one new
-/// tabs open on (`new_tabs_claude`), from `cwd`.
+/// tabs open on (`new_tabs_claude`), from `cwd`. A remote front tab counts
+/// as none: its agent and model run on the other machine, not here.
 pub fn engine_for(front: Option<FrontAgent>, cwd: PathBuf, new_tabs_claude: bool) -> Engine {
-    match front {
+    match front.filter(|front| !front.remote) {
         Some(FrontAgent {
             claude: true, cwd, ..
         }) => Engine::Claude { cwd },
@@ -278,6 +312,11 @@ impl Render for PolyView {
                             .text_color(ui::danger())
                             .child(text.clone())
                             .into_any_element(),
+                        Answer::Stopped => div()
+                            .text_sm()
+                            .text_color(ui::muted())
+                            .child(language::text(cx, "poly.stopped"))
+                            .into_any_element(),
                     };
                     [question.into_any_element(), answer]
                 })
@@ -357,16 +396,22 @@ impl Render for PolyView {
                                 .border_color(ui::border())
                                 .child(Textarea::new(&self.input).appearance(false).small()),
                         )
-                        .child(
+                        .child(if busy {
+                            ActionButton::new("poly-stop")
+                                .debug_selector(|| "poly-stop".into())
+                                .small()
+                                .tooltip(language::text(cx, "poly.stop"))
+                                .icon(Icon::new(IconName::Square))
+                                .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+                        } else {
                             ActionButton::new("poly-send")
                                 .debug_selector(|| "poly-send".into())
                                 .small()
-                                .disabled(busy)
                                 .icon(Icon::new(IconName::ArrowUp))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.submit(window, cx)),
-                                ),
-                        ),
+                                )
+                        }),
                 )
                 .child(
                     // Every question is two model calls on the engine's
@@ -394,12 +439,32 @@ mod tests {
             claude: false,
             cwd: PathBuf::from("/tab"),
             model: Some("anthropic/x".into()),
+            remote: false,
         };
         assert_eq!(
             engine_for(Some(gentle.clone()), folder.clone(), true),
             Engine::Gentle {
                 cwd: PathBuf::from("/tab"),
                 model: Some("anthropic/x".into())
+            }
+        );
+        // A tab following another machine's session: its agent runs there,
+        // so Poly answers with this computer's new-tab engine, no model.
+        let remote = FrontAgent {
+            remote: true,
+            ..gentle.clone()
+        };
+        assert_eq!(
+            engine_for(Some(remote.clone()), folder.clone(), true),
+            Engine::Claude {
+                cwd: folder.clone()
+            }
+        );
+        assert_eq!(
+            engine_for(Some(remote), folder.clone(), false),
+            Engine::Gentle {
+                cwd: folder.clone(),
+                model: None
             }
         );
         let claude = FrontAgent {
@@ -443,6 +508,10 @@ mod tests {
             Exchange {
                 question: "b".into(),
                 answer: Answer::Failed("no".into()),
+            },
+            Exchange {
+                question: "c".into(),
+                answer: Answer::Stopped,
             },
         ];
         let told = answered(&exchanges);

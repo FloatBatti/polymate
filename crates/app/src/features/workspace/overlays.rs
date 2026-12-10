@@ -1335,11 +1335,19 @@ impl Workspace {
                 model: session
                     .current_model()
                     .map(|(provider, id, _)| format!("{provider}/{id}")),
+                remote: session.is_remote(),
             }
         });
+        // A remote tab's folder is a path on the other machine: this
+        // computer's workspace folder picks the Claude profile instead.
+        let cwd = if front.as_ref().is_some_and(|front| front.remote) {
+            self.root()
+        } else {
+            self.active_cwd(cx)
+        };
         let engine = crate::features::poly::engine_for(
             front,
-            self.active_cwd(cx),
+            cwd,
             pi_rpc::Engine::for_new_tabs().is_claude(),
         );
         let view = cx.new(|cx| PolyView::new(engine, window, cx));

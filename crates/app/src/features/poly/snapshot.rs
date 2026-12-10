@@ -3,9 +3,11 @@
 //! here only reads, and only these files: a Claude profile's
 //! `settings.json` and `CLAUDE.md`, the names in its `backups` folder, and
 //! Gentle Shell's `current` file and `versions` folder. Credentials
-//! (`.credentials.json`, `auth.json`) are never opened, and an `env` value
-//! is shown only for the paths Gentle Shell's verifier runs; every other
-//! value is hidden, as it may hold a key.
+//! (`.credentials.json`, `auth.json`) are never opened, an `env` value is
+//! shown only for the paths Gentle Shell's verifier runs (every other value
+//! is hidden, as it may hold a key), and a hook's command only as its
+//! program and subcommands ([`hook_summary`]): its flags, URLs and values
+//! may carry a token.
 
 use std::path::{Path, PathBuf};
 
@@ -139,7 +141,8 @@ fn profile(dir: &Path) -> String {
     out.join("\n")
 }
 
-/// `settings.json`, summed up: hooks with their commands, `env` names
+/// `settings.json`, summed up: hooks with their programs and subcommands
+/// ([`hook_summary`]), `env` names
 /// (values hidden but for [`SHOWN_ENV`]), permissions mode, output style,
 /// model and plugins.
 fn settings_lines(settings: &Value) -> Vec<String> {
@@ -152,7 +155,7 @@ fn settings_lines(settings: &Value) -> Vec<String> {
                     .into_iter()
                     .flatten()
                     .flat_map(|group| group["hooks"].as_array().cloned().unwrap_or_default())
-                    .filter_map(|hook| hook["command"].as_str().map(redact))
+                    .filter_map(|hook| hook["command"].as_str().map(hook_summary))
                     .collect();
                 out.push(format!("- hook {event}: {}", commands.join(" | ")));
             }
@@ -206,57 +209,122 @@ fn settings_lines(settings: &Value) -> Vec<String> {
     out
 }
 
-/// A hook's command with what may be a secret hidden: the word after
-/// `Bearer`/`Basic` or after a flag naming a token, key, secret or
-/// password, the value of such a `NAME=value`, and any long word with
-/// letters and digits that is not a path.
-pub fn redact(command: &str) -> String {
+/// A hook's command as Poly is shown it: the program and its subcommands,
+/// nothing that may carry a secret. The first word is kept (a path as its
+/// file name) when its name is plain; after it, words are kept while each is
+/// a plain subcommand (`review`, `stop-hook`) or a local file's path (shown
+/// as its file name). The first other word (a flag, URL, `NAME=value`,
+/// header, token) ends the summary, and ` …` says something was left out.
+pub fn hook_summary(command: &str) -> String {
     const HIDDEN: &str = "<hidden>";
-    let secret_name = |name: &str| {
-        let name = name.to_ascii_lowercase();
-        [
-            "token", "key", "secret", "password", "passwd", "auth", "bearer", "basic", "cookie",
-        ]
-        .iter()
-        .any(|word| name.contains(word))
+    let mut words = shell_words(command).into_iter();
+    let Some(first) = words.next() else {
+        return String::new();
     };
-    let looks_secret = |word: &str| {
-        let core = word.trim_matches(|c: char| "\"'`,;".contains(c));
-        core.len() >= 20
-            && !core.contains(['/', '\\', '.'])
-            && core.chars().any(|c| c.is_ascii_digit())
-            && core.chars().any(|c| c.is_ascii_alphabetic())
-            && core
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
-    };
-    let mut hide_next = false;
-    command
-        .split(' ')
-        .map(|word| {
-            let bare = word.trim_matches(|c: char| "\"'`".contains(c));
-            let out = if hide_next && !bare.is_empty() {
-                hide_next = false;
-                HIDDEN.to_string()
-            } else if let Some((name, value)) = bare.split_once(['=', ':'])
-                && secret_name(name)
-                && !value.is_empty()
-            {
-                format!("{name}={HIDDEN}")
-            } else if looks_secret(word) {
-                HIDDEN.to_string()
-            } else {
-                word.to_string()
-            };
-            let flag = bare.trim_start_matches('-').trim_end_matches(':');
-            if !bare.is_empty() && secret_name(flag) && !bare.contains('=') {
-                hide_next = true;
-            }
-            out
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut shown = vec![
+        file_name(&first)
+            .filter(|name| plain_name(name))
+            .unwrap_or(HIDDEN)
+            .to_string(),
+    ];
+    let mut left_out = false;
+    for word in words {
+        if plain_subcommand(&word) {
+            shown.push(word);
+        } else if let Some(name) = local_path(&word)
+            .and_then(file_name)
+            .filter(|n| plain_name(n))
+        {
+            shown.push(name.to_string());
+        } else {
+            left_out = true;
+            break;
+        }
+    }
+    let mut out = shown.join(" ");
+    if left_out {
+        out.push_str(" …");
+    }
+    out
 }
+
+/// `command` split on whitespace outside quotes, each word with its
+/// surrounding quotes removed.
+fn shell_words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote: Option<char> = None;
+    for c in command.chars() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c.is_whitespace() => {
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+                continue;
+            }
+            _ => {}
+        }
+        word.push(c);
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+        .into_iter()
+        .map(|w| w.trim_matches(|c: char| "\"'`".contains(c)).to_string())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// A word's file name when it is a path, else the word; `None` for a path
+/// that is not a local file's (a URL, or one with a query, `=`, `@` or a
+/// `:` past the drive letter).
+fn file_name(word: &str) -> Option<&str> {
+    if word.contains(['/', '\\']) {
+        local_path(word)?
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|name| !name.is_empty())
+    } else {
+        Some(word)
+    }
+}
+
+/// `word` when it is a local file's path.
+fn local_path(word: &str) -> Option<&str> {
+    let colon_past_drive = word.char_indices().any(|(i, c)| c == ':' && i != 1);
+    (word.contains(['/', '\\'])
+        && !word.contains("://")
+        && !word.contains(['=', '?', '@'])
+        && !colon_past_drive)
+        .then_some(word)
+}
+
+/// A program or file name: `^[A-Za-z0-9._+-]+$`.
+fn plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c))
+}
+
+/// A subcommand: `^[a-z0-9][a-z0-9_-]*$`, at most [`SUBCOMMAND_MAX`]
+/// characters (a long lowercase word is more likely a hex token).
+fn plain_subcommand(word: &str) -> bool {
+    word.len() <= SUBCOMMAND_MAX
+        && word
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && word
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-".contains(c))
+}
+
+/// The longest word [`hook_summary`] keeps as a subcommand.
+const SUBCOMMAND_MAX: usize = 24;
 
 /// `CLAUDE.md`: its size and top headings, not its text.
 fn claude_md_line(text: &str) -> String {
@@ -398,24 +466,48 @@ mod tests {
     }
 
     /// What a hook command may carry as a secret never reaches the model;
-    /// the command itself still reads.
+    /// the program and its subcommands still read.
     #[test]
-    fn a_hook_command_s_secrets_are_hidden() {
-        let shown =
-            redact("curl -H \"Authorization: Bearer sk-x\" --token abc API_KEY=xyz https://h/x");
-        assert!(!shown.contains("sk-x"), "{shown}");
-        assert!(!shown.contains("abc"), "{shown}");
-        assert!(!shown.contains("xyz"), "{shown}");
-        assert!(shown.starts_with("curl -H"), "{shown}");
-        assert!(shown.ends_with("https://h/x"), "{shown}");
-        assert!(!redact("run ghp_1234567890abcdefABCDEF").contains("ghp_"));
+    fn a_hook_command_shows_only_its_program_and_subcommands() {
+        for (command, secret) in [
+            ("curl \"https://ntfy.sh/t?auth=SECRET1\"", "SECRET1"),
+            (
+                "curl -X POST https://hooks.slack.com/services/T0/B0/SECRET2",
+                "SECRET2",
+            ),
+            ("$env:ANTHROPIC_API_KEY='sk-ant-SECRET3'; claude", "SECRET3"),
+            ("curl -u admin:SECRET4 https://h", "SECRET4"),
+            ("curl -H \"Authorization: Bearer SECRET5\"", "SECRET5"),
+            ("notify --token SECRET6", "SECRET6"),
+            (
+                "notify eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.SECRET7",
+                "SECRET7",
+            ),
+            (
+                "notify 0123456789abcdef0123456789abcdef",
+                "0123456789abcdef",
+            ),
+            ("https://h/hook/SECRET8 run", "SECRET8"),
+        ] {
+            let shown = hook_summary(command);
+            assert!(!shown.contains(secret), "{command} -> {shown}");
+        }
+        assert_eq!(hook_summary("curl -u admin:SECRET4 https://h"), "curl …");
         assert_eq!(
-            redact("gentle-ai review stop-hook"),
+            hook_summary("gentle-ai review stop-hook"),
             "gentle-ai review stop-hook"
         );
         assert_eq!(
-            redact(r"node C:\\Users\\a\\prepare-verifier.mjs"),
-            r"node C:\\Users\\a\\prepare-verifier.mjs"
+            hook_summary(r"C:\Users\a\bin\codegraph.cmd prompt-hook"),
+            "codegraph.cmd prompt-hook"
+        );
+        assert_eq!(
+            hook_summary(r"node C:\Users\a\x\prepare-verifier.mjs"),
+            "node prepare-verifier.mjs"
+        );
+        assert_eq!(
+            hook_summary(r#""C:\Program Files\nodejs\node.exe" /home/a/hook.mjs"#),
+            "node.exe hook.mjs"
         );
     }
 
