@@ -1019,18 +1019,24 @@ impl SessionView {
         self.models.thinking = state["thinkingLevel"].as_str().unwrap_or("off").to_string();
         self.session_name = state["sessionName"].as_str().map(str::to_string);
         self.usage.auto_compaction = state["autoCompactionEnabled"].as_bool();
-        self.mcp_servers = state["mcpServers"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|server| {
-                let name = server["name"].as_str()?;
-                Some((
-                    name.to_string(),
-                    server["status"].as_str().unwrap_or("unknown").to_string(),
-                ))
-            })
-            .collect();
+        self.mcp_servers = mcp_servers_of(state);
+    }
+
+    /// Ask a Claude Code tab again for its MCP servers. Claude Code names
+    /// them only once the first message starts its session, after the
+    /// state the tab asked for on starting, so Configuration asks when its
+    /// MCP page opens or is refreshed. A failure changes nothing and says
+    /// nothing in the conversation.
+    pub(crate) fn refresh_mcp_servers(&mut self, cx: &mut Context<Self>) {
+        if !self.claude() || !self.backend.is_ready() {
+            return;
+        }
+        self.request(json!({"type": "get_state"}), cx, |this, result, cx| {
+            if let Ok(state) = result {
+                this.mcp_servers = mcp_servers_of(&state);
+                cx.notify();
+            }
+        });
     }
 
     /// A remote session's snapshot, on attaching or attaching again: its
@@ -1783,6 +1789,22 @@ fn title_reply(cwd: &std::path::Path, model: Option<&str>, asked: &str) -> Optio
         .stderr(std::process::Stdio::null());
     let (ok, out) = pi_rpc::output_within(&mut command, TITLE_TIMEOUT)?;
     ok.then_some(out)
+}
+
+/// The MCP servers a `get_state` answer names, each with its status.
+pub(super) fn mcp_servers_of(state: &Value) -> Vec<(String, String)> {
+    state["mcpServers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|server| {
+            let name = server["name"].as_str()?;
+            Some((
+                name.to_string(),
+                server["status"].as_str().unwrap_or("unknown").to_string(),
+            ))
+        })
+        .collect()
 }
 
 #[cfg(test)]
