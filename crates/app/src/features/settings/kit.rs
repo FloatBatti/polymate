@@ -411,13 +411,31 @@ impl SettingsView {
                         Tone::Danger,
                         format!("{} {error}", language::text(cx, "settings.kit.read_failed")),
                     ))
-                    .child(actions().mt_3().child(self.kit_button(
-                        "poly-retry",
-                        IconName::RefreshCw,
-                        language::text(cx, "settings.kit.check_again"),
-                        cx,
-                        |this, cx| this.load_kit(cx),
-                    )));
+                    .child(
+                        actions()
+                            .mt_3()
+                            // A folder the kit refuses (the home folder, say)
+                            // must not trap the page in this folder's scope.
+                            .when(ui.project, |row| {
+                                row.child(self.kit_button(
+                                    "poly-scope-global",
+                                    IconName::Globe,
+                                    language::text(cx, "settings.kit.scope_global"),
+                                    cx,
+                                    |this, cx| {
+                                        this.kit.project = false;
+                                        this.load_kit(cx);
+                                    },
+                                ))
+                            })
+                            .child(self.kit_button(
+                                "poly-retry",
+                                IconName::RefreshCw,
+                                language::text(cx, "settings.kit.check_again"),
+                                cx,
+                                |this, cx| this.load_kit(cx),
+                            )),
+                    );
             }
             None => return head.child(looking(cx)),
         };

@@ -286,7 +286,7 @@ impl Kit {
             .output()
             .map_err(|e| e.to_string())?;
         let stdout = String::from_utf8_lossy(&output.stdout);
-        kit::parse_state(&stdout).map_err(|error| failure(&output.stderr, &stdout).unwrap_or(error))
+        state_result(output.status.success(), &stdout, &output.stderr)
     }
 
     /// `poly api save`, the choices on stdin.
@@ -359,6 +359,15 @@ fn pump(stream: impl Read, on_event: &(dyn Fn(Event) + Send + Sync)) {
 
 /// Why a JSON answer did not come: an `error` event poly printed, else
 /// the first line of stderr, else the start of what it printed.
+/// `poly api state`'s answer: a run that failed is an error, with what it
+/// said, even when it printed JSON (an error event).
+fn state_result(ok: bool, stdout: &str, stderr: &[u8]) -> Result<State, String> {
+    if !ok {
+        return Err(failure(stderr, stdout).unwrap_or_else(|| "exit 1".to_string()));
+    }
+    kit::parse_state(stdout).map_err(|error| failure(stderr, stdout).unwrap_or(error))
+}
+
 fn failure(stderr: &[u8], stdout: &str) -> Option<String> {
     stdout
         .lines()
@@ -381,6 +390,26 @@ fn failure(stderr: &[u8], stdout: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder whose choices can't be read makes the kit print an error
+    /// event and exit 1: the page shows that error, not empty choices.
+    #[test]
+    fn a_failed_state_read_is_an_error() {
+        let event = r#"{"type":"error","text":"JSON conversion failed"}"#;
+        assert_eq!(
+            state_result(false, event, b""),
+            Err("JSON conversion failed".to_string())
+        );
+        assert_eq!(
+            state_result(true, event, b""),
+            Err("JSON conversion failed".to_string())
+        );
+        assert_eq!(
+            state_result(false, "", b"pwsh: boom\n"),
+            Err("pwsh: boom".to_string())
+        );
+        assert!(state_result(true, r#"{"version":"main @ 1"}"#, b"").is_ok());
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("poly-kit-{name}-{}", std::process::id()));
