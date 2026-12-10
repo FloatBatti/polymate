@@ -34,6 +34,7 @@ mod language;
 mod layout;
 mod loading;
 mod maestro;
+mod mcp_servers;
 mod miniatures;
 mod models;
 mod music;
@@ -140,6 +141,8 @@ pub struct SettingsView {
     /// Claude profiles: the list, each one's sign-in, the edits.
     profiles: profiles::ProfilesUi,
     plugins: claude_plugins::PluginsUi,
+    /// Integrations' MCP servers: both engines' lists and the add form.
+    mcp: mcp_servers::McpUi,
     /// General's Claude Code card: the `claude` program found.
     claude_code: claude_code::ClaudeCode,
     /// Gentle Tower: whether its web app is there, building it.
@@ -334,6 +337,7 @@ impl SettingsView {
             kit: kit::KitUi::default(),
             profiles: profiles::ProfilesUi::new(window, cx),
             plugins: claude_plugins::PluginsUi::new(window, cx),
+            mcp: mcp_servers::McpUi::new(window, cx),
             claude_code: claude_code::ClaudeCode::default(),
             tower: tower::Tower::default(),
             devices: devices::Devices::default(),
@@ -397,6 +401,7 @@ impl SettingsView {
         self.bug_report.refresh_placeholder(window, cx);
         self.profiles.refresh_placeholder(window, cx);
         self.plugins.refresh_placeholder(window, cx);
+        self.mcp.refresh_placeholder(window, cx);
         cx.notify();
     }
 
@@ -550,6 +555,9 @@ impl SettingsView {
         if page == SettingsPage::AgentsPlugins {
             self.plugins_opened(cx);
         }
+        if page == SettingsPage::IntegrationsMcp {
+            self.mcp_opened(cx);
+        }
         self.page_opened(page, cx);
         cx.notify();
     }
@@ -624,5 +632,9 @@ impl SettingsView {
         // The Claude Code card's program, looked for again (the header's
         // refresh included).
         self.refresh_claude_code(cx);
+        // The MCP servers page's lists, read again while it is open.
+        if self.page == SettingsPage::IntegrationsMcp {
+            self.mcp_opened(cx);
+        }
     }
 }
