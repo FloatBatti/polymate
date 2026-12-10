@@ -182,6 +182,8 @@ enum Failure {
     NoAnswer,
     /// No `claude` program to run.
     NoClaude,
+    /// Gentle Shell isn't installed, or can't start where agents run.
+    NoShell,
     /// The Claude profile is gone.
     NoProfile,
     /// The engine's own last line, kept as it said it.
@@ -196,6 +198,7 @@ fn failure_key(failure: &Failure) -> Option<&'static str> {
     match failure {
         Failure::NoAnswer => Some("settings.mcp.no_answer"),
         Failure::NoClaude => Some("settings.mcp.no_claude"),
+        Failure::NoShell => Some("settings.mcp.no_shell"),
         Failure::NoProfile => Some("settings.plugins.no_profile"),
         Failure::Silent => Some("settings.mcp.silent"),
         Failure::Said(_) => None,
@@ -247,8 +250,63 @@ fn run(mut command: std::process::Command) -> Result<(), Failure> {
 
 /// `gentle-shell` with `args`, where agents run.
 fn run_gentle(args: &[String]) -> Result<(), Failure> {
-    let spec = backend::home_shell_spec().map_err(|error| Failure::Said(error.to_string()))?;
+    let spec = backend::home_shell_spec().map_err(|_| Failure::NoShell)?;
     run(spec.launcher_command(args))
+}
+
+/// Whether `program` only starts through cmd.exe on Windows: a batch file
+/// (`.cmd`, `.bat`), or a bare name whose first match on `PATH` (in
+/// `PATHEXT` order) is one, or that isn't found (`npx`, `uvx`… usually are).
+fn needs_cmd(program: &str) -> bool {
+    // The PATH the engines get ([`run_claude`]), not only this process's.
+    let path = pi_rpc::child_path();
+    needs_cmd_in(
+        program,
+        Some(path.as_os_str()),
+        std::env::var_os("PATHEXT").as_deref(),
+    )
+}
+
+/// [`needs_cmd`] with the `PATH` and `PATHEXT` values given.
+fn needs_cmd_in(
+    program: &str,
+    path: Option<&std::ffi::OsStr>,
+    pathext: Option<&std::ffi::OsStr>,
+) -> bool {
+    let batch = |ext: &str| {
+        let ext = ext.trim_start_matches('.');
+        ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat")
+    };
+    // A program with an extension: only a batch file needs cmd.exe (a
+    // `.ps1` can't start directly either, but `cmd /c` doesn't help it).
+    let file_name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    if let Some((_, ext)) = file_name.rsplit_once('.') {
+        return batch(ext);
+    }
+    let pathext = pathext
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_string());
+    let bases: Vec<std::path::PathBuf> = if program.contains(['/', '\\']) {
+        vec![program.into()]
+    } else {
+        path.map(|path| {
+            std::env::split_paths(path)
+                .map(|dir| dir.join(program))
+                .collect()
+        })
+        .unwrap_or_default()
+    };
+    for base in bases {
+        for ext in pathext.split(';').filter(|ext| !ext.is_empty()) {
+            let mut file = base.clone().into_os_string();
+            file.push(ext);
+            if std::path::Path::new(&file).is_file() {
+                return batch(ext);
+            }
+        }
+    }
+    // Not found: kept through `cmd /c`, as `npx` and the like need.
+    true
 }
 
 /// `claude` with `args`, with `profile`'s folders, in the profile's own
@@ -281,6 +339,17 @@ impl Change {
     }
 }
 
+/// Whether a command added on Windows (`windows`) starts through `cmd /c`:
+/// only a batch file needs it, and a real program could be misread by it.
+fn through_cmd(server: &mcp_servers::Checked, windows: bool) -> bool {
+    windows
+        && !server.remote
+        && server
+            .words
+            .first()
+            .is_some_and(|program| needs_cmd(program))
+}
+
 fn apply(engine: Engine, profile: Option<&Profile>, change: &Change) -> Result<(), Failure> {
     match (engine, change) {
         (Engine::Gentle, Change::Add(server)) => {
@@ -288,7 +357,10 @@ fn apply(engine: Engine, profile: Option<&Profile>, change: &Change) -> Result<(
                 server,
                 // Only where Gentle Shell runs on Windows itself, not in WSL
                 // or on another machine.
-                cfg!(windows) && backend::saved() == gentle_core::backend::Backend::Local,
+                through_cmd(
+                    server,
+                    cfg!(windows) && backend::saved() == gentle_core::backend::Backend::Local,
+                ),
             ))
         }
         (Engine::Gentle, Change::Remove(name)) => {
@@ -297,7 +369,9 @@ fn apply(engine: Engine, profile: Option<&Profile>, change: &Change) -> Result<(
         (Engine::Claude, change) => {
             let profile = profile.ok_or(Failure::NoProfile)?;
             let args = match change {
-                Change::Add(server) => mcp_servers::claude_add_args(server, cfg!(windows)),
+                Change::Add(server) => {
+                    mcp_servers::claude_add_args(server, through_cmd(server, cfg!(windows)))
+                }
                 Change::Remove(name) => mcp_servers::claude_remove_args(name),
             };
             run_claude(profile, &args)
@@ -815,8 +889,32 @@ fn invalid_key(invalid: Invalid) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Failure, ReadError, failure_key, invalid_key, parse};
+    use super::{Failure, ReadError, failure_key, invalid_key, needs_cmd_in, parse};
     use gentle_core::mcp_servers::Invalid;
+
+    /// Only a batch file starts through cmd.exe: by its extension, or by the
+    /// first match on PATH (in PATHEXT order); a name not found keeps it.
+    #[test]
+    fn only_a_batch_file_starts_through_cmd() {
+        let dir = std::env::temp_dir().join(format!("polymate-needs-cmd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("npx.cmd"), "").unwrap();
+        std::fs::write(dir.join("node.exe"), "").unwrap();
+        let path = std::env::join_paths([&dir]).unwrap();
+        let pathext = std::ffi::OsStr::new(".COM;.EXE;.BAT;.CMD");
+        let needs = |program: &str| needs_cmd_in(program, Some(&path), Some(pathext));
+        let npx = needs("npx");
+        let node = needs("node");
+        let missing = needs("no-such-tool");
+        let default_ext = needs_cmd_in("node", Some(&path), None);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(npx, "npx.cmd found");
+        assert!(!node, "node.exe found");
+        assert!(!default_ext, "node.exe found with the default PATHEXT");
+        assert!(missing, "not found");
+        assert!(!needs("C:\\Program Files\\tool.exe"));
+        assert!(needs("run.BAT"));
+    }
 
     #[test]
     fn a_missing_file_has_no_servers_and_a_broken_one_says_why() {
@@ -847,6 +945,7 @@ mod tests {
             [
                 Failure::NoAnswer,
                 Failure::NoClaude,
+                Failure::NoShell,
                 Failure::NoProfile,
                 Failure::Silent,
             ]

@@ -402,6 +402,7 @@
   "settings.mcp.failed": "No funcionó:",
   "settings.mcp.no_answer": "no respondió a tiempo o no pudo iniciarse.",
   "settings.mcp.no_claude": "Claude Code no está instalado.",
+  "settings.mcp.no_shell": "Gentle Shell no está instalado o no puede iniciarse donde corren los agentes.",
   "settings.mcp.silent": "falló sin decir por qué.",
   "settings.mcp.exists": "Claude Code ya tiene un servidor llamado {name}: quítalo primero para cambiarlo.",
   "settings.mcp.applies": "Las pestañas nuevas arrancan con el cambio; una pestaña abierta lo toma con /reload.",

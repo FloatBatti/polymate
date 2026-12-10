@@ -402,6 +402,7 @@
   "settings.mcp.failed": "It didn't work:",
   "settings.mcp.no_answer": "it didn't answer in time or couldn't start.",
   "settings.mcp.no_claude": "Claude Code isn't installed.",
+  "settings.mcp.no_shell": "Gentle Shell isn't installed or can't start where agents run.",
   "settings.mcp.silent": "it failed without saying why.",
   "settings.mcp.exists": "Claude Code already has a server named {name}: remove it first to change it.",
   "settings.mcp.applies": "New tabs start with the change; an open tab picks it up with /reload.",

@@ -157,17 +157,17 @@ fn shown_words(words: &[&str]) -> Vec<String> {
 
 /// `text` with the URL in it (if any) cut to `scheme://host[:port]`: no
 /// user name or password, and `/…` in place of a path, query or fragment.
-/// Text with no `://` is returned as it is.
+/// Everything up to the last `@` goes first, so a `/`, `?` or `#` left
+/// unencoded in a password never shows part of it. Text with no `://` is
+/// returned as it is.
 fn shown_url(text: &str) -> String {
     let Some(at) = text.find("://") else {
         return text.to_string();
     };
     let (head, rest) = (&text[..at], &text[at + 3..]);
+    let rest = rest.rsplit_once('@').map_or(rest, |(_, after)| after);
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(end);
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
+    let (host, tail) = rest.split_at(end);
     let more = if tail.is_empty() || tail == "/" {
         ""
     } else {
@@ -351,17 +351,17 @@ pub fn split_command(line: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
-/// The program and its arguments; on Windows (`windows`) through `cmd /c`,
-/// as a batch file (`npx`) only starts through cmd.exe, unless the program
-/// already is `cmd`.
-fn command_words(server: &Checked, windows: bool) -> Vec<String> {
+/// The program and its arguments; through `cmd /c` when `through_cmd` (a
+/// Windows batch file such as `npx` only starts through cmd.exe), unless
+/// the program already is `cmd`.
+fn command_words(server: &Checked, through_cmd: bool) -> Vec<String> {
     let mut words = Vec::with_capacity(server.words.len() + 2);
     let program = server
         .words
         .first()
         .map(|word| word.to_ascii_lowercase())
         .unwrap_or_default();
-    if windows && program != "cmd" && program != "cmd.exe" {
+    if through_cmd && program != "cmd" && program != "cmd.exe" {
         words.push("cmd".to_string());
         words.push("/c".to_string());
     }
@@ -370,9 +370,9 @@ fn command_words(server: &Checked, windows: bool) -> Vec<String> {
 }
 
 /// `gentle-shell`'s arguments to add the server to its global `mcp.json`
-/// (replacing one of the same name); `windows` starts a command through
-/// `cmd /c`.
-pub fn gentle_add_args(server: &Checked, windows: bool) -> Vec<String> {
+/// (replacing one of the same name); `through_cmd` starts a command
+/// through `cmd /c`.
+pub fn gentle_add_args(server: &Checked, through_cmd: bool) -> Vec<String> {
     let mut args = vec!["mcp".to_string(), "add".to_string(), server.name.clone()];
     for (key, value) in &server.env {
         args.push("--env".into());
@@ -387,7 +387,7 @@ pub fn gentle_add_args(server: &Checked, windows: bool) -> Vec<String> {
         args.push(server.words[0].clone());
     } else {
         args.push("--".into());
-        args.extend(command_words(server, windows));
+        args.extend(command_words(server, through_cmd));
     }
     args
 }
@@ -400,9 +400,9 @@ pub fn gentle_remove_args(name: &str) -> Vec<String> {
 
 /// `claude`'s arguments to add the server to the profile (`--scope user`,
 /// the profile's `.claude.json`): every option first, then `--`, so no
-/// name, command or URL is read as one; `windows` starts a command through
-/// `cmd /c`.
-pub fn claude_add_args(server: &Checked, windows: bool) -> Vec<String> {
+/// name, command or URL is read as one; `through_cmd` starts a command
+/// through `cmd /c`.
+pub fn claude_add_args(server: &Checked, through_cmd: bool) -> Vec<String> {
     let mut args: Vec<String> = ["mcp", "add", "--scope", "user"].map(String::from).to_vec();
     if server.remote {
         args.push("--transport".into());
@@ -421,7 +421,7 @@ pub fn claude_add_args(server: &Checked, windows: bool) -> Vec<String> {
     if server.remote {
         args.extend(server.words.iter().cloned());
     } else {
-        args.extend(command_words(server, windows));
+        args.extend(command_words(server, through_cmd));
     }
     args
 }
@@ -617,11 +617,11 @@ mod tests {
         );
     }
 
-    /// On Windows a command starts through `cmd /c` (a batch file such as
-    /// `npx` only starts through cmd.exe), for both engines; a URL, and a
-    /// command that already is `cmd`, stay as they are.
+    /// With `through_cmd` a command starts through `cmd /c` (a batch file
+    /// such as `npx` only starts through cmd.exe), for both engines; without
+    /// it, and for a command that already is `cmd`, it stays as it is.
     #[test]
-    fn on_windows_a_command_starts_through_cmd() {
+    fn through_cmd_a_command_starts_through_cmd() {
         let checked = |target: &str| {
             NewServer {
                 name: "demo".into(),
@@ -693,6 +693,21 @@ mod tests {
             row(json!({"command": "tool", "args": ["--url=https://a.example/s/abc"]})),
             "tool --url=https://a.example/…"
         );
+    }
+
+    /// A `/`, `?` or `#` left unencoded in a password shows no part of the
+    /// user name or the password.
+    #[test]
+    fn a_password_with_a_slash_shows_nothing_of_it() {
+        assert_eq!(
+            row(json!({"command": "pg", "args": ["postgresql://admin:pa/ss@db:5432/x"]})),
+            "pg postgresql://db:5432/…"
+        );
+        assert_eq!(
+            row(json!({"command": "m", "args": ["mongodb://u:a?b#c@host/db"]})),
+            "m mongodb://host/…"
+        );
+        assert_eq!(row(json!({"url": "https://u:p/w@h"})), "https://h");
     }
 
     #[test]
