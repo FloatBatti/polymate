@@ -568,6 +568,11 @@ impl SettingsView {
             self.mcp.removing = None;
         }
         self.read_mcp(cx);
+        // The live card: the tab's Claude Code is asked again, since the
+        // list it gave on starting predates its first message.
+        if let Some(session) = self.session.clone() {
+            session.update(cx, |session, cx| session.refresh_mcp_servers(cx));
+        }
     }
 
     fn read_mcp(&mut self, cx: &mut Context<Self>) {
@@ -853,7 +858,7 @@ impl SettingsView {
                 IconName::Bot,
                 format!(
                     "{} · {profile_name}",
-                    language::text(cx, "settings.mcp.claude_title")
+                    language::text(cx, "settings.mcp.claude_saved_title")
                 ),
                 language::text(cx, "settings.mcp.claude_description"),
             )
