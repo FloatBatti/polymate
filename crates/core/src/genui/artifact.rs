@@ -152,10 +152,17 @@ pub fn same_name(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
-/// A new artifact's folder name: its name as a slug and when it was made,
-/// so two artifacts never share one.
-pub fn new_id(name: &str, now_millis: u128) -> String {
-    format!("{}-{}", super::template::stem(name), to_base36(now_millis))
+/// A new artifact's folder name: its name as a slug, when it was made
+/// (nanoseconds) and `serial`, a number the caller never gives twice, so
+/// an id is never used again, not even within one clock tick or right
+/// after its artifact was deleted.
+pub fn new_id(name: &str, now_nanos: u128, serial: u64) -> String {
+    format!(
+        "{}-{}-{}",
+        super::template::stem(name),
+        to_base36(now_nanos),
+        to_base36(u128::from(serial))
+    )
 }
 
 fn to_base36(mut n: u128) -> String {
@@ -441,9 +448,16 @@ mod tests {
 
     #[test]
     fn ids_are_folder_names() {
-        let id = new_id("Budget tracker!", 1_700_000_000_000);
+        let id = new_id("Budget tracker!", 1_700_000_000_000_000_000, u64::MAX);
         assert!(id.starts_with("budget-tracker-"), "{id}");
-        assert!(valid_id(&id));
+        assert!(valid_id(&id), "{id}");
+        let long = new_id(&"x".repeat(500), u128::MAX, u64::MAX);
+        assert!(valid_id(&long), "{long}");
+        assert_ne!(
+            new_id("Budget", 1_700_000_000_000_000_000, 1),
+            new_id("Budget", 1_700_000_000_000_000_000, 2),
+            "the same moment, another serial"
+        );
         assert!(!valid_id("../x") && !valid_id("a.b") && !valid_id(""));
     }
 

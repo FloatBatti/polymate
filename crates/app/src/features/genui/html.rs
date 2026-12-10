@@ -137,9 +137,19 @@ pub struct HtmlView {
 impl EventEmitter<DiagramEvent> for HtmlView {}
 
 impl HtmlView {
+    /// A panel shown again (a reopened or reloaded conversation): its page
+    /// never rewrites a version of the artifact it names.
     pub fn new(snapshot: &Snapshot, cx: &mut Context<Self>) -> Self {
         let mut view = Self::build(snapshot, None, cx);
         view.keep_named(false, cx);
+        view
+    }
+
+    /// A panel the agent made during a live turn: its page is the agent's
+    /// update to the artifact it names (see [`Self::keep_named`]).
+    pub fn new_live(snapshot: &Snapshot, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::build(snapshot, None, cx);
+        view.keep_named(true, cx);
         view
     }
 
@@ -218,9 +228,10 @@ impl HtmlView {
     /// A page the agent named (`artifact` in its spec) is kept as that
     /// artifact: a new version when the page is new to it. A page kept
     /// already moves to the artifact a newer spec names, without its data.
-    /// `live`: the agent updated the page on screen (new data for the same
-    /// page refreshes the latest version); otherwise the page is shown
-    /// again and never rewrites a version.
+    /// `live`: the agent updated the page on screen or showed it in a new
+    /// panel during a live turn (new data for the same page refreshes the
+    /// latest version); otherwise the page is shown again and never
+    /// rewrites a version.
     fn keep_named(&mut self, live: bool, cx: &mut Context<Self>) {
         if self.standalone {
             return;
@@ -336,13 +347,18 @@ impl HtmlView {
         let dir = super::store::dir(cx);
         self.storage_busy = true;
         cx.spawn(async move |this, cx| {
-            let result = match dir {
+            let (result, gone, op) = match dir {
                 Some(dir) => {
+                    let bound = artifact.clone();
                     cx.background_executor()
-                        .spawn(async move { super::artifacts::apply(&dir, &artifact, &op) })
+                        .spawn(async move {
+                            let result = super::artifacts::apply(&dir, &bound, &op);
+                            let gone = result.is_err() && !super::artifacts::exists(&dir, &bound);
+                            (result, gone, op)
+                        })
                         .await
                 }
-                None => Err("there's no data folder".to_string()),
+                None => (Err("there's no data folder".to_string()), false, op),
             };
             let _ = this.update(cx, |view, cx| {
                 view.storage_busy = false;
@@ -350,6 +366,18 @@ impl HtmlView {
                     Ok(answer) => {
                         view.post(&apps::reply(&id, answer), cx);
                         view.storage_worked(cx);
+                    }
+                    // The artifact was deleted under an open conversation
+                    // panel: the page goes on with storage of its own.
+                    Err(_)
+                        if gone
+                            && !view.standalone
+                            && view.artifact.as_deref() == Some(artifact.as_str()) =>
+                    {
+                        view.artifact = None;
+                        view.data = Data::default();
+                        view.storage_queue.push_front((id, op));
+                        cx.notify();
                     }
                     Err(why) => view.storage_failed(&id, &why, cx),
                 }
@@ -416,8 +444,10 @@ impl HtmlView {
             return;
         }
         let before = self.spec.clone();
-        // A newer version while the conversation runs: the agent's update.
-        let live = !replaced && snapshot.version > self.version;
+        // A newer version with another spec while the conversation runs:
+        // the agent's update. A page message bumps the version and keeps
+        // the spec, so it updates nothing.
+        let live = !replaced && snapshot.version > self.version && snapshot.spec != self.spec_value;
         self.version = snapshot.version;
         self.title = snapshot.title.clone();
         self.read_spec(&snapshot.spec);
@@ -1536,6 +1566,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    /// A panel the agent makes during a live turn with the latest page and
+    /// new data refreshes the latest version; the same panel shown again
+    /// from the transcript doesn't.
+    #[gpui_kit::test]
+    fn a_new_live_panel_refreshes_the_latest_version(cx: &mut TestAppContext) {
+        let data = data_dir(cx, "new-live");
+        let page = |n: u32| json!({"html": "<p>chart</p>", "artifact": "Chart", "data": {"n": n}});
+        let id = artifacts::save(&data, "Chart", &page(1), &Data::default(), false)
+            .unwrap()
+            .unwrap()
+            .meta
+            .id;
+
+        let replayed = snapshot("chart", "Chart", page(2));
+        cx.update(|cx| cx.new(|cx| HtmlView::new(&replayed, cx)));
+        cx.run_until_parked();
+        assert_eq!(artifacts::version(&data, &id, 1).unwrap()["data"]["n"], 1);
+
+        let live = snapshot("chart", "Chart", page(3));
+        cx.update(|cx| cx.new(|cx| HtmlView::new_live(&live, cx)));
+        cx.run_until_parked();
+        let meta = artifacts::find(&data, "Chart").unwrap();
+        assert_eq!(meta.versions.len(), 1);
+        assert_eq!(artifacts::version(&data, &id, 1).unwrap()["data"]["n"], 3);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A panel the agent makes during a live turn that goes back to an
+    /// earlier layout is a new version; shown again from the transcript,
+    /// it adds none.
+    #[gpui_kit::test]
+    fn a_new_live_panel_back_to_an_earlier_layout_is_a_new_version(cx: &mut TestAppContext) {
+        let data = data_dir(cx, "new-live-back");
+        let first = json!({"html": "<p>H</p>", "artifact": "Chart"});
+        let second = json!({"html": "<p>H2</p>", "artifact": "Chart"});
+        let id = artifacts::save(&data, "Chart", &first, &Data::default(), false)
+            .unwrap()
+            .unwrap()
+            .meta
+            .id;
+        artifacts::save(&data, "Chart", &second, &Data::default(), true).unwrap();
+
+        cx.update(|cx| cx.new(|cx| HtmlView::new(&snapshot("a", "Chart", first.clone()), cx)));
+        cx.run_until_parked();
+        assert_eq!(artifacts::find(&data, "Chart").unwrap().versions.len(), 2);
+
+        cx.update(|cx| cx.new(|cx| HtmlView::new_live(&snapshot("b", "Chart", first), cx)));
+        cx.run_until_parked();
+        let meta = artifacts::find(&data, "Chart").unwrap();
+        assert_eq!(meta.latest().unwrap().number, 3);
+        assert_eq!(
+            artifacts::version(&data, &id, 3).unwrap()["html"],
+            "<p>H</p>"
+        );
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A newer version with the same spec (a page message bumps it) is not
+    /// the agent's update: no version is written and none is refreshed.
+    #[gpui_kit::test]
+    fn a_version_bump_with_the_same_spec_writes_nothing(cx: &mut TestAppContext) {
+        let data = data_dir(cx, "same-spec");
+        let spec = json!({"html": "<p>H</p>", "artifact": "Chart", "data": {"n": 1}});
+        let first = snapshot("chart", "Chart", spec.clone());
+        let view = cx.update(|cx| cx.new(|cx| HtmlView::new_live(&first, cx)));
+        cx.run_until_parked();
+        let id = view.read_with(cx, |view, _| view.artifact.clone()).unwrap();
+        // The latest version now holds newer data (another panel's update).
+        let newer = json!({"html": "<p>H</p>", "artifact": "Chart", "data": {"n": 2}});
+        artifacts::save(&data, "Chart", &newer, &Data::default(), true).unwrap();
+        let meta_file = data.join("artifacts").join(&id).join("meta.json");
+        let before = std::fs::read_to_string(&meta_file).unwrap();
+
+        let mut bumped = first.clone();
+        bumped.version = 2;
+        view.update(cx, |view, cx| view.set_snapshot(&bumped, false, cx));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&meta_file).unwrap(), before);
+        assert_eq!(artifacts::version(&data, &id, 1).unwrap()["data"]["n"], 2);
+        assert_eq!(view.read_with(cx, |view, _| view.version), 2);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
     /// Two clicks on "Save as artifact" before the first save is done make
     /// one artifact, and the button is gone while it runs.
     #[gpui_kit::test]
@@ -1590,6 +1703,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    /// Deleting an artifact while its panel is open: the page's next
+    /// storage call goes on in memory instead of failing.
+    #[gpui_kit::test]
+    fn a_panel_lets_go_of_an_artifact_deleted_while_open(cx: &mut TestAppContext) {
+        let data = data_dir(cx, "deleted-open");
+        let first = snapshot(
+            "tally",
+            "Tally",
+            json!({"html": "<p>tally</p>", "artifact": "Tally"}),
+        );
+        let view = cx.update(|cx| cx.new(|cx| HtmlView::new(&first, cx)));
+        cx.run_until_parked();
+        let id = view.read_with(cx, |view, _| view.artifact.clone()).unwrap();
+        artifacts::delete(&data, &id).unwrap();
+        set(&view, "k", "v", cx);
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.artifact, None);
+            assert!(view.storage_error.is_none());
+            assert!(!view.data.is_empty());
+        });
+        assert!(!data.join("artifacts").join(&id).exists());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
     /// A failed storage call shows until a later one works.
     #[gpui_kit::test]
     fn a_storage_failure_clears_when_storage_works_again(cx: &mut TestAppContext) {
@@ -1602,14 +1740,19 @@ mod tests {
         let view = cx.update(|cx| cx.new(|cx| HtmlView::new(&first, cx)));
         cx.run_until_parked();
         let id = view.read_with(cx, |view, _| view.artifact.clone()).unwrap();
-        let folder = data.join("artifacts").join(&id);
-        let meta = std::fs::read_to_string(folder.join("meta.json")).unwrap();
-        std::fs::remove_file(folder.join("meta.json")).unwrap();
+        // A folder where data.json goes: the artifact is there, its data
+        // can't be read.
+        let blocker = data.join("artifacts").join(&id).join("data.json");
+        std::fs::create_dir_all(&blocker).unwrap();
         set(&view, "k", "1", cx);
         cx.run_until_parked();
         assert!(view.read_with(cx, |view, _| view.storage_error.is_some()));
+        assert_eq!(
+            view.read_with(cx, |view, _| view.artifact.clone()),
+            Some(id.clone())
+        );
 
-        std::fs::write(folder.join("meta.json"), meta).unwrap();
+        std::fs::remove_dir_all(&blocker).unwrap();
         set(&view, "k", "2", cx);
         cx.run_until_parked();
         assert!(view.read_with(cx, |view, _| view.storage_error.is_none()));

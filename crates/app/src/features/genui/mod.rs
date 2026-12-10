@@ -79,8 +79,11 @@ pub enum Surface {
 }
 
 impl Surface {
-    fn new(snapshot: &Snapshot, cx: &mut App) -> Self {
+    /// `live`: the agent made it during a live turn, not a transcript
+    /// loaded or replaced (an HTML page then updates the artifact it names).
+    fn new(snapshot: &Snapshot, live: bool, cx: &mut App) -> Self {
         match snapshot.kind.as_str() {
+            "html" if live => Self::Html(cx.new(|cx| HtmlView::new_live(snapshot, cx))),
             "html" => Self::Html(cx.new(|cx| HtmlView::new(snapshot, cx))),
             kind if panel::handles(kind) => Self::Panel(cx.new(|cx| PanelView::new(snapshot, cx))),
             _ => Self::Diagram(cx.new(|cx| DiagramView::new(snapshot, cx))),
@@ -357,7 +360,8 @@ impl GenUi {
                     if let Some(old) = self.surfaces.remove(&id) {
                         self.subscriptions.remove(&old.entity_id());
                     }
-                    let surface = Surface::new(&snapshot, cx);
+                    // Seen first in a live turn's items, not a full load.
+                    let surface = Surface::new(&snapshot, !reset, cx);
                     surface.set_env(self.root.as_deref(), self.pins.contains(&id), cx);
                     if let Surface::Panel(view) = &surface {
                         let env = self.live.clone();
