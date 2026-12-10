@@ -185,14 +185,14 @@ pub(in crate::features::settings) fn fetch(
         .build()
         .into();
     let url = project.api_url();
-    let mut response = agent
-        .get(&url)
-        .header(
+    // GitHub's API with the user's GitHub session, when there is one.
+    let mut response = crate::shared::github::call(&url, || {
+        agent.get(&url).header(
             "User-Agent",
             concat!("polymate/", env!("CARGO_PKG_VERSION")),
         )
-        .call()
-        .map_err(|e| format!("{} {e}", texts.fetch_failed))?;
+    })
+    .map_err(|e| format!("{} {e}", texts.fetch_failed))?;
     if let Some(problem) = refused(response.status().as_u16(), texts) {
         return Err(problem);
     }

@@ -169,17 +169,21 @@ fn get(
     from: u64,
     words: &Words,
 ) -> Result<ureq::http::Response<ureq::Body>, String> {
-    let mut request = agent.get(url).header("User-Agent", USER_AGENT);
-    if from > 0 {
-        request = request.header("Range", format!("bytes={from}-"));
-    }
-    if github_api {
-        request = request
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28");
-    }
-    let response = request
-        .call()
+    let build = || {
+        let mut request = agent.get(url).header("User-Agent", USER_AGENT);
+        if from > 0 {
+            request = request.header("Range", format!("bytes={from}-"));
+        }
+        if github_api {
+            request = request
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28");
+        }
+        request
+    };
+    // GitHub's API with the user's GitHub session, when there is one;
+    // downloads go without it.
+    let response = crate::shared::github::call(url, build)
         .map_err(|e| format!("{} {}: {e}", words.error_reach, host(url)))?;
     match response.status().as_u16() {
         200..=299 => Ok(response),

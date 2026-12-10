@@ -69,13 +69,17 @@ pub(super) fn fetch_tagged_release(version: &str, words: &Words) -> Result<Relea
 }
 
 fn fetch_api(url: &str, words: &Words) -> Result<String, Problem> {
-    let mut response = agent(false)
-        .get(url)
-        .header("User-Agent", USER_AGENT)
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
-        .call()
-        .map_err(|e| Problem::new(format!("{} {e}", words.reach_github)))?;
+    let agent = agent(false);
+    // With the user's GitHub session, when there is one: the anonymous
+    // limit is shared by every program on this address.
+    let mut response = crate::shared::github::call(url, || {
+        agent
+            .get(url)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+    })
+    .map_err(|e| Problem::new(format!("{} {e}", words.reach_github)))?;
     match response.status().as_u16() {
         200..=299 => {}
         404 => return Err(Problem::new(words.no_release.clone())),
