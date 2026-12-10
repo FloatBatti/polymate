@@ -10,7 +10,7 @@ How to build, run, test and release Polymate, and how to work on the project day
 | Components | `clippy` (CI installs it explicitly) and `rustfmt`. |
 | Gentle Shell | Needed for agent tabs: `npm install -g gentle-pi --allow-scripts=gentle-pi` and `gentle-shell setup`, or the standalone install in `~/.gentle-shell/bin/gentle-shell`. Without it the app still opens and shows the setup screen. |
 | Node.js | On the PATH (or the one the app installs in `<data dir>/polymate/toolchain`). |
-| Linux | GPUI and WebKitGTK libraries, the same ones CI installs (`.github/workflows/ci.yml`). |
+| Linux | GPUI, WebKitGTK and GStreamer libraries, the same ones CI installs (`.github/workflows/ci.yml`). |
 | macOS (packaging) | `codesign`, `ditto`, `hdiutil`, `plutil` (ship with the system/Xcode CLT). Regenerating icons: `python3`, `swift`, `iconutil`. |
 | Windows (installer) | Inno Setup 6 (`ISCC.exe`). |
 
@@ -19,7 +19,8 @@ Linux packages (Debian/Ubuntu), copied from CI:
 ```bash
 sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
   libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev \
-  libwebkit2gtk-4.1-dev libgtk-3-dev
+  libwebkit2gtk-4.1-dev libgtk-3-dev \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
 ```
 
 ## Workspace
@@ -111,7 +112,7 @@ Everything the app stores lives under `dirs::data_dir()/polymate/`, or under `PO
 | `GOBIN`, `GOPATH` | `launch.rs` (`go_bin_dir`) | Where `go install` puts programs (default `~/go/bin`), added at the end of the combined PATH when it exists. |
 | `POLYMATE_DATA_DIR` | `shared/data_dir.rs` | Replaces the app's data folder (`<data dir>/polymate`). Gentle Shell's homes still come from `HOME`. |
 | `POLYMATE_INSTANCE` | `platform/instance.rs` (`AGENT_ENV`) | Set by the app for every agent on this computer (`features/backend/mod.rs`, `launch_spec`): its `instance.json`. `gentle-browser`, `gentle-device`, `gentle-open` and `workspace` reach that app with it, not the one their own data folder implies; an explicit `POLYMATE_DATA_DIR` wins. Not passed to WSL or command backends, which can't reach the app's loopback port. |
-| `POLYMATE_ENGINE` | `pi-rpc/src/engine.rs` (`Engine::for_new_tabs`) | `claude` starts on Claude Code the agent tabs that have nothing else to go by (the first tab, a canvas's agent); every other value starts them on Gentle Shell, and with none set they start on the engine chosen in setup (`newTabEngine` in the app's `settings.json`), else Gentle Shell. A tab opened from the new-tab menu takes the engine it names, one from the keyboard the active tab's, and a restored tab the one saved with it (`workspaces.json`, `engine`). With `claude`, the setup checklist requires Claude Code and its sign-in and only recommends Gentle Shell's checks; with the variable set, setup does not ask which agent to use. |
+| `POLYMATE_ENGINE` | `pi-rpc/src/engine.rs` (`Engine::for_new_tabs`) | `claude` starts on Claude Code the agent tabs that have nothing else to go by (the first tab, a canvas's agent); every other value starts them on Gentle Shell, and with none set they start on the engine chosen in setup (`newTabEngine` in the app's `settings.json`), else Gentle Shell. A tab opened from the new-tab menu takes the engine it names, one from the keyboard or the Agent button this same choice (not the active tab's), and a restored tab the one saved with it (`workspaces.json`, `engine`). With `claude`, the setup checklist requires Claude Code and its sign-in and only recommends Gentle Shell's checks; with the variable set, setup does not ask which agent to use. |
 | `POLYMATE_DIAGNOSTICS` | `shared/diagnostics.rs` | Any value but empty or `0` records resource diagnostics from launch (see [Diagnostics](#diagnostics)). |
 | `POLYMATE_WAYLAND` | `platform/display.rs` (`gentle_core::display_server`) | Linux: any value but empty or `0` keeps the window on Wayland under a Wayland session instead of XWayland; the in-app browser then can't embed (see [Linux](#linux)). Under WSLg (`WSL_DISTRO_NAME` set) Wayland is the default, because WSLg frames every XWayland window with a title bar the app can't remove; `0` goes back to XWayland. |
 | `CLAUDE_CONFIG_DIR`, `POLYMATE_STATE_DIR` | Set by the app (`features/claude_profile/mod.rs`, `Profile::env`), not read | Every `claude` the app starts for a Claude Code tab and every kit run gets the folders of a Claude profile (`profiles/<id>/claude` and `profiles/<id>/kit` in the data dir), so `~/.claude` is not used: agent tabs use their workspace's profile (the innermost workspace folder holding the tab's folder; at a folder several workspaces share, the shown one's), the Kit page the profile chosen there, and the first-run sign-in check and the setup terminals the default profile. A removed profile is never recreated: its workspaces go back to the default one. Gentle Shell tabs never get them (the kit never sets up `~/.claude`). The user's other terminals do not get them. |
@@ -154,7 +155,7 @@ On Linux the settings are in `~/.local/share/polymate/`; on Windows (PowerShell)
 
 What stays shared: agent tabs run your real Gentle Shell, so sessions, memories and sign-ins are the real ones, and an agent edits the folder you open (hence the empty `mktemp -d` folder above). The toolchain the app installs (Maestro, Java, music, the diagram renderer) isn't in the new folder; link it if a test needs it: `ln -s "$HOME/Library/Application Support/polymate/toolchain" "$sandbox/toolchain"`.
 
-Local agent tabs run in this machine's `polymate-server`, the one beside the app's program (`target/<profile>/polymate-server`: build it too, `cargo build -p polymate -p polymate-server`), else one on the PATH; with neither, the tab says so and how to build it, and its Try again asks the server again (agents never run inside the app). An isolated app gets a server of its own, with its state in `<data dir>/server`, so it never meets your installed app's server or its agents. That server outlives the app: stop it with `POLYMATE_SERVER_DIR="$sandbox/server" ./target/release/polymate-server stop` before deleting the folder.
+Local agent tabs run in this machine's `polymate-server`, the one beside the app's program (`target/<profile>/polymate-server`: build it too, `cargo build -p polymate -p polymate-server`), else one on the PATH; with neither, the tab says so and how to build it (an installed app on Windows or Linux first downloads the server from its own release, see [How the updater consumes them](#how-the-updater-consumes-them)), and its Try again asks the server again (agents never run inside the app). An isolated app gets a server of its own, with its state in `<data dir>/server`, so it never meets your installed app's server or its agents. That server outlives the app: stop it with `POLYMATE_SERVER_DIR="$sandbox/server" ./target/release/polymate-server stop` before deleting the folder.
 
 ### The headless server (`polymate-server`)
 
@@ -343,7 +344,7 @@ Workflow steps:
 
 1. `version`: reads `[workspace.package] version` from `Cargo.toml`. On a tag, it fails if `GITHUB_REF_NAME != v<version>`; on `workflow_dispatch`, the optional `version` input must match.
 2. `build`: restores the `dist-<target>` cache (`save-if: false`), installs libraries on Linux and packages: `packaging/macos/bundle.sh <target> <v>` (with `MACOSX_DEPLOYMENT_TARGET=11.0`, ad hoc signing `codesign --sign -`, zip with `ditto` without `._*`, DMG with a shortcut to `/Applications`) and `packaging/server/package.sh <target> <v>` (the server, ad hoc signed, with its README), `packaging/linux/package.sh <target> <v>` (binary, `.desktop`, `icon-512.png`), and on Windows `cargo build --profile dist`, `Compress-Archive`, `ISCC` on `packaging/windows/installer.iss` (installs Inno Setup with `choco` if missing) and `packaging/server/package.ps1` (the server, static CRT, checked like the app).
-3. `server-linux`: on a native runner per architecture, installs `musl-tools` (ring's C code) and runs `packaging/server/package.sh` for the `*-unknown-linux-musl` target; fails unless `file` says the binary is statically linked, and runs it once.
+3. `server-linux`: on a native runner per architecture, installs `musl-tools` (ring's C code) and runs `packaging/server/package.sh` for the `*-unknown-linux-musl` target; fails unless `file` says the binary is statically linked (or static-pie linked), and runs it once.
 4. `release`: copies the two install scripts, checks that all fourteen files are present, writes `SHA256SUMS` and, only on `push`, publishes with `gh release create --verify-tag --generate-notes`, title `polymate <v>`. A version with `-` (`0.2.0-rc.1`) is published as `--prerelease`. On `workflow_dispatch` it uploads everything as a `release-dry-run-<v>` artifact without publishing.
 
 ### Cutting a release
@@ -362,11 +363,12 @@ Workflow steps:
 
 | Module | Role |
 | --- | --- |
-| `network.rs` | `GET https://api.github.com/repos/FloatBatti/polymate/releases/latest`, download with SHA-256 and progress. |
+| `network.rs` | `GET https://api.github.com/repos/FloatBatti/polymate/releases/latest` (or `releases/tags/v<version>` for the repair), download with SHA-256 and progress. |
 | `release.rs` | Only counts published releases, not `draft`, not `prerelease`, with a stable `vX.Y.Z`. `asset_name(version, os, arch)` picks `macos-<arch>.zip`, `windows-x86_64.zip` or `linux-x86_64.tar.gz` (there is no asset for Linux/Windows aarch64). `expected_digest` reads `SHA256SUMS`. `is_dev`: `0.0.0` or a non-stable version does not check at startup. |
 | `cache.rs` | `app-update.json`: 6 h cache (`TTL_MS`) and skipped version. |
 | `archive.rs` | Safe zip and tar.gz extraction. |
 | `install.rs` | `install_target`: on macOS replaces the `.app` that contains the executable (without a bundle, or under `AppTranslocation`, it does not install); on Linux the executable (keeps permissions); on Windows the running exe. On Windows and Linux it rejects executables under `target/[<triple>/]{debug,release,dist}/` (`in_cargo_target`). |
+| `repair.rs` | `repair_server`: an installed app (not a Cargo build) on Windows or Linux, with a stable or beta version (its own tag, prerelease included), that finds no `polymate-server` beside it nor on the PATH downloads its own version's archive (`releases/tags/v<version>`, not `latest`), verifies it against that release's `SHA256SUMS`, and puts the server it holds beside the app with the update's `replace_server` (staged and renamed, so a failure leaves no partial file). Once per app run; it runs on the thread that reaches this machine's server. It exists because 0.1.31's updater replaced only the app. If it can't (macOS, a development version, no network, a digest mismatch), the tab shows the usual "isn't beside this app nor on the PATH" message plus the reason. |
 | `relaunch.rs` | Process that reopens the app on exit; `remove_leftovers` deletes at startup the `polymate.exe.old` left by an update on Windows. |
 
 Therefore: renaming an asset, changing the `SHA256SUMS` format or the binary name (`BINARY = "polymate"`) breaks updates for versions already installed. Prereleases are never offered inside the app. The updater does not use the DMG or the `setup.exe`.
@@ -384,13 +386,13 @@ Therefore: renaming an asset, changing the `SHA256SUMS` format or the binary nam
 - `main.rs`: `#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]`. A release build has no console (no visible `stderr`); a debug build does.
 - Every child process goes through `pi_rpc::command` (`CREATE_NO_WINDOW`) so it does not open console windows.
 - `crates/app/build.rs` embeds `packaging/icons/icon.ico` (resource 1, the one GPUI uses for the window) and the package version with `embed-resource`.
-- `installer.iss`: per user (`PrivilegesRequired=lowest`), in `{localappdata}\Programs\polymate`, `CloseApplications=yes`, `RestartApplications=yes`. Do not change `AppId`: Windows identifies updates and the uninstaller by it.
+- `installer.iss`: per user (`PrivilegesRequired=lowest`), in `{localappdata}\Programs\polymate`, `CloseApplications=yes`, `RestartApplications=yes`. The Restart Manager checks only the app's exes (`CloseApplicationsFilter`): `polymate-server.exe` has no window, so it can't close it. Setup stops the server in `StopServer`, once the app is closed and can't start it again. The uninstaller first closes the app (its window, then by force after 10 s) and then stops the server. Both end by force a server still running from that folder after `stop`. Do not change `AppId`: Windows identifies updates and the uninstaller by it.
 
 ### Linux
 
 - GPUI only applies the window icon on X11: `platform/icons.rs` (`window_icon`) scales it down to 128 px because of `_NET_WM_ICON` limits. `app_id` is `dev.floatbatti.polymate`, the same as `StartupWMClass` in `packaging/linux/polymate.desktop`.
 - The built-in browser uses WebKitGTK as a child of the X11 window (`wry` with `x11`, `gtk`); Wayland has no child windows. So under a Wayland session with XWayland (`WAYLAND_DISPLAY` and `DISPLAY` both set) `app::run` starts GPUI on X11 with `Application::with_windowing`, given the session's environment without `WAYLAND_DISPLAY` (`platform/display.rs`, decided by `gentle_core::display_server::linux_window`), and `browser/linux.rs` limits GTK to its X11 backend (`gdk::set_allowed_backends`). The process environment is left alone, so terminals and agents still see `WAYLAND_DISPLAY`; programs GPUI launches (`open_url`, `xdg-open`) get the X11 environment. `POLYMATE_WAYLAND=1` keeps the window on Wayland, and agent tabs then let Gentle Shell open the design canvas in the browser (`design_launch_env`). Costs of XWayland: fractional scaling can look soft where the compositor scales X11 apps itself, IME goes through XIM, no compositor blur behind the window (GPUI's X11 backend never asks for it).
-- At runtime `libwebkit2gtk-4.1-0` is required.
+- At runtime `libwebkit2gtk-4.1-0` is required. It already pulls in GStreamer (`libgstreamer1.0-0`, `libgstreamer-plugins-base1.0-0`), which the app also links for video theme backgrounds (`platform/video/linux.rs`: `filesrc ! decodebin ! videoscale ! videoconvert ! appsink`). Playing a video also needs GStreamer's plugins: `gstreamer1.0-plugins-base` (decodebin, videoconvert, videoscale, appsink), `gstreamer1.0-plugins-good` (MP4/MOV and WebM demuxers, VP8/VP9) and, for H.264/HEVC, `gstreamer1.0-libav`. A missing decoder is reported as a codec error naming it; the picture of the theme stays.
 
 ### Icons
 

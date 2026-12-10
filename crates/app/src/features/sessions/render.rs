@@ -283,9 +283,13 @@ impl SessionsView {
                             .when(current, |d| {
                                 d.child(ui::chip(current_chip, ui::accent()).flex_shrink_0())
                             })
-                            .when(text.elsewhere && self.scope == Scope::All, |d| {
-                                d.child(ui::chip(new_tab_chip, ui::warning()).flex_shrink_0())
-                            }),
+                            // Another machine's never open in a new tab here.
+                            .when(
+                                text.elsewhere
+                                    && self.scope == Scope::All
+                                    && self.machine.is_none(),
+                                |d| d.child(ui::chip(new_tab_chip, ui::warning()).flex_shrink_0()),
+                            ),
                     )
                     .when(!text.subtitle.is_empty(), |d| {
                         d.child(
@@ -576,23 +580,27 @@ impl Render for SessionsView {
                     .child(Icon::new(IconName::Search).small().text_color(ui::faint()))
                     .child(Input::new(&self.filter).appearance(false).small()),
             )
-            .child(ui::segmented(
-                "sessions-listing",
-                &["Gentle Shell", "Claude Code"],
-                Some(if self.listing == Listing::Claude {
-                    1
-                } else {
-                    0
-                }),
-                cx.listener(|this, index: &usize, _, cx| {
-                    let listing = if *index == 1 {
-                        Listing::Claude
+            // Claude Code conversations are this computer's: another
+            // machine's tab lists only its own sessions.
+            .when(self.machine.is_none(), |row| {
+                row.child(ui::segmented(
+                    "sessions-listing",
+                    &["Gentle Shell", "Claude Code"],
+                    Some(if self.listing == Listing::Claude {
+                        1
                     } else {
-                        Listing::Gentle
-                    };
-                    this.set_listing(listing, cx)
-                }),
-            ))
+                        0
+                    }),
+                    cx.listener(|this, index: &usize, _, cx| {
+                        let listing = if *index == 1 {
+                            Listing::Claude
+                        } else {
+                            Listing::Gentle
+                        };
+                        this.set_listing(listing, cx)
+                    }),
+                ))
+            })
             .child(ui::segmented_icons(
                 "sessions-scope",
                 &scope_labels.map(|(_, icon, label)| (icon, label)),
@@ -616,6 +624,12 @@ impl Render for SessionsView {
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
             );
         let (prefix, leaf) = ui::split_path(&self.cwd);
+        // Another machine's tab names it beside its folder there.
+        let folder = match (&self.machine, self.cwd.as_os_str().is_empty()) {
+            (Some(machine), true) => machine.clone(),
+            (Some(machine), false) => format!("{prefix}{leaf} · {machine}"),
+            (None, _) => format!("{prefix}{leaf}"),
+        };
         let hint = |key: Stateful<Div>, label: String| {
             h_flex()
                 .gap_1p5()
@@ -652,11 +666,7 @@ impl Render for SessionsView {
                                 .truncate()
                                 .text_xs()
                                 .text_color(ui::muted())
-                                .child(if all {
-                                    subtitle_all
-                                } else {
-                                    format!("{prefix}{leaf}")
-                                }),
+                                .child(if all { subtitle_all } else { folder }),
                         )
                         .when(count > 0, |d| {
                             d.child(ui::chip(format!("{count}{plus}"), ui::muted()).flex_shrink_0())

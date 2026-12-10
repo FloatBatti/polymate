@@ -131,6 +131,8 @@ pub struct OnboardingView {
     /// Output of the last install, and the check it belongs to.
     log: Vec<String>,
     log_for: Option<CheckId>,
+    /// The log's scroll area, kept at its end as output and a failure land.
+    log_scroll: ScrollHandle,
     failure: Option<(CheckId, String)>,
     /// Emit [`OnboardingEvent::Installed`] once the checks after an install land.
     announce: bool,
@@ -161,6 +163,7 @@ impl OnboardingView {
             queue: VecDeque::new(),
             log: Vec::new(),
             log_for: None,
+            log_scroll: ScrollHandle::new(),
             failure: None,
             announce: false,
             registry_sign_in: None,

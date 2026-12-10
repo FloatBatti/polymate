@@ -14,10 +14,11 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use pi_rpc::remote::relay::{PhoneRun, PhoneSetup, TailscaleState};
 use serde_json::Value;
 
 /// How long a `tailscale` command may take.
@@ -115,20 +116,24 @@ impl Status {
 }
 
 impl Tailscale {
-    /// `$GENTLE_SHELL_TAILSCALE`, else `tailscale` on the PATH, else the
-    /// macOS app's CLI.
+    /// `$GENTLE_SHELL_TAILSCALE`, else `tailscale` on the PATH, else where
+    /// Tailscale's own installer puts it (the macOS app's CLI, or
+    /// `Program Files\Tailscale` on Windows, found even when installed
+    /// after this server started).
     pub fn find() -> Result<Self> {
         let program = std::env::var_os("GENTLE_SHELL_TAILSCALE")
             .filter(|program| !program.is_empty())
             .map(PathBuf::from)
             .or_else(|| pi_rpc::find_program("tailscale"))
-            .or_else(|| {
-                let app = PathBuf::from("/Applications/Tailscale.app/Contents/MacOS/Tailscale");
-                app.is_file().then_some(app)
-            })
+            .or_else(|| installed_cli().filter(|cli| cli.is_file()))
             .ok_or_else(|| {
+                // The PATH is the one the server started with: Tailscale
+                // installed since is found only once it starts again.
                 anyhow!(
-                    "--tailnet needs Tailscale on this machine, and its tailscale CLI was not found"
+                    "--tailnet needs Tailscale on this machine, and its tailscale CLI was not \
+                     found. Installed since this server started? Restart the server \
+                     (`polymate-server stop`, then start it or reopen Polymate), or set \
+                     GENTLE_SHELL_TAILSCALE to the CLI's path"
                 )
             })?;
         Ok(Self { program })
@@ -142,8 +147,97 @@ impl Tailscale {
         parse_whois(&self.json(&["whois", "--json", &caller.to_string()])?)
     }
 
+    /// Run `tailscale args`, keeping what it prints. One still running at
+    /// the deadline (`tailscale serve` waits while Serve isn't enabled on
+    /// the tailnet, `tailscale up` while its sign-in isn't done, each after
+    /// naming the page) is stopped, and what it printed by then is its
+    /// output. Built with `pi_rpc::command`, so on Windows the detached
+    /// server's `tailscale.exe` opens no console window of its own.
+    fn run(&self, args: &[&str]) -> Ran {
+        use std::io::Read as _;
+        use std::sync::mpsc;
+
+        let spawned = pi_rpc::command(&self.program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(error) => {
+                return Ran {
+                    ok: false,
+                    output: format!("could not run {}: {error}", self.program.display()),
+                };
+            }
+        };
+        // What a run killed at its deadline leaves running ends with the
+        // server at the latest (Windows; elsewhere a no-op).
+        pi_rpc::contain(&child);
+        let (sender, printed) = mpsc::channel::<Vec<u8>>();
+        let readers: Vec<Box<dyn std::io::Read + Send>> = [
+            child
+                .stdout
+                .take()
+                .map(|out| Box::new(out) as Box<dyn std::io::Read + Send>),
+            child
+                .stderr
+                .take()
+                .map(|err| Box::new(err) as Box<dyn std::io::Read + Send>),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        for mut reader in readers {
+            let sender = sender.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 || sender.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(sender);
+        let deadline = std::time::Instant::now() + CLI_DEADLINE;
+        let mut output = Vec::new();
+        let mut closed = false;
+        let ok = loop {
+            if closed {
+                std::thread::sleep(Duration::from_millis(50));
+            } else {
+                match printed.recv_timeout(Duration::from_millis(100)) {
+                    Ok(chunk) => output.extend(chunk),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => closed = true,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            }
+            // Its pipes closed, it may still run: waited for only until
+            // the deadline too.
+            if closed && let Ok(Some(status)) = child.try_wait() {
+                break status.success();
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                // What the readers still had once its pipes closed.
+                while let Ok(chunk) = printed.recv_timeout(Duration::from_millis(200)) {
+                    output.extend(chunk);
+                }
+                break false;
+            }
+        };
+        Ran {
+            ok,
+            output: String::from_utf8_lossy(&output).into_owned(),
+        }
+    }
+
     fn json(&self, args: &[&str]) -> Result<Value> {
-        let mut command = Command::new(&self.program);
+        // No console window of its own on Windows, as in `run`.
+        let mut command = pi_rpc::command(&self.program);
         // Its complaints go to the server's log.
         command
             .args(args)
@@ -161,6 +255,145 @@ impl Tailscale {
         serde_json::from_str(&out)
             .with_context(|| format!("tailscale {} did not print JSON", args[0]))
     }
+}
+
+/// Where Tailscale's installer puts its CLI on this system.
+fn installed_cli() -> Option<PathBuf> {
+    if cfg!(windows) {
+        let programs = std::env::var_os("ProgramFiles")
+            .filter(|programs| !programs.is_empty())
+            .map_or_else(|| PathBuf::from(r"C:\Program Files"), PathBuf::from);
+        Some(programs.join("Tailscale").join("tailscale.exe"))
+    } else if cfg!(target_os = "macos") {
+        Some(PathBuf::from(
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        ))
+    } else {
+        None
+    }
+}
+
+/// What phone access still needs from this machine's Tailscale, after
+/// running `run` first: `tailscale up` (Connect), or `tailscale serve`
+/// (Serve) forwarding HTTPS to `url` (phone access's loopback address,
+/// `None` while it doesn't serve).
+pub fn phone_setup(run: Option<PhoneRun>, url: Option<&str>) -> PhoneSetup {
+    let Ok(tailscale) = Tailscale::find() else {
+        return setup(None, None, url, None);
+    };
+    let failed = match (run, url) {
+        (None, _) => None,
+        (Some(PhoneRun::Connect), _) => Some(tailscale.run(&["up"])),
+        (Some(PhoneRun::Serve), None) => Some(Ran {
+            ok: false,
+            output: "phone access is not serving yet: switch it on first".into(),
+        }),
+        (Some(PhoneRun::Serve), Some(url)) => Some(tailscale.run(&["serve", "--bg", url])),
+    }
+    .filter(|ran| !ran.ok);
+    // Read after the step: connecting changes how it stands.
+    let status = tailscale.json(&["status", "--json", "--peers=false"]);
+    let served = tailscale.json(&["serve", "status", "--json"]).ok();
+    match status {
+        Ok(status) => setup(Some(&status), served.as_ref(), url, failed),
+        // Its daemon not running, say: not connected, and why.
+        Err(error) => setup(
+            Some(&Value::Null),
+            None,
+            url,
+            failed.or(Some(Ran {
+                ok: false,
+                output: format!("{error:#}"),
+            })),
+        ),
+    }
+}
+
+/// A program's run: whether it succeeded, and what it printed (both
+/// streams), or as much as it had printed by its deadline.
+struct Ran {
+    ok: bool,
+    output: String,
+}
+
+/// `PhoneSetup` from `tailscale status --json` (`None`: no CLI) and
+/// `tailscale serve status --json`, phone access at `url`; `failed`, the
+/// step that just failed.
+fn setup(
+    status: Option<&Value>,
+    served: Option<&Value>,
+    url: Option<&str>,
+    failed: Option<Ran>,
+) -> PhoneSetup {
+    let Some(status) = status else {
+        return PhoneSetup {
+            tailscale: TailscaleState::Missing,
+            name: None,
+            https: false,
+            served: false,
+            error: None,
+            link: None,
+            occupied: None,
+        };
+    };
+    let running = status["BackendState"] == "Running";
+    let name = status["Self"]["DNSName"]
+        .as_str()
+        .map(|name| name.trim_end_matches('.'))
+        .filter(|name| !name.is_empty())
+        .map(str::to_string);
+    let https = status["CurrentTailnet"]["MagicDNSEnabled"] == true
+        && status["CertDomains"]
+            .as_array()
+            .is_some_and(|domains| !domains.is_empty());
+    let trimmed = |url: &str| url.trim_end_matches('/').to_string();
+    // Only `https://<name>/` (port 443) is the phone's address: a site on
+    // another port (`:8443`) is the user's own and neither serves phone
+    // access nor stands in its way.
+    let root = running
+        .then_some(name.as_deref())
+        .flatten()
+        .and_then(|name| Some(&served?["Web"][format!("{name}:443")]["Handlers"]["/"]));
+    let proxy = root.and_then(|root| root["Proxy"].as_str());
+    let served = proxy.is_some_and(|proxy| url.is_some_and(|url| trimmed(proxy) == trimmed(url)));
+    // Something else answers there (another program, a folder, a text):
+    // `tailscale serve` for phone access would replace it. Phone access's
+    // own earlier forward (the same secret path on a port it no longer
+    // uses) is not something else: replacing it is the step.
+    let ours = |proxy: &str| {
+        let path = |url: &str| trimmed(url).rsplit('/').next().map(str::to_string);
+        proxy.starts_with("http://127.0.0.1:") && url.is_some_and(|url| path(proxy) == path(url))
+    };
+    let occupied = root.filter(|_| !served).and_then(|root| match proxy {
+        Some(proxy) => (!ours(proxy)).then(|| proxy.to_string()),
+        None => root["Path"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| root["Text"].is_string().then(|| "text".to_string())),
+    });
+    let error = failed.map(|failed| failed.output.trim().to_string());
+    let link = error.as_deref().and_then(first_link);
+    PhoneSetup {
+        tailscale: if running {
+            TailscaleState::Running
+        } else {
+            TailscaleState::Stopped
+        },
+        name: name.filter(|_| running),
+        https,
+        served,
+        error: error.filter(|error| !error.is_empty()),
+        link,
+        occupied,
+    }
+}
+
+/// The first `https://` address in `text`, such as the page `tailscale
+/// serve` names when Serve isn't enabled on the tailnet yet.
+fn first_link(text: &str) -> Option<String> {
+    text.split_whitespace()
+        .find(|word| word.starts_with("https://"))
+        .map(|link| link.trim_end_matches(['.', ',', ')']).to_string())
 }
 
 /// This machine, from `tailscale status --json`; why it can't listen.
@@ -352,5 +585,107 @@ mod tests {
         let whois = json!({"Node": {"Name": "laptop.tail.ts.net."}, "UserProfile": {"ID": 1}});
         assert_eq!(parse_whois(&whois).unwrap().node, "laptop.tail.ts.net");
         assert!(parse_whois(&json!({"Node": {}})).is_err());
+    }
+
+    /// Each step phone access needs, read from what Tailscale prints: its
+    /// CLI, connected, MagicDNS with HTTPS certificates, and `serve`
+    /// forwarding to phone access (a trailing slash aside).
+    #[test]
+    fn phone_setup_reads_each_step_from_tailscale() {
+        use pi_rpc::remote::relay::TailscaleState;
+        let url = "http://127.0.0.1:47472/abc";
+        assert_eq!(
+            super::setup(None, None, Some(url), None).tailscale,
+            TailscaleState::Missing
+        );
+        let stopped = serde_json::json!({"BackendState": "NeedsLogin", "Self": {"DNSName": ""}});
+        let stopped = super::setup(Some(&stopped), None, Some(url), None);
+        assert_eq!(stopped.tailscale, TailscaleState::Stopped);
+        assert_eq!(
+            (stopped.name, stopped.https, stopped.served),
+            (None, false, false)
+        );
+        let status = |https: bool| {
+            serde_json::json!({
+                "BackendState": "Running",
+                "Self": {"DNSName": "desk.tail1234.ts.net."},
+                "CurrentTailnet": {"MagicDNSEnabled": true},
+                "CertDomains": if https { serde_json::json!(["desk.tail1234.ts.net"]) } else { serde_json::Value::Null },
+            })
+        };
+        let served = serde_json::json!({"Web": {"desk.tail1234.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:47472/abc/"}}}}});
+        let ready = super::setup(Some(&status(true)), Some(&served), Some(url), None);
+        assert_eq!(ready.tailscale, TailscaleState::Running);
+        assert_eq!(ready.name.as_deref(), Some("desk.tail1234.ts.net"));
+        assert!(ready.https && ready.served);
+        assert_eq!(ready.error, None);
+        let no_https = super::setup(
+            Some(&status(false)),
+            Some(&serde_json::json!({})),
+            Some(url),
+            None,
+        );
+        assert!(!no_https.https && !no_https.served);
+        assert_eq!(ready.occupied, None);
+        let elsewhere = serde_json::json!({"Web": {"desk.tail1234.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3000"}}}}});
+        let elsewhere = super::setup(Some(&status(true)), Some(&elsewhere), Some(url), None);
+        assert!(!elsewhere.served);
+        assert_eq!(elsewhere.occupied.as_deref(), Some("http://127.0.0.1:3000"));
+        // A folder or a text served there is in the way too.
+        let root = |handler: serde_json::Value| {
+            let served = serde_json::json!({"Web": {"desk.tail1234.ts.net:443": {"Handlers": {"/": handler}}}});
+            super::setup(Some(&status(true)), Some(&served), Some(url), None).occupied
+        };
+        assert_eq!(
+            root(serde_json::json!({"Path": "/srv/site"})).as_deref(),
+            Some("/srv/site")
+        );
+        assert_eq!(
+            root(serde_json::json!({"Text": "hi"})).as_deref(),
+            Some("text")
+        );
+        // Phone access's own forward from a port it no longer uses is
+        // replaced as the step, not reported as someone else's.
+        assert_eq!(
+            root(serde_json::json!({"Proxy": "http://127.0.0.1:40000/abc"})),
+            None
+        );
+        assert!(!super::setup(Some(&status(true)), Some(&served), None, None).served);
+        // Another port is not the phone's address: neither served nor in
+        // the way.
+        for proxy in ["http://127.0.0.1:47472/abc/", "http://127.0.0.1:3000"] {
+            let other_port = serde_json::json!({"Web": {"desk.tail1234.ts.net:8443": {"Handlers": {"/": {"Proxy": proxy}}}}});
+            let other_port = super::setup(Some(&status(true)), Some(&other_port), Some(url), None);
+            assert!(!other_port.served, "{proxy}");
+            assert_eq!(other_port.occupied, None, "{proxy}");
+        }
+    }
+
+    /// A failed `tailscale serve` keeps what it said, and the page it named
+    /// to enable Serve.
+    #[test]
+    fn a_failed_serve_keeps_its_reason_and_link() {
+        let status =
+            serde_json::json!({"BackendState": "Running", "Self": {"DNSName": "desk.ts.net."}});
+        let failed = super::Ran {
+            ok: false,
+            output: "Serve is not enabled on your tailnet.
+To enable, visit:
+
+         https://login.tailscale.com/f/serve?node=n1
+"
+            .into(),
+        };
+        let setup = super::setup(
+            Some(&status),
+            None,
+            Some("http://127.0.0.1:1/a"),
+            Some(failed),
+        );
+        assert!(setup.error.unwrap().starts_with("Serve is not enabled"));
+        assert_eq!(
+            setup.link.as_deref(),
+            Some("https://login.tailscale.com/f/serve?node=n1")
+        );
     }
 }

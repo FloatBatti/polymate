@@ -43,3 +43,4 @@ These spots differ from upstream on purpose, so a merge may conflict there:
 | --- | --- | --- | --- |
 | 2026-12-06 | fe89bb50 | all | Fork point. |
 | 2026-12-07 | 2b841e1d | all | Remote and phone access (its server renamed `polymate-server`), Rosefall themes; 16 files conflicted, kept both sides. |
+| 2026-12-09 | 5363e013 | all | Remote terminals, Files and Git following a terminal's folder, sign-in on another machine, server repair (beta tags accepted), phone URLs; 26 files conflicted, kept both sides. New `gentle-shell-server` names renamed; `claude` stays out of paired devices' `hello`; another machine's Resume lists only its own sessions; the withheld Anthropic sign-in keeps its reason over the relay. |

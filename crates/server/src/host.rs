@@ -22,7 +22,16 @@
 //! `stdio` as that same account. With `--tailnet`, or switched on from
 //! this machine (`tailnet`), the server also listens on its machine's
 //! tailnet addresses and lets in whom the machine's Tailscale says the
-//! caller is, when [`crate::tailnet`]'s policy allows it. Made host
+//! caller is, when [`crate::tailnet`]'s policy allows it. A client admitted
+//! as the machine's owner (this machine's programs, SSH, a paired device,
+//! the owner over the tailnet) may also run a program here ([`crate::exec`])
+//! and, on Unix, open a terminal here ([`crate::terminal`]), read this
+//! machine's Engram the way the app's Memory does ([`crate::engram`]), and
+//! list and read its files, read-only, the way the app's Files does
+//! ([`crate::files`]), and sign in to model providers here, on this
+//! machine's `auth.json`, the way the app's Sign in does ([`crate::login`]);
+//! anyone else is refused all of them
+//! ([`Via::runs_programs`]). Made host
 //! (`make_host`), it keeps the owner's machine list ([`crate::role`]),
 //! keeps those machines connected ([`crate::hub`]) and, switched on
 //! (`--web`, or `web` from this machine), serves the phone on loopback
@@ -64,8 +73,7 @@ pub struct Options {
 }
 
 impl Options {
-    /// `--tailnet[=PORT]`, `--tailnet-allow-identified`, `--web[=PORT]` and
-    /// `--web-local`, in any order.
+    /// Parse options for `run`, `start` and `install`, in any order.
     pub fn parse(args: &[String]) -> Result<Self> {
         let mut options = Self::default();
         let port = |arg: &str, port: &str| {
@@ -132,6 +140,18 @@ const WINDOW: usize = 1024 * 1024;
 /// How often a forwarder waiting on its client looks again.
 const WAIT_STEP: Duration = Duration::from_millis(20);
 
+/// Bytes of conversation one snapshot or `get_messages` answer carries at
+/// most. A message may be 32 MiB and a connection may queue 64: past that
+/// the connection closes, and every tab on that machine shares it, so a
+/// longer conversation keeps its newest messages that fit. Small enough for
+/// several tabs attaching at once to stay under the queue's bound.
+const CONVERSATION_BUDGET: usize = 8 * 1024 * 1024;
+
+/// The newest message is kept up to this size even past the budget, so a
+/// tab never opens on an empty conversation while one message still fits
+/// in a line.
+const NEWEST_MESSAGE_LIMIT: usize = 24 * 1024 * 1024;
+
 /// How long a tailnet listener sleeps with nothing to accept: its stop's wait.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 
@@ -150,6 +170,10 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 
 const NOT_ATTACHED: &str = "this client is not attached to that session";
 const NO_SESSION: &str = "there is no such session";
+const NOT_OWNER_EXEC: &str = "only this machine's owner may run commands on it";
+const NOT_OWNER_ENGRAM: &str = "only this machine's owner may read its memory";
+const NOT_OWNER_FILES: &str = "only this machine's owner may read its files";
+const NOT_OWNER_LOGIN: &str = "only this machine's owner may sign in to its providers";
 
 /// How long an agent has to say which conversation file it writes.
 const FILE_DEADLINE: Duration = Duration::from_secs(5);
@@ -197,11 +221,20 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         crate::VERSION,
         listener.describe()
     );
+    // Without them it still serves everything else, and says it has none.
+    #[cfg(unix)]
+    let terminals = crate::terminal::Terminals::start()
+        .inspect_err(|error| eprintln!("serving without terminals: {error}"))
+        .ok();
+    #[cfg(unix)]
+    let has_terminals = terminals.is_some();
+    #[cfg(not(unix))]
+    let has_terminals = false;
     let server = Arc::new(Server {
         paths: paths.clone(),
         state: Mutex::default(),
         counter: AtomicU64::new(0),
-        pairing: Mutex::new(Pairing::load(&paths.dir)),
+        pairing: Mutex::new(Pairing::load(&paths.dir, hello(has_terminals))),
         tailnet: Mutex::new(Tailnet {
             switch,
             allow_identified: options.allow_identified,
@@ -211,6 +244,9 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         role: Mutex::new(Role::load(&paths.dir)),
         instance: saved::new_id(),
         hub: Mutex::default(),
+        #[cfg(unix)]
+        terminals,
+        logins: Arc::default(),
         web: Mutex::new(Web {
             switch: web_switch,
             local: options.web_local,
@@ -273,6 +309,32 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
     Ok(())
 }
 
+/// The `hello` the server answers every client with: its version, what it
+/// does (`terminals`: whether it has terminals) and the system it runs on.
+/// Its pairing host answers paired devices with it as it is (`pairing.rs`);
+/// the other clients' adds the machine list's role and this run's id, which
+/// a paired device may not read.
+pub fn hello(terminals: bool) -> Value {
+    let mut hello = plain::hello();
+    hello["server"] = json!(crate::VERSION);
+    // `close` with `undo` keeps the agent that long (plain::closes_with_undo).
+    hello["closeUndo"] = json!(true);
+    // It runs `exec` for the machine's owner (plain::runs_exec), reads its
+    // Engram (plain::runs_engram) and its files (plain::runs_files) for the
+    // same clients, and when it has terminals (Unix) opens them for them
+    // too (plain::supports_terminal_sessions).
+    hello["exec"] = json!(true);
+    hello["engram"] = json!(true);
+    hello["files"] = json!(true);
+    // It signs in to providers here for the same clients (plain::runs_login).
+    hello["login"] = json!(true);
+    if terminals {
+        hello["terminalSessions"] = json!(true);
+    }
+    hello["os"] = json!(std::env::consts::OS);
+    hello
+}
+
 /// The tailnet listeners bound, with who may come in that way and, when
 /// MagicDNS names the machine, its address there.
 type Bound = (Tailscale, tailnet::Policy, Vec<TcpListener>, Option<String>);
@@ -318,6 +380,12 @@ struct Server {
     hub: Mutex<Option<Arc<Hub>>>,
     /// Phone access.
     web: Mutex<Web>,
+    /// Terminals ([`crate::terminal`]), for whoever may run a program here;
+    /// `None` when they couldn't start.
+    #[cfg(unix)]
+    terminals: Option<crate::terminal::Terminals>,
+    /// Sign-in helpers ([`crate::login`]), for the same clients.
+    logins: Arc<crate::login::Logins>,
 }
 
 /// Phone access: how it is switched, and while it serves, where.
@@ -372,6 +440,25 @@ enum Via {
     Tailnet { owner: bool },
     /// The pairing host, as a paired device.
     Paired,
+}
+
+impl Via {
+    fn is_owner(self) -> bool {
+        matches!(self, Self::Local | Self::Tailnet { owner: true })
+    }
+
+    /// Whether it may run a program here (`exec`), open a terminal, read
+    /// this machine's Engram or files, or sign in to providers here: this
+    /// machine's own programs
+    /// (SSH comes in as one), a device the owner paired and confirmed, and
+    /// the owner over the tailnet; not someone let in only by
+    /// `--tailnet-allow-identified`.
+    fn runs_programs(self) -> bool {
+        matches!(
+            self,
+            Self::Local | Self::Paired | Self::Tailnet { owner: true }
+        )
+    }
 }
 
 #[derive(Default)]
@@ -480,6 +567,11 @@ struct Client {
     /// Only one that came in through the local endpoint may choose how an
     /// agent starts; a paired device may not touch the machine list.
     via: Via,
+    /// Held by an exec's, an Engram read's or a file read's answer from
+    /// waiting for the client to catch up
+    /// until it is sent, so answers go one at a time: however many end
+    /// together, at most one large answer is queued beyond [`WINDOW`].
+    exec_turn: Arc<Mutex<()>>,
 }
 
 /// What starting a session's agent takes.
@@ -897,13 +989,14 @@ impl Server {
             connection.finish();
             return;
         }
-        let mut hello = plain::hello();
-        hello["server"] = json!(crate::VERSION);
-        // `close` with `undo` keeps the agent that long (plain::closes_with_undo).
-        hello["closeUndo"] = json!(true);
-        // A launch's `claude` starts Claude Code (plain::runs_claude).
+        #[cfg(unix)]
+        let mut hello = self::hello(self.terminals.is_some());
+        #[cfg(not(unix))]
+        let mut hello = self::hello(false);
+        // A launch's `claude` starts Claude Code (plain::runs_claude). Only
+        // this machine's clients may choose how an agent starts, so paired
+        // devices are not told.
         hello["claude"] = json!(true);
-        hello["os"] = json!(std::env::consts::OS);
         let role = wire::machine_list(self.role.lock().unwrap().list());
         hello["host"] = role["host"].clone();
         hello["hostMoved"] = role["hostMoved"].clone();
@@ -925,6 +1018,7 @@ impl Server {
             connection: Arc::new(connection),
             attached: Vec::new(),
             via,
+            exec_turn: Arc::default(),
         });
         while let Ok(message) = messages.recv_blocking() {
             // Only this machine's own programs stop the server.
@@ -939,6 +1033,12 @@ impl Server {
                 break;
             }
         }
+        #[cfg(unix)]
+        if let Some(terminals) = &self.terminals {
+            terminals.detach(number);
+        }
+        // Its sign-in helpers stop with it.
+        self.logins.detach(number);
         self.state
             .lock()
             .unwrap()
@@ -1190,6 +1290,10 @@ impl Server {
     /// command) wakes that loop again each time it checks whether the server
     /// is gone.
     fn stop(&self) {
+        #[cfg(unix)]
+        if let Some(terminals) = &self.terminals {
+            terminals.stop();
+        }
         // Before the local endpoint closes and `stop` (the command) returns,
         // so a server started next can listen on the same port.
         self.pairing.lock().unwrap().close();
@@ -1292,9 +1396,10 @@ impl Server {
         };
         let owner = |what: &str| {
             unpaired(what)?;
-            match via() {
-                Some(Via::Local | Via::Tailnet { owner: true }) => Ok(()),
-                _ => Err(format!("only this machine's owner may {what}")),
+            if via().is_some_and(Via::is_owner) {
+                Ok(())
+            } else {
+                Err(format!("only this machine's owner may {what}"))
             }
         };
         let choose = |launch: &Option<Launch>, resume: &Option<String>| {
@@ -1313,6 +1418,29 @@ impl Server {
         };
         match message {
             DeviceMessage::List => Ok(Some(self.state.lock().unwrap().sessions())),
+            DeviceMessage::TerminalList { .. }
+            | DeviceMessage::TerminalOpen { .. }
+            | DeviceMessage::TerminalAttach { .. }
+            | DeviceMessage::TerminalInput { .. }
+            | DeviceMessage::TerminalResize { .. }
+            | DeviceMessage::TerminalClose { .. } => {
+                // A shell runs programs: whoever may `exec`, refused alike.
+                if !via().is_some_and(Via::runs_programs) {
+                    return Err(NOT_OWNER_EXEC.into());
+                }
+                #[cfg(unix)]
+                if let Some(terminals) = &self.terminals {
+                    let connection = self
+                        .state
+                        .lock()
+                        .unwrap()
+                        .client(number)
+                        .map(|client| client.connection.clone())
+                        .ok_or("terminal connection is closed")?;
+                    return terminals.act(number, &connection, message);
+                }
+                Err("terminal sessions are unavailable".into())
+            }
             DeviceMessage::Host { setting } => {
                 only_here("change how devices pair")?;
                 if let Some(setting) = setting {
@@ -1450,6 +1578,22 @@ impl Server {
                 self.apply_web(enabled, port);
                 Ok(None)
             }
+            // Asks this machine's Tailscale, which may take seconds: on a
+            // thread of its own, so the shared connection never waits.
+            DeviceMessage::PhoneSetup { run } => {
+                only_here("set up phone access")?;
+                let url = {
+                    let web = self.web.lock().unwrap();
+                    web.running.as_ref().map(|running| {
+                        format!("http://127.0.0.1:{}/{}", running.port, running.prefix)
+                    })
+                };
+                self.answer_apart(number, "phone-setup", move |_| {
+                    crate::tailnet::phone_setup(run, url.as_deref()).to_json()
+                })
+                .map(|()| None)
+                .map_err(|error| format!("could not ask Tailscale: {error}"))
+            }
             DeviceMessage::MakeHost { machines } => {
                 owner("make this machine the host")?;
                 self.change_role(|role| role.make_host(machines))
@@ -1479,6 +1623,88 @@ impl Server {
                 let phones = crate::push::Store::load(dir).list().len();
                 Ok(Some(wire::notify_status(&channels.status(phones))))
             }
+            // Running a program here is the owner's (`Via::runs_programs`).
+            DeviceMessage::Exec { id, exec } => {
+                if via().is_some_and(Via::runs_programs) {
+                    Ok(self.exec(number, id, exec))
+                } else {
+                    Ok(Some(wire::exec_error(&id, NOT_OWNER_EXEC)))
+                }
+            }
+            // This machine's memory is its owner's, as running a program
+            // here is; read on a thread of its own, as an exec runs.
+            DeviceMessage::Engram { id, read } => {
+                if !via().is_some_and(Via::runs_programs) {
+                    return Err(NOT_OWNER_ENGRAM.into());
+                }
+                self.answer_apart(number, "engram", move |_| {
+                    match crate::engram::read(&read) {
+                        Ok(answer) => wire::engram_result(&id, &answer),
+                        Err(error) => json!({"type": "error", "id": id, "message": error}),
+                    }
+                })
+                .map(|()| None)
+                .map_err(|error| format!("could not read Engram: {error}"))
+            }
+            // This machine's files are its owner's too: listed and read,
+            // never written, on a thread of their own.
+            DeviceMessage::FsList {
+                id,
+                path,
+                show_ignored,
+            } => {
+                if !via().is_some_and(Via::runs_programs) {
+                    return Err(NOT_OWNER_FILES.into());
+                }
+                self.answer_apart(number, "fs-list", move |_| {
+                    match crate::files::list(&path, show_ignored) {
+                        Ok(entries) => wire::fs_list_result(&id, &entries),
+                        Err(error) => json!({"type": "error", "id": id, "message": error}),
+                    }
+                })
+                .map(|()| None)
+                .map_err(|error| format!("could not list it: {error}"))
+            }
+            DeviceMessage::FsRead { id, path, limit } => {
+                if !via().is_some_and(Via::runs_programs) {
+                    return Err(NOT_OWNER_FILES.into());
+                }
+                self.answer_apart(number, "fs-read", move |_| {
+                    match crate::files::read(&path, limit) {
+                        Ok(file) => wire::fs_read_result(&id, &file),
+                        Err(error) => json!({"type": "error", "id": id, "message": error}),
+                    }
+                })
+                .map(|()| None)
+                .map_err(|error| format!("could not read it: {error}"))
+            }
+            // Signing in to a provider here writes this machine's
+            // credentials: the owner's, as running a program here is.
+            DeviceMessage::LoginOpen { id } => {
+                if !via().is_some_and(Via::runs_programs) {
+                    return Err(NOT_OWNER_LOGIN.into());
+                }
+                let connection = self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .client(number)
+                    .map(|client| client.connection.clone())
+                    .ok_or("the client's connection is closed")?;
+                self.logins.open(number, &id, connection).map(|()| None)
+            }
+            DeviceMessage::LoginInput { id, request } => {
+                if !via().is_some_and(Via::runs_programs) {
+                    return Err(NOT_OWNER_LOGIN.into());
+                }
+                self.logins.input(number, &id, &request).map(|()| None)
+            }
+            DeviceMessage::LoginClose { id } => {
+                if !via().is_some_and(Via::runs_programs) {
+                    return Err(NOT_OWNER_LOGIN.into());
+                }
+                self.logins.close(number, &id).map(|()| None)
+            }
             // Sent on a thread of its own: a slow service holds up nothing
             // else this client asked for.
             DeviceMessage::NotifyTest { channel } => {
@@ -1497,6 +1723,59 @@ impl Server {
                 Ok(None)
             }
         }
+    }
+
+    /// Run `exec` for client `number` on a thread of its own, so its other
+    /// messages go on meanwhile, and answer it under `id` once it ends;
+    /// `exec_error` now when no thread can run it. It is stopped when the
+    /// client's connection closes (it left, or was revoked).
+    fn exec(self: &Arc<Self>, number: u64, id: String, exec: wire::Exec) -> Option<Value> {
+        let answer_id = id.clone();
+        let spawned = self.answer_apart(number, "exec", move |connection| {
+            let gone = || connection.incoming().is_closed();
+            match crate::exec::run(&exec, gone) {
+                Ok(output) => wire::exec_result(&answer_id, &output),
+                Err(error) => wire::exec_error(&answer_id, &error),
+            }
+        });
+        match spawned {
+            Ok(()) => None,
+            Err(error) => Some(wire::exec_error(&id, &format!("could not run it: {error}"))),
+        }
+    }
+
+    /// Make client `number`'s answer with `work` on a thread named `name`,
+    /// so its other messages go on meanwhile, and send it once made; why
+    /// not when no thread can make it. Nothing when the client is gone.
+    fn answer_apart(
+        self: &Arc<Self>,
+        number: u64,
+        name: &str,
+        work: impl FnOnce(&Connection) -> Value + Send + 'static,
+    ) -> std::io::Result<()> {
+        let client = {
+            let mut state = self.state.lock().unwrap();
+            state
+                .client(number)
+                .map(|client| (client.connection.clone(), client.exec_turn.clone()))
+        };
+        let Some((connection, turn)) = client else {
+            return Ok(());
+        };
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                let reply = work(&connection);
+                // Its turn, then once the client caught up, as a forwarder
+                // waits: answers ending together never pile up unread
+                // past the connection's bound, which would close it.
+                let _turn = turn.lock().unwrap();
+                while connection.unsent() > WINDOW && !connection.incoming().is_closed() {
+                    std::thread::sleep(WAIT_STEP);
+                }
+                let _ = connection.send(&reply);
+            })
+            .map(drop)
     }
 
     /// Write client `number`'s command to attached `session`'s agent, its
@@ -2016,7 +2295,7 @@ impl Server {
 }
 
 /// `cwd` as typed, `~` expanded, if it is a folder.
-fn folder(cwd: &str) -> Result<PathBuf, String> {
+pub(super) fn folder(cwd: &str) -> Result<PathBuf, String> {
     wire::resolve_folder(cwd, paths::home().as_deref())
 }
 
@@ -2096,7 +2375,9 @@ impl Forwarder {
             let answers = |id: &str| record["type"] == "response" && record["id"] == id;
             match &conversation {
                 None if answers(messages) => {
-                    conversation = Some(record["data"]["messages"].clone());
+                    let mut record = record;
+                    let all = record["data"]["messages"].take();
+                    conversation = Some(self.within_budget(all));
                 }
                 None if is_question(&record) => questions.push(record),
                 None if record["type"] == "extension_ui_response" => {
@@ -2151,6 +2432,11 @@ impl Forwarder {
                 let Some(id) = self.pending.lock().unwrap().remove(ours) else {
                     return Ok(());
                 };
+                let mut record = record;
+                if record["command"] == "get_messages" && record["data"]["messages"].is_array() {
+                    let all = record["data"]["messages"].take();
+                    record["data"]["messages"] = self.within_budget(all);
+                }
                 wire::response(&self.session, &id, record)
             }
             Some("extension_ui_response") => {
@@ -2169,6 +2455,19 @@ impl Forwarder {
         self.send(&message)
     }
 
+    /// `messages`, a conversation, cut to its newest messages within
+    /// [`CONVERSATION_BUDGET`]; the server's log says how many it left out.
+    fn within_budget(&self, messages: Value) -> Value {
+        let (kept, left_out) = newest_that_fit(messages, CONVERSATION_BUDGET, NEWEST_MESSAGE_LIMIT);
+        if left_out > 0 {
+            eprintln!(
+                "session {}: sent without its {left_out} oldest messages, too big for one message",
+                self.session
+            );
+        }
+        kept
+    }
+
     /// Send `message` once the client has caught up to [`WINDOW`], unless
     /// its backlog overflows or its connection closes first.
     fn send(&self, message: &Value) -> Result<(), End> {
@@ -2182,6 +2481,34 @@ impl Forwarder {
         }
         self.gate.send(&self.connection, message)
     }
+}
+
+/// The newest of `messages` whose JSON fits in `budget` bytes, oldest
+/// first, and how many older ones were left out. The tail is contiguous: it
+/// stops at the first message that does not fit. The newest message is
+/// kept alone when it passes the budget but not `newest_limit`. Anything
+/// but an array is kept as it is.
+fn newest_that_fit(messages: Value, budget: usize, newest_limit: usize) -> (Value, usize) {
+    let Value::Array(messages) = messages else {
+        return (messages, 0);
+    };
+    let mut used = 0usize;
+    let mut first_kept = messages.len();
+    for (index, message) in messages.iter().enumerate().rev() {
+        let size = serde_json::to_vec(message).map_or(usize::MAX, |json| json.len() + 1);
+        let newest = index + 1 == messages.len();
+        match used.checked_add(size) {
+            Some(total) if total <= budget => used = total,
+            _ if newest && size <= newest_limit => {
+                first_kept = index;
+                break;
+            }
+            _ => break,
+        }
+        first_kept = index;
+    }
+    let kept = messages.into_iter().skip(first_kept).collect();
+    (Value::Array(kept), first_kept)
 }
 
 /// Whether `record` is a question the agent waits on: a dialog request.
@@ -2209,6 +2536,47 @@ fn claude_start(
 
 #[cfg(test)]
 mod tests {
+
+    /// Only this machine's clients may choose how an agent starts, so the
+    /// `hello` paired devices get says nothing of Claude Code.
+    #[test]
+    fn a_paired_device_is_not_told_about_claude_code() {
+        assert!(super::hello(false).get("claude").is_none());
+        assert!(super::hello(true).get("claude").is_none());
+    }
+
+    /// A conversation too big for one message keeps its newest messages that
+    /// fit, in order, and says how many older ones it left out; the newest
+    /// one is kept even past the budget, up to its own limit.
+    #[test]
+    fn a_huge_conversation_keeps_its_newest_messages_that_fit() {
+        let message =
+            |n: u32| serde_json::json!({"role": "user", "text": format!("message {n:04}")});
+        let size = serde_json::to_vec(&message(0)).unwrap().len() + 1;
+        let all = serde_json::Value::Array((0..10).map(message).collect());
+
+        let fit = |budget, newest_limit| super::newest_that_fit(all.clone(), budget, newest_limit);
+
+        let (kept, left_out) = fit(size * 3, size * 3);
+        assert_eq!(left_out, 7);
+        assert_eq!(
+            kept,
+            serde_json::json!([message(7), message(8), message(9)])
+        );
+
+        assert_eq!(fit(usize::MAX, usize::MAX), (all.clone(), 0));
+
+        // The newest message alone passes the budget: it is still kept,
+        // up to its own limit, and nothing older comes with it.
+        assert_eq!(fit(size - 1, size), (serde_json::json!([message(9)]), 9));
+        assert_eq!(fit(size - 1, size - 1), (serde_json::json!([]), 10));
+
+        let not_a_list = serde_json::json!({"messages": "?"});
+        assert_eq!(
+            super::newest_that_fit(not_a_list.clone(), 1, 1),
+            (not_a_list, 0)
+        );
+    }
 
     /// A Claude Code session resumes the transcript it saved last; without
     /// one, the launch's conversation, from its entry when it names one.
@@ -2272,6 +2640,229 @@ mod tests {
         }
         // `~user` is not expanded.
         assert!(folder("~root-nobody-here").is_err());
+    }
+
+    /// A server for tests in `gss-<name>-<pid>`, with `terminals`.
+    #[cfg(unix)]
+    fn test_server(name: &str, terminals: Option<crate::terminal::Terminals>) -> Arc<Server> {
+        let paths =
+            Paths::in_dir(&std::env::temp_dir().join(format!("gss-{name}-{}", std::process::id())));
+        Arc::new(Server {
+            state: Mutex::default(),
+            counter: AtomicU64::default(),
+            pairing: Mutex::new(Pairing::load(&paths.dir, hello(terminals.is_some()))),
+            tailnet: Mutex::new(Tailnet {
+                switch: tailnet::Switch::load(&paths.dir),
+                allow_identified: true,
+                listening: None,
+                error: None,
+            }),
+            role: Mutex::new(Role::load(&paths.dir)),
+            instance: "test".into(),
+            hub: Mutex::default(),
+            terminals,
+            logins: Arc::default(),
+            web: Mutex::new(Web {
+                switch: tailnet::Switch::read(&paths.dir.join("web.json"), web::DEFAULT_PORT),
+                local: false,
+                running: None,
+                error: None,
+                retry: None,
+            }),
+            paths,
+        })
+    }
+
+    /// A client admitted to `server` as `via`: its connection, the `hello`
+    /// it got and the task serving it.
+    #[cfg(unix)]
+    fn join(server: &Arc<Server>, via: Via) -> (Connection, Value, std::thread::JoinHandle<()>) {
+        let (peer, accepted) = std::os::unix::net::UnixStream::pair().unwrap();
+        let client = Connection::plain(Stream::Unix(peer), "test".into()).unwrap();
+        let accepted = Connection::plain(Stream::Unix(accepted), "test".into()).unwrap();
+        let server = server.clone();
+        let task = std::thread::spawn(move || server.admit(accepted, via, None));
+        let hello = plain::greet(&client, HELLO_DEADLINE).unwrap().unwrap();
+        (client, hello, task)
+    }
+
+    /// Every terminal request, for a terminal nobody has.
+    #[cfg(unix)]
+    fn terminal_requests() -> [Value; 6] {
+        [
+            json!({"type":"terminal_list", "id":"list"}),
+            json!({"type":"terminal_open", "id":"open", "cwd":"/", "rows":24, "cols":80}),
+            json!({"type":"terminal_attach", "id":"attach", "terminal":"missing"}),
+            json!({"type":"terminal_input", "id":"input", "terminal":"missing", "data":"Cg=="}),
+            json!({"type":"terminal_resize", "id":"resize", "terminal":"missing", "rows":30, "cols":90}),
+            json!({"type":"terminal_close", "id":"close", "terminal":"missing"}),
+        ]
+    }
+
+    /// Terminals are for whoever may run a program here (`exec`): this
+    /// machine's programs, a paired device, the owner over the tailnet;
+    /// someone let in only by `--tailnet-allow-identified` is refused as
+    /// `exec` refuses them. Every client's `hello` says the server has them.
+    #[cfg(unix)]
+    #[test]
+    fn terminal_sessions_are_for_whoever_may_run_a_program_here() {
+        let server = test_server(
+            "terminal-via",
+            Some(crate::terminal::Terminals::start().unwrap()),
+        );
+
+        {
+            let (client, hello, task) = join(&server, Via::Tailnet { owner: false });
+            assert_eq!(hello["terminalSessions"], true, "as `exec`: {hello}");
+            for message in terminal_requests() {
+                client.send(&message).unwrap();
+                assert_eq!(
+                    plain::first_message(&client, HELLO_DEADLINE).unwrap(),
+                    json!({"type":"error", "id":message["id"], "message":NOT_OWNER_EXEC})
+                );
+            }
+            drop(client);
+            task.join().unwrap();
+        }
+
+        for via in [Via::Local, Via::Paired, Via::Tailnet { owner: true }] {
+            let (owner, hello, task) = join(&server, via);
+            assert_eq!(hello["terminalSessions"], true);
+            owner
+                .send(&json!({"type":"terminal_list", "id":"list"}))
+                .unwrap();
+            assert_eq!(
+                plain::first_message(&owner, HELLO_DEADLINE).unwrap(),
+                json!({"type":"terminals", "id":"list", "terminals":[]}),
+                "{via:?}"
+            );
+            drop(owner);
+            task.join().unwrap();
+        }
+    }
+
+    /// Reading this machine's Engram is for whoever may run a program here:
+    /// someone let in only by `--tailnet-allow-identified` is refused before
+    /// anything is read. Every client's `hello` says the server reads it.
+    #[cfg(unix)]
+    #[test]
+    fn engram_reads_are_for_whoever_may_run_a_program_here() {
+        let server = test_server("engram-via", None);
+        let (client, hello, task) = join(&server, Via::Tailnet { owner: false });
+        assert_eq!(hello["engram"], true, "{hello}");
+        let read = json!({"type":"engram", "id":"m1", "read":{"kind":"recent", "limit":5}});
+        client.send(&read).unwrap();
+        assert_eq!(
+            plain::first_message(&client, HELLO_DEADLINE).unwrap(),
+            json!({"type":"error", "id":"m1",
+                "message":"only this machine's owner may read its memory"})
+        );
+        drop(client);
+        task.join().unwrap();
+    }
+
+    /// Reading this machine's files is for whoever may run a program here:
+    /// someone let in only by `--tailnet-allow-identified` is refused before
+    /// anything is read. Every client's `hello` says the server reads them.
+    #[cfg(unix)]
+    #[test]
+    fn file_reads_are_for_whoever_may_run_a_program_here() {
+        let server = test_server("files-via", None);
+        let (client, hello, task) = join(&server, Via::Tailnet { owner: false });
+        assert_eq!(hello["files"], true, "{hello}");
+        for read in [
+            wire::fs_list("l1", "/", true),
+            wire::fs_read("r1", "/etc/hosts", 10),
+        ] {
+            client.send(&read).unwrap();
+            assert_eq!(
+                plain::first_message(&client, HELLO_DEADLINE).unwrap(),
+                json!({"type":"error", "id":read["id"],
+                    "message":"only this machine's owner may read its files"})
+            );
+        }
+        drop(client);
+        task.join().unwrap();
+        for via in [Via::Local, Via::Paired, Via::Tailnet { owner: true }] {
+            let (owner, _, task) = join(&server, via);
+            owner.send(&wire::fs_read("r1", "/", 10)).unwrap();
+            let answer = plain::first_message(&owner, HELLO_DEADLINE).unwrap();
+            assert_eq!(
+                (&answer["type"], &answer["id"]),
+                (&json!("error"), &json!("r1")),
+                "{via:?}: a folder isn't read, but it was asked: {answer}"
+            );
+            assert_ne!(
+                answer["message"],
+                "only this machine's owner may read its files"
+            );
+            drop(owner);
+            task.join().unwrap();
+        }
+    }
+
+    /// Signing in to providers on this machine is for whoever may run a
+    /// program here: someone let in only by `--tailnet-allow-identified` is
+    /// refused every sign-in message before any helper starts. Every
+    /// client's `hello` says the server signs in.
+    #[cfg(unix)]
+    #[test]
+    fn sign_ins_are_for_whoever_may_run_a_program_here() {
+        let server = test_server("login-via", None);
+        let requests = [
+            wire::login_open("s1"),
+            wire::login_input("s1", &pi_rpc::LoginRequest::List),
+            wire::login_close("s1"),
+        ];
+        let (client, hello, task) = join(&server, Via::Tailnet { owner: false });
+        assert_eq!(hello["login"], true, "{hello}");
+        for message in &requests {
+            client.send(message).unwrap();
+            assert_eq!(
+                plain::first_message(&client, HELLO_DEADLINE).unwrap(),
+                json!({"type":"error", "id":"s1",
+                    "message":"only this machine's owner may sign in to its providers"})
+            );
+        }
+        drop(client);
+        task.join().unwrap();
+        // The owner is past the gate: no helper is open by that name.
+        for via in [Via::Local, Via::Paired, Via::Tailnet { owner: true }] {
+            let (owner, hello, task) = join(&server, via);
+            assert_eq!(hello["login"], true, "{via:?}");
+            for message in &requests[1..] {
+                owner.send(message).unwrap();
+                assert_eq!(
+                    plain::first_message(&owner, HELLO_DEADLINE).unwrap(),
+                    json!({"type":"error", "id":"s1", "message":"there is no such sign-in helper"}),
+                    "{via:?}"
+                );
+            }
+            drop(owner);
+            task.join().unwrap();
+        }
+    }
+
+    /// A Unix server whose terminals couldn't start serves without them:
+    /// its `hello` doesn't say it has them, and every terminal request is
+    /// refused as on Windows.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_whose_terminals_could_not_start_serves_without_them() {
+        assert!(hello(false).get("terminalSessions").is_none());
+        let server = test_server("terminal-none", None);
+        let (client, hello, task) = join(&server, Via::Local);
+        assert!(hello.get("terminalSessions").is_none(), "{hello}");
+        assert_eq!(hello["exec"], true, "{hello}");
+        for message in terminal_requests() {
+            client.send(&message).unwrap();
+            assert_eq!(
+                plain::first_message(&client, HELLO_DEADLINE).unwrap(),
+                json!({"type":"error", "id":message["id"], "message":"terminal sessions are unavailable"})
+            );
+        }
+        drop(client);
+        task.join().unwrap();
     }
 
     #[test]

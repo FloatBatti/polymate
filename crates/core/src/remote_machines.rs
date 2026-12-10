@@ -163,8 +163,9 @@ pub fn place_sessions(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostOffer {
     Offered,
-    /// Its server runs on Windows, only while someone is signed in there:
-    /// it can't serve the other devices while the person is away.
+    /// Offered, with a warning: its server runs on Windows, only while
+    /// someone is signed in there, so it serves the other devices (the
+    /// phone among them) only then.
     Windows,
     /// It was paired from a link: this computer is one of its paired
     /// devices there, which may not make it host.
@@ -621,6 +622,17 @@ pub fn server_missing(cargo_build: bool) -> String {
              on the PATH"
         )
     }
+}
+
+/// [`server_missing`] for an installed app that tried to download the
+/// server from its own release and put it beside itself, and couldn't:
+/// `why`, in its words.
+pub fn server_not_repaired(why: &str) -> String {
+    format!(
+        "{}. The app couldn't download it itself: {}",
+        server_missing(false),
+        why.trim().trim_end_matches('.')
+    )
 }
 
 /// Why this machine's server didn't start a local tab's agent. Local tabs
@@ -1110,6 +1122,30 @@ mod tests {
             "polymate-server isn't beside this app nor on the PATH. This is a development \
              build: build the server beside it with `cargo build -p polymate-server` (add \
              `--release` for a release build)"
+        );
+    }
+
+    #[test]
+    fn a_server_that_could_not_be_brought_back_says_why() {
+        let why = "GitHub answered HTTP 404 for https://x.";
+        assert_eq!(
+            server_not_repaired(why),
+            format!(
+                "{}. The app couldn't download it itself: GitHub answered HTTP 404 for \
+                 https://x",
+                server_missing(false)
+            )
+        );
+        // What the tab says: the S1 words, then the reason, one period.
+        assert_eq!(
+            local_agent_error(ServerTrouble::Down(&format!(
+                "{}.",
+                server_not_repaired(why)
+            ))),
+            "This tab's agent runs in this machine's polymate-server, which couldn't be \
+             reached: polymate-server isn't beside this app nor on the PATH. Install polymate \
+             again, or put polymate-server beside the app or on the PATH. The app couldn't \
+             download it itself: GitHub answered HTTP 404 for https://x."
         );
     }
 

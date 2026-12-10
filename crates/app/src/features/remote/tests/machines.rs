@@ -866,8 +866,63 @@ mod host_role {
         assert_eq!(saved(&scratch), [home]);
     }
 
+    /// A phone setup asked as this machine's server goes, or refused by a
+    /// server too old for it, isn't left checking (its buttons would stay
+    /// disabled): it is asked afresh once the server is back, and the
+    /// refusal shows on the phone card rather than under Paired devices.
     #[gpui_kit::test]
-    fn a_windows_machine_is_not_offered_as_host(cx: &mut TestAppContext) {
+    fn a_phone_setup_is_not_left_checking(cx: &mut TestAppContext) {
+        use super::super::super::{
+            ask_phone_setup, heard_from_this_machine, this_machine_connected, this_machine_lost,
+        };
+        let scratch = Scratch::new("machines-phone-setup");
+        start(&scratch, cx);
+        let asking = |cx: &mut TestAppContext| {
+            cx.update(|cx| super::super::super::get(cx).unwrap().phone_asking())
+        };
+        let (here, from_here) = recorded();
+        cx.update(|cx| super::super::super::serve_this_machine(here, Vec::new(), cx));
+        cx.update(|cx| ask_phone_setup(None, cx));
+        assert!(sent(&from_here, "phone_setup").is_some());
+        assert!(asking(cx));
+        cx.update(this_machine_lost);
+        assert!(!asking(cx));
+        // Back, it is asked again by itself, since the card asked before.
+        let (back, from_back) = recorded();
+        cx.update(|cx| this_machine_connected(&back, cx));
+        assert!(sent(&from_back, "phone_setup").is_some());
+        assert!(asking(cx));
+        cx.update(this_machine_lost);
+
+        let (here, from_here) = recorded();
+        cx.update(|cx| super::super::super::serve_this_machine(here, Vec::new(), cx));
+        cx.update(|cx| ask_phone_setup(None, cx));
+        assert!(sent(&from_here, "phone_setup").is_some());
+        assert!(asking(cx));
+        // One check at a time, and a refusal of something else doesn't end it.
+        cx.update(|cx| ask_phone_setup(None, cx));
+        assert_eq!(sent(&from_here, "phone_setup"), None);
+        let unrelated = json!({"type": "error", "message": "no such device"});
+        assert!(cx.update(|cx| heard_from_this_machine(&unrelated, cx)));
+        assert!(asking(cx));
+        let refused = json!({"type": "error", "message": "unknown message type \"phone_setup\""});
+        assert!(cx.update(|cx| heard_from_this_machine(&refused, cx)));
+        assert!(!asking(cx));
+        // It shows on the phone card, not under Paired devices.
+        cx.update(|cx| {
+            let remote = super::super::super::get(cx).unwrap();
+            assert_eq!(remote.devices_error(), Some("no such device"));
+            assert_eq!(
+                remote.phone_error(),
+                Some("unknown message type \"phone_setup\"")
+            );
+        });
+    }
+
+    /// A Windows machine is offered with its warning, and made host as any
+    /// other once the person asks.
+    #[gpui_kit::test]
+    fn a_windows_machine_is_made_host_with_its_warning(cx: &mut TestAppContext) {
         let scratch = Scratch::new("machines-windows-host");
         start(&scratch, cx);
         let (pc, from_pc) = server("pc", "windows", cx);
@@ -878,8 +933,155 @@ mod host_role {
                 remote_machines::HostOffer::Windows
             )
         });
-        assert!(cx.update(|cx| make_host(&pc.fingerprint, cx)).is_err());
-        assert_eq!(sent(&from_pc, "make_host"), None);
-        assert_eq!(host(cx), None);
+        cx.update(|cx| make_host(&pc.fingerprint, cx)).unwrap();
+        let made = sent(&from_pc, "make_host").expect("make_host to the Windows machine");
+        let kept = json!({"type": "machines", "host": true, "machines": made["machines"]});
+        answer(&pc, kept, cx);
+        assert_eq!(host(cx), Some(pc.fingerprint.clone()));
     }
+}
+
+/// Where a remote tab's Git runs: on its machine, in its session's folder
+/// there, only when that machine's server says it runs exec and listed the
+/// folder; an older server keeps the tab conversation-only.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_remote_tabs_git_runs_on_its_machine_only_when_its_server_runs_exec(cx: &mut TestAppContext) {
+    use super::super::{SessionRef, serve_machine, session_folder};
+    use pi_rpc::remote::relay::SessionInfo;
+
+    let scratch = Scratch::new("machines-exec");
+    start(&scratch, cx);
+    let mut app = SessionInfo::named("s1", "app");
+    app.cwd = Some("/home/me/app".into());
+    let unlisted = SessionInfo::named("s2", "new");
+    let served = |host: &str, hello: serde_json::Value, cx: &mut TestAppContext| {
+        let address = remote_machines::SshAddress::parse(&format!("me@{host}")).unwrap();
+        let saved = Saved::over_ssh(&address);
+        let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let connection = Connection::plain(pi_rpc::remote::Stream::Unix(ours), "here".into());
+        let sessions = vec![app.clone(), unlisted.clone()];
+        let kept = saved.clone();
+        cx.update(|cx| serve_machine(kept, connection.unwrap(), &hello, sessions, cx));
+        saved
+    };
+    let new = served(
+        "new",
+        json!({"type": "hello", "version": 1, "exec": true}),
+        cx,
+    );
+    let old = served("old", json!({"type": "hello", "version": 1}), cx);
+    let at = |saved: &Saved, session: &str| SessionRef {
+        machine: saved.fingerprint.clone(),
+        machine_name: saved.name.clone(),
+        session: session.into(),
+        title: session.into(),
+    };
+    cx.update(|cx| {
+        let there = session_folder(&at(&new, "s1"), cx).expect("its machine runs it");
+        assert_eq!(there.path(), std::path::Path::new("/home/me/app"));
+        let machine = there.machine().unwrap();
+        assert_eq!(machine.fingerprint(), new.fingerprint);
+        assert_eq!(machine.name(), new.name);
+        assert_eq!(
+            session_folder(&at(&new, "s2"), cx),
+            None,
+            "no folder listed"
+        );
+        assert_eq!(
+            session_folder(&at(&old, "s1"), cx),
+            None,
+            "a server without exec"
+        );
+    });
+}
+
+/// A remote tab's git after its machine reconnects goes over the new
+/// connection and gets its answer; when that connection drops too, a git
+/// still waiting fails at once saying so, never waiting out its time.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_remote_tabs_git_after_a_reconnect_is_answered_and_fails_at_once_when_it_drops(
+    cx: &mut TestAppContext,
+) {
+    use super::super::machines::reconnect;
+    use super::super::{SessionRef, serve_machine, session_folder};
+    use pi_rpc::remote::Stream;
+    use pi_rpc::remote::relay::{self as wire, ExecOutput, SessionInfo};
+    use std::os::unix::net::UnixStream;
+
+    let scratch = Scratch::new("machines-exec-reconnect");
+    start(&scratch, cx);
+    let saved = Saved::over_ssh(&remote_machines::SshAddress::parse("me@studio").unwrap());
+    let mut app = SessionInfo::named("s1", "app");
+    app.cwd = Some("/home/me/app".into());
+    let hello = json!({"type": "hello", "version": 1, "exec": true});
+    let (ours, _theirs) = UnixStream::pair().unwrap();
+    let first = Connection::plain(Stream::Unix(ours), "here".into()).unwrap();
+    cx.update(|cx| serve_machine(saved.clone(), first, &hello, vec![app], cx));
+
+    // Its connection drops, and it is back over another one.
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let again = Connection::plain(Stream::Unix(ours), "studio".into()).unwrap();
+    let far = Connection::plain(Stream::Unix(theirs), "app".into()).unwrap();
+    cx.update(|cx| reconnect(&saved.fingerprint, Some(again), &hello, cx));
+    let at = SessionRef {
+        machine: saved.fingerprint.clone(),
+        machine_name: saved.name.clone(),
+        session: "s1".into(),
+        title: "app".into(),
+    };
+    let there = cx
+        .update(|cx| session_folder(&at, cx))
+        .expect("its machine runs git");
+    let git = |there: &crate::features::backend::Folder| {
+        let there = there.clone();
+        std::thread::spawn(move || crate::features::git::run(&there, &["status"]))
+    };
+    let incoming = far.incoming();
+    let exec_sent = || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(message) = incoming.try_recv()
+                && message["type"] == "exec"
+            {
+                return message["id"].as_str().unwrap().to_string();
+            }
+            assert!(Instant::now() < deadline, "no exec reached the machine");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let ended = |running: std::thread::JoinHandle<Result<String, String>>,
+                 cx: &mut TestAppContext| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !running.is_finished() {
+            assert!(Instant::now() < deadline, "git got no answer in 5 s");
+            tick(cx);
+        }
+        running.join().unwrap()
+    };
+
+    let running = git(&there);
+    let id = exec_sent();
+    let clean = ExecOutput {
+        code: Some(0),
+        stdout: "clean\n".into(),
+        stderr: String::new(),
+        truncated: false,
+    };
+    far.send(&wire::exec_result(&id, &clean)).unwrap();
+    assert_eq!(ended(running, cx), Ok("clean\n".to_string()));
+
+    // The exec reached the machine; then this connection drops too.
+    let running = git(&there);
+    exec_sent();
+    drop(incoming);
+    drop(far);
+    assert_eq!(
+        ended(running, cx),
+        Err(format!(
+            "{}: the connection to the machine was lost",
+            saved.name
+        ))
+    );
 }

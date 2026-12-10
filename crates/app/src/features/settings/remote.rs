@@ -194,6 +194,9 @@ impl RemoteUi {
         );
         // How many phones subscribed changes on the phone: asked afresh.
         remote::ask_notify(cx);
+        // Tailscale may have changed since (installed, signed in): read
+        // afresh for the phone setup.
+        remote::ask_phone_setup(None, cx);
         Self {
             inputs,
             refused: [None; Field::ALL.len()],
@@ -625,10 +628,30 @@ impl SettingsView {
     /// Phone access, while this machine is the host: the switch, how it
     /// stands and, while it serves, its loopback address and the exact
     /// `tailscale serve` command that puts it on the owner's tailnet.
+    /// While another machine (or none) is the host, why the switch isn't
+    /// here: only the host serves the phone, and a Windows machine can't be
+    /// the host.
     fn remote_phone_rows(&self, cx: &mut Context<Self>) -> Option<Div> {
         let state = remote::get(cx)?;
         if state.host() != Some(THIS_MACHINE) {
-            return None;
+            let windows = state.machines().iter().any(|machine| {
+                machine.saved.is_this_machine() && machine.host_offer() == HostOffer::Windows
+            });
+            let why = if windows {
+                "settings.remote.web.needs_host_windows"
+            } else {
+                "settings.remote.web.needs_host"
+            };
+            return Some(
+                v_flex().pb_4().child(stacked(
+                    language::text(cx, "settings.remote.web.switch"),
+                    None,
+                    div()
+                        .text_xs()
+                        .text_color(ui::muted())
+                        .child(language::text(cx, why)),
+                )),
+            );
         }
         let web = state.web().cloned();
         let on = web.as_ref().map(|web| web.on);
@@ -1127,8 +1150,8 @@ impl SettingsView {
 
     /// One machine: its name (or the field renaming it), where it is, how
     /// its connection stands and whether it is the host, then Make host,
-    /// Rename and Remove, which never yield. A Windows machine says why it
-    /// can't be the host instead.
+    /// Rename and Remove, which never yield. A Windows machine's Make host
+    /// comes with its warning: it serves only while someone is signed in.
     fn machine_row(
         &self,
         ix: usize,
@@ -1157,7 +1180,8 @@ impl SettingsView {
         };
         let label = language::text(cx, label);
         let connected = matches!(connection, remote::MachineState::Connected);
-        let make_host = (host.offer == HostOffer::Offered && !host.is_host).then(|| {
+        let offered = matches!(host.offer, HostOffer::Offered | HostOffer::Windows);
+        let make_host = (offered && !host.is_host).then(|| {
             let fingerprint = fingerprint.clone();
             Button::new(("remote-make-host", ix))
                 .ghost()
