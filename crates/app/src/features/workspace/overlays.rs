@@ -220,6 +220,8 @@ impl Workspace {
         let tab = self.active_session();
         match action {
             PaletteAction::Providers => self.open_providers(window, cx),
+            PaletteAction::ClaudeProfiles => self.open_claude_profiles(window, cx),
+            PaletteAction::GentleProviders => self.open_gentle_providers(window, cx),
             PaletteAction::Sessions => self.open_sessions(window, cx),
             PaletteAction::Profiles => self.open_profiles(window, cx),
             PaletteAction::Usage => self.open_usage(window, cx),
@@ -1175,7 +1177,7 @@ impl Workspace {
     }
 
     /// Configuration on Agents' Claude profiles page.
-    fn open_claude_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_claude_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings(window, cx);
         if let Some((Overlay::Settings(view), _)) = &self.overlay {
             view.update(cx, |view, cx| view.show_profiles(cx));
@@ -1422,6 +1424,12 @@ impl Workspace {
             self.open_claude_profiles(window, cx);
             return;
         }
+        self.open_gentle_providers(window, cx);
+    }
+
+    /// Gentle Shell's Providers, whatever engine the active tab runs: the
+    /// other machine's when the active tab follows one of its sessions.
+    pub(super) fn open_gentle_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_machine(cx) {
             Some(machine) => {
                 let view = cx.new(|cx| ProvidersView::for_machine(machine, None, window, cx));

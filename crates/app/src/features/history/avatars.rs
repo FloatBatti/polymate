@@ -233,13 +233,19 @@ pub(super) enum Answer {
 }
 
 pub(super) fn get(agent: &ureq::Agent, url: &str, github_api: bool) -> Answer {
-    let mut request = agent.get(url).header("User-Agent", USER_AGENT);
-    if github_api {
-        request = request
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28");
-    }
-    let Ok(response) = request.call() else {
+    let build = || {
+        let request = agent.get(url).header("User-Agent", USER_AGENT);
+        if github_api {
+            request
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+        } else {
+            request
+        }
+    };
+    // GitHub's API with the user's GitHub session, when there is one;
+    // pictures and profile pages go without it.
+    let Ok(response) = crate::shared::github::call(url, build) else {
         return Answer::Offline;
     };
     match response.status().as_u16() {

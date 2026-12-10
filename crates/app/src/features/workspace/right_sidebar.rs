@@ -738,6 +738,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = self.shortcut_selected(tool, cx);
+        // The key opens the active tab's sign-in: its name says which.
+        let label = match tool {
+            LayoutTool::Providers if self.active_engine(cx).is_claude() => {
+                "workspace.screens.claude_profiles"
+            }
+            LayoutTool::Providers => "workspace.screens.providers",
+            _ => tool.label_key(),
+        };
         let size = if placement == ToolPlacement::Title {
             28.
         } else {
@@ -756,9 +764,7 @@ impl Workspace {
                 d.text_color(ui::muted())
                     .hover(|d| d.bg(ui::surface_hover()))
             })
-            .tooltip(move |window, cx| {
-                Tooltip::new(language::text(cx, tool.label_key())).build(window, cx)
-            })
+            .tooltip(move |window, cx| Tooltip::new(language::text(cx, label)).build(window, cx))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {

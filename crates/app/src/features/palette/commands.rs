@@ -84,11 +84,18 @@ pub(super) fn screen_rows(tab_layout: TabLayout, claude: bool, cx: &App) -> Vec<
             t("palette.commands.usage_why"),
             PaletteAction::Usage,
         ),
+        // Both sign-in screens, each opening what it names.
+        row(
+            IconName::KeyRound,
+            t("palette.commands.claude_profiles"),
+            t("palette.commands.claude_profiles_why"),
+            PaletteAction::ClaudeProfiles,
+        ),
         row(
             IconName::KeyRound,
             t("palette.commands.providers"),
             t("palette.commands.providers_why"),
-            PaletteAction::Providers,
+            PaletteAction::GentleProviders,
         ),
         row(
             IconName::Settings,
@@ -546,15 +553,12 @@ pub(super) fn gentle_shell_only(action: &PaletteAction) -> bool {
 }
 
 /// The catalog key a row's text uses with Claude Code as the engine
-/// (`claude`) or not: with it Providers becomes Claude profiles (where each
-/// profile signs in), and Settings and Setup stop naming Gentle Shell.
+/// (`claude`) or not: with it Settings and Setup stop naming Gentle Shell.
 pub(super) fn engine_key(key: &'static str, claude: bool) -> &'static str {
     if !claude {
         return key;
     }
     match key {
-        "palette.commands.providers" => "palette.commands.providers.claude",
-        "palette.commands.providers_why" => "palette.commands.providers_why.claude",
         "palette.commands.settings_why" => "palette.commands.settings_why.claude",
         "palette.commands.setup_why" => "palette.commands.setup_why.claude",
         _ => key,
@@ -722,6 +726,8 @@ mod tests {
         assert!(gentle_shell_only(&PaletteAction::Screen(Screen::Tower)));
         for kept in [
             PaletteAction::Providers,
+            PaletteAction::ClaudeProfiles,
+            PaletteAction::GentleProviders,
             PaletteAction::Settings,
             PaletteAction::Setup,
             PaletteAction::Welcome,
@@ -731,8 +737,6 @@ mod tests {
             assert!(!gentle_shell_only(&kept), "{kept:?}");
         }
         let swapped = [
-            "palette.commands.providers",
-            "palette.commands.providers_why",
             "palette.commands.settings_why",
             "palette.commands.setup_why",
         ];
@@ -749,13 +753,40 @@ mod tests {
             }
         }
         assert_eq!(
-            catalog.text("en", engine_key("palette.commands.providers", true)),
-            "Claude profiles"
+            engine_key("palette.commands.providers", true),
+            "palette.commands.providers"
         );
         assert_eq!(
             engine_key("palette.commands.sessions", true),
             "palette.commands.sessions"
         );
+    }
+
+    /// Both sign-in screens are listed with either engine, each opening
+    /// what it names.
+    #[gpui::test]
+    fn both_sign_in_screens_open_what_they_name(cx: &mut TestAppContext) {
+        for claude in [false, true] {
+            let rows = cx.update(|cx| screen_rows(TabLayout::Horizontal, claude, cx));
+            let action = |title: &str| {
+                rows.iter()
+                    .find(|row| row.title == title)
+                    .map(|row| row.action.clone())
+            };
+            assert_eq!(
+                action("Claude profiles"),
+                Some(PaletteAction::ClaudeProfiles)
+            );
+            assert_eq!(
+                action("Gentle Shell providers"),
+                Some(PaletteAction::GentleProviders)
+            );
+            assert!(
+                !rows
+                    .iter()
+                    .any(|row| row.action == PaletteAction::Providers)
+            );
+        }
     }
 
     #[gpui::test]

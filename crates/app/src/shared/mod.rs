@@ -12,6 +12,7 @@ pub mod diagnostics;
 pub mod engine_choice;
 pub mod floating;
 pub mod gentle_state;
+pub mod github;
 pub mod http;
 pub mod keymap;
 pub mod kisses;
