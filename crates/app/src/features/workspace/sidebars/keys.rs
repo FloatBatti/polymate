@@ -589,10 +589,11 @@ mod tests {
             id,
             pinned: false,
             parent: None,
-            state: TabState::Unbuilt(SavedTab {
+            state: TabState::Unbuilt(Box::new(SavedTab {
                 stamps: Default::default(),
                 parent: None,
                 layout: crate::shared::pane::PaneTree::Leaf(SavedPane {
+                    claude_fork: None,
                     engine: None,
                     claude_transcript: None,
                     kind: PaneKind::Terminal,
@@ -604,7 +605,7 @@ mod tests {
                 }),
                 pinned: false,
                 focused: 0,
-            }),
+            })),
         }
     }
 

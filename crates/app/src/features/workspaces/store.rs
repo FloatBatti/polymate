@@ -45,7 +45,9 @@ pub(super) fn load_from(path: &Path) -> Option<SavedState> {
 
 /// `state` without the panes that don't read as a [`SavedPane`]: a split
 /// keeps its other side, a tab left without panes goes, and the focused
-/// pane and active tab fall back to the first.
+/// pane and active tab fall back to the first. The tabs left keep their
+/// `parent` on the tab it named, at its new position; one forked from a
+/// tab that went goes under that tab's own parent (and up), else the top.
 fn drop_unknown_panes(mut state: Value) -> Value {
     let Some(workspaces) = state.get_mut("workspaces").and_then(Value::as_array_mut) else {
         return state;
@@ -54,24 +56,69 @@ fn drop_unknown_panes(mut state: Value) -> Value {
         let Some(tabs) = workspace.get_mut("tabs").and_then(Value::as_array_mut) else {
             continue;
         };
-        let before = tabs.len();
-        tabs.retain_mut(
-            |tab| match tab.get_mut("layout").map(Value::take).and_then(prune) {
-                Some((layout, changed)) => {
-                    tab["layout"] = layout;
-                    if changed {
-                        tab["focused"] = 0.into();
+        let parents: Vec<Option<usize>> = tabs.iter().map(saved_parent).collect();
+        // Each saved position's new one, for the tabs that stay.
+        let mut moved = vec![None; tabs.len()];
+        let mut kept = Vec::with_capacity(tabs.len());
+        for (old, mut tab) in std::mem::take(tabs).into_iter().enumerate() {
+            let Some((layout, changed)) = tab.get_mut("layout").map(Value::take).and_then(prune)
+            else {
+                continue;
+            };
+            tab["layout"] = layout;
+            if changed {
+                tab["focused"] = 0.into();
+            }
+            moved[old] = Some(kept.len());
+            kept.push(tab);
+        }
+        let dropped = kept.len() != parents.len();
+        if dropped {
+            for tab in &mut kept {
+                let Some(parent) = saved_parent(tab) else {
+                    continue;
+                };
+                match kept_ancestor(parent, &parents, &moved) {
+                    Some(parent) => tab["parent"] = parent.into(),
+                    None => {
+                        if let Some(tab) = tab.as_object_mut() {
+                            tab.remove("parent");
+                        }
                     }
-                    true
                 }
-                None => false,
-            },
-        );
-        if tabs.len() != before {
+            }
+        }
+        *tabs = kept;
+        if dropped {
             workspace["active_tab"] = 0.into();
         }
     }
     state
+}
+
+/// A saved tab's `parent`, the position it names.
+fn saved_parent(tab: &Value) -> Option<usize> {
+    tab.get("parent")?
+        .as_u64()
+        .and_then(|parent| usize::try_from(parent).ok())
+}
+
+/// Where saved tab `parent` went (`moved`), or, when it went, the nearest
+/// of its saved ancestors (`parents`) that stayed. A chain that loops or
+/// leaves the list ends nowhere.
+fn kept_ancestor(
+    parent: usize,
+    parents: &[Option<usize>],
+    moved: &[Option<usize>],
+) -> Option<usize> {
+    let mut at = parent;
+    for _ in 0..parents.len() {
+        if let Some(new) = *moved.get(at)? {
+            return Some(new);
+        }
+        at = parents[at]?;
+    }
+    None
 }
 
 /// A layout without its unreadable leaves, and whether any went; `None`

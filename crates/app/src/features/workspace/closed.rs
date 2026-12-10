@@ -350,6 +350,12 @@ impl Workspace {
                 let parent = closed
                     .parent
                     .filter(|parent| self.spaces[space].tabs.iter().any(|t| t.id == *parent));
+                // Its closed forks go back under it, by its new id.
+                for other in &mut self.closed {
+                    if other.space == space && other.parent == Some(closed.tab) {
+                        other.parent = Some(id);
+                    }
+                }
                 let tabs = &mut self.spaces[space].tabs;
                 let boundary = tabs.iter().take_while(|tab| tab.pinned).count();
                 let index = if closed.pinned {
@@ -450,6 +456,7 @@ mod tests {
             stamps: Default::default(),
             parent: None,
             layout: PaneTree::Leaf(SavedPane {
+                claude_fork: None,
                 engine: None,
                 claude_transcript: None,
                 kind,
@@ -494,7 +501,11 @@ mod tests {
                         id: 2,
                         pinned: false,
                         parent: None,
-                        state: TabState::Unbuilt(saved(PaneKind::Terminal, root.clone(), None)),
+                        state: TabState::Unbuilt(Box::new(saved(
+                            PaneKind::Terminal,
+                            root.clone(),
+                            None,
+                        ))),
                     });
                 }
                 let description = if missing_file {
@@ -691,6 +702,7 @@ mod tests {
             ws.panes
                 .insert(3, inert_pane(&root, PaneKind::Terminal, cx));
             let saved = SavedPane {
+                claude_fork: None,
                 engine: None,
                 claude_transcript: None,
                 kind: PaneKind::Terminal,
@@ -745,7 +757,8 @@ mod tests {
     }
 
     /// A closed fork reopens under its tab while that one is still open;
-    /// once that one closed too, it reopens on its own.
+    /// once that one closed too, it reopens under it when that one was
+    /// reopened first (under its new id), else on its own.
     #[gpui::test]
     fn a_reopened_fork_goes_back_under_its_tab_while_it_is_open(cx: &mut TestAppContext) {
         let mut space = super::super::tab_panel::tests::space_with("a", &[1, 2, 3]);
@@ -775,9 +788,22 @@ mod tests {
             ws.reopen_closed(window, cx);
             assert_eq!(
                 parent(ws, &[2, back]),
-                Some(None),
-                "its tab came back as another"
+                Some(Some(back)),
+                "back under its reopened tab"
             );
+
+            // Its tab closed and never reopened: on its own.
+            let fork = ws.spaces[0]
+                .tabs
+                .iter()
+                .find(|t| t.parent == Some(back))
+                .unwrap()
+                .id;
+            ws.close_tab_by_id(fork, window, cx);
+            ws.close_tab_by_id(back, window, cx);
+            ws.closed.retain(|closed| closed.tab != back);
+            ws.reopen_closed(window, cx);
+            assert_eq!(parent(ws, &[2]), Some(None), "its tab is gone");
         });
     }
 
@@ -858,6 +884,7 @@ mod tests {
 
     fn saved(kind: PaneKind, cwd: &std::path::Path) -> SavedPane {
         SavedPane {
+            claude_fork: None,
             engine: None,
             claude_transcript: None,
             kind,

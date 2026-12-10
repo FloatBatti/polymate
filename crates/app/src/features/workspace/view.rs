@@ -1586,10 +1586,11 @@ exec /bin/cat >/dev/null
                     id: 1,
                     pinned: false,
                     parent: None,
-                    state: TabState::Unbuilt(SavedTab {
+                    state: TabState::Unbuilt(Box::new(SavedTab {
                         stamps: Default::default(),
                         parent: None,
                         layout: PaneTree::Leaf(SavedPane {
+                            claude_fork: None,
                             engine: None,
                             claude_transcript: None,
                             kind: PaneKind::Terminal,
@@ -1601,7 +1602,7 @@ exec /bin/cat >/dev/null
                         }),
                         pinned: false,
                         focused: 0,
-                    }),
+                    })),
                 });
                 cx.notify();
             });

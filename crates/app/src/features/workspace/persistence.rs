@@ -315,6 +315,11 @@ impl Workspace {
                 .session
                 .as_ref()
                 .and_then(|session| session.read(cx).served().map(str::to_string)),
+            claude_fork: pane
+                .session
+                .as_ref()
+                .and_then(|session| session.read(cx).unsaved_claude_fork())
+                .map(|(session, at)| crate::features::workspaces::ClaudeFork { session, at }),
         })
     }
 
@@ -484,7 +489,7 @@ fn saved_tab(
                 // Positions change: the snapshot sets it again.
                 parent: None,
                 pinned: tab.pinned,
-                ..saved.clone()
+                ..SavedTab::clone(saved)
             });
         }
         TabState::Built { tree, focused, .. } => (tree, *focused),
@@ -518,6 +523,7 @@ mod tests {
 
     fn pane(kind: PaneKind, folder: &str) -> SavedPane {
         SavedPane {
+            claude_fork: None,
             engine: None,
             claude_transcript: None,
             kind,
@@ -534,7 +540,7 @@ mod tests {
             id,
             pinned,
             parent: None,
-            state: TabState::Unbuilt(SavedTab {
+            state: TabState::Unbuilt(Box::new(SavedTab {
                 stamps: Default::default(),
                 parent: None,
                 layout: PaneTree::Split {
@@ -545,7 +551,7 @@ mod tests {
                 },
                 pinned,
                 focused: 1,
-            }),
+            })),
         }
     }
 

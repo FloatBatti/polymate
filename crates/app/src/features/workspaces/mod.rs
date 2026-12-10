@@ -52,6 +52,20 @@ pub struct SavedPane {
     /// pane follows it again when it still runs there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub served: Option<String>,
+    /// A Claude Code pane forked from another conversation that Claude
+    /// Code hasn't saved as its own yet (no first turn): the pane starts
+    /// the same fork again. Its transcript, once it has one, takes over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_fork: Option<ClaudeFork>,
+}
+
+/// Where a Claude Code fork goes on from: conversation `session`, up to
+/// entry `at` (`--resume <session> --resume-session-at <at>
+/// --fork-session`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaudeFork {
+    pub session: String,
+    pub at: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

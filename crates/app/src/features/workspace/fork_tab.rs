@@ -38,11 +38,22 @@ fn saved_engine(saved: &SavedPane) -> pi_rpc::Engine {
 }
 
 /// Whether `file` is a conversation `engine` can fork, without looking at
-/// the disk: a Claude Code transcript must name its conversation.
-fn forkable(engine: pi_rpc::Engine, file: &std::path::Path) -> bool {
+/// the disk: a Claude Code transcript must name its conversation (the app
+/// found it on this computer, whatever runs the tab); a Gentle Shell
+/// session file must be written (`answered`: Gentle Shell writes it with
+/// the first answer) and within this computer's reach on `runs_on`, the
+/// backend that keeps it (here or in WSL, not through a command).
+fn forkable(
+    engine: pi_rpc::Engine,
+    file: &std::path::Path,
+    answered: bool,
+    runs_on: &gentle_core::backend::Backend,
+) -> bool {
     match engine {
         pi_rpc::Engine::Claude => pi_rpc::claude::conversation_id(file).is_some(),
-        pi_rpc::Engine::Gentle => !file.as_os_str().is_empty(),
+        pi_rpc::Engine::Gentle => {
+            !file.as_os_str().is_empty() && answered && tab_fork::gentle_reachable(runs_on)
+        }
     }
 }
 
@@ -57,7 +68,10 @@ pub(super) fn saved_fork_source(saved: &SavedPane) -> Option<ForkSource> {
         pi_rpc::Engine::Claude => saved.claude_transcript.clone(),
         pi_rpc::Engine::Gentle => saved.session.clone(),
     }?;
-    forkable(engine, &file).then(|| ForkSource {
+    // A saved conversation was written once: a file gone since says so
+    // when the copy is made.
+    let runs_on = crate::features::backend::for_tab(&saved.cwd);
+    forkable(engine, &file, true, &runs_on).then(|| ForkSource {
         engine,
         cwd: saved.cwd.clone(),
         file,
@@ -65,11 +79,26 @@ pub(super) fn saved_fork_source(saved: &SavedPane) -> Option<ForkSource> {
     })
 }
 
+/// What a failed fork says: why, in the app's language for the reasons a
+/// user may meet, else in the failure's own words.
+fn fork_failure(why: &tab_fork::ForkError, cx: &App) -> String {
+    let reason = match why.key() {
+        Some(key) => language::text(cx, key),
+        None => why.detail().to_string(),
+    };
+    format!(
+        "{} {reason}",
+        language::text(cx, "workspace.tabs.fork_failed")
+    )
+}
+
 impl Workspace {
     /// What forking `tab` copies: its focused pane's agent conversation,
     /// once one is saved. None for terminals, files and other panes, for an
-    /// agent that has saved nothing yet, and for another machine's session.
-    /// Cheap: the menu asks it for every row.
+    /// agent that has saved nothing yet, for another machine's session and
+    /// for a Gentle Shell tab whose backend keeps its files out of reach.
+    /// Cheap, from what the tab knows (no disk): the menu asks it for every
+    /// row.
     pub(super) fn fork_source(&self, tab: &Tab, cx: &App) -> Option<ForkSource> {
         let TabState::Built { focused, .. } = &tab.state else {
             return tab.state.saved_focused().and_then(saved_fork_source);
@@ -83,7 +112,8 @@ impl Workspace {
             return None;
         }
         let (engine, file) = (session.engine(), session.session_file()?);
-        forkable(engine, &file).then(|| ForkSource {
+        let runs_on = session.credential_backend();
+        forkable(engine, &file, session.has_saved_answer(), &runs_on).then(|| ForkSource {
             engine,
             cwd: session.cwd().clone(),
             file,
@@ -110,6 +140,9 @@ impl Workspace {
             .focused()
             .and_then(|pane| self.panes.get(&pane)?.session.clone())
             .map(|session| session.read(cx).credential_backend());
+        let keeps = backend
+            .clone()
+            .unwrap_or_else(|| crate::features::backend::for_tab(&source.cwd));
         let (engine, file) = (source.engine, source.file.clone());
         cx.spawn_in(window, async move |this, cx| {
             let made = cx
@@ -117,7 +150,7 @@ impl Workspace {
                 .spawn(async move {
                     match engine {
                         pi_rpc::Engine::Gentle => {
-                            tab_fork::fork_session_file(&file).map(Forked::Gentle)
+                            tab_fork::fork_session_file(&file, &keeps).map(Forked::Gentle)
                         }
                         pi_rpc::Engine::Claude => tab_fork::claude_fork(&file)
                             .map(|(session, at)| Forked::Claude { session, at }),
@@ -126,13 +159,9 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match made {
                 Ok(forked) => this.open_tab_fork(id, source, backend, forked, window, cx),
-                Err(why) => window.push_notification(
-                    Notification::warning(format!(
-                        "{} {why:#}",
-                        language::text(cx, "workspace.tabs.fork_failed")
-                    )),
-                    cx,
-                ),
+                Err(why) => {
+                    window.push_notification(Notification::warning(fork_failure(&why, cx)), cx)
+                }
             });
         })
         .detach();
@@ -181,8 +210,8 @@ mod tests {
 
     use super::super::Space;
     use super::super::tab_panel::tests::with_workspace;
-    use super::{ForkSource, Forked, saved_fork_source};
-    use crate::features::workspaces::SavedPane;
+    use super::{ForkSource, Forked, forkable, saved_fork_source};
+    use crate::features::workspaces::{ClaudeFork, SavedPane};
     use crate::shared::pane::PaneKind;
 
     fn agent(engine: Option<pi_rpc::Engine>) -> SavedPane {
@@ -195,6 +224,44 @@ mod tests {
             engine,
             claude_transcript: None,
             served: None,
+            claude_fork: None,
+        }
+    }
+
+    /// Fork shows where the copy can be made: a Claude Code transcript
+    /// (read on this computer) on any backend; a Gentle Shell session once
+    /// its first answer wrote the file, here or in WSL, never through a
+    /// command (OrbStack, Lima, docker), whose files are out of reach.
+    #[test]
+    fn fork_shows_only_where_the_copy_can_be_made() {
+        use gentle_core::backend::Backend;
+        use pi_rpc::Engine::{Claude, Gentle};
+        let wsl = Backend::Wsl {
+            distro: "Ubuntu".into(),
+        };
+        let command = Backend::Command {
+            prefix: vec!["orb".into(), "-m".into(), "dev".into()],
+        };
+        let session = std::path::Path::new("/s/2026_a.jsonl");
+        assert!(forkable(Gentle, session, true, &Backend::Local));
+        assert!(forkable(Gentle, session, true, &wsl));
+        assert!(!forkable(Gentle, session, true, &command));
+        assert!(
+            !forkable(Gentle, session, false, &Backend::Local),
+            "no answer written yet"
+        );
+        assert!(!forkable(
+            Gentle,
+            std::path::Path::new(""),
+            true,
+            &Backend::Local
+        ));
+        let transcript = PathBuf::from("/p/5c0f5b1e-1111-4c0a-a6f8-ebf23c162a12.jsonl");
+        for backend in [Backend::Local, wsl, command] {
+            assert!(
+                forkable(Claude, &transcript, false, &backend),
+                "{backend:?}"
+            );
         }
     }
 
@@ -292,6 +359,7 @@ mod tests {
             assert_eq!(ws.panes[&live].session_file, None);
             assert_eq!(tabs[1].parent, Some(parent));
             let fork = tabs[1].focused().unwrap();
+            let fork_pane = fork;
             assert_eq!(ws.panes[&fork].session_file.as_ref(), Some(&copy));
             assert_eq!(ws.space().unwrap().active, 1, "the fork is shown");
             let forked = ws.fork_source(&ws.space().unwrap().tabs[1], cx).unwrap();
@@ -315,6 +383,30 @@ mod tests {
             let pane = tabs[2].focused().unwrap();
             let session = ws.panes[&pane].session.clone().unwrap();
             assert_eq!(session.read(cx).engine(), pi_rpc::Engine::Claude);
+
+            // Until Claude Code saves the fork, the window saves where it
+            // goes on from, and a restore starts the same fork again.
+            let saved = ws.saved_pane(pane, cx).unwrap();
+            let fork = Some(ClaudeFork {
+                session: id.into(),
+                at: "a1".into(),
+            });
+            assert_eq!(saved.claude_fork, fork);
+            assert_eq!(saved.claude_transcript, None);
+            let json = serde_json::to_value(&saved).unwrap();
+            assert_eq!(json["claude_fork"]["session"], id);
+            assert_eq!(serde_json::from_value::<SavedPane>(json).unwrap(), saved);
+            let back = ws.restore_pane_in_space(0, &saved, window, cx).unwrap();
+            assert_eq!(ws.saved_pane(back, cx).unwrap().claude_fork, fork);
+            // A Gentle Shell tab, and an older file, save none.
+            assert_eq!(ws.saved_pane(fork_pane, cx).unwrap().claude_fork, None);
+            let older = serde_json::json!({"kind": "agent", "cwd": "/w"});
+            assert_eq!(
+                serde_json::from_value::<SavedPane>(older)
+                    .unwrap()
+                    .claude_fork,
+                None
+            );
         });
     }
 

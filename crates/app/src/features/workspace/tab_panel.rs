@@ -990,10 +990,11 @@ pub(super) mod tests {
             id,
             pinned,
             parent: None,
-            state: TabState::Unbuilt(SavedTab {
+            state: TabState::Unbuilt(Box::new(SavedTab {
                 stamps: Default::default(),
                 parent: None,
                 layout: PaneTree::Leaf(SavedPane {
+                    claude_fork: None,
                     engine: None,
                     claude_transcript: None,
                     kind: PaneKind::Terminal,
@@ -1005,7 +1006,7 @@ pub(super) mod tests {
                 }),
                 pinned,
                 focused: 0,
-            }),
+            })),
         }
     }
 
@@ -1667,10 +1668,11 @@ pub(super) mod tests {
             id,
             pinned: false,
             parent: None,
-            state: TabState::Unbuilt(SavedTab {
+            state: TabState::Unbuilt(Box::new(SavedTab {
                 stamps: Default::default(),
                 parent: None,
                 layout: PaneTree::Leaf(SavedPane {
+                    claude_fork: None,
                     engine: None,
                     claude_transcript: None,
                     kind: PaneKind::Terminal,
@@ -1682,7 +1684,7 @@ pub(super) mod tests {
                 }),
                 pinned: false,
                 focused: 0,
-            }),
+            })),
         };
         let root = std::env::temp_dir();
         let worktree = root.join("shop.worktrees").join("feature");

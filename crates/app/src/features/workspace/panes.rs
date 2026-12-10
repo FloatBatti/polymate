@@ -956,6 +956,12 @@ impl Workspace {
                         gentle_core::backend::Backend::Wsl { .. }
                     ) || path.exists()
                 });
+                // A Claude Code fork Claude Code hadn't saved yet starts
+                // again from where it went on.
+                let fork = saved
+                    .claude_fork
+                    .clone()
+                    .filter(|_| engine.is_claude() && resume.is_none());
                 // Started once its tab is shown (see `start_shown`).
                 let id =
                     self.new_agent_pane(saved.cwd.clone(), None, resume, engine, false, window, cx);
@@ -964,6 +970,9 @@ impl Workspace {
                     session.update(cx, |s, _| {
                         s.set_restored_title(title);
                         s.follow_served(served);
+                        if let Some(fork) = fork {
+                            s.fork_claude_on_start(fork.session, fork.at);
+                        }
                     });
                 }
                 if let Some(pane) = self.panes.get_mut(&id) {
@@ -2612,10 +2621,11 @@ mod tests {
             id: 7,
             pinned: false,
             parent: None,
-            state: TabState::Unbuilt(SavedTab {
+            state: TabState::Unbuilt(Box::new(SavedTab {
                 stamps: Default::default(),
                 parent: None,
                 layout: PaneTree::Leaf(SavedPane {
+                    claude_fork: None,
                     engine: None,
                     claude_transcript: None,
                     kind: PaneKind::Terminal,
@@ -2627,7 +2637,7 @@ mod tests {
                 }),
                 pinned: false,
                 focused: 0,
-            }),
+            })),
         });
         let space = Space::new("A".into(), root);
         with_workspace(cx, vec![space, elsewhere], 0, |ws, window, cx| {
@@ -2880,6 +2890,7 @@ mod tests {
     fn an_agent_tab_keeps_its_engine_when_saved_and_restored(cx: &mut TestAppContext) {
         let root = std::env::temp_dir();
         let pane = |engine| SavedPane {
+            claude_fork: None,
             engine,
             claude_transcript: None,
             served: None,
@@ -3062,6 +3073,7 @@ mod tests {
         ));
         assert!(!conversation.exists());
         let saved = SavedPane {
+            claude_fork: None,
             engine: Some(pi_rpc::Engine::Gentle),
             claude_transcript: None,
             kind: PaneKind::Agent,
@@ -3091,6 +3103,7 @@ mod tests {
         let conversation = root.join("conversation.jsonl");
         std::fs::write(&conversation, "").unwrap();
         let saved = SavedPane {
+            claude_fork: None,
             engine: Some(pi_rpc::Engine::Gentle),
             claude_transcript: None,
             kind: PaneKind::Agent,

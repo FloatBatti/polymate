@@ -281,7 +281,7 @@ impl Pane {
 /// A tab is either restored but not yet built (it holds its saved layout
 /// until first shown), or has live panes.
 pub(super) enum TabState {
-    Unbuilt(SavedTab),
+    Unbuilt(Box<SavedTab>),
     Built {
         tree: PaneTree<PaneId>,
         focused: PaneId,
@@ -954,7 +954,7 @@ impl Workspace {
                         id,
                         pinned: saved.pinned,
                         parent: None,
-                        state: TabState::Unbuilt(saved),
+                        state: TabState::Unbuilt(Box::new(saved)),
                     }
                 })
                 .collect();
