@@ -4246,7 +4246,9 @@ mod tab_folder_tests {
     /// workspace's folder.
     #[gpui::test]
     fn a_subfolder_listing_keeps_the_workspaces_git_marks(cx: &mut TestAppContext) {
-        let root = workspace("tab-git");
+        // As git spells it (macOS's /private/var, Windows' long names), so
+        // its marks key the same paths the rows do.
+        let root = dunce::canonicalize(workspace("tab-git")).unwrap();
         let app = root.join("app");
         git::run(&Folder::here(&root), &["init", "-q", "-b", "main"]).unwrap();
         let (tree, cx) = listing_app(&root, cx);
