@@ -43,6 +43,8 @@ pub enum PaletteAction {
     Usage,
     Memory,
     Docs,
+    /// Poly, the help assistant.
+    Poly,
     History,
     Devices,
     Settings,

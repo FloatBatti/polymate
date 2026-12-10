@@ -67,6 +67,12 @@ pub(super) fn screen_rows(tab_layout: TabLayout, claude: bool, cx: &App) -> Vec<
             PaletteAction::Docs,
         ),
         row(
+            IconName::Bird,
+            t("palette.commands.poly"),
+            t("palette.commands.poly_why"),
+            PaletteAction::Poly,
+        ),
+        row(
             IconName::GitGraph,
             t("palette.commands.git"),
             t("palette.commands.git_why"),

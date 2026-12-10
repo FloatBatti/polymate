@@ -3945,5 +3945,16 @@
   "remote.terminal_offline": "No hay conexión con {}, así que esta pestaña no puede abrir una terminal allí hasta que la haya.",
   "remote.here_only": "El agente de esta pestaña se ejecuta en {}. Esto lee esta computadora, así que no está disponible para ella; su conversación sí, y su Git está en la barra lateral (cambios, ramas, historial).",
   "remote.files_read_only": "Los archivos de {} son de solo lectura aquí. Edítalos, créalos, renómbralos, muévelos o elimínalos con el agente de esta pestaña o una terminal en {}.",
-  "remote.files_only": "El agente de esta pestaña se ejecuta en {}. Sus Archivos muestran los de esa máquina, de solo lectura, pero su servidor no ejecuta Git para esta aplicación, así que cambios, ramas e historial no están disponibles para ella."
+  "remote.files_only": "El agente de esta pestaña se ejecuta en {}. Sus Archivos muestran los de esa máquina, de solo lectura, pero su servidor no ejecuta Git para esta aplicación, así que cambios, ramas e historial no están disponibles para ella.",
+  "palette.commands.poly": "Poly, el asistente de ayuda",
+  "palette.commands.poly_why": "Preguntá cómo usar Polymate, su kit y sus agentes; lee la guía y tu instalación, nunca cambia nada",
+  "settings.appearance.layout.tool.poly": "Poly",
+  "poly.subtitle": "Ayuda con Polymate · responde con {}",
+  "poly.placeholder": "Preguntá cómo hacer algo en Polymate…",
+  "poly.intro": "Hola, soy Poly. Preguntame cómo usar Polymate, su kit o los agentes que aloja, o qué significa un mensaje. Leo la guía de Polymate y la configuración de tu instalación (nunca tus claves), y nunca cambio nada: te digo qué tocar o qué ejecutar.",
+  "poly.thinking": "Poly lo está buscando…",
+  "poly.failed": "Poly no pudo responder ({})",
+  "poly.missing": "{} no está configurado en esta computadora, así que Poly no puede responder con él. Configuralo en Configuración, o abrí una pestaña con el otro motor y preguntá desde ahí.",
+  "poly.no_answer": "Poly no recibió respuesta a tiempo. Probá de nuevo.",
+  "poly.title": "Poly"
 }

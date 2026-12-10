@@ -227,6 +227,7 @@ impl Workspace {
             PaletteAction::Usage => self.open_usage(window, cx),
             PaletteAction::Memory => self.open_memory(None, Default::default(), window, cx),
             PaletteAction::Docs => self.open_docs(window, cx),
+            PaletteAction::Poly => self.open_poly(window, cx),
             PaletteAction::History => {
                 let cwd = self.active_cwd(cx);
                 self.open_history(cwd, window, cx)
@@ -1318,6 +1319,44 @@ impl Workspace {
             .into_iter()
             .chain(self.sessions())
             .find_map(|s| s.read(cx).skill_dir(crate::features::docs::SKILL))
+    }
+
+    /// Poly, the help assistant, on the engine of the tab in front (with
+    /// no tab, the one new tabs open on, from the window's folder).
+    pub(super) fn open_poly(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let engine = match self.active_session() {
+            Some(session) => {
+                let session = session.read(cx);
+                let cwd = session.cwd().clone();
+                if session.claude() {
+                    crate::features::poly::Engine::Claude { cwd }
+                } else {
+                    crate::features::poly::Engine::Gentle {
+                        cwd,
+                        model: session
+                            .current_model()
+                            .map(|(provider, id, _)| format!("{provider}/{id}")),
+                    }
+                }
+            }
+            None => {
+                let cwd = self.active_cwd(cx);
+                if pi_rpc::Engine::for_new_tabs().is_claude() {
+                    crate::features::poly::Engine::Claude { cwd }
+                } else {
+                    crate::features::poly::Engine::Gentle { cwd, model: None }
+                }
+            }
+        };
+        let view = cx.new(|cx| PolyView::new(engine, window, cx));
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, event: &PolyEvent, window, cx| match event {
+                PolyEvent::Close => this.close_overlay(window, cx),
+            },
+        );
+        self.show_overlay(Overlay::Poly(view), subscription, window, cx);
     }
 
     pub(super) fn open_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {

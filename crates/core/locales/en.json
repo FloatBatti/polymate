@@ -3945,5 +3945,16 @@
   "remote.terminal_offline": "{} isn't connected, so this tab can't open a terminal there until it is.",
   "remote.here_only": "This tab's agent runs on {}. This reads this computer, so it isn't available for it; its conversation is, and its Git is in the sidebar (Changes, Branches, history).",
   "remote.files_read_only": "{}'s files are read-only here. Edit, create, rename, move or delete them with this tab's agent or a terminal on {}.",
-  "remote.files_only": "This tab's agent runs on {}. Its Files show that machine's, read-only, but its server doesn't run Git for this app, so Changes, Branches and history aren't available for it."
+  "remote.files_only": "This tab's agent runs on {}. Its Files show that machine's, read-only, but its server doesn't run Git for this app, so Changes, Branches and history aren't available for it.",
+  "palette.commands.poly": "Poly, the help assistant",
+  "palette.commands.poly_why": "Ask how to use Polymate, its kit and agents; it reads the guide and your setup, never changes anything",
+  "settings.appearance.layout.tool.poly": "Poly",
+  "poly.subtitle": "Help with Polymate · answers with {}",
+  "poly.placeholder": "Ask how to do something in Polymate…",
+  "poly.intro": "Hi, I'm Poly. Ask me how to use Polymate, its kit or the agents it hosts, or what a message means. I read Polymate's guide and your installation's setup (never your keys), and I never change anything: I tell you what to click or run.",
+  "poly.thinking": "Poly is looking it up…",
+  "poly.failed": "Poly could not answer ({})",
+  "poly.missing": "{} is not set up on this computer, so Poly cannot answer with it. Set it up in Configuration, or open a tab on the other engine and ask from there.",
+  "poly.no_answer": "Poly got no answer in time. Try again.",
+  "poly.title": "Poly"
 }

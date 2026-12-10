@@ -10,6 +10,7 @@ gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
         Activity,
+        Bird,
         CodeXml,
         FilePen,
         Save,
