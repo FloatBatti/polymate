@@ -18,6 +18,7 @@ use gpui_kit::component::{Icon, Sizable as _, TitleBar, WindowExt as _, h_flex, 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::features::artifacts::{ArtifactsEvent, ArtifactsView};
 use crate::features::canvas::{CanvasEvent, CanvasView};
 use crate::features::docs::{DocsEvent, DocsView};
 use crate::features::explorer::{ExplorerEvent, ExplorerView};
@@ -57,6 +58,7 @@ mod claude_offer;
 mod closed;
 mod commands;
 mod floating_terminal;
+mod fork_tab;
 pub(crate) mod last_tab;
 mod layout;
 mod leader;
@@ -193,6 +195,7 @@ enum Overlay {
     Usage(Entity<UsageView>),
     Memory(Entity<MemoryView>),
     Docs(Entity<DocsView>),
+    Artifacts(Entity<ArtifactsView>),
     Poly(Entity<PolyView>),
     Settings(Entity<SettingsView>),
     Profiles(Entity<ProfilesView>),
@@ -280,7 +283,7 @@ impl Pane {
 /// A tab is either restored but not yet built (it holds its saved layout
 /// until first shown), or has live panes.
 pub(super) enum TabState {
-    Unbuilt(SavedTab),
+    Unbuilt(Box<SavedTab>),
     Built {
         tree: PaneTree<PaneId>,
         focused: PaneId,
@@ -410,6 +413,10 @@ impl TabState {
 struct Tab {
     id: usize,
     pinned: bool,
+    /// The id of the tab this one was forked from: it is drawn right under
+    /// that one ([`tab_order`]). One that closed passes its children to its
+    /// own parent.
+    parent: Option<usize>,
     state: TabState,
 }
 
@@ -726,6 +733,9 @@ pub struct Workspace {
     tab_stamps: HashMap<usize, workspaces::TabStamps>,
     /// The latest stamp given, so the next is always later.
     last_stamp: u64,
+    /// The parent each tab had when last looked at, by tab id: a tab whose
+    /// parent closed goes to that one's parent ([`tab_order`]).
+    tab_lineage: HashMap<usize, Option<usize>>,
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -861,6 +871,7 @@ impl Workspace {
             next_id: 0,
             tab_stamps: HashMap::new(),
             last_stamp: 0,
+            tab_lineage: HashMap::new(),
             overlay: None,
             floating_terminal: None,
             web_shown: Default::default(),
@@ -936,7 +947,7 @@ impl Workspace {
         // Restore every workspace's tab list as cheap unbuilt placeholders now,
         // so the sidebar, counts, search and menus see one model everywhere.
         for (index, (tabs, active)) in restored.into_iter().enumerate() {
-            let tabs: Vec<Tab> = tabs
+            let mut tabs: Vec<Tab> = tabs
                 .into_iter()
                 .map(|saved| {
                     let id = this.alloc_id();
@@ -944,10 +955,23 @@ impl Workspace {
                     Tab {
                         id,
                         pinned: saved.pinned,
-                        state: TabState::Unbuilt(saved),
+                        parent: None,
+                        state: TabState::Unbuilt(Box::new(saved)),
                     }
                 })
                 .collect();
+            // Saved positions back to the new ids: forks under their tabs.
+            let ids: Vec<usize> = tabs.iter().map(|tab| tab.id).collect();
+            let saved: Vec<Option<usize>> = tabs
+                .iter()
+                .map(|tab| tab.state.unbuilt().and_then(|saved| saved.parent))
+                .collect();
+            for (tab, parent) in tabs
+                .iter_mut()
+                .zip(persistence::restored_parents(&ids, &saved))
+            {
+                tab.parent = parent;
+            }
             let space = &mut this.spaces[index];
             space.active = active.min(tabs.len().saturating_sub(1));
             space.tabs = tabs;

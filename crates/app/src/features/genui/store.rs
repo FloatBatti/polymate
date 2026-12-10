@@ -29,14 +29,21 @@ fn templates_dir(dir: &Path) -> PathBuf {
 }
 
 /// Write `text` to `path` through a temporary file, so a reader never sees
-/// half of it.
-fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+/// half of it. Each write has a temporary file of its own (process and
+/// write number in its name), so two writers never share one.
+pub(super) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("json.tmp");
+    let write = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}-{write}.tmp", std::process::id()));
+    let tmp = path.with_file_name(name);
     std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// The saved templates by name, with their files; unreadable files are skipped.
@@ -201,6 +208,21 @@ mod tests {
         assert!(names.contains(&long));
         assert!(names.iter().any(|n| n.ends_with(" (2)")));
         assert!(names.iter().any(|n| n.ends_with(" (3)")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn atomic_writes_leave_only_the_file() {
+        let dir = temp("atomic");
+        let path = dir.join("data.json");
+        write_atomic(&path, "one").unwrap();
+        write_atomic(&path, "two").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two");
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["data.json"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

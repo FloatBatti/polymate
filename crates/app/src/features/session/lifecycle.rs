@@ -443,13 +443,52 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.branch_claude_keeping(session, at, None, window, cx);
+    }
+
+    /// `branch_claude` for a rewind to before item `keep`, the message you
+    /// sent, which showed `text` when chosen: the items before it stay on screen while Claude
+    /// Code restarts (never an empty tab), and its saved messages then
+    /// replace them. A rewind to the first message (`at` is `None`) goes on
+    /// in a new, empty conversation, so the view starts over; so does one
+    /// whose message is no longer at `keep`.
+    pub(super) fn rewind_claude(
+        &mut self,
+        session: String,
+        at: Option<String>,
+        keep: usize,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.branch_claude_keeping(session, at, Some((keep, text)), window, cx);
+    }
+
+    fn branch_claude_keeping(
+        &mut self,
+        session: String,
+        at: Option<String>,
+        keep: Option<(usize, &str)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.backend.restart_pending = false;
         self.backend.pending_session = None;
         self.session_file = None;
-        self.backend.claude_session = at.is_some().then_some(session);
+        let resumes = at.is_some();
+        self.backend.claude_session = resumes.then_some(session);
         self.backend.claude_branch = at;
-        self.reset_conversation();
+        let kept = match keep {
+            Some((keep, text)) if resumes => self.cut_conversation(keep, text, cx),
+            _ => {
+                self.reset_conversation();
+                None
+            }
+        };
         self.start(window, cx);
+        if let Some((keep, live)) = kept {
+            self.keep_live(keep, live);
+        }
     }
 
     /// Ask the backend to stop, without waiting for it; whether one was
@@ -1045,11 +1084,70 @@ impl SessionView {
     /// Forget the conversation shown, for another one on the same backend.
     pub(super) fn reset_conversation(&mut self) {
         self.transcript = Transcript::default();
+        self.markdown.clear();
+        self.expanded.clear();
+        self.forget_conversation_state();
+    }
+
+    /// Keep only the items before `keep`, the message you sent, which
+    /// showed `text` when chosen, with what the view derived from them (Markdown, open cards,
+    /// generative UI rebuilt from the kept items); the rest of the
+    /// conversation's state goes as in `reset_conversation`. The live state
+    /// it held comes back, for `keep_live` once the backend restarted.
+    /// Anything else at `keep` (the list changed since) starts the view
+    /// over instead.
+    fn cut_conversation(
+        &mut self,
+        keep: usize,
+        text: &str,
+        cx: &mut App,
+    ) -> Option<(usize, view::Live)> {
+        let chosen = matches!(
+            self.transcript.items.get(keep),
+            Some(gentle_core::transcript::Item::User { text: shown, .. })
+                if shown.trim() == text.trim()
+        );
+        if !chosen {
+            self.reset_conversation();
+            return None;
+        }
+        self.transcript.truncate(keep);
+        self.markdown.retain(|&(ix, _), _| ix < keep);
+        self.expanded.retain(|&ix| ix < keep);
+        self.expanded_code.retain(|&(ix, _, _)| ix < keep);
+        self.tool_paths.retain(|&ix, _| ix < keep);
+        // Surfaces and their cards follow the kept items alone: a surface
+        // the cut calls showed goes (from the pinned panel, which shows
+        // only surfaces that exist, and as the expanded one), and one they
+        // updated goes back to its kept version.
+        self.genui.sync(&self.transcript.items, 0, true, cx);
+        let live = std::mem::take(&mut self.live);
+        self.forget_conversation_state();
+        Some((keep, live))
+    }
+
+    /// Bring back, from the live state `live` held before a cut at `keep`,
+    /// what belongs to the kept items: skill rows stay collapsed and
+    /// finished answers keep fading.
+    fn keep_live(&mut self, keep: usize, live: view::Live) {
+        self.live.skills = live
+            .skills
+            .into_iter()
+            .filter(|&(ix, _)| ix < keep)
+            .collect();
+        self.live.answer_done = live
+            .answer_done
+            .into_iter()
+            .filter(|&(ix, _)| ix < keep)
+            .collect();
+    }
+
+    /// What `reset_conversation` forgets beyond the items themselves: the
+    /// turn's live state, tasks, activity, name and session stats.
+    fn forget_conversation_state(&mut self) {
         self.rewind_ask = None;
         self.handoff = super::composer_tools::Handoff::None;
         self.backend.preload = Preload::Off;
-        self.markdown.clear();
-        self.expanded.clear();
         self.todo.apply(Vec::new());
         self.activity.jobs.clear();
         self.activity.phase = None;

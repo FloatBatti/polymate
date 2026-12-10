@@ -3,6 +3,7 @@
 //! sent back to it as `gentle-ui:event` commands.
 
 pub mod apps;
+pub mod artifact;
 pub mod changes;
 pub mod chart;
 pub mod checklist;

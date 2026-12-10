@@ -1513,9 +1513,12 @@ const MAX_ORIGINS = 20;
 // Web origins only (as the app checks): https/wss anywhere, http/ws on loopback.
 const ORIGIN = /^(?:(?:https|wss):\/\/(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*|(?:http|ws):\/\/(?:localhost|127\.0\.0\.1))(?::\d{1,5})?(?:\/[A-Za-z0-9\-._~%/]*)?$/i;
 
-/** An html spec `{ html, height?, csp?, data? }`, checked; throws readable errors. */
+/** The longest artifact name kept (the app cuts it the same way). */
+const ARTIFACT_NAME_MAX = 80;
+
+/** An html spec `{ html, height?, csp?, data?, artifact? }`, checked; throws readable errors. */
 function normalizeHtml(raw: unknown): Json {
-	if (!isObject(raw)) throw new Error("spec must be an object: { html, height?, csp?, data? }");
+	if (!isObject(raw)) throw new Error("spec must be an object: { html, height?, csp?, data?, artifact? }");
 	const errors: string[] = [];
 	const spec: Json = {};
 	if (typeof raw.html !== "string" || raw.html.trim() === "") errors.push("spec.html must be a non-empty string with the page");
@@ -1548,14 +1551,19 @@ function normalizeHtml(raw: unknown): Json {
 		if (isObject(raw.data)) spec.data = raw.data;
 		else errors.push("spec.data must be an object");
 	}
+	if (raw.artifact !== undefined && raw.artifact !== null) {
+		const name = typeof raw.artifact === "string" ? raw.artifact.trim().replace(/\s+/g, " ") : "";
+		if (name === "") errors.push("spec.artifact must be the artifact's name (a non-empty string)");
+		else spec.artifact = [...name].slice(0, ARTIFACT_NAME_MAX).join("");
+	}
 	if (errors.length > 0) throw new Error(`invalid html spec:\n- ${errors.join("\n- ")}`);
 	return clone(spec);
 }
 
-/** html patch: html/height/csp replace (null clears); data merges one level (null deletes a key). */
+/** html patch: html/height/csp/artifact replace (null clears); data merges one level (null deletes a key). */
 function patchHtml(spec: Json, patch: Json): Json {
 	const next: Json = { ...spec };
-	for (const key of ["html", "height", "csp"]) {
+	for (const key of ["html", "height", "csp", "artifact"]) {
 		if (!(key in patch)) continue;
 		if (patch[key] === null) delete next[key];
 		else next[key] = patch[key];
@@ -2229,7 +2237,7 @@ const GUIDELINES = [
 	"gentle_ui tables, charts and checklists can be live: spec.live {source: jobs|subagents|git:status|git:log|todo} or {command: {cmd, cwd?, parse}, interval} with a map of JSONPath-lite picks. The app keeps them current itself (commands only once the user allows them), so don't push rows or values to a live UI.",
 	"A gentle_ui review (before every edit when the user asked for review mode) gives per file hunks (lines \"+…\", \"-…\", \" …\" with oldStart/newStart) or before/after texts. Write none of it until the decisions arrive, then apply ONLY the accepted hunks (as proposed or as their comments ask), never rejected or undecided ones, and update with patch {applied: [hunk ids]}. Use wait: true only when you can't continue without the decisions (the call returns them); otherwise end your turn after showing it.",
 	"Use gentle_ui kind html only for custom interactive visuals, simulations, calculators or working prototypes no other kind fits (design screens and mockups stay in gentle_design). The page is an MCP App: self-contained (inline JS/CSS, no network unless spec.csp lists origins), put changing values in spec.data and update them with patch {data}.",
-	"A gentle_ui html page talks JSON-RPC 2.0 over window.parent.postMessage(msg, \"*\"): request ui/initialize {protocolVersion:\"2026-01-26\",appInfo:{name,version},appCapabilities:{}} (result.hostContext.styles.variables: theme CSS vars like --color-background-primary, --color-text-primary, --color-ring-primary, --font-sans; apply them), then notify ui/notifications/initialized; it receives ui/notifications/tool-result {structuredContent: spec.data}. Request ui/message {role:\"user\",content:[{type:\"text\",text}]} to message you, ui/update-model-context {content|structuredContent} to share state, ui/open-link {url}; notify ui/notifications/size-changed {height}.",
+	"A gentle_ui html page talks JSON-RPC 2.0 over window.parent.postMessage(msg, \"*\"): request ui/initialize {protocolVersion:\"2026-01-26\",appInfo:{name,version},appCapabilities:{}} (result.hostContext.styles.variables: theme CSS vars like --color-background-primary, --color-text-primary, --color-ring-primary, --font-sans; apply them), then notify ui/notifications/initialized; it receives ui/notifications/tool-result {structuredContent: spec.data}. Request ui/message {role:\"user\",content:[{type:\"text\",text}]} to message you, ui/update-model-context {content|structuredContent} to share state, ui/open-link {url}; notify ui/notifications/size-changed {height}. Name the page (spec.artifact) when the user will come back to it: a tracker, a calculator, a dashboard, a tool they keep using; it is then kept with its versions in their Artifacts library. Every page has window.storage: await get(key) -> {key,value}|null, set(key, value: string) -> {key,value}, delete(key) -> {key,deleted}, list(prefix?) -> {keys,prefix}; values are strings (JSON.stringify objects), at most 1 MiB each and 10 MiB per artifact. A named page keeps its storage across sessions; an unnamed one only while it is open. Prefer window.storage to localStorage, which pages here do not have.",
 ];
 
 /** The tool's rules in `mode`: its policy first, then how to use it. */
@@ -2259,7 +2267,7 @@ const Params = Type.Object({
 			"erd: { tables: [{id,name?,columns: [{name,type?,pk?,fk?: \"table.column\"|{table,column},nullable?,unique?,note?}],note?,ref?,color?,icon?}], relations?: [{id?,from: \"table.column\",to: \"table.column\",cardinality?: 1-1|1-n|n-1|n-n,label?}] } (every fk is drawn as a relation). " +
 			`state: { direction?: LR|TB, groups?: [{id,label,color?}] (composite states), states: [{id,label?,kind?: ${STATE_KINDS.join("|")},group?,description?,color?,icon?}], transitions: [{id?,from,to,event?,guard?,action?}], current?: state id }. ` +
 			"timeline: { tasks: [{id,label,start: YYYY-MM-DD,end?: YYYY-MM-DD (inclusive) | duration?: days,progress?: 0-1 or percent,group?,dependsOn?: [task ids],milestone?,color?}] }. " +
-			"html: { html: self-contained page ≤512 KiB, height?: px, data?: object (the page's tool input/result), csp?: { connectDomains?, resourceDomains?, frameDomains?, baseUriDomains? } (origins; default no network) }. " +
+			"html: { html: self-contained page ≤512 KiB, height?: px, data?: object (the page's tool input/result), csp?: { connectDomains?, resourceDomains?, frameDomains?, baseUriDomains? } (origins; default no network), artifact?: name (keeps the page as that artifact in the user's Artifacts library; each new page under the same name is a new version) }. " +
 			"review: { summary?, files: [{path, status?: added|modified|deleted|renamed, oldPath?, language?, hunks: [{id, header?, oldStart, newStart, lines: [\"+added\"|\"-removed\"|\" context\" or {kind: context|add|del, text}], note?}]}] } or per file {path, before?, after?} (whole texts; hunks are computed; no before = added, no after = deleted).",
 	})),
 	patch: Type.Optional(Type.Object({}, {
@@ -2272,7 +2280,7 @@ const Params = Type.Object({
 			"kanban: { cards? (by id; agentId: the subagent you dispatched), columns? (by id), remove?: {cards,columns} }. chart: { series? (by name), remove?: {series}, labels?, type?, titles?, live? }. table: also live?. " +
 			"sequence: { participants?, messages? (by id; at: 1-based place), fragments? (by id), remove?: {participants,messages,fragments}, activations? (replace; null derives them) }. erd: { tables? (by id; columns replace), relations? (by id), remove?: {tables,relations,columns: [\"table.column\"]} }. " +
 			"state: { states?, transitions?, groups? (by id), remove?: {states,transitions,groups}, current?, direction? }. timeline: { tasks? (by id; end or duration replaces the other), remove?: {tasks} }. " +
-			"html: { html?, height?, csp? (replace; null clears), data?: {merged; null deletes a key} } (data-only updates reach the open page without reloading). " +
+			"html: { html?, height?, csp?, artifact? (replace; null clears), data?: {merged; null deletes a key} } (data-only updates reach the open page without reloading). " +
 			"review: { applied?: [hunk ids you wrote], hunks? (by id; decision: null asks again), files? (by path, replace), remove?: {files,hunks}, summary? }.",
 	})),
 	wait: Type.Optional(Type.Boolean({ description: "review only: wait for the user's decisions and get them as this call's result (default false: they arrive later as a message)" })),

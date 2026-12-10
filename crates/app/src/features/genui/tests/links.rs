@@ -262,6 +262,42 @@ fn pins_show_in_the_side_panel_and_come_back_with_the_session(cx: &mut TestAppCo
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// An HTML panel first seen in a live turn's items updates the artifact
+/// it names (new data for the latest page refreshes it); one that comes
+/// with a loaded conversation only shows it again.
+#[gpui::test]
+fn a_panel_made_in_a_live_turn_updates_its_artifact(cx: &mut TestAppContext) {
+    use super::super::artifacts;
+    use gentle_core::genui::artifact::Data;
+    let root = temp("live-artifact");
+    init(cx, &root);
+    let data = root.join("data");
+    let page = |n: u32| json!({"html": "<p>chart</p>", "artifact": "Chart", "data": {"n": n}});
+    let id = artifacts::save(&data, "Chart", &page(1), &Data::default(), false)
+        .unwrap()
+        .unwrap()
+        .meta
+        .id;
+    let n = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        artifacts::version(&data, &id, 1).unwrap()["data"]["n"].clone()
+    };
+
+    let loaded = vec![tool_item("old", "html", page(2))];
+    let mut reopened = GenUi::default();
+    cx.update(|cx| reopened.sync(&loaded, 0, true, cx));
+    assert_eq!(n(cx), 1, "a loaded conversation rewrites nothing");
+
+    let mut genui = GenUi::default();
+    cx.update(|cx| genui.sync(&[], 0, true, cx));
+    let turn = vec![tool_item("new", "html", page(3))];
+    cx.update(|cx| genui.sync(&turn, 0, false, cx));
+    assert_eq!(n(cx), 3, "the agent's new panel is its update");
+    assert_eq!(artifacts::find(&data, "Chart").unwrap().versions.len(), 1);
+    drop((reopened, genui));
+    let _ = std::fs::remove_dir_all(root);
+}
+
 fn table_spec() -> Value {
     json!({
         "columns": [{"key": "name", "label": "Name"}, {"key": "fails", "label": "Fails", "type": "number"}],

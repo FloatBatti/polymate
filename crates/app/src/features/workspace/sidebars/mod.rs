@@ -41,6 +41,9 @@ pub(super) struct TabEntry {
     pub panes: usize,
     /// Its agent's task list (drawn while Progress on tab is on).
     pub todo: Option<crate::features::session::TodoBrief>,
+    /// How many forks deep it sits under the tab it came from (0: a tab of
+    /// its own); the accordion indents it that many steps.
+    pub depth: usize,
 }
 
 impl TabEntry {
@@ -276,6 +279,7 @@ impl Workspace {
                             failed: false,
                             panes: saved.layout.len(),
                             todo: None,
+                            depth: 0,
                         }
                     }
                     TabState::Built { tree, focused, .. } => {
@@ -305,6 +309,7 @@ impl Workspace {
                             }),
                             panes: leaves.len(),
                             todo: self.tab_todo(tab),
+                            depth: 0,
                         }
                     }
                 }
@@ -318,9 +323,13 @@ impl Workspace {
                 *entry = None;
             }
         }
-        self.tab_display_order(index, cx)
+        self.tab_display_rows(index, cx)
             .into_iter()
-            .filter_map(|i| entries.get_mut(i)?.take())
+            .filter_map(|row| {
+                let mut entry = entries.get_mut(row.index)?.take()?;
+                entry.depth = row.depth;
+                Some(entry)
+            })
             .collect()
     }
 
@@ -408,6 +417,7 @@ impl Workspace {
             can_down: index + 1 < tabs.len() && tabs[index + 1].pinned == tab.pinned,
             compact: false,
             on_server: self.tab_runs_on_server(&tabs[index], cx),
+            can_fork: self.fork_source(&tabs[index], cx).is_some(),
         };
         // The menu works on any tab, built or not, in any workspace: it only
         // reorders, pins or closes. Dragging reorders within the shown one.
