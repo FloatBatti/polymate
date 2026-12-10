@@ -1,8 +1,9 @@
 //! The artifacts kept in the app's data folder (`<data>/polymate/artifacts/`):
 //! one folder each, with `meta.json`, a `v<N>.json` per version and
 //! `data.json` (format in `gentle_core::genui::artifact`), and
-//! `deleted.json` (`{"format": 1, "names": [...]}`, lowercase), the names of
-//! deleted artifacts, so a reopened conversation doesn't make them again.
+//! `deleted.json` (`{"format": 1, "pages": [...]}`), the pages
+//! ([`artifact::spec_hash`]) of deleted artifacts, so a reopened
+//! conversation doesn't make them again.
 //! Every function takes the data folder ([`super::store::dir`]), so tests use
 //! their own. Every change runs under one lock, so two pages, saves or
 //! screens never undo each other's writes. Blocking: call it off the
@@ -18,8 +19,8 @@ use serde_json::{Value, json};
 
 use super::store::write_atomic;
 
-/// The most deleted names remembered (the oldest are forgotten).
-const MAX_DELETED: usize = 500;
+/// The most deleted pages remembered (the oldest are forgotten).
+const MAX_DELETED: usize = 2000;
 
 /// Held by every change to the artifacts.
 static STORE: Mutex<()> = Mutex::new(());
@@ -95,24 +96,21 @@ pub struct Saved {
     pub version: Option<u32>,
 }
 
-// ── Deleted names ────────────────────────────────────────────────────────
+// ── Deleted pages ────────────────────────────────────────────────────────
 
 fn deleted_file(dir: &Path) -> PathBuf {
     root(dir).join("deleted.json")
 }
 
-fn name_key(name: &str) -> String {
-    name.trim().to_lowercase()
-}
-
-/// The names of deleted artifacts (lowercase), the oldest first.
+/// The pages ([`artifact::spec_hash`]) of deleted artifacts, the oldest
+/// first. A file from before pages were kept (`names`) holds none.
 fn deleted(dir: &Path) -> Vec<String> {
     std::fs::read_to_string(deleted_file(dir))
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).ok())
-        .and_then(|value| value.get("names").and_then(Value::as_array).cloned())
-        .map(|names| {
-            names
+        .and_then(|value| value.get("pages").and_then(Value::as_array).cloned())
+        .map(|pages| {
+            pages
                 .iter()
                 .filter_map(Value::as_str)
                 .map(str::to_string)
@@ -121,23 +119,22 @@ fn deleted(dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn set_deleted(dir: &Path, names: &[String]) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(&json!({ "format": artifact::FORMAT, "names": names }))
+fn set_deleted(dir: &Path, pages: &[String]) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(&json!({ "format": artifact::FORMAT, "pages": pages }))
         .map_err(|error| error.to_string())?
         + "\n";
     write(&deleted_file(dir), &text)
 }
 
-fn is_deleted(dir: &Path, name: &str) -> bool {
-    let key = name_key(name);
-    deleted(dir).contains(&key)
+fn is_deleted(dir: &Path, hash: &str) -> bool {
+    deleted(dir).iter().any(|page| page == hash)
 }
 
-/// `names` may be used again by the agent.
-fn forget_deleted(dir: &Path, names: &[&str]) -> Result<(), String> {
+/// The page `hash` may be kept again by the agent.
+fn forget_deleted(dir: &Path, hash: &str) -> Result<(), String> {
     let mut list = deleted(dir);
     let before = list.len();
-    list.retain(|deleted| !names.iter().any(|name| name_key(name) == *deleted));
+    list.retain(|page| page != hash);
     if list.len() == before {
         return Ok(());
     }
@@ -157,42 +154,50 @@ fn new_meta(dir: &Path, name: &str) -> Meta {
     Meta::new(&id, name, secs)
 }
 
-/// Keep `spec` as `meta`'s page: a new version, unless `always` is false
-/// and a version holds this page already. When it is the latest version's
-/// page with something else changed (its `data`), the latest version is
-/// written again instead. Past [`artifact::MAX_VERSIONS`] the oldest
-/// version goes.
-fn put_version(
-    dir: &Path,
-    meta: &mut Meta,
-    spec: &Value,
-    always: bool,
-) -> Result<Option<u32>, String> {
+/// How [`put_version`] treats a page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Put {
+    /// Always a new version.
+    New,
+    /// The agent's update to a page on screen: the latest version's page
+    /// with something else changed (its `data`) writes the latest version
+    /// again; any other page is a new version, even one an older version
+    /// holds (the agent went back to an earlier layout).
+    Live,
+    /// A page shown again (a reopened conversation, a restored tab): a new
+    /// version only when no version holds this page; never rewrites one.
+    Replay,
+}
+
+/// Keep `spec` as `meta`'s page, as `put` says. Past
+/// [`artifact::MAX_VERSIONS`] the oldest version goes.
+fn put_version(dir: &Path, meta: &mut Meta, spec: &Value, put: Put) -> Result<Option<u32>, String> {
     let folder = folder(dir, &meta.id)?;
     let hash = artifact::spec_hash(spec);
     let secs = now().0;
     let text = serde_json::to_string_pretty(spec).map_err(|error| error.to_string())? + "\n";
-    if !always {
-        let latest = meta
-            .latest()
-            .filter(|version| version.hash == hash)
-            .map(|version| version.number);
-        if let Some(latest) = latest {
-            let file = folder.join(artifact::version_file(latest));
-            let current = std::fs::read_to_string(&file)
-                .ok()
-                .and_then(|text| serde_json::from_str::<Value>(&text).ok());
-            if current.as_ref() == Some(spec) {
-                return Ok(None);
+    match put {
+        Put::Replay if meta.has(&hash) => return Ok(None),
+        Put::Live => {
+            let latest = meta
+                .latest()
+                .filter(|version| version.hash == hash)
+                .map(|version| version.number);
+            if let Some(latest) = latest {
+                let file = folder.join(artifact::version_file(latest));
+                let current = std::fs::read_to_string(&file)
+                    .ok()
+                    .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+                if current.as_ref() == Some(spec) {
+                    return Ok(None);
+                }
+                write(&file, &text)?;
+                meta.refresh_latest(secs);
+                write(&folder.join("meta.json"), &meta.to_json())?;
+                return Ok(Some(latest));
             }
-            write(&file, &text)?;
-            meta.refresh_latest(secs);
-            write(&folder.join("meta.json"), &meta.to_json())?;
-            return Ok(Some(latest));
         }
-        if meta.has(&hash) {
-            return Ok(None);
-        }
+        _ => {}
     }
     let number = meta.add_version(&hash, secs);
     let dropped = meta.trim_versions();
@@ -215,41 +220,61 @@ fn existing(dir: &Path, id: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// Add `data`'s keys artifact `id` doesn't have (its own values win).
-fn add_data(dir: &Path, id: &str, data: &Data) -> Result<(), String> {
+/// Artifact `id`'s data with `data`'s keys it doesn't have (its own values
+/// win), checked against the size cap; `None` when nothing is added.
+fn merged_data(dir: &Path, id: &str, data: &Data) -> Result<Option<Data>, String> {
     if data.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
-    let folder = existing(dir, id)?;
     let mut stored = self::data(dir, id)?;
-    if stored.add_missing(data)? {
-        write(&folder.join("data.json"), &stored.to_json())?;
+    Ok(stored.add_missing(data)?.then_some(stored))
+}
+
+/// Keep `spec` and the merged `data` as `meta`'s, as `put` says. The data
+/// is checked first, so a failure writes nothing.
+fn put_page(
+    dir: &Path,
+    meta: &mut Meta,
+    spec: &Value,
+    data: &Data,
+    put: Put,
+) -> Result<Option<u32>, String> {
+    let merged = merged_data(dir, &meta.id, data)?;
+    let version = put_version(dir, meta, spec, put)?;
+    if let Some(merged) = merged {
+        write(&folder(dir, &meta.id)?.join("data.json"), &merged.to_json())?;
     }
-    Ok(())
+    Ok(version)
 }
 
 /// Keep `spec` (an `html` spec the agent named `name`) as a version of the
-/// artifact that answers to that name, made when none does. The same page
-/// twice adds nothing (a reopened conversation shows its panels again).
-/// `data` is what the page saved before it was kept: the keys the artifact
-/// doesn't have are added, its own values win. `None`: an artifact by that
-/// name was deleted, so the page isn't kept.
-pub fn save(dir: &Path, name: &str, spec: &Value, data: &Data) -> Result<Option<Saved>, String> {
+/// artifact that answers to that name, made when none does. `live`: the
+/// agent updated a page on screen (see [`Put::Live`]); otherwise the page
+/// is shown again ([`Put::Replay`]), and a page the artifact holds adds
+/// nothing. `data` is what the page saved before it was kept: the keys the
+/// artifact doesn't have are added, its own values win. `None`: the page
+/// was a deleted artifact's, so it isn't kept.
+pub fn save(
+    dir: &Path,
+    name: &str,
+    spec: &Value,
+    data: &Data,
+    live: bool,
+) -> Result<Option<Saved>, String> {
     let name = artifact::clean_name(name).ok_or("an artifact needs a name")?;
     let _lock = lock();
-    let mut meta = match find(dir, &name) {
-        Some(meta) => meta,
-        None if is_deleted(dir, &name) => return Ok(None),
-        None => new_meta(dir, &name),
-    };
-    let version = put_version(dir, &mut meta, spec, false)?;
-    add_data(dir, &meta.id, data)?;
+    if is_deleted(dir, &artifact::spec_hash(spec)) {
+        return Ok(None);
+    }
+    let mut meta = find(dir, &name).unwrap_or_else(|| new_meta(dir, &name));
+    let put = if live { Put::Live } else { Put::Replay };
+    let version = put_page(dir, &mut meta, spec, data, put)?;
     Ok(Some(Saved { meta, version }))
 }
 
 /// "Save as artifact": a new artifact with `spec` and `data`, called `name`
 /// or, when that is taken, `name (2)`, `name (3)`… A deleted artifact's name
-/// may be used again.
+/// and page may be used again.
 pub fn create(dir: &Path, name: &str, spec: &Value, data: &Data) -> Result<Saved, String> {
     let wanted = artifact::clean_name(name).ok_or("an artifact needs a name")?;
     let _lock = lock();
@@ -257,11 +282,10 @@ pub fn create(dir: &Path, name: &str, spec: &Value, data: &Data) -> Result<Saved
     let free = template::free_name(&wanted, |candidate| {
         all.iter().any(|meta| meta.answers_to(candidate))
     });
-    let name = artifact::clean_name(&free).unwrap_or(wanted.clone());
-    forget_deleted(dir, &[&wanted, &name])?;
+    let name = artifact::clean_name(&free).unwrap_or(wanted);
+    forget_deleted(dir, &artifact::spec_hash(spec))?;
     let mut meta = new_meta(dir, &name);
-    let version = put_version(dir, &mut meta, spec, true)?;
-    add_data(dir, &meta.id, data)?;
+    let version = put_page(dir, &mut meta, spec, data, Put::New)?;
     Ok(Saved { meta, version })
 }
 
@@ -283,7 +307,7 @@ pub fn restore(dir: &Path, id: &str, number: u32) -> Result<Saved, String> {
     let _lock = lock();
     let mut meta = read(dir, id)?;
     let spec = version(dir, id, number)?;
-    let version = put_version(dir, &mut meta, &spec, true)?;
+    let version = put_version(dir, &mut meta, &spec, Put::New)?;
     Ok(Saved { meta, version })
 }
 
@@ -315,24 +339,28 @@ pub fn rename(dir: &Path, id: &str, name: &str) -> Result<Meta, String> {
     Ok(meta)
 }
 
-/// Delete an artifact, its versions and its data. Its names are remembered,
-/// so an agent's page under one of them (a reopened conversation) doesn't
-/// make it again.
+/// Delete an artifact, its versions and its data. Its versions' pages are
+/// remembered, so a reopened conversation that showed one doesn't make it
+/// again; a new page under its name makes a new artifact.
 pub fn delete(dir: &Path, id: &str) -> Result<(), String> {
     let folder = folder(dir, id)?;
     let _lock = lock();
     if let Ok(meta) = read(dir, id) {
-        let mut names = deleted(dir);
-        for name in std::iter::once(&meta.name).chain(&meta.aliases) {
-            let key = name_key(name);
-            names.retain(|deleted| *deleted != key);
-            names.push(key);
+        let mut pages = deleted(dir);
+        for version in &meta.versions {
+            pages.retain(|page| *page != version.hash);
+            pages.push(version.hash.clone());
         }
-        let extra = names.len().saturating_sub(MAX_DELETED);
-        names.drain(..extra);
-        set_deleted(dir, &names)?;
+        let extra = pages.len().saturating_sub(MAX_DELETED);
+        pages.drain(..extra);
+        set_deleted(dir, &pages)?;
     }
     std::fs::remove_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))
+}
+
+/// Whether artifact `id` still exists.
+pub fn exists(dir: &Path, id: &str) -> bool {
+    existing(dir, id).is_ok()
 }
 
 /// What the artifact's page saved; empty when it saved nothing yet.
@@ -363,8 +391,8 @@ pub fn apply(dir: &Path, id: &str, op: &StorageOp) -> Result<Value, String> {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{apply, create, data, delete, find, list, rename, restore, save, version};
-    use gentle_core::genui::artifact::{Data, MAX_VERSIONS, StorageOp};
+    use super::{apply, create, data, delete, exists, find, list, rename, restore, save, version};
+    use gentle_core::genui::artifact::{Data, MAX_VALUE, MAX_VERSIONS, StorageOp};
     use serde_json::{Value, json};
 
     fn temp() -> PathBuf {
@@ -384,9 +412,15 @@ mod tests {
             .as_nanos()
     }
 
-    /// The agent shows `spec` under `name`; the page saved nothing before.
+    /// A panel showing `spec` under `name` opens (a new panel, a reopened
+    /// conversation); the page saved nothing before.
     fn keep(dir: &Path, name: &str, spec: &Value) -> Option<super::Saved> {
-        save(dir, name, spec, &Data::default()).unwrap()
+        save(dir, name, spec, &Data::default(), false).unwrap()
+    }
+
+    /// The agent updates a panel on screen to `spec` under `name`.
+    fn live(dir: &Path, name: &str, spec: &Value) -> Option<super::Saved> {
+        save(dir, name, spec, &Data::default(), true).unwrap()
     }
 
     fn set(key: &str, value: &str) -> StorageOp {
@@ -481,7 +515,7 @@ mod tests {
         let id = keep(&dir, "Budget", &spec).unwrap().meta.id;
         apply(&dir, &id, &set("rent", "900")).unwrap();
         let page = page_data(&[("rent", "1"), ("food", "300")]);
-        let joined = save(&dir, "Budget", &spec, &page).unwrap().unwrap();
+        let joined = save(&dir, "Budget", &spec, &page, false).unwrap().unwrap();
         assert_eq!(joined.meta.id, id);
         assert_eq!(get(&dir, &id, "rent"), "900");
         assert_eq!(get(&dir, &id, "food"), "300");
@@ -548,19 +582,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// New data for the same page writes the latest version again; only the
-    /// latest versions are kept, numbers never reused.
+    /// The agent's new data for the same page writes the latest version
+    /// again; only the latest versions are kept, numbers never reused.
     #[test]
     fn new_data_refreshes_the_latest_version_and_versions_are_capped() {
         let dir = temp();
         let one = json!({"html": "<p>1</p>", "data": {"n": 1}});
         let id = keep(&dir, "Chart", &one).unwrap().meta.id;
         let two = json!({"html": "<p>1</p>", "data": {"n": 2}});
-        let refreshed = keep(&dir, "Chart", &two).unwrap();
+        let refreshed = live(&dir, "Chart", &two).unwrap();
         assert_eq!(refreshed.version, Some(1));
         assert_eq!(refreshed.meta.versions.len(), 1);
         assert_eq!(version(&dir, &id, 1).unwrap()["data"]["n"], 2);
-        assert_eq!(keep(&dir, "Chart", &two).unwrap().version, None);
+        assert_eq!(live(&dir, "Chart", &two).unwrap().version, None);
 
         for n in 2..=(MAX_VERSIONS as u32 + 1) {
             keep(&dir, "Chart", &json!({"html": format!("<p>{n}</p>")})).unwrap();
@@ -574,9 +608,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A deleted artifact doesn't come back from an old conversation, and
-    /// its page's data never makes its folder again; "Save as artifact" may
-    /// use the name again.
+    /// A page shown again (an older conversation replayed after a newer
+    /// one) never writes its older data over the latest version's.
+    #[test]
+    fn replaying_an_older_page_never_overwrites_newer_data() {
+        let dir = temp();
+        let old = json!({"html": "<p>H</p>", "artifact": "Chart", "data": {"n": 1}});
+        let id = keep(&dir, "Chart", &old).unwrap().meta.id;
+        let newer = json!({"html": "<p>H</p>", "artifact": "Chart", "data": {"n": 2}});
+        assert_eq!(live(&dir, "Chart", &newer).unwrap().version, Some(1));
+        assert_eq!(keep(&dir, "Chart", &old).unwrap().version, None);
+        assert_eq!(version(&dir, &id, 1).unwrap()["data"]["n"], 2);
+        assert_eq!(find(&dir, "Chart").unwrap().versions.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The agent going back to an earlier layout with new data makes a new
+    /// version; the same page shown again doesn't.
+    #[test]
+    fn a_live_update_back_to_an_earlier_layout_is_a_new_version() {
+        let dir = temp();
+        let h = json!({"html": "<p>H</p>", "artifact": "Chart"});
+        let id = keep(&dir, "Chart", &h).unwrap().meta.id;
+        let h2 = json!({"html": "<p>H2</p>", "artifact": "Chart"});
+        assert_eq!(live(&dir, "Chart", &h2).unwrap().version, Some(2));
+        let back = json!({"html": "<p>H</p>", "artifact": "Chart", "data": {"n": 3}});
+        assert_eq!(keep(&dir, "Chart", &back).unwrap().version, None);
+        assert_eq!(live(&dir, "Chart", &back).unwrap().version, Some(3));
+        assert_eq!(version(&dir, &id, 3).unwrap()["data"]["n"], 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A deleted artifact's pages don't come back from an old conversation
+    /// (shown again or updated), and its data never makes its folder again;
+    /// a new page under its name starts a new artifact, and "Save as
+    /// artifact" may keep its page again.
     #[test]
     fn a_deleted_artifact_stays_deleted() {
         let dir = temp();
@@ -584,14 +650,67 @@ mod tests {
         let id = keep(&dir, "Budget", &spec).unwrap().meta.id;
         delete(&dir, &id).unwrap();
         assert_eq!(keep(&dir, "budget", &spec), None);
+        let updated = json!({"html": "<p>1</p>", "artifact": "Budget", "data": {"n": 2}});
+        assert_eq!(live(&dir, "Budget", &updated), None);
         assert!(list(&dir).is_empty());
         assert!(apply(&dir, &id, &set("k", "v")).is_err());
+        assert!(!exists(&dir, &id));
         assert!(!dir.join("artifacts").join(&id).exists());
+
+        let other = json!({"html": "<p>2</p>", "artifact": "Budget"});
+        let fresh = keep(&dir, "Budget", &other).unwrap();
+        assert_ne!(fresh.meta.id, id);
+        assert_eq!(fresh.version, Some(1));
+        delete(&dir, &fresh.meta.id).unwrap();
 
         let again = create(&dir, "Budget", &spec, &Data::default()).unwrap();
         assert_eq!(again.meta.name, "Budget");
         let joined = keep(&dir, "Budget", &spec).unwrap();
         assert_eq!(joined.meta.id, again.meta.id);
+        assert_eq!(keep(&dir, "Budget", &other), None, "still deleted");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `deleted.json` from before pages were kept (names) blocks nothing
+    /// and is written in the new form on the next delete.
+    #[test]
+    fn an_old_deleted_file_still_reads() {
+        let dir = temp();
+        std::fs::create_dir_all(dir.join("artifacts")).unwrap();
+        let file = dir.join("artifacts").join("deleted.json");
+        std::fs::write(&file, r#"{"format": 1, "names": ["budget"]}"#).unwrap();
+        let spec = json!({"html": "<p>1</p>", "artifact": "Budget"});
+        let id = keep(&dir, "Budget", &spec).unwrap().meta.id;
+        delete(&dir, &id).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let written: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(written["pages"].as_array().unwrap().len(), 1);
+        assert_eq!(keep(&dir, "Budget", &spec), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A page whose data won't fit the artifact's writes nothing: no
+    /// version, no data.
+    #[test]
+    fn data_too_big_to_join_writes_no_version() {
+        let dir = temp();
+        let id = keep(&dir, "Big", &json!({"html": "<p>1</p>"}))
+            .unwrap()
+            .meta
+            .id;
+        let big = "x".repeat(MAX_VALUE);
+        for n in 0..5 {
+            apply(&dir, &id, &set(&format!("a{n}"), &big)).unwrap();
+        }
+        let mut page = Data::default();
+        for n in 0..6 {
+            page.apply(&set(&format!("b{n}"), &big)).unwrap();
+        }
+        let two = json!({"html": "<p>2</p>"});
+        assert!(save(&dir, "Big", &two, &page, true).is_err());
+        assert_eq!(find(&dir, "Big").unwrap().versions.len(), 1);
+        assert!(version(&dir, &id, 2).is_err());
+        assert!(get(&dir, &id, "b0").is_null());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

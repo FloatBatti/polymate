@@ -6,8 +6,10 @@
 //! agent sent it) and `data.json` ([`Data`]). An artifact is found by its
 //! name (or a name it had before a rename), so an agent that shows a page
 //! under the same name again (in this conversation or another) adds a
-//! version to it; the same page with new `data` refreshes the latest
-//! version instead, and only the latest [`MAX_VERSIONS`] are kept.
+//! version to it; the agent's update with new `data` for the latest
+//! version's page refreshes that version instead, a page shown again (a
+//! reopened conversation) never rewrites one, and only the latest
+//! [`MAX_VERSIONS`] are kept.
 //!
 //! Pure: the app reads and writes the files.
 
@@ -55,8 +57,8 @@ pub struct Version {
     /// Unix seconds.
     pub saved: u64,
     /// [`spec_hash`] of the spec, so the same page shown again (a reopened
-    /// conversation replays its panels, or the agent sends it new data)
-    /// never adds a version.
+    /// conversation replays its panels) adds no version, and the agent's new
+    /// data for the latest version's page refreshes it.
     pub hash: String,
 }
 
