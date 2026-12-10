@@ -34,6 +34,7 @@ mod composer;
 mod dialogs;
 mod effort;
 mod history_picker;
+mod image_view;
 mod links;
 mod live;
 mod model_picker;
@@ -1330,8 +1331,16 @@ impl SessionView {
                 let open = self.expanded.contains(&key);
                 let toggle = self.bubble_toggle(shown, key, open, cx);
                 let skill = self.skill_row(ix, shown, cx);
-                let bubble =
-                    user_bubble(ix, shown, images, open, toggle, skill, &self.bubble_images);
+                let bubble = user_bubble(
+                    ix,
+                    shown,
+                    images,
+                    open,
+                    toggle,
+                    skill,
+                    &self.bubble_images,
+                    Some(cx.entity().downgrade()),
+                );
                 if shown.markdown.trim().is_empty() && shown.skill.is_none() {
                     return bubble.into_any_element();
                 }
@@ -1896,21 +1905,34 @@ impl SessionView {
                 |this, images| {
                     // A page screenshot, whole: its width, at most 360 px high.
                     this.child(v_flex().px_3().pb_2().gap_2().children(images.iter().map(
-                        |image| {
-                            match self.image_cache.get(image) {
+                        |shown| {
+                            match self.image_cache.get(shown) {
+                                // A click opens it whole.
                                 Some(image) => div()
+                                    .id(SharedString::from(format!("tool-image-{}", shown.key)))
+                                    .debug_selector({
+                                        let key = shown.key;
+                                        move || format!("tool-image-{key}")
+                                    })
                                     .w_full()
                                     .rounded_lg()
                                     .overflow_hidden()
                                     .border_1()
                                     .border_color(ui::border_strong())
+                                    .cursor_pointer()
+                                    .on_click(cx.listener({
+                                        let image = image.clone();
+                                        move |this, _, _, cx| this.view_image(image.clone(), cx)
+                                    }))
                                     .child(
                                         img(image)
                                             .w_full()
                                             .max_h(rems(360. / 16.))
                                             .object_fit(ObjectFit::Contain),
-                                    ),
-                                None => image_tile(None, rems(160. / 16.), rems(100. / 16.)),
+                                    )
+                                    .into_any_element(),
+                                None => image_tile(None, rems(160. / 16.), rems(100. / 16.))
+                                    .into_any_element(),
                             }
                         },
                     )))
@@ -2496,6 +2518,7 @@ impl SessionView {
                     toggle,
                     skill,
                     &self.bubble_images,
+                    Some(cx.entity().downgrade()),
                 );
                 self.list
                     .appear(("item", base), now, div().w_full().child(bubble))
@@ -2841,6 +2864,7 @@ impl Render for SessionView {
             .capture_action(cx.listener(Self::copy_selection))
             .capture_key_down(cx.listener(Self::on_dialog_key))
             .capture_key_up(cx.listener(Self::on_key_up))
+            .capture_key_down(cx.listener(Self::on_image_view_key))
             .relative()
             .size_full()
             .child(main)
@@ -2849,6 +2873,8 @@ impl Render for SessionView {
             })
             .children(self.genui.render_pinned(cx))
             .children(self.render_link_menu())
+            // Over everything in the tab, the composer included.
+            .children(self.render_image_view(cx))
     }
 }
 
@@ -3516,7 +3542,9 @@ fn message_body(text: &str) -> &str {
 /// shortcut, like an answer's; `ix` keys its selection. Images its Markdown
 /// shows load only from `data:` URLs (decoded into `embedded`) and local
 /// files: one linked on the network shows nothing, so a message fetches
-/// nothing.
+/// nothing. With `viewer`, a click on an image opens it whole
+/// ([`image_view`]).
+#[allow(clippy::too_many_arguments)]
 fn user_bubble(
     ix: usize,
     shown: &BubbleText,
@@ -3525,6 +3553,7 @@ fn user_bubble(
     toggle: Option<Stateful<Div>>,
     skill: Option<(bool, Stateful<Div>)>,
     embedded: &Arc<crate::features::files::EmbeddedImages>,
+    viewer: Option<WeakEntity<SessionView>>,
 ) -> Div {
     let markdown = shown.visible(open);
     let files = &shown.files;
@@ -3560,9 +3589,17 @@ fn user_bubble(
                         .items_center()
                         .gap_2()
                         .children(images.into_iter().enumerate().map(|(n, image)| {
+                            let opens = viewer
+                                .clone()
+                                .zip(image.clone())
+                                .map(|(view, image)| image_view::opens(view, image));
                             image_tile(image, rems(160. / 16.), rems(120. / 16.))
+                                .id(SharedString::from(format!("user-image-{ix}-{n}")))
                                 .debug_selector(move || format!("user-image-{ix}-{n}"))
                                 .child(number_badge(n + 1))
+                                .when_some(opens, |tile, opens| {
+                                    tile.cursor_pointer().on_click(opens)
+                                })
                         }))
                         .children(files.iter().enumerate().map(|(n, path)| {
                             let (_, name) = ui::split_path(std::path::Path::new(&path[..]));
@@ -4381,6 +4418,7 @@ mod tests {
                         None,
                         None,
                         &Default::default(),
+                        None,
                     ))
             }
         }
@@ -4489,6 +4527,7 @@ mod tests {
                         None,
                         None,
                         &Default::default(),
+                        None,
                     )))
             }
         }
@@ -4546,6 +4585,7 @@ mod tests {
                         None,
                         None,
                         &Default::default(),
+                        None,
                     ))
             }
         }
@@ -4828,6 +4868,7 @@ mod tests {
                     None,
                     Some((self.0, gpui_kit::div().id("skill-toggle").child("docs"))),
                     &Default::default(),
+                    None,
                 ))
             }
         }

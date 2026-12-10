@@ -3247,6 +3247,57 @@ fn a_files_only_prompt_shows_cards_without_an_empty_text(cx: &mut TestAppContext
     );
 }
 
+/// A click on an image a message sent opens it whole over the tab; Esc,
+/// or a click on it, closes it.
+#[gpui::test]
+fn a_clicked_chat_image_opens_whole_and_closes(cx: &mut TestAppContext) {
+    use gpui_kit::AppContext as _;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let text = "Mira";
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let session = cx.new(|cx| {
+            let mut view = SessionView::new(std::env::temp_dir(), None, window, cx, false);
+            view.backend.started = true;
+            view.transcript
+                .items
+                .push(gentle_core::transcript::Item::User {
+                    text: text.to_string(),
+                    images: vec![gentle_core::transcript::UserImage::new(
+                        "image/png",
+                        "iVBORw0KGgo=".into(),
+                    )],
+                });
+            view.sync_view(cx);
+            view
+        });
+        gpui_kit::base::Root::new(cx.new(|_| Selectable(session)), window, cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("image-view").is_none(), "closed at first");
+    let image = bounds(cx, "user-image-0-0");
+
+    cx.simulate_click(image.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("image-view").is_some(),
+        "the click opens it"
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("image-view").is_none(), "Esc closes it");
+
+    cx.simulate_click(image.center(), Modifiers::none());
+    cx.run_until_parked();
+    let shown = bounds(cx, "image-view");
+    cx.simulate_click(shown.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("image-view").is_none(), "a click closes it");
+}
+
 /// S13: a strip is even. In a sent bubble an image and two files (one with a
 /// folder, one at the root) are tiles of the same size, on the image's row.
 #[gpui::test]
