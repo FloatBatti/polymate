@@ -9,9 +9,8 @@ use gpui_kit::*;
 
 use super::super::{
     SettingsView,
-    layout::{Tone, note, row, section, status_row},
+    layout::{Tone, note, section, status_row},
     navigation::SettingsPage,
-    snapshot::Snapshot,
 };
 use crate::shared::language;
 use gpui_kit::component::WindowExt as _;
@@ -21,35 +20,21 @@ use std::path::PathBuf;
 /// claude.ai's page where the account's connectors are added and signed in.
 const CLAUDE_CONNECTORS_URL: &str = "https://claude.ai/settings/connectors";
 
-/// Gentle Shell's MCP servers and, when Configuration was opened from a
-/// Claude Code tab, that tab's MCP servers and claude.ai connectors.
+/// When Configuration was opened from a Claude Code tab, that tab's MCP
+/// servers and claude.ai connectors with their status and the rules it
+/// allows; then both engines' configured servers and the add form
+/// (`servers`, [`super::super::mcp_servers`]).
 pub(super) fn mcp(
-    snapshot: &Snapshot,
+    servers: Div,
     claude: Option<Vec<(String, String)>>,
     rules: Option<Vec<(PathBuf, Vec<String>)>>,
     cx: &mut Context<SettingsView>,
 ) -> Div {
-    let shell = section(
-        IconName::Bot,
-        language::text(cx, "settings.integrations.mcp.section"),
-    )
-    .child(row(
-        language::text(cx, "settings.integrations.mcp.configured"),
-        if snapshot.mcp_servers.is_empty() {
-            "—".into()
-        } else {
-            snapshot.mcp_servers.join(", ")
-        },
-    ))
-    .child(div().pt_2().child(note(
-        Tone::Info,
-        language::text(cx, "settings.integrations.mcp.note"),
-    )));
     v_flex()
         .gap_3()
         .children(claude.map(|servers| claude_mcp(&servers, cx)))
         .children(rules.map(|files| claude_rules(files, cx)))
-        .child(shell)
+        .child(servers)
 }
 
 /// The rules a Claude Code tab's Claude Code allows without asking (what

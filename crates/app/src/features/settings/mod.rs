@@ -34,6 +34,7 @@ mod language;
 mod layout;
 mod loading;
 mod maestro;
+mod mcp_servers;
 mod miniatures;
 mod models;
 mod music;
@@ -140,6 +141,8 @@ pub struct SettingsView {
     /// Claude profiles: the list, each one's sign-in, the edits.
     profiles: profiles::ProfilesUi,
     plugins: claude_plugins::PluginsUi,
+    /// Integrations' MCP servers: both engines' lists and the add form.
+    mcp: mcp_servers::McpUi,
     /// General's Claude Code card: the `claude` program found.
     claude_code: claude_code::ClaudeCode,
     /// Gentle Tower: whether its web app is there, building it.
@@ -334,6 +337,7 @@ impl SettingsView {
             kit: kit::KitUi::default(),
             profiles: profiles::ProfilesUi::new(window, cx),
             plugins: claude_plugins::PluginsUi::new(window, cx),
+            mcp: mcp_servers::McpUi::new(window, cx),
             claude_code: claude_code::ClaudeCode::default(),
             tower: tower::Tower::default(),
             devices: devices::Devices::default(),
@@ -549,6 +553,9 @@ impl SettingsView {
         }
         if page == SettingsPage::AgentsPlugins {
             self.plugins_opened(cx);
+        }
+        if page == SettingsPage::IntegrationsMcp {
+            self.mcp_opened(cx);
         }
         self.page_opened(page, cx);
         cx.notify();
