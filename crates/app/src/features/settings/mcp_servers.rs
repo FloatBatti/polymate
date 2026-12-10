@@ -5,15 +5,25 @@
 //! (`gentle-shell mcp add|remove`, `claude mcp add|remove --scope user`
 //! with the profile's folders), so each writes its own file; lists are read
 //! from those files. One change runs at a time.
+//!
+//! **Bring from your Claude Code** lists the servers and skills of the
+//! user's own Claude Code (`~/.claude.json`, `~/.claude/skills`) against the
+//! chosen profile's and copies the ones picked over, as they are
+//! (`gentle_core::claude_code::config_import`); the user's own files are
+//! only read.
 
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::shared::button::ActionButton;
+use gentle_core::claude_code::config_import::{self, PlannedServer, PlannedSkill, Scope, State};
 use gentle_core::mcp_servers::{self, Invalid, NewServer, Server, Transport};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -53,7 +63,35 @@ pub(super) struct McpUi {
     removing: Option<(Engine, String)>,
     /// The last change's outcome: its text and whether it went well.
     note: Option<(String, bool)>,
+    /// The card the running line and the last outcome show in.
+    status_at: StatusAt,
     reading: Option<Task<()>>,
+    /// What the user's own Claude Code has to bring into the profile, as
+    /// read (`None` while it is first read), and its reading.
+    bring: Option<Result<Bring, String>>,
+    bring_reading: Option<Task<()>>,
+    /// The servers (by scope and name) and skills picked to bring.
+    picked_servers: HashSet<(Scope, String)>,
+    picked_skills: HashSet<String>,
+}
+
+/// Which card shows the running line and the last outcome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StatusAt {
+    Add,
+    Bring,
+}
+
+/// The user's own Claude Code's servers and skills, against the profile's.
+pub(super) struct Bring {
+    servers: Vec<PlannedServer>,
+    skills: Vec<PlannedSkill>,
+}
+
+impl Bring {
+    fn is_empty(&self) -> bool {
+        self.servers.is_empty() && self.skills.is_empty()
+    }
 }
 
 impl McpUi {
@@ -81,8 +119,38 @@ impl McpUi {
             running: None,
             removing: None,
             note: None,
+            status_at: StatusAt::Add,
             reading: None,
+            bring: None,
+            bring_reading: None,
+            picked_servers: HashSet::new(),
+            picked_skills: HashSet::new(),
         }
+    }
+
+    /// The picked servers and skills that can be brought.
+    fn picked(&self) -> (Vec<PlannedServer>, Vec<PlannedSkill>) {
+        let Some(Ok(bring)) = &self.bring else {
+            return (Vec::new(), Vec::new());
+        };
+        let servers = bring
+            .servers
+            .iter()
+            .filter(|s| {
+                s.state.selectable()
+                    && self
+                        .picked_servers
+                        .contains(&(s.scope.clone(), s.name.clone()))
+            })
+            .cloned()
+            .collect();
+        let skills = bring
+            .skills
+            .iter()
+            .filter(|s| s.state.selectable() && self.picked_skills.contains(&s.name))
+            .cloned()
+            .collect();
+        (servers, skills)
     }
 
     /// The fields' prompts in the interface language, after it changed.
@@ -158,12 +226,34 @@ fn read_gentle() -> Result<Vec<Server>, ReadError> {
 /// A Claude profile's servers, from `.claude.json` in its folder (what
 /// `claude mcp add --scope user` writes there).
 fn read_claude(profile: &Profile) -> Result<Vec<Server>, ReadError> {
-    let file = profile.claude_dir().join(".claude.json");
+    let file = claude_file(profile);
     match std::fs::read_to_string(&file) {
         Ok(text) => parse(Some(&text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(ReadError::Failed(format!("{}: {error}", file.display()))),
     }
+}
+
+/// A Claude profile's `.claude.json`.
+fn claude_file(profile: &Profile) -> PathBuf {
+    profile.claude_dir().join(".claude.json")
+}
+
+/// What the user's own Claude Code has to bring into `profile`: its
+/// servers (`.claude.json`) and skill folders, each against the profile's.
+/// Only reads.
+fn read_bring(profile: &Profile) -> Result<Bring, String> {
+    let servers = match claude_profile::import::source_claude_json() {
+        Some(file) => config_import::plan_server_files(&file, &claude_file(profile))
+            .map_err(|error| format!("{}: {error}", file.display()))?,
+        None => Vec::new(),
+    };
+    let skills = match claude_profile::import::source_skills() {
+        Some(dir) => config_import::plan_skills(&dir, &profile.claude_dir().join("skills"))
+            .map_err(|error| format!("{}: {error}", dir.display()))?,
+        None => Vec::new(),
+    };
+    Ok(Bring { servers, skills })
 }
 
 fn parse(text: Option<&str>) -> Result<Vec<Server>, ReadError> {
@@ -316,11 +406,16 @@ fn needs_cmd_in(
 /// `claude` with `args`, with `profile`'s folders, in the profile's own
 /// folder (a project's `.mcp.json` is never read as the profile's).
 fn run_claude(profile: &Profile, args: &[String]) -> Result<(), Failure> {
+    run_claude_in(profile, &profile.claude_dir(), args)
+}
+
+/// [`run_claude`] in `dir` (a project folder, for `--scope local`).
+fn run_claude_in(profile: &Profile, dir: &Path, args: &[String]) -> Result<(), Failure> {
     let program = pi_rpc::claude::program().ok_or(Failure::NoClaude)?;
     let env = profile.env();
     let mut claude = pi_rpc::command(program);
     claude
-        .current_dir(profile.claude_dir())
+        .current_dir(dir)
         .args(args)
         .env("PATH", pi_rpc::child_path())
         .envs(env);
@@ -383,6 +478,78 @@ fn apply(engine: Engine, profile: Option<&Profile>, change: &Change) -> Result<(
     }
 }
 
+/// What bringing from the user's Claude Code did.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Brought {
+    copied: usize,
+    failed: usize,
+    /// The first failure: what it was for, and why.
+    error: Option<(String, Failure)>,
+}
+
+impl Brought {
+    fn tally(&mut self, name: &str, outcome: Result<(), Failure>) {
+        match outcome {
+            Ok(()) => self.copied += 1,
+            Err(failure) => {
+                self.failed += 1;
+                self.error
+                    .get_or_insert_with(|| (name.to_string(), failure));
+            }
+        }
+    }
+}
+
+/// Bring `servers` and `skills` into `profile`, a different one replacing
+/// the profile's (they were picked so). Servers go through `claude mcp`
+/// with the profile's folders, a local one in its project folder; skills
+/// are copied as folders. Blocking: call off the UI thread.
+fn bring(profile: &Profile, servers: &[PlannedServer], skills: &[PlannedSkill]) -> Brought {
+    let mut brought = Brought::default();
+    for server in servers {
+        let dir = server
+            .scope
+            .folder()
+            .map_or_else(|| profile.claude_dir(), PathBuf::from);
+        // A different one was picked to replace the profile's: if its add
+        // fails, the profile's own is put back.
+        let outcome = config_import::bring_server(server, server.state == State::Differs, |step| {
+            run_claude_in(profile, &dir, &step.args)
+        })
+        .map(drop);
+        brought.tally(&server.name, outcome);
+    }
+    for skill in skills {
+        let outcome = config_import::copy_skill(skill, skill.state == State::Differs)
+            .map(drop)
+            .map_err(|error| Failure::Said(error.to_string()));
+        brought.tally(&skill.name, outcome);
+    }
+    brought
+}
+
+/// What bringing did, in the interface's language.
+fn brought_text(brought: Brought, cx: &App) -> String {
+    let mut parts = Vec::new();
+    if brought.copied > 0 || brought.failed == 0 {
+        parts.push(
+            language::text(cx, "settings.mcp.bring.done")
+                .replace("{copied}", &brought.copied.to_string()),
+        );
+    }
+    if let Some((name, failure)) = brought.error {
+        parts.push(
+            language::text(cx, "settings.mcp.bring.failed")
+                .replace("{failed}", &brought.failed.to_string())
+                .replace(
+                    "{error}",
+                    &format!("{name}: {}", failure_reason(failure, cx)),
+                ),
+        );
+    }
+    parts.join(" ")
+}
+
 // ── The page ──────────────────────────────────────────────────────────────
 
 impl SettingsView {
@@ -404,6 +571,7 @@ impl SettingsView {
     }
 
     fn read_mcp(&mut self, cx: &mut Context<Self>) {
+        self.read_bring(cx);
         let profile = claude_profile::engine_profile(&self.mcp.profile);
         let id = self.mcp.profile.clone();
         self.mcp.reading = Some(cx.spawn(async move |this, cx| {
@@ -429,6 +597,86 @@ impl SettingsView {
         }));
     }
 
+    /// Read what the user's own Claude Code has to bring into the chosen
+    /// profile, off the UI thread; new rows come picked.
+    fn read_bring(&mut self, cx: &mut Context<Self>) {
+        let profile = claude_profile::engine_profile(&self.mcp.profile);
+        let id = self.mcp.profile.clone();
+        self.mcp.bring_reading = Some(cx.spawn(async move |this, cx| {
+            let plan = cx
+                .background_executor()
+                .spawn(async move {
+                    match &profile {
+                        Some(profile) => read_bring(profile),
+                        None => Ok(Bring {
+                            servers: Vec::new(),
+                            skills: Vec::new(),
+                        }),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // A profile chosen meanwhile reads its own.
+                if this.mcp.profile != id {
+                    return;
+                }
+                if let Ok(plan) = &plan {
+                    this.mcp.picked_servers = plan
+                        .servers
+                        .iter()
+                        .filter(|s| s.state.picked_first())
+                        .map(|s| (s.scope.clone(), s.name.clone()))
+                        .collect();
+                    this.mcp.picked_skills = plan
+                        .skills
+                        .iter()
+                        .filter(|s| s.state.picked_first())
+                        .map(|s| s.name.clone())
+                        .collect();
+                }
+                this.mcp.bring = Some(plan);
+                this.mcp.bring_reading = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Bring the picked servers and skills into the chosen profile, off the
+    /// UI thread, then read everything again.
+    fn start_bring(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mcp.running.is_some() {
+            return;
+        }
+        let (servers, skills) = self.mcp.picked();
+        if servers.is_empty() && skills.is_empty() {
+            return;
+        }
+        self.mcp.status_at = StatusAt::Bring;
+        self.mcp.removing = None;
+        let Some(profile) = claude_profile::engine_profile(&self.mcp.profile) else {
+            self.mcp.note = Some((language::text(cx, "settings.plugins.no_profile"), false));
+            cx.notify();
+            return;
+        };
+        self.mcp.note = None;
+        let words = language::text(cx, "settings.mcp.bring.running");
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let brought = cx
+                .background_executor()
+                .spawn(async move { bring(&profile, &servers, &skills) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.mcp.running = None;
+                let ok = brought.failed == 0;
+                this.mcp.note = Some((brought_text(brought, cx), ok));
+                this.read_mcp(cx);
+                cx.notify();
+            });
+        });
+        self.mcp.running = Some((words, task));
+        cx.notify();
+    }
+
     fn choose_mcp_profile(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(profile) = self.mcp.profiles.get(index) else {
             return;
@@ -438,6 +686,7 @@ impl SettingsView {
         }
         self.mcp.profile = profile.id.clone();
         self.mcp.claude = None;
+        self.mcp.bring = None;
         self.mcp.removing = None;
         self.mcp.note = None;
         self.read_mcp(cx);
@@ -472,6 +721,7 @@ impl SettingsView {
                 String::new()
             },
         };
+        self.mcp.status_at = StatusAt::Add;
         match form.check() {
             Err(invalid) => {
                 self.mcp.note = Some((language::text(cx, invalid_key(invalid)), false));
@@ -511,11 +761,13 @@ impl SettingsView {
         }
         let profile = claude_profile::engine_profile(&self.mcp.profile);
         if engine == Engine::Claude && profile.is_none() {
+            self.mcp.status_at = StatusAt::Add;
             self.mcp.note = Some((language::text(cx, "settings.plugins.no_profile"), false));
             cx.notify();
             return;
         }
         let adding = matches!(change, Change::Add(_));
+        self.mcp.status_at = StatusAt::Add;
         self.mcp.removing = None;
         self.mcp.note = None;
         let (doing, done) = match change {
@@ -624,7 +876,183 @@ impl SettingsView {
             .gap_3()
             .child(gentle)
             .child(claude)
+            .child(self.mcp_bring_card(&profile_name, busy, cx))
             .child(self.mcp_add_form(&profile_name, busy, cx))
+    }
+
+    /// The running line and the last outcome, when they belong to `here`.
+    fn mcp_status(&self, here: StatusAt) -> Div {
+        let ui_state = &self.mcp;
+        let shown = ui_state.status_at == here;
+        div()
+            .when_some(
+                ui_state.running.as_ref().filter(|_| shown),
+                |d, (words, _)| {
+                    d.child(
+                        h_flex()
+                            .pt_2()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(ui::muted())
+                            .child(Spinner::new().xsmall().color(ui::accent()))
+                            .child(format!("{words}…")),
+                    )
+                },
+            )
+            .when_some(ui_state.note.clone().filter(|_| shown), |d, (text, ok)| {
+                d.child(
+                    div()
+                        .pt_2()
+                        .child(note(if ok { Tone::Success } else { Tone::Danger }, text)),
+                )
+            })
+    }
+
+    /// **Bring from your Claude Code**: the user's own servers and skills,
+    /// each against the chosen profile's, to pick and copy over.
+    fn mcp_bring_card(&self, profile_name: &str, busy: bool, cx: &mut Context<Self>) -> Div {
+        let head = section_described(
+            IconName::FolderInput,
+            format!(
+                "{} · {profile_name}",
+                language::text(cx, "settings.mcp.bring.title")
+            ),
+            language::text(cx, "settings.mcp.bring.description"),
+        );
+        let plan = match &self.mcp.bring {
+            None => {
+                return head.child(
+                    h_flex()
+                        .py_3()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(ui::muted())
+                        .child(Spinner::new().xsmall().color(ui::muted()))
+                        .child(language::text(cx, "settings.mcp.bring.reading")),
+                );
+            }
+            Some(Err(reason)) => {
+                return head
+                    .child(note(
+                        Tone::Danger,
+                        format!(
+                            "{} {reason}",
+                            language::text(cx, "settings.mcp.bring.unreadable")
+                        ),
+                    ))
+                    .child(self.mcp_status(StatusAt::Bring));
+            }
+            Some(Ok(plan)) => plan,
+        };
+        if plan.is_empty() {
+            return head
+                .child(
+                    div()
+                        .py_2()
+                        .text_xs()
+                        .text_color(ui::muted())
+                        .child(language::text(cx, "settings.mcp.bring.empty")),
+                )
+                .child(self.mcp_status(StatusAt::Bring));
+        }
+        let global = language::text(cx, "settings.mcp.bring.global");
+        let mut servers = v_flex();
+        for (index, server) in plan.servers.iter().enumerate() {
+            let scope = server.scope.folder().unwrap_or(&global).to_string();
+            let key = (server.scope.clone(), server.name.clone());
+            let picked = self.mcp.picked_servers.contains(&key);
+            let control = bring_control(
+                ("mcp-bring-server", index),
+                server.state,
+                picked,
+                busy,
+                cx,
+                move |this, checked| {
+                    if checked {
+                        this.mcp.picked_servers.insert(key.clone());
+                    } else {
+                        this.mcp.picked_servers.remove(&key);
+                    }
+                },
+            );
+            servers = servers.child(setting(
+                server.name.clone(),
+                Some(format!("{scope} · {}", describe(&server.shown, cx)).into()),
+                control,
+            ));
+        }
+        let mut skills = v_flex();
+        for (index, skill) in plan.skills.iter().enumerate() {
+            let name = skill.name.clone();
+            let picked = self.mcp.picked_skills.contains(&name);
+            let control = bring_control(
+                ("mcp-bring-skill", index),
+                skill.state,
+                picked,
+                busy,
+                cx,
+                move |this, checked| {
+                    if checked {
+                        this.mcp.picked_skills.insert(name.clone());
+                    } else {
+                        this.mcp.picked_skills.remove(&name);
+                    }
+                },
+            );
+            skills = skills.child(setting(skill.name.clone(), None, control));
+        }
+        let list = |title: &'static str, rows: Div, empty: bool, cx: &mut Context<Self>| {
+            v_flex()
+                .pt_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ui::muted())
+                        .child(language::text(cx, title)),
+                )
+                .child(if empty {
+                    div()
+                        .py_2()
+                        .text_xs()
+                        .text_color(ui::muted())
+                        .child(language::text(cx, "settings.mcp.bring.none"))
+                } else {
+                    rows
+                })
+        };
+        let none_picked = {
+            let (servers, skills) = self.mcp.picked();
+            servers.is_empty() && skills.is_empty()
+        };
+        head.child(list(
+            "settings.mcp.bring.servers",
+            servers,
+            plan.servers.is_empty(),
+            cx,
+        ))
+        .child(list(
+            "settings.mcp.bring.skills",
+            skills,
+            plan.skills.is_empty(),
+            cx,
+        ))
+        .child(
+            h_flex().pt_3().child(
+                ActionButton::new("mcp-bring")
+                    .small()
+                    .primary()
+                    .icon(Icon::new(IconName::Download))
+                    .label(language::text(cx, "settings.mcp.bring.button"))
+                    .disabled(busy || none_picked)
+                    .on_click(cx.listener(|this, _, window, cx| this.start_bring(window, cx))),
+            ),
+        )
+        .child(self.mcp_status(StatusAt::Bring))
+        .child(div().pt_2().child(note(
+            Tone::Info,
+            language::text(cx, "settings.mcp.bring.applies"),
+        )))
     }
 
     fn mcp_add_form(&self, profile_name: &str, busy: bool, cx: &mut Context<Self>) -> Div {
@@ -723,24 +1151,7 @@ impl SettingsView {
                     .on_click(cx.listener(|this, _, window, cx| this.add_mcp_server(window, cx))),
             ),
         )
-        .when_some(ui_state.running.as_ref(), |d, (words, _)| {
-            d.child(
-                h_flex()
-                    .pt_2()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(ui::muted())
-                    .child(Spinner::new().xsmall().color(ui::accent()))
-                    .child(format!("{words}…")),
-            )
-        })
-        .when_some(ui_state.note.clone(), |d, (text, ok)| {
-            d.child(
-                div()
-                    .pt_2()
-                    .child(note(if ok { Tone::Success } else { Tone::Danger }, text)),
-            )
-        })
+        .child(self.mcp_status(StatusAt::Add))
         .child(
             div()
                 .pt_2()
@@ -854,6 +1265,46 @@ fn server_list(
     head.child(list)
 }
 
+/// A row's control on the bring card: a checkbox for a new or a different
+/// one (whose label says it replaces the profile's), else its state.
+fn bring_control(
+    id: (&'static str, usize),
+    state: State,
+    picked: bool,
+    busy: bool,
+    cx: &mut Context<SettingsView>,
+    toggle: impl Fn(&mut SettingsView, bool) + 'static,
+) -> AnyElement {
+    let label = language::text(cx, state_key(state));
+    if !state.selectable() {
+        return div()
+            .text_xs()
+            .text_color(ui::muted())
+            .child(label)
+            .into_any_element();
+    }
+    Checkbox::new(id)
+        .small()
+        .checked(picked)
+        .disabled(busy)
+        .label(label)
+        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+            toggle(this, *checked);
+            cx.notify();
+        }))
+        .into_any_element()
+}
+
+/// The words for a row's state on the bring card.
+fn state_key(state: State) -> &'static str {
+    match state {
+        State::New => "settings.mcp.bring.new",
+        State::Same => "settings.mcp.bring.same",
+        State::Differs => "settings.mcp.bring.differs",
+        State::FolderGone => "settings.mcp.bring.folder_gone",
+    }
+}
+
 /// A server's row hint: what it runs (or its URL), the names of its
 /// variables or headers, and whether it is off.
 fn describe(server: &Server, cx: &App) -> String {
@@ -893,7 +1344,12 @@ fn invalid_key(invalid: Invalid) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Failure, ReadError, failure_key, invalid_key, needs_cmd_in, parse};
+    use super::{
+        Brought, Failure, ReadError, bring, failure_key, invalid_key, needs_cmd_in, parse,
+        state_key,
+    };
+    use crate::features::claude_profile::Profile;
+    use gentle_core::claude_code::config_import::{self, State};
     use gentle_core::mcp_servers::Invalid;
 
     /// Only a batch file starts through cmd.exe: by its extension, or by the
@@ -966,6 +1422,27 @@ mod tests {
             "settings.mcp.env_hint",
             "settings.mcp.headers_hint",
         ]);
+        keys.extend(
+            [State::New, State::Same, State::Differs, State::FolderGone]
+                .into_iter()
+                .map(state_key),
+        );
+        keys.extend([
+            "settings.mcp.bring.title",
+            "settings.mcp.bring.description",
+            "settings.mcp.bring.reading",
+            "settings.mcp.bring.unreadable",
+            "settings.mcp.bring.empty",
+            "settings.mcp.bring.servers",
+            "settings.mcp.bring.skills",
+            "settings.mcp.bring.none",
+            "settings.mcp.bring.global",
+            "settings.mcp.bring.button",
+            "settings.mcp.bring.running",
+            "settings.mcp.bring.done",
+            "settings.mcp.bring.failed",
+            "settings.mcp.bring.applies",
+        ]);
         for key in keys {
             for lang in ["en", "es"] {
                 assert!(catalog.lookup(lang, key).is_some(), "{lang} {key}");
@@ -976,6 +1453,62 @@ mod tests {
                 .lookup(lang, "settings.mcp.exists")
                 .unwrap_or_default();
             assert!(exists.contains("{name}"), "{lang}");
+            let text = |key| catalog.lookup(lang, key).unwrap_or_default();
+            assert!(
+                text("settings.mcp.bring.done").contains("{copied}"),
+                "{lang}"
+            );
+            let failed = text("settings.mcp.bring.failed");
+            assert!(
+                failed.contains("{failed}") && failed.contains("{error}"),
+                "{lang}"
+            );
+            // A different one says picking it replaces the profile's.
+            assert_ne!(
+                text("settings.mcp.bring.differs"),
+                text("settings.mcp.bring.new")
+            );
         }
+    }
+
+    /// Picked skills are copied into the profile (a different one
+    /// replacing its own), each counted, and a failure says which and why.
+    #[test]
+    fn bringing_copies_the_picked_skills_and_counts_failures() {
+        let root = std::env::temp_dir().join(format!("polymate-bring-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let from = root.join("user/skills");
+        for (path, text) in [("new/SKILL.md", "new"), ("changed/SKILL.md", "v2")] {
+            let file = from.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let profile = Profile::at(&root.join("profiles"), "work").unwrap();
+        let to = profile.claude_dir().join("skills");
+        std::fs::create_dir_all(to.join("changed")).unwrap();
+        std::fs::write(to.join("changed/SKILL.md"), "v1").unwrap();
+        let plan = config_import::plan_skills(&from, &to).unwrap();
+        assert_eq!(
+            plan.iter().map(|s| s.state).collect::<Vec<_>>(),
+            [State::Differs, State::New]
+        );
+        let mut gone = plan[1].clone();
+        gone.name = "gone".into();
+        gone.source = from.join("gone");
+        gone.target = to.join("gone");
+
+        let brought = bring(&profile, &[], &[plan[0].clone(), gone, plan[1].clone()]);
+        assert_eq!((brought.copied, brought.failed), (2, 1));
+        assert!(matches!(
+            &brought.error,
+            Some((name, Failure::Said(reason))) if name == "gone" && !reason.is_empty()
+        ));
+        let read = |name: &str| std::fs::read_to_string(to.join(name).join("SKILL.md")).unwrap();
+        assert_eq!(
+            (read("changed"), read("new")),
+            ("v2".to_string(), "new".to_string())
+        );
+        assert_eq!(bring(&profile, &[], &[]), Brought::default());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

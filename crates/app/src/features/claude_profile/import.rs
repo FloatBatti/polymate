@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
+use gentle_core::claude_code::config_import;
 use gentle_core::claude_code::conversations::{self, ImportError, Imported, Item, Record, Step};
 
 use super::{CONFIG_ENV, Profile};
@@ -18,14 +19,44 @@ use crate::shared::language;
 /// `CLAUDE_CONFIG_DIR` when this app was started with one, else
 /// `~/.claude` (the home as Claude Code reads it: `HOME`, `USERPROFILE`).
 pub fn source_config() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os(CONFIG_ENV).filter(|dir| !dir.is_empty()) {
-        return Some(PathBuf::from(dir));
+    if let Some(dir) = source_config_env() {
+        return Some(dir);
     }
+    source_home().map(|home| home.join(".claude"))
+}
+
+/// The `CLAUDE_CONFIG_DIR` this app was started with, if any.
+fn source_config_env() -> Option<PathBuf> {
+    std::env::var_os(CONFIG_ENV)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The home folder as Claude Code reads it: `HOME`, `USERPROFILE`.
+fn source_home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .or_else(dirs::home_dir)
-        .map(|home| home.join(".claude"))
+}
+
+/// The user's own Claude Code settings file, where its MCP servers are
+/// (`gentle_core::claude_code::config_import::global_config_file`):
+/// `.claude.json` in `CLAUDE_CONFIG_DIR` when set, else in the home folder.
+pub fn source_claude_json() -> Option<PathBuf> {
+    let env = source_config_env();
+    // The home only matters without `CLAUDE_CONFIG_DIR`.
+    let home = match (&env, source_home()) {
+        (_, Some(home)) => home,
+        (Some(_), None) => PathBuf::new(),
+        (None, None) => return None,
+    };
+    Some(config_import::global_config_file(env.as_deref(), &home))
+}
+
+/// The user's own Claude Code skills folder.
+pub fn source_skills() -> Option<PathBuf> {
+    source_config().map(|config| config.join("skills"))
 }
 
 /// What earlier imports into `profile` copied, beside its Claude Code
