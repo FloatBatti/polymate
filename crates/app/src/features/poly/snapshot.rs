@@ -141,7 +141,7 @@ fn profile(dir: &Path) -> String {
     out.join("\n")
 }
 
-/// `settings.json`, summed up: hooks with their programs and subcommands
+/// `settings.json`, summed up: hooks with their programs and scripts
 /// ([`hook_summary`]), `env` names
 /// (values hidden but for [`SHOWN_ENV`]), permissions mode, output style,
 /// model and plugins.
@@ -209,43 +209,60 @@ fn settings_lines(settings: &Value) -> Vec<String> {
     out
 }
 
-/// A hook's command as Poly is shown it: the program and its subcommands,
-/// nothing that may carry a secret. The first word is kept (a path as its
-/// file name) when its name is plain; after it, words are kept while each is
-/// a plain subcommand (`review`, `stop-hook`) or a local file's path (shown
-/// as its file name). The first other word (a flag, URL, `NAME=value`,
-/// header, token) ends the summary, and ` …` says something was left out.
+/// A hook's command as Poly is shown it: the program, and the script it
+/// runs when one follows, each as its file name; nothing else, as any other
+/// word may carry a secret (a flag's value, a URL with or without its
+/// scheme, a topic, a token). The script is the first word that is a rooted
+/// local path (`/`, `~`, `.`, `$`, `%` or a drive letter). ` …` says
+/// something was left out; a program whose name is not plain shows as
+/// `<hidden>`.
 pub fn hook_summary(command: &str) -> String {
     const HIDDEN: &str = "<hidden>";
-    let mut words = shell_words(command).into_iter();
-    let Some(first) = words.next() else {
+    let words = shell_words(command);
+    let Some((first, rest)) = words.split_first() else {
         return String::new();
     };
-    let mut shown = vec![
-        file_name(&first)
-            .filter(|name| plain_name(name))
-            .unwrap_or(HIDDEN)
-            .to_string(),
-    ];
-    let mut left_out = false;
-    for word in words {
-        if plain_subcommand(&word) {
-            shown.push(word);
-        } else if let Some(name) = local_path(&word)
-            .and_then(file_name)
-            .filter(|n| plain_name(n))
-        {
-            shown.push(name.to_string());
-        } else {
-            left_out = true;
-            break;
-        }
+    let mut shown = vec![program_name(first).unwrap_or(HIDDEN).to_string()];
+    let script = rest
+        .iter()
+        .position(|word| rooted_path(word))
+        .and_then(|at| Some((at, base_name(&rest[at]).filter(|n| plain_name(n))?)));
+    if let Some((_, name)) = script {
+        shown.push(name.to_string());
     }
     let mut out = shown.join(" ");
-    if left_out {
+    if rest.len() > usize::from(script.is_some()) {
         out.push_str(" …");
     }
     out
+}
+
+/// The program's file name, unless the word is a URL or carries a value.
+fn program_name(word: &str) -> Option<&str> {
+    (!word.contains("://") && !word.contains(['?', '=']))
+        .then(|| base_name(word))
+        .flatten()
+        .filter(|name| plain_name(name))
+}
+
+/// The last part of a path (the word itself when it has no separator).
+fn base_name(word: &str) -> Option<&str> {
+    word.rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+}
+
+/// A local path that starts at a root: `/`, `~`, `.`, `$`, `%` or a drive
+/// letter (`C:\`, `C:/`), with no scheme, query or value. A host name
+/// (`ntfy.sh/topic`) is not one.
+fn rooted_path(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    let drive = bytes.len() > 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    let rooted = drive || word.starts_with(['/', '~', '.', '$', '%']);
+    rooted && word.contains(['/', '\\']) && !word.contains("://") && !word.contains(['?', '=', '@'])
 }
 
 /// `command` split on whitespace outside quotes, each word with its
@@ -278,30 +295,6 @@ fn shell_words(command: &str) -> Vec<String> {
         .collect()
 }
 
-/// A word's file name when it is a path, else the word; `None` for a path
-/// that is not a local file's (a URL, or one with a query, `=`, `@` or a
-/// `:` past the drive letter).
-fn file_name(word: &str) -> Option<&str> {
-    if word.contains(['/', '\\']) {
-        local_path(word)?
-            .rsplit(['/', '\\'])
-            .next()
-            .filter(|name| !name.is_empty())
-    } else {
-        Some(word)
-    }
-}
-
-/// `word` when it is a local file's path.
-fn local_path(word: &str) -> Option<&str> {
-    let colon_past_drive = word.char_indices().any(|(i, c)| c == ':' && i != 1);
-    (word.contains(['/', '\\'])
-        && !word.contains("://")
-        && !word.contains(['=', '?', '@'])
-        && !colon_past_drive)
-        .then_some(word)
-}
-
 /// A program or file name: `^[A-Za-z0-9._+-]+$`.
 fn plain_name(name: &str) -> bool {
     !name.is_empty()
@@ -309,22 +302,6 @@ fn plain_name(name: &str) -> bool {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c))
 }
-
-/// A subcommand: `^[a-z0-9][a-z0-9_-]*$`, at most [`SUBCOMMAND_MAX`]
-/// characters (a long lowercase word is more likely a hex token).
-fn plain_subcommand(word: &str) -> bool {
-    word.len() <= SUBCOMMAND_MAX
-        && word
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && word
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-".contains(c))
-}
-
-/// The longest word [`hook_summary`] keeps as a subcommand.
-const SUBCOMMAND_MAX: usize = 24;
 
 /// `CLAUDE.md`: its size and top headings, not its text.
 fn claude_md_line(text: &str) -> String {
@@ -455,7 +432,7 @@ mod tests {
             "enabledPlugins": {"a@m": true, "b@m": false},
         });
         let text = settings_lines(&settings).join("\n");
-        assert!(text.contains("hook Stop: gentle-ai review stop-hook"));
+        assert!(text.contains("hook Stop: gentle-ai …"));
         assert!(text.contains("prepare-verifier.mjs (exists)"));
         assert!(text.contains("gone.mjs (MISSING)"));
         assert!(text.contains("ANTHROPIC_API_KEY=<hidden>"));
@@ -468,7 +445,7 @@ mod tests {
     /// What a hook command may carry as a secret never reaches the model;
     /// the program and its subcommands still read.
     #[test]
-    fn a_hook_command_shows_only_its_program_and_subcommands() {
+    fn a_hook_command_shows_only_its_program_and_script() {
         for (command, secret) in [
             ("curl \"https://ntfy.sh/t?auth=SECRET1\"", "SECRET1"),
             (
@@ -488,18 +465,28 @@ mod tests {
                 "0123456789abcdef",
             ),
             ("https://h/hook/SECRET8 run", "SECRET8"),
+            ("curl ntfy.sh/SECRET9 -d done", "SECRET9"),
+            ("curl hooks.slack.com/services/T0/B0/SECRET10", "SECRET10"),
+            ("ntfy publish k3j9x2m8q7w1z5r4t6y0", "k3j9x2m8q7w1z5r4t6y0"),
+            ("echo hunter2", "hunter2"),
+            ("tool --key=SECRET11 /opt/x/run.sh", "SECRET11"),
         ] {
             let shown = hook_summary(command);
             assert!(!shown.contains(secret), "{command} -> {shown}");
         }
         assert_eq!(hook_summary("curl -u admin:SECRET4 https://h"), "curl …");
-        assert_eq!(
-            hook_summary("gentle-ai review stop-hook"),
-            "gentle-ai review stop-hook"
-        );
+        assert_eq!(hook_summary("gentle-ai review stop-hook"), "gentle-ai …");
         assert_eq!(
             hook_summary(r"C:\Users\a\bin\codegraph.cmd prompt-hook"),
-            "codegraph.cmd prompt-hook"
+            "codegraph.cmd …"
+        );
+        assert_eq!(
+            hook_summary("/opt/homebrew/Cellar/node@20/bin/node ~/hooks/done.mjs"),
+            "node done.mjs"
+        );
+        assert_eq!(
+            hook_summary("tool --key=SECRET11 /opt/x/run.sh"),
+            "tool run.sh …"
         );
         assert_eq!(
             hook_summary(r"node C:\Users\a\x\prepare-verifier.mjs"),

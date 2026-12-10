@@ -215,15 +215,23 @@ fn run(
     Ok((status.success(), String::from_utf8_lossy(&out).into_owned()))
 }
 
-/// The folder Poly's calls run in, outside any project: the app's neutral
-/// folder on Windows (the user's profile folder), else the temporary
+/// The folder Poly's calls run in, outside any project: `poly` in the
+/// app's data folder, else the app's neutral folder (Windows) or the home
 /// folder.
 fn neutral_folder() -> PathBuf {
+    // The app's own data folder, private to the person (never a shared
+    // temporary folder, where another account could leave a project's
+    // settings or extensions).
+    if let Some(dir) = crate::shared::data_dir::app().map(|dir| dir.join("poly"))
+        && std::fs::create_dir_all(&dir).is_ok()
+    {
+        return dir;
+    }
     #[cfg(windows)]
     if let Some(dir) = pi_rpc::neutral_dir() {
         return dir.to_path_buf();
     }
-    std::env::temp_dir()
+    dirs::home_dir().unwrap_or_else(std::env::temp_dir)
 }
 
 /// `claude -p` on the folder's Claude profile, as Refine runs it: no tools,
