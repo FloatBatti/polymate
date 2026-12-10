@@ -4,12 +4,17 @@
 //! by every program there; with the session, 5000 an hour for the account.
 //!
 //! The token is `GH_TOKEN`, else `GITHUB_TOKEN`, else what the GitHub CLI
-//! is signed in with (`gh auth token`). It goes only to
+//! is signed in with for github.com (`gh auth token --hostname github.com`,
+//! never another host's, such as a GitHub Enterprise one). It goes only to
 //! `https://api.github.com/`, as an `Authorization` header: never to another
 //! host, never on downloads, never on a redirect (ureq drops it there, its
 //! default `RedirectAuthHeaders::Never`), and it is neither saved nor
-//! logged. A token GitHub refuses (401) is not used again this run, and the
-//! read is sent again without it.
+//! logged. A token GitHub refuses (401) is not used again, and the read is
+//! sent again without it; after [`RECHECK`] another token is looked for.
+//!
+//! The first lookup holds the session lock while `gh` answers (at most
+//! [`CLI_DEADLINE`]), so concurrent reads wait for it rather than each
+//! starting `gh`.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -29,7 +34,8 @@ const CLI_DEADLINE: Duration = Duration::from_secs(5);
 enum Known {
     Token(String),
     Missing(Instant),
-    Refused,
+    /// GitHub refused this token at that time.
+    Refused(String, Instant),
 }
 
 static SESSION: Mutex<Option<Known>> = Mutex::new(None);
@@ -47,7 +53,11 @@ pub fn call(
     build: impl Fn() -> RequestBuilder<WithoutBody>,
 ) -> Result<Response<Body>, ureq::Error> {
     let token = if is_api(url) { token() } else { None };
-    call_with(build, token.as_deref(), refused)
+    call_with(build, token.as_deref(), || {
+        if let Some(token) = &token {
+            refused(token);
+        }
+    })
 }
 
 /// [`call`] with `token`; `refuse` runs when GitHub answers 401 to it.
@@ -75,31 +85,54 @@ fn call_with(
     }
 }
 
-/// The session's token, looked up once (a missing one again after
-/// [`RECHECK`]); `None` without one, or once GitHub refused it.
+/// The session's token, looked up once (again after [`RECHECK`] when there
+/// was none or GitHub refused it); `None` without one.
 fn token() -> Option<String> {
     let mut known = SESSION
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    match &*known {
-        Some(Known::Token(token)) => return Some(token.clone()),
-        Some(Known::Refused) => return None,
-        Some(Known::Missing(at)) if at.elapsed() < RECHECK => return None,
-        _ => {}
-    }
-    let found = from_env().or_else(from_cli);
-    *known = Some(match &found {
-        Some(token) => Known::Token(token.clone()),
-        None => Known::Missing(Instant::now()),
-    });
+    let (state, found) = lookup(known.take(), Instant::now(), || [from_env(), from_cli()]);
+    *known = Some(state);
     found
 }
 
-/// GitHub refused the token: anonymous for the rest of the run.
-fn refused() {
+/// The next session state from `known` at `now`, asking `sources` (in order)
+/// only when it is due, and the token to send. A refused token is passed
+/// over: the next source's is taken, if any.
+fn lookup<const N: usize>(
+    known: Option<Known>,
+    now: Instant,
+    sources: impl FnOnce() -> [Option<String>; N],
+) -> (Known, Option<String>) {
+    let refused = match known {
+        Some(Known::Token(token)) => return (Known::Token(token.clone()), Some(token)),
+        Some(Known::Missing(at)) if now.duration_since(at) < RECHECK => {
+            return (Known::Missing(at), None);
+        }
+        Some(Known::Refused(token, at)) if now.duration_since(at) < RECHECK => {
+            return (Known::Refused(token, at), None);
+        }
+        Some(Known::Refused(token, _)) => Some(token),
+        _ => None,
+    };
+    let found = sources()
+        .into_iter()
+        .flatten()
+        .find(|token| Some(token) != refused.as_ref());
+    let state = match (&found, refused) {
+        (Some(token), _) => Known::Token(token.clone()),
+        (None, Some(token)) => Known::Refused(token, now),
+        (None, None) => Known::Missing(now),
+    };
+    (state, found)
+}
+
+/// GitHub refused `token`: the reads go without it until [`RECHECK`].
+fn refused(token: &str) {
     *SESSION
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Known::Refused);
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        Some(Known::Refused(token.to_string(), Instant::now()));
 }
 
 fn from_env() -> Option<String> {
@@ -108,12 +141,19 @@ fn from_env() -> Option<String> {
         .find_map(|name| std::env::var(name).ok().and_then(|token| valid(&token)))
 }
 
-/// The GitHub CLI's signed-in account's token; `None` without the CLI, when
-/// it isn't signed in, or when it doesn't answer in time.
+/// What `gh` is asked for: github.com's token, whichever host `gh`
+/// defaults to.
+const CLI_ARGS: [&str; 4] = ["auth", "token", "--hostname", "github.com"];
+
+/// The GitHub CLI's github.com account's token; `None` without the CLI, when
+/// it isn't signed in there, or when it doesn't answer in time.
 fn from_cli() -> Option<String> {
     let mut command = pi_rpc::command("gh");
     command
-        .args(["auth", "token"])
+        .args(CLI_ARGS)
+        // The login shell's PATH, as for the app's other tools: an app
+        // opened from the Dock doesn't have Homebrew's folders.
+        .env("PATH", pi_rpc::child_path())
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     let (ok, out) = pi_rpc::output_within(&mut command, CLI_DEADLINE)?;
@@ -153,6 +193,48 @@ mod tests {
         ] {
             assert!(!super::is_api(other), "{other}");
         }
+    }
+
+    /// `gh` is asked for github.com's token, never its default host's.
+    #[test]
+    fn gh_is_asked_for_githubs_token() {
+        assert_eq!(
+            super::CLI_ARGS,
+            ["auth", "token", "--hostname", "github.com"]
+        );
+    }
+
+    /// The token is looked up once; a missing or refused one again after
+    /// RECHECK, when a different token is taken and the refused one passed
+    /// over.
+    #[test]
+    fn a_missing_or_refused_session_is_looked_up_again_later() {
+        use super::{Known, RECHECK, lookup};
+        let start = std::time::Instant::now();
+        let some = |t: &str| Some(t.to_string());
+        let (state, token) = lookup::<2>(None, start, || [None, some("gho_a")]);
+        assert_eq!(token.as_deref(), Some("gho_a"));
+        let (_, token) = lookup::<2>(Some(state), start, || panic!("asked again"));
+        assert_eq!(token.as_deref(), Some("gho_a"));
+
+        let refused = Known::Refused("gho_a".into(), start);
+        let (state, token) = lookup::<2>(Some(refused), start, || panic!("asked early"));
+        assert_eq!(token, None);
+        let later = start + RECHECK;
+        // The same token again stays refused; another one is taken.
+        let (state, token) = lookup::<2>(Some(state), later, || [some("gho_a"), None]);
+        assert!(matches!(state, Known::Refused(ref t, at) if t == "gho_a" && at == later));
+        assert_eq!(token, None);
+        let (_, token) = lookup::<2>(Some(state), later + RECHECK, || {
+            [some("gho_a"), some("gho_b")]
+        });
+        assert_eq!(token.as_deref(), Some("gho_b"));
+
+        let (state, token) = lookup::<2>(None, start, || [None, None]);
+        assert!(matches!(state, Known::Missing(at) if at == start));
+        assert_eq!(token, None);
+        let (_, token) = lookup::<2>(Some(state), later, || [None, some("gho_c")]);
+        assert_eq!(token.as_deref(), Some("gho_c"));
     }
 
     /// A token is taken only as letters, digits and `_`, trimmed.
@@ -237,5 +319,45 @@ mod tests {
             super::call_with(|| agent.get(&url), None, || panic!("nothing refused")).unwrap();
         assert_eq!(answer.status().as_u16(), 200);
         assert_eq!(server_side.join().unwrap(), [false]);
+    }
+
+    /// A redirect from GitHub's API reaches its target without the token.
+    #[test]
+    fn a_redirect_drops_the_token() {
+        let (target, target_side) = server(1);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let redirect = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut authorized = false;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                authorized |= line.to_ascii_lowercase().starts_with("authorization:");
+            }
+            write!(
+                stream,
+                "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            authorized
+        });
+        let agent = agent();
+        let answer = super::call_with(
+            || agent.get(&url),
+            Some("gho_good"),
+            || panic!("nothing refused"),
+        )
+        .unwrap();
+        assert_eq!(answer.status().as_u16(), 200);
+        assert!(
+            redirect.join().unwrap(),
+            "the API request carries the token"
+        );
+        assert_eq!(target_side.join().unwrap(), [false]);
     }
 }
