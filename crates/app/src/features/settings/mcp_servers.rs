@@ -298,10 +298,14 @@ fn needs_cmd_in(
     };
     for base in bases {
         for ext in pathext.split(';').filter(|ext| !ext.is_empty()) {
-            let mut file = base.clone().into_os_string();
-            file.push(ext);
-            if std::path::Path::new(&file).is_file() {
-                return batch(ext);
+            // PATHEXT is upper case and Windows ignores case; a file system
+            // that doesn't (the tests on Linux and macOS) has `node.exe`.
+            for ext in [ext.to_string(), ext.to_ascii_lowercase()] {
+                let mut file = base.clone().into_os_string();
+                file.push(&ext);
+                if std::path::Path::new(&file).is_file() {
+                    return batch(&ext);
+                }
             }
         }
     }
