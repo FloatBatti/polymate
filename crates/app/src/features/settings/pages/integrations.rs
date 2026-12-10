@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use super::super::{
     SettingsView,
-    layout::{Tone, note, row, section},
+    layout::{Tone, note, row, section, status_row},
     navigation::SettingsPage,
     snapshot::Snapshot,
 };
@@ -125,20 +125,11 @@ fn claude_rules(files: Vec<(PathBuf, Vec<String>)>, cx: &mut Context<SettingsVie
 /// status; one waiting for a sign-in is signed in on claude.ai.
 fn claude_mcp(servers: &[(String, String)], cx: &mut Context<SettingsView>) -> Div {
     let needs_auth = servers.iter().any(|(_, status)| status == "needs-auth");
+    // Each server's name, then its status: a full-width note beside the
+    // name left the name no room at all.
     let rows = servers.iter().map(|(name, status)| {
         let (key, tone) = mcp_status(status);
-        h_flex()
-            .gap_2()
-            .py_1()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .child(name.clone()),
-            )
-            .child(note(tone, language::text(cx, key)))
+        status_row(name.clone(), tone, language::text(cx, key))
     });
     section(
         IconName::Bot,
