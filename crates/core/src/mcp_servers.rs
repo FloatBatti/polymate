@@ -157,17 +157,31 @@ fn shown_words(words: &[&str]) -> Vec<String> {
 
 /// `text` with the URL in it (if any) cut to `scheme://host[:port]`: no
 /// user name or password, and `/…` in place of a path, query or fragment.
-/// Everything up to the last `@` goes first, so a `/`, `?` or `#` left
-/// unencoded in a password never shows part of it. Text with no `://` is
+/// The host ends at the first `/`, `?` or `#`, after the last `@` before
+/// it (the user and password). When that part has a password but no `@`,
+/// the password itself holds a `/`, `?` or `#`: nothing after `://` is
+/// shown then, as no host can be told from it. Text with no `://` is
 /// returned as it is.
 fn shown_url(text: &str) -> String {
     let Some(at) = text.find("://") else {
         return text.to_string();
     };
     let (head, rest) = (&text[..at], &text[at + 3..]);
-    let rest = rest.rsplit_once('@').map_or(rest, |(_, after)| after);
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (host, tail) = rest.split_at(end);
+    let (authority, tail) = rest.split_at(end);
+    let host = match authority.rsplit_once('@') {
+        Some((_, host)) => host,
+        // `user:pass/word@host`: a colon not followed by a port, with an
+        // `@` further on.
+        None if tail.contains('@')
+            && authority
+                .split_once(':')
+                .is_some_and(|(_, after)| !after.chars().all(|c| c.is_ascii_digit())) =>
+        {
+            return format!("{head}://…");
+        }
+        None => authority,
+    };
     let more = if tail.is_empty() || tail == "/" {
         ""
     } else {
@@ -701,13 +715,13 @@ mod tests {
     fn a_password_with_a_slash_shows_nothing_of_it() {
         assert_eq!(
             row(json!({"command": "pg", "args": ["postgresql://admin:pa/ss@db:5432/x"]})),
-            "pg postgresql://db:5432/…"
+            "pg postgresql://…"
         );
         assert_eq!(
             row(json!({"command": "m", "args": ["mongodb://u:a?b#c@host/db"]})),
-            "m mongodb://host/…"
+            "m mongodb://…"
         );
-        assert_eq!(row(json!({"url": "https://u:p/w@h"})), "https://h");
+        assert_eq!(row(json!({"url": "https://u:p/w@h"})), "https://…");
     }
 
     #[test]
@@ -735,6 +749,19 @@ mod tests {
             ]})),
             "tool --path /srv/data --author=ana --log-path=/tmp/x"
         );
+    }
+
+    /// An `@` in the path or query is not a user's: the host stays the
+    /// one the server connects to.
+    #[test]
+    fn an_at_sign_after_the_host_keeps_the_host() {
+        assert_eq!(shown_url("https://esm.sh/@scope/pkg"), "https://esm.sh/…");
+        assert_eq!(
+            shown_url("https://mcp.example.com/sse?user=me@corp.com"),
+            "https://mcp.example.com/…"
+        );
+        assert_eq!(shown_url("https://h:8080/x@y"), "https://h:8080/…");
+        assert_eq!(shown_url("https://u:p@h:8080"), "https://h:8080");
     }
 
     #[test]

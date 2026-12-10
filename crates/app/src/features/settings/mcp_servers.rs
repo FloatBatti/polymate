@@ -256,7 +256,7 @@ fn run_gentle(args: &[String]) -> Result<(), Failure> {
 
 /// Whether `program` only starts through cmd.exe on Windows: a batch file
 /// (`.cmd`, `.bat`), or a bare name whose first match on `PATH` (in
-/// `PATHEXT` order) is one, or that isn't found (`npx`, `uvx`… usually are).
+/// `PATHEXT` order) is one, or that isn't found (`npx`, `npm`… usually are).
 fn needs_cmd(program: &str) -> bool {
     // The PATH the engines get ([`run_claude`]), not only this process's.
     let path = pi_rpc::child_path();
