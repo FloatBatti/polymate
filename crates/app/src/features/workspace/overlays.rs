@@ -229,6 +229,7 @@ impl Workspace {
             PaletteAction::Usage => self.open_usage(window, cx),
             PaletteAction::Memory => self.open_memory(None, Default::default(), window, cx),
             PaletteAction::Docs => self.open_docs(window, cx),
+            PaletteAction::Artifacts => self.open_artifacts(window, cx),
             PaletteAction::Poly => self.open_poly(window, cx),
             PaletteAction::TabInFolder => self.new_tab_in_folder(window, cx),
             PaletteAction::History => {
@@ -1389,6 +1390,32 @@ impl Workspace {
             },
         );
         self.show_overlay(Overlay::Docs(view), subscription, window, cx);
+    }
+
+    /// The Artifacts screen: the pages the agent made, kept; one sent to an
+    /// agent starts a tab in the workspace's folder.
+    pub(super) fn open_artifacts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.root();
+        let view = cx.new(ArtifactsView::new);
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, event: &ArtifactsEvent, window, cx| match event {
+                ArtifactsEvent::Close => this.close_overlay(window, cx),
+                ArtifactsEvent::Run(prompt) => {
+                    this.close_overlay(window, cx);
+                    this.open_tab(
+                        PaneKind::Agent,
+                        root.clone(),
+                        Some(prompt.clone()),
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+            },
+        );
+        self.show_overlay(Overlay::Artifacts(view), subscription, window, cx);
     }
 
     /// The Memory screen for the agent's project, or on `target`'s project and

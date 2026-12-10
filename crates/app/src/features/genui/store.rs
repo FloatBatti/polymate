@@ -30,7 +30,7 @@ fn templates_dir(dir: &Path) -> PathBuf {
 
 /// Write `text` to `path` through a temporary file, so a reader never sees
 /// half of it.
-fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+pub(super) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }

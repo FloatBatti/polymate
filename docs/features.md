@@ -441,6 +441,23 @@ What you do there can message the agent, share context it reads on its next turn
 
 ---
 
+### Artifacts (⌘K) — Pages the agent made, kept
+
+When the agent names an html page (`"artifact": "<name>"` in its spec), the page becomes an artifact, kept in the app's data folder, and each change the agent makes to it is a new version. Any html panel can be kept the same way with the panel's **Save as artifact** button. Artifacts work with Claude Code and Gentle Shell alike.
+
+<details>
+<summary><kbd>More</kbd> <strong>Versions, saved data and the Artifacts screen</strong></summary>
+
+<br>
+
+An artifact's page has its own data through `window.storage`: `get`, `set`, `delete` and `list`, with string values, separate for each artifact and kept in `<data>/polymate/artifacts/<id>/data.json` (up to 10 MiB), so a tracker or a form keeps what you entered after you close Polymate.
+
+The **Artifacts** screen (⌘K › Artifacts) lists them, the most recently changed first, with their latest version, how many versions they have and when they last changed. Click one to open it at full size; step through its versions with the arrows and, on an older one, **Restore this version** to make it the latest again (as a new version). Each artifact can also be renamed, deleted (after you confirm), exported or sent to an agent: **Export** saves the page as a standalone `.html` file, where `window.storage` falls back to the browser's `localStorage`; **Send to agent** opens an agent tab that keeps working on it and saves its next version. Artifacts stay on this computer: there is no sharing by link.
+
+</details>
+
+---
+
 ### Code links, pinning, export and templates — From the panel back to the code
 
 Items the agent shows that are code (diagram nodes, data-model tables, table rows, checklist items, kanban cards) link to it: click `file.rs:42` to open it in the file viewer at that line, or right-click to open it in your editor; missing files show muted.

@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gentle_core::genui::apps::{self, Ask, Bridge};
+use gentle_core::genui::artifact::{Data, Meta, StorageOp};
 use gentle_core::genui::html::{self as spec, HtmlSpec};
 use gentle_core::genui::{self, Outcome, Snapshot};
 use gpui_kit::assets::IconName;
@@ -34,7 +35,7 @@ use serde_json::{Value, json};
 
 use super::diagram::{DiagramEvent, SendState};
 use crate::features::browser::{Sandbox, SandboxPage, WebSurface, sandbox_url};
-use crate::shared::ui;
+use crate::shared::{language, ui};
 
 /// The relay document the page runs in.
 const HOST_PAGE: &str = include_str!("html-host.html");
@@ -112,6 +113,20 @@ pub struct HtmlView {
     area: Rc<Cell<Bounds<Pixels>>>,
     _ipc: Task<()>,
     pub(super) env: super::share::Env,
+    /// The artifact this page is kept as (its folder), once saved.
+    artifact: Option<String>,
+    /// What the page saved through `window.storage`: the artifact's, or
+    /// this view's own until the page is kept as one.
+    data: Data,
+    /// The artifact's `data.json` was read into `data`.
+    data_read: bool,
+    /// A write of `data` is running, and whether another is due after it.
+    writing: bool,
+    dirty: bool,
+    /// Shown by the Artifacts screen: no conversation behind the page.
+    standalone: bool,
+    /// The last save as an artifact: its name, or why it failed.
+    kept: Option<Result<String, String>>,
 }
 
 impl EventEmitter<DiagramEvent> for HtmlView {}
@@ -159,9 +174,152 @@ impl HtmlView {
             area: Rc::default(),
             _ipc: receiver,
             env: Default::default(),
+            artifact: None,
+            data: Data::default(),
+            data_read: false,
+            writing: false,
+            dirty: false,
+            standalone: false,
+            kept: None,
         };
         view.read_spec(&snapshot.spec);
+        view.keep_named(cx);
         view
+    }
+
+    /// Version `number` of an artifact, for the Artifacts screen: the page
+    /// with the artifact's data, and no conversation to send to.
+    pub fn artifact(meta: &Meta, number: u32, spec: Value, cx: &mut Context<Self>) -> Self {
+        let snapshot = Snapshot {
+            id: format!("artifact-{}", meta.id),
+            version: u64::from(number),
+            kind: "html".into(),
+            title: meta.name.clone(),
+            spec,
+            closed: false,
+        };
+        let mut view = Self::new(&snapshot, cx);
+        view.standalone = true;
+        view.artifact = Some(meta.id.clone());
+        view
+    }
+
+    /// A page the agent named (`artifact` in its spec) is kept as that
+    /// artifact: a new version when the page is new to it.
+    fn keep_named(&mut self, cx: &mut Context<Self>) {
+        if self.standalone {
+            return;
+        }
+        let Some(name) = self.spec.as_ref().and_then(|spec| spec.artifact.clone()) else {
+            return;
+        };
+        self.keep(name, cx);
+    }
+
+    /// "Save as artifact": the page under its title, with what it saved.
+    fn save_as_artifact(&mut self, cx: &mut Context<Self>) {
+        if self.spec.is_some() {
+            self.keep(self.display_title().to_string(), cx);
+        }
+    }
+
+    fn keep(&mut self, name: String, cx: &mut Context<Self>) {
+        let Some(dir) = super::store::dir(cx) else {
+            return;
+        };
+        let spec = self.spec_value.clone();
+        cx.spawn(async move |this, cx| {
+            let saved = cx
+                .background_executor()
+                .spawn(async move { super::artifacts::save(&dir, &name, &spec, false) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                match saved {
+                    Ok(saved) => {
+                        view.kept = Some(Ok(saved.meta.name.clone()));
+                        view.adopt(saved.meta.id, cx);
+                    }
+                    Err(why) => view.kept = Some(Err(why)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The page is kept as artifact `id` from now on: what it saved so far
+    /// goes with it; else the artifact's own data is read when asked for.
+    fn adopt(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.artifact.as_deref() == Some(id.as_str()) {
+            return;
+        }
+        self.artifact = Some(id);
+        if self.data.is_empty() {
+            self.data_read = false;
+        } else {
+            self.data_read = true;
+            self.dirty = true;
+            self.flush(cx);
+        }
+    }
+
+    /// A `window.storage` call: answered from the artifact's data (read
+    /// from disk the first time), or from this view's own.
+    fn storage(&mut self, id: Value, op: StorageOp, cx: &mut Context<Self>) {
+        if let Some(artifact) = self.artifact.clone().filter(|_| !self.data_read) {
+            let read = super::store::dir(cx)
+                .ok_or_else(|| "no data folder".to_string())
+                .and_then(|dir| super::artifacts::data(&dir, &artifact));
+            match read {
+                Ok(data) => {
+                    self.data = data;
+                    self.data_read = true;
+                }
+                Err(why) => {
+                    self.post(&apps::error(&id, apps::DENIED, &why), cx);
+                    return;
+                }
+            }
+        }
+        match self.data.apply(&op) {
+            Ok((answer, changed)) => {
+                self.post(&apps::reply(&id, answer), cx);
+                if changed && self.artifact.is_some() {
+                    self.dirty = true;
+                    self.flush(cx);
+                }
+            }
+            Err(why) => self.post(&apps::error(&id, apps::DENIED, &why), cx),
+        }
+    }
+
+    /// Write the data to the artifact: one write at a time, the latest
+    /// data last.
+    fn flush(&mut self, cx: &mut Context<Self>) {
+        if self.writing || !self.dirty {
+            return;
+        }
+        let (Some(id), Some(dir)) = (self.artifact.clone(), super::store::dir(cx)) else {
+            return;
+        };
+        self.writing = true;
+        self.dirty = false;
+        let data = self.data.clone();
+        cx.spawn(async move |this, cx| {
+            let written = cx
+                .background_executor()
+                .spawn(async move { super::artifacts::write_data(&dir, &id, &data) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.writing = false;
+                if let Err(why) = written {
+                    view.kept = Some(Err(why));
+                    cx.notify();
+                }
+                view.flush(cx);
+            });
+        })
+        .detach();
     }
 
     pub fn id(&self) -> &str {
@@ -204,6 +362,7 @@ impl HtmlView {
         self.version = snapshot.version;
         self.title = snapshot.title.clone();
         self.read_spec(&snapshot.spec);
+        self.keep_named(cx);
         let same_page = matches!((&before, &self.spec), (Some(old), Some(new)) if old.html == new.html && old.csp == new.csp);
         let new_data = before.as_ref().map(|s| &s.data) != self.spec.as_ref().map(|s| &s.data);
         if same_page {
@@ -511,6 +670,14 @@ impl HtmlView {
                 }
                 self.deliver_result(cx);
             }
+            Some(Ask::Storage { id, op }) => self.storage(id, op, cx),
+            Some(Ask::Message { id, .. }) if self.standalone => {
+                let why = language::text(cx, "genui.artifact.no_agent");
+                self.post(&apps::error(&id, apps::DENIED, &why), cx);
+            }
+            Some(Ask::Context { id, .. }) if self.standalone => {
+                self.post(&apps::reply(&id, json!({})), cx);
+            }
             Some(Ask::Message { id, text }) => {
                 if self.in_flight.is_some() || self.unsent.is_some() {
                     let busy = "Another message to the agent is still being sent";
@@ -792,6 +959,9 @@ impl Render for HtmlView {
         if !self.expanded {
             return shell.child(self.render_card(cx)).into_any_element();
         }
+        if self.standalone {
+            return shell.child(self.render_page(cx)).into_any_element();
+        }
         shell
             .child(self.render_header(cx))
             .child(self.render_page(cx))
@@ -896,6 +1066,7 @@ impl HtmlView {
             .gap_2()
             .min_w_0()
             .child(self.title_row().flex_1())
+            .child(self.render_kept(cx))
             .child(super::share::tools(&self.env, "html", Self::source, cx))
             .child(
                 ActionButton::new("genui-html-collapse")
@@ -959,6 +1130,41 @@ impl HtmlView {
                 .inset_0(),
             )
             .child(page)
+    }
+
+    /// "Save as artifact", or the artifact the page is kept as (and why
+    /// keeping it failed, if it did).
+    fn render_kept(&self, cx: &mut Context<Self>) -> AnyElement {
+        match (&self.artifact, &self.kept) {
+            (_, Some(Err(why))) => ui::chip(
+                format!("{}: {why}", language::text(cx, "genui.artifact.failed")),
+                ui::danger(),
+            )
+            .max_w(rems(20.))
+            .truncate()
+            .into_any_element(),
+            (Some(_), kept) => {
+                let name = match kept {
+                    Some(Ok(name)) => name.clone(),
+                    _ => self.display_title().to_string(),
+                };
+                ui::chip(
+                    format!("{} · {name}", language::text(cx, "genui.artifact.chip")),
+                    ui::success(),
+                )
+                .into_any_element()
+            }
+            (None, _) if self.spec.is_some() => ActionButton::new("genui-html-save-artifact")
+                .ghost()
+                .xsmall()
+                .text_color(ui::muted())
+                .icon(Icon::new(IconName::Bookmark))
+                .label(language::text(cx, "genui.artifact.save"))
+                .tooltip(language::text(cx, "genui.artifact.save_why"))
+                .on_click(cx.listener(|this, _, _, cx| this.save_as_artifact(cx)))
+                .into_any_element(),
+            (None, _) => div().into_any_element(),
+        }
     }
 
     fn render_link(&self, url: &str, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1071,6 +1277,60 @@ mod tests {
     use super::{DiagramEvent, HtmlView, PageMessage, SendState, Sending};
 
     const COMMAND: &str = "/gentle-ui:event {\"id\":\"page\",\"version\":1}";
+
+    /// A page the agent names is kept as that artifact, and what it saves
+    /// through `window.storage` lands in the artifact's `data.json`.
+    #[gpui_kit::test]
+    fn a_named_page_is_kept_with_what_it_saves(cx: &mut TestAppContext) {
+        let data = std::env::temp_dir().join(format!(
+            "polymate-html-artifact-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&data).unwrap();
+        cx.update(|cx| cx.set_global(super::super::store::StoreDir(data.clone())));
+        let snapshot = Snapshot {
+            id: "budget".into(),
+            version: 1,
+            kind: "html".into(),
+            title: "Budget".into(),
+            spec: json!({"html": "<p>budget</p>", "artifact": "Budget"}),
+            closed: false,
+        };
+        let view = cx.update(|cx| cx.new(|cx| HtmlView::new(&snapshot, cx)));
+        cx.run_until_parked();
+        let listed = super::super::artifacts::list(&data);
+        assert_eq!(listed.len(), 1);
+        let id = listed[0].id.clone();
+        assert_eq!(
+            view.read_with(cx, |view, _| view.artifact.clone()),
+            Some(id.clone())
+        );
+        view.update(cx, |view, cx| {
+            view.storage(
+                json!("polymate-storage-1"),
+                gentle_core::genui::artifact::StorageOp::Set {
+                    key: "rent".into(),
+                    value: "900".into(),
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let saved = super::super::artifacts::data(&data, &id).unwrap();
+        assert_eq!(
+            saved
+                .clone()
+                .apply(&gentle_core::genui::artifact::StorageOp::Get { key: "rent".into() })
+                .unwrap()
+                .0["value"],
+            "900"
+        );
+        let _ = std::fs::remove_dir_all(&data);
+    }
 
     fn answer(view: &Entity<HtmlView>, result: Result<u64, String>, cx: &mut TestAppContext) {
         let outcome = Outcome {

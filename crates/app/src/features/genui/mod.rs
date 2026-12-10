@@ -22,6 +22,7 @@ use gentle_core::genui::{self, Snapshot};
 use gentle_core::transcript::{Item, ToolStatus};
 use gpui_kit::*;
 
+pub(crate) mod artifacts;
 mod canvas;
 mod chart;
 mod checklist;
@@ -45,7 +46,7 @@ mod review;
 mod sequence;
 mod share;
 mod states;
-mod store;
+pub(crate) mod store;
 mod table;
 mod templates;
 #[cfg(test)]
