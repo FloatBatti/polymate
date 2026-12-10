@@ -1027,6 +1027,7 @@ impl Render for Workspace {
                     Overlay::Usage(view) => (view.clone().into_any_element(), false),
                     Overlay::Memory(view) => (view.clone().into_any_element(), false),
                     Overlay::Docs(view) => (view.clone().into_any_element(), false),
+                    Overlay::Artifacts(view) => (view.clone().into_any_element(), false),
                     Overlay::Poly(view) => (view.clone().into_any_element(), false),
                     Overlay::Settings(view) => (view.clone().into_any_element(), false),
                     Overlay::Profiles(view) => (view.clone().into_any_element(), false),

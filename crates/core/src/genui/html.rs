@@ -155,6 +155,9 @@ pub struct HtmlSpec {
     /// What the page gets as the tool's input and `structuredContent`; an
     /// object (empty when the spec has none).
     pub data: Value,
+    /// The artifact this page is kept as (`artifact` in the spec): its
+    /// name, cleaned ([`super::artifact::clean_name`]).
+    pub artifact: Option<String>,
 }
 
 impl HtmlSpec {
@@ -199,12 +202,27 @@ impl HtmlSpec {
                 Value::Object(Map::new())
             }
         };
+        let artifact = match object.get("artifact") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(name)) => match super::artifact::clean_name(name) {
+                Some(name) => Some(name),
+                None => {
+                    errors.push("spec.artifact is empty".to_string());
+                    None
+                }
+            },
+            Some(_) => {
+                errors.push("spec.artifact must be a string: the artifact's name".to_string());
+                None
+            }
+        };
         if errors.is_empty() {
             Ok(Self {
                 html,
                 height,
                 csp,
                 data,
+                artifact,
             })
         } else {
             Err(errors)
@@ -213,13 +231,15 @@ impl HtmlSpec {
 
     /// The page as served: the policy as a `<meta>` first thing in the
     /// document, so it holds even where the response header isn't applied,
-    /// then the Esc relay ([`ESCAPE_RELAY`]) and `base_css` (the host's
+    /// then the Esc relay ([`ESCAPE_RELAY`]), `window.storage`
+    /// ([`super::artifact::STORAGE_SHIM`]) and `base_css` (the host's
     /// defaults: text color, font, color scheme), which any style of the
     /// page overrides.
     pub fn document(&self, base_css: &str) -> String {
         let policy = self.csp.policy();
+        let storage = super::artifact::STORAGE_SHIM;
         let head = format!(
-            r#"<meta http-equiv="Content-Security-Policy" content="{policy}">{ESCAPE_RELAY}<style>{}</style>"#,
+            r#"<meta http-equiv="Content-Security-Policy" content="{policy}">{ESCAPE_RELAY}{storage}<style>{}</style>"#,
             base_css.replace("</", "<\\/")
         );
         with_head(&self.html, &head)
@@ -471,5 +491,22 @@ mod tests {
         assert!(!is_escape(r#"{"gentle":"escape","id":1}"#));
         assert!(!is_escape(r#"{"jsonrpc":"2.0","method":"ui/message"}"#));
         assert!(!is_escape("escape"));
+    }
+
+    /// A page with a name is kept as that artifact; every page gets
+    /// `window.storage`.
+    #[test]
+    fn a_named_page_is_an_artifact_and_every_page_gets_storage() {
+        let spec =
+            HtmlSpec::parse(&serde_json::json!({"html": "<p>x</p>", "artifact": "  Budget  "}))
+                .unwrap();
+        assert_eq!(spec.artifact.as_deref(), Some("Budget"));
+        assert!(spec.document("").contains("window.storage"));
+        let plain = HtmlSpec::parse(&serde_json::json!({"html": "<p>x</p>"})).unwrap();
+        assert_eq!(plain.artifact, None);
+        assert!(HtmlSpec::parse(&serde_json::json!({"html": "<p>x</p>", "artifact": 3})).is_err());
+        assert!(
+            HtmlSpec::parse(&serde_json::json!({"html": "<p>x</p>", "artifact": " "})).is_err()
+        );
     }
 }

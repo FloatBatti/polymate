@@ -998,6 +998,23 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
                 .unwrap()
                 .contains("Sprint")
         );
+        // An html page the agent names is kept as that artifact (the name
+        // cleaned); a name that isn't text is refused.
+        let named = call(
+            json!({"jsonrpc": "2.0", "id": 90, "method": "tools/call", "params": {"name": "ui",
+            "arguments": {"action": "show", "id": "budget", "kind": "html", "title": "Budget",
+            "spec": {"html": "<p>budget</p>", "artifact": "  Budget   tracker "}}}}),
+        );
+        assert_eq!(
+            named["result"]["_meta"]["polymate"]["details"]["spec"]["artifact"],
+            "Budget tracker"
+        );
+        let unnamed = call(
+            json!({"jsonrpc": "2.0", "id": 91, "method": "tools/call", "params": {"name": "ui",
+            "arguments": {"action": "show", "id": "bad", "kind": "html", "title": "Bad",
+            "spec": {"html": "<p>x</p>", "artifact": 3}}}}),
+        );
+        assert_eq!(unnamed["result"]["isError"], true, "{unnamed}");
 
         // The user drags Login to Done in the app.
         let mut link = accept(&channel).expect("the server connects with its token");

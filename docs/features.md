@@ -441,6 +441,23 @@ What you do there can message the agent, share context it reads on its next turn
 
 ---
 
+### Artifacts (⌘K) — Pages the agent made, kept
+
+When the agent names an html page (`"artifact": "<name>"` in its spec), the page becomes an artifact, kept in the app's data folder, and each change the agent makes to the page is a new version (the agent's new data for the latest version's page refreshes that version instead; reopening an older conversation never rewrites a version). This holds both when the agent updates a panel on screen and when it shows the page in a new panel during the turn, as in a **Send to agent** tab; going back to an earlier layout is a new version. A message the page sends to the agent changes no version. Any html panel can be kept with the panel's **Save as artifact** button, which always makes a new artifact: under the panel's title, or `Title (2)`, `Title (3)`… when that name is taken. Artifacts work with Claude Code and Gentle Shell alike.
+
+<details>
+<summary><kbd>More</kbd> <strong>Versions, saved data and the Artifacts screen</strong></summary>
+
+<br>
+
+An artifact's page has its own data through `window.storage`: `get`, `set`, `delete` and `list`, with string values, separate for each artifact and kept in `<data>/polymate/artifacts/<id>/data.json` (up to 10 MiB), so a tracker or a form keeps what you entered after you close Polymate. Each artifact keeps its latest 50 versions; the oldest goes when a new one comes.
+
+The **Artifacts** screen (⌘K › Artifacts) lists them, the most recently changed first, with their latest version, how many versions they have and when they last changed. Click one to open it at full size; step through its versions with the arrows and, on an older one, **Restore this version** to make it the latest again (as a new version). Each artifact can also be renamed, deleted (after you confirm), exported or sent to an agent. A renamed artifact keeps answering to its old names, so an agent (or an older conversation) that still uses one updates it, and no other artifact can take them. A deleted artifact doesn't come back from old conversations; a new page under its name starts a new artifact, other artifacts built from the same page are untouched, and a panel still showing it keeps working with storage of its own until it closes, and its folder name is never given to another artifact. **Save as artifact** can keep a deleted page again. **Export** saves the page as a standalone `.html` file, where `window.storage` falls back to the browser's `localStorage`, kept apart for each artifact; **Send to agent** opens an agent tab that keeps working on it and saves its next version. Artifacts stay on this computer: there is no sharing by link.
+
+</details>
+
+---
+
 ### Code links, pinning, export and templates — From the panel back to the code
 
 Items the agent shows that are code (diagram nodes, data-model tables, table rows, checklist items, kanban cards) link to it: click `file.rs:42` to open it in the file viewer at that line, or right-click to open it in your editor; missing files show muted.
