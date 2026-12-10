@@ -54,6 +54,12 @@ pub enum Ask {
     TornDown,
     /// `notifications/message`: a log line.
     Log { level: String, data: Value },
+    /// `polymate/storage/*`: a `window.storage` call (see
+    /// [`super::artifact::STORAGE_SHIM`]).
+    Storage {
+        id: Value,
+        op: super::artifact::StorageOp,
+    },
 }
 
 /// One message in: what to post back to the page right away, and what the
@@ -209,6 +215,17 @@ impl Bridge {
                     "Invalid URL: only http(s) links open",
                 )),
             },
+            storage if storage.starts_with(super::artifact::STORAGE_METHOD) => {
+                match super::artifact::parse_storage(storage, params) {
+                    Some(Ok(op)) => Step::ask(Ask::Storage { id, op }),
+                    Some(Err(why)) => Step::post(error(&id, INVALID_PARAMS, &why)),
+                    None => Step::post(error(
+                        &id,
+                        METHOD_NOT_FOUND,
+                        &format!("Method not found: {storage}"),
+                    )),
+                }
+            }
             "tools/call"
             | "tools/list"
             | "resources/read"
@@ -613,6 +630,41 @@ mod tests {
             bridge,
             json!({"jsonrpc": "2.0", "method": "ui/notifications/initialized"}),
         );
+    }
+
+    /// `window.storage` calls reach the app; a malformed one is answered
+    /// right away.
+    #[test]
+    fn storage_calls_become_asks() {
+        let mut b = bridge();
+        handshake(&mut b);
+        let step = send(
+            &mut b,
+            json!({"jsonrpc": "2.0", "id": "polymate-storage-1", "method": "polymate/storage/set",
+                   "params": {"key": "k", "value": "v"}}),
+        );
+        assert_eq!(
+            step.ask,
+            Some(Ask::Storage {
+                id: json!("polymate-storage-1"),
+                op: super::super::artifact::StorageOp::Set {
+                    key: "k".into(),
+                    value: "v".into()
+                },
+            })
+        );
+        let bad = send(
+            &mut b,
+            json!({"jsonrpc": "2.0", "id": 2, "method": "polymate/storage/set",
+                   "params": {"key": "k", "value": {"a": 1}}}),
+        );
+        assert_eq!(bad.ask, None);
+        assert_eq!(bad.post[0]["error"]["code"], INVALID_PARAMS);
+        let unknown = send(
+            &mut b,
+            json!({"jsonrpc": "2.0", "id": 3, "method": "polymate/storage/clear", "params": {}}),
+        );
+        assert_eq!(unknown.post[0]["error"]["code"], INVALID_PARAMS);
     }
 
     #[test]
