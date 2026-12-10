@@ -100,7 +100,13 @@ impl SessionView {
             // Claude Code's plan windows, for the plan-limits chip.
             Some(gentle_core::claude_code::PLAN_LIMITS_EVENT) => {
                 match pi_rpc::desktop_rpc::ProviderUsage::from_json(&event["usage"]) {
-                    Ok(usage) => self.claude_plan = Some(usage),
+                    Ok(usage) => {
+                        self.read_claude_plan_profile();
+                        match &self.claude_plan_profile {
+                            Some(profile) => super::claude_plan::record(profile, usage, cx),
+                            None => self.claude_plan = Some(usage),
+                        }
+                    }
                     Err(err) => eprintln!("polymate: Claude Code's plan limits: {err}"),
                 }
             }

@@ -22,6 +22,7 @@ mod attachments;
 pub(crate) mod builtins;
 pub mod chat_width;
 pub mod claude_compaction;
+mod claude_plan;
 mod composer_tools;
 mod events;
 mod fork;
@@ -373,8 +374,13 @@ pub struct SessionView {
     /// wait for its card to open (at most once per `PLAN_SEED_EVERY`).
     plan_seed_asked: std::cell::Cell<Option<std::time::Instant>>,
     /// The subscription windows Claude Code last reported on this tab (a
-    /// Claude Code tab has no Desktop RPC to ask).
+    /// Claude Code tab has no Desktop RPC to ask), for a tab with no
+    /// profile; one with a profile shows its profile's newest
+    /// ([`claude_plan`]).
     claude_plan: Option<pi_rpc::desktop_rpc::ProviderUsage>,
+    /// The Claude profile this Claude Code tab runs on, read when its
+    /// backend starts.
+    claude_plan_profile: Option<String>,
 }
 
 impl EventEmitter<SessionEvent> for SessionView {}
@@ -440,6 +446,13 @@ impl SessionView {
         let weak = cx.entity().downgrade();
         crate::features::diagnostics::watch_tab(weak.clone());
         let subscriptions = vec![
+            // A turn in another tab of the same Claude profile brought newer
+            // plan windows.
+            cx.observe_global::<claude_plan::ClaudePlans>(|this, cx| {
+                if this.claude() {
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(
                 &composer,
                 window,
@@ -643,6 +656,7 @@ impl SessionView {
             local_offset: std::cell::OnceCell::new(),
             plan_seed_asked: std::cell::Cell::new(None),
             claude_plan: None,
+            claude_plan_profile: None,
         };
         // Gentle Tower's floor for a Claude Code tab; headless tests have no
         // hub to write to.
