@@ -513,10 +513,10 @@ impl Transcript {
     /// nothing streams or runs anymore, and the items kept stay as they
     /// are, so the view redraws only from the cut.
     pub fn truncate(&mut self, len: usize) {
+        self.interrupt();
         if len >= self.items.len() {
             return;
         }
-        self.interrupt();
         self.items.truncate(len);
         self.last_usage = None;
         self.touch(len);
@@ -1348,8 +1348,12 @@ mod tests {
             }),
             "the kept items stay as they are"
         );
+        t.start_shell("ls".into());
+        t.running = true;
         t.truncate(5);
-        assert_eq!(t.items.len(), 2, "nothing past the end to cut");
+        assert_eq!(t.items.len(), 3, "nothing past the end to cut");
+        assert!(!t.running, "still nothing runs");
+        assert!(!t.shells_running());
     }
 
     #[test]
