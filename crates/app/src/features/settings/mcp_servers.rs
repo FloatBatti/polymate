@@ -38,8 +38,8 @@ pub(super) struct McpUi {
     profiles: Vec<Listed>,
     /// The Claude profile shown, and the one the form adds to.
     profile: String,
-    gentle: Option<Result<Vec<Server>, String>>,
-    claude: Option<Result<Vec<Server>, String>>,
+    gentle: Option<Result<Vec<Server>, ReadError>>,
+    claude: Option<Result<Vec<Server>, ReadError>>,
     /// The engine the form adds to.
     target: Engine,
     /// The form adds a URL (`true`) or a command.
@@ -118,47 +118,102 @@ impl McpUi {
 
 // ── Reading and changing (blocking: off the interface's thread) ──────────
 
+/// Why a list of servers couldn't be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ReadError {
+    /// Gentle Shell can't be reached where agents run (its agent home
+    /// unknown there).
+    Unreachable,
+    /// The file couldn't be read or parsed: why, as the system or the
+    /// parser says it.
+    Failed(String),
+}
+
 /// Gentle Shell's servers, from its agent home's `mcp.json` where agents
 /// run (on this computer, or in the backend chosen for them).
-fn read_gentle() -> Result<Vec<Server>, String> {
+fn read_gentle() -> Result<Vec<Server>, ReadError> {
     let text = match backend::saved() {
         gentle_core::backend::Backend::Local => {
             let file = pi_rpc::resolve_homes().agent.join("mcp.json");
             match std::fs::read_to_string(&file) {
                 Ok(text) => Some(text),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(format!("{}: {error}", file.display())),
+                Err(error) => {
+                    return Err(ReadError::Failed(format!("{}: {error}", file.display())));
+                }
             }
         }
-        choice => crate::features::setup::launcher_home()
-            .and_then(|home| backend::read(&choice, &format!("{home}/mcp.json"))),
+        choice => {
+            let Some(home) = crate::features::setup::launcher_home() else {
+                return Err(ReadError::Unreachable);
+            };
+            // No text back is taken as no file yet (Gentle Shell writes it
+            // with its first server): no servers, as a missing file here.
+            backend::read(&choice, &format!("{home}/mcp.json"))
+        }
     };
     parse(text.as_deref())
 }
 
 /// A Claude profile's servers, from `.claude.json` in its folder (what
 /// `claude mcp add --scope user` writes there).
-fn read_claude(profile: &Profile) -> Result<Vec<Server>, String> {
+fn read_claude(profile: &Profile) -> Result<Vec<Server>, ReadError> {
     let file = profile.claude_dir().join(".claude.json");
     match std::fs::read_to_string(&file) {
         Ok(text) => parse(Some(&text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(format!("{}: {error}", file.display())),
+        Err(error) => Err(ReadError::Failed(format!("{}: {error}", file.display()))),
     }
 }
 
-fn parse(text: Option<&str>) -> Result<Vec<Server>, String> {
+fn parse(text: Option<&str>) -> Result<Vec<Server>, ReadError> {
     let Some(text) = text.map(|t| t.trim_start_matches('\u{feff}')) else {
         return Ok(Vec::new());
     };
     serde_json::from_str(text)
         .map(|json| mcp_servers::parse_servers(&json))
-        .map_err(|error| error.to_string())
+        .map_err(|error| ReadError::Failed(error.to_string()))
+}
+
+/// Why a change failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Failure {
+    /// The engine didn't start, or didn't finish within the deadline.
+    NoAnswer,
+    /// No `claude` program to run.
+    NoClaude,
+    /// The Claude profile is gone.
+    NoProfile,
+    /// The engine's own last line, kept as it said it.
+    Said(String),
+    /// It failed and printed nothing.
+    Silent,
+}
+
+/// The text a failure shows after "It didn't work:"; `None` for the
+/// engine's own words.
+fn failure_key(failure: &Failure) -> Option<&'static str> {
+    match failure {
+        Failure::NoAnswer => Some("settings.mcp.no_answer"),
+        Failure::NoClaude => Some("settings.mcp.no_claude"),
+        Failure::NoProfile => Some("settings.plugins.no_profile"),
+        Failure::Silent => Some("settings.mcp.silent"),
+        Failure::Said(_) => None,
+    }
+}
+
+fn failure_reason(failure: Failure, cx: &App) -> String {
+    match failure {
+        Failure::Said(line) => line,
+        other => failure_key(&other)
+            .map(|key| language::text(cx, key))
+            .unwrap_or_default(),
+    }
 }
 
 /// `command` within the deadline: `Ok` when it exits well, else the last
 /// line it printed (stderr first) as the reason.
-fn run(mut command: std::process::Command) -> Result<(), String> {
+fn run(mut command: std::process::Command) -> Result<(), Failure> {
     static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     // Its reason for failing goes to stderr: kept in a file of its own, as
     // only stdout is read while it runs.
@@ -174,7 +229,7 @@ fn run(mut command: std::process::Command) -> Result<(), String> {
     let answer = pi_rpc::output_within(&mut command, DEADLINE);
     let stderr = std::fs::read_to_string(&errors).unwrap_or_default();
     let _ = std::fs::remove_file(&errors);
-    let (ok, stdout) = answer.ok_or_else(|| "no answer".to_string())?;
+    let (ok, stdout) = answer.ok_or(Failure::NoAnswer)?;
     if ok {
         return Ok(());
     }
@@ -187,19 +242,19 @@ fn run(mut command: std::process::Command) -> Result<(), String> {
     };
     Err(last(&stderr)
         .or_else(|| last(&stdout))
-        .unwrap_or_else(|| "exit 1".to_string()))
+        .map_or(Failure::Silent, Failure::Said))
 }
 
 /// `gentle-shell` with `args`, where agents run.
-fn run_gentle(args: &[String]) -> Result<(), String> {
-    let spec = backend::home_shell_spec().map_err(|error| error.to_string())?;
+fn run_gentle(args: &[String]) -> Result<(), Failure> {
+    let spec = backend::home_shell_spec().map_err(|error| Failure::Said(error.to_string()))?;
     run(spec.launcher_command(args))
 }
 
 /// `claude` with `args`, with `profile`'s folders, in the profile's own
 /// folder (a project's `.mcp.json` is never read as the profile's).
-fn run_claude(profile: &Profile, args: &[String]) -> Result<(), String> {
-    let program = pi_rpc::claude::program().ok_or_else(|| "claude".to_string())?;
+fn run_claude(profile: &Profile, args: &[String]) -> Result<(), Failure> {
+    let program = pi_rpc::claude::program().ok_or(Failure::NoClaude)?;
     let env = profile.env();
     let mut claude = pi_rpc::command(program);
     claude
@@ -226,16 +281,23 @@ impl Change {
     }
 }
 
-fn apply(engine: Engine, profile: Option<&Profile>, change: &Change) -> Result<(), String> {
+fn apply(engine: Engine, profile: Option<&Profile>, change: &Change) -> Result<(), Failure> {
     match (engine, change) {
-        (Engine::Gentle, Change::Add(server)) => run_gentle(&mcp_servers::gentle_add_args(server)),
+        (Engine::Gentle, Change::Add(server)) => {
+            run_gentle(&mcp_servers::gentle_add_args(
+                server,
+                // Only where Gentle Shell runs on Windows itself, not in WSL
+                // or on another machine.
+                cfg!(windows) && backend::saved() == gentle_core::backend::Backend::Local,
+            ))
+        }
         (Engine::Gentle, Change::Remove(name)) => {
             run_gentle(&mcp_servers::gentle_remove_args(name))
         }
         (Engine::Claude, change) => {
-            let profile = profile.ok_or_else(|| "profile".to_string())?;
+            let profile = profile.ok_or(Failure::NoProfile)?;
             let args = match change {
-                Change::Add(server) => mcp_servers::claude_add_args(server),
+                Change::Add(server) => mcp_servers::claude_add_args(server, cfg!(windows)),
                 Change::Remove(name) => mcp_servers::claude_remove_args(name),
             };
             run_claude(profile, &args)
@@ -338,29 +400,44 @@ impl SettingsView {
                 cx.notify();
             }
             Ok(server) => {
-                if self.start_mcp_change(self.mcp.target, Change::Add(server), cx) {
-                    for field in [&self.mcp.name, &self.mcp.command] {
-                        field.update(cx, |state, cx| state.set_value("", window, cx));
-                    }
-                    self.mcp
-                        .pairs
-                        .update(cx, |state, cx| state.set_value("", window, cx));
+                // `claude mcp add` refuses a name it has: said before running
+                // it. Gentle Shell replaces a server of the same name.
+                let taken = self.mcp.target == Engine::Claude
+                    && matches!(
+                        &self.mcp.claude,
+                        Some(Ok(servers)) if servers.iter().any(|s| s.name == server.name)
+                    );
+                if taken {
+                    let text =
+                        language::text(cx, "settings.mcp.exists").replace("{name}", &server.name);
+                    self.mcp.note = Some((text, false));
+                    cx.notify();
+                    return;
                 }
+                self.start_mcp_change(self.mcp.target, Change::Add(server), window, cx);
             }
         }
     }
 
-    /// Run `change` on `engine`; `false` when another one is running.
-    fn start_mcp_change(&mut self, engine: Engine, change: Change, cx: &mut Context<Self>) -> bool {
+    /// Run `change` on `engine`, unless another one is running. An add that
+    /// went well empties the form; one that failed keeps what was typed.
+    fn start_mcp_change(
+        &mut self,
+        engine: Engine,
+        change: Change,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.mcp.running.is_some() {
-            return false;
+            return;
         }
         let profile = claude_profile::engine_profile(&self.mcp.profile);
         if engine == Engine::Claude && profile.is_none() {
             self.mcp.note = Some((language::text(cx, "settings.plugins.no_profile"), false));
             cx.notify();
-            return false;
+            return;
         }
+        let adding = matches!(change, Change::Add(_));
         self.mcp.removing = None;
         self.mcp.note = None;
         let (doing, done) = match change {
@@ -369,17 +446,29 @@ impl SettingsView {
         };
         let name = change.name().to_string();
         let words = format!("{} {name}", language::text(cx, doing));
-        let task = cx.spawn(async move |this, cx| {
+        let task = cx.spawn_in(window, async move |this, cx| {
             let outcome = cx
                 .background_executor()
                 .spawn(async move { apply(engine, profile.as_ref(), &change) })
                 .await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.mcp.running = None;
+                if adding && outcome.is_ok() {
+                    for field in [&this.mcp.name, &this.mcp.command] {
+                        field.update(cx, |state, cx| state.set_value("", window, cx));
+                    }
+                    this.mcp
+                        .pairs
+                        .update(cx, |state, cx| state.set_value("", window, cx));
+                }
                 this.mcp.note = Some(match outcome {
                     Ok(()) => (format!("{} {name}", language::text(cx, done)), true),
-                    Err(reason) => (
-                        format!("{} {reason}", language::text(cx, "settings.mcp.failed")),
+                    Err(failure) => (
+                        format!(
+                            "{} {}",
+                            language::text(cx, "settings.mcp.failed"),
+                            failure_reason(failure, cx)
+                        ),
                         false,
                     ),
                 });
@@ -390,7 +479,6 @@ impl SettingsView {
         });
         self.mcp.running = Some((words, task));
         cx.notify();
-        true
     }
 
     pub(super) fn mcp_servers_page(&self, cx: &mut Context<Self>) -> Div {
@@ -588,7 +676,7 @@ impl SettingsView {
 fn server_list(
     id: &'static str,
     engine: Engine,
-    servers: &Option<Result<Vec<Server>, String>>,
+    servers: &Option<Result<Vec<Server>, ReadError>>,
     removing: Option<&(Engine, String)>,
     busy: bool,
     cx: &mut Context<SettingsView>,
@@ -606,7 +694,13 @@ fn server_list(
                     .child(language::text(cx, "settings.mcp.reading")),
             );
         }
-        Some(Err(reason)) => {
+        Some(Err(ReadError::Unreachable)) => {
+            return head.child(note(
+                Tone::Danger,
+                language::text(cx, "settings.mcp.unreachable"),
+            ));
+        }
+        Some(Err(ReadError::Failed(reason))) => {
             return head.child(note(
                 Tone::Danger,
                 format!("{} {reason}", language::text(cx, "settings.mcp.unreadable")),
@@ -640,8 +734,13 @@ fn server_list(
                         .danger()
                         .label(language::text(cx, "settings.mcp.remove"))
                         .disabled(busy)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.start_mcp_change(engine, Change::Remove(confirmed.clone()), cx);
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.start_mcp_change(
+                                engine,
+                                Change::Remove(confirmed.clone()),
+                                window,
+                                cx,
+                            );
                         })),
                 )
                 .child(
@@ -716,14 +815,17 @@ fn invalid_key(invalid: Invalid) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{invalid_key, parse};
+    use super::{Failure, ReadError, failure_key, invalid_key, parse};
     use gentle_core::mcp_servers::Invalid;
 
     #[test]
     fn a_missing_file_has_no_servers_and_a_broken_one_says_why() {
         assert_eq!(parse(None), Ok(Vec::new()));
         assert_eq!(parse(Some("\u{feff}{}")), Ok(Vec::new()));
-        assert!(parse(Some("{ broken")).is_err());
+        assert!(matches!(
+            parse(Some("{ broken")),
+            Err(ReadError::Failed(reason)) if !reason.is_empty()
+        ));
         let servers = parse(Some(r#"{"mcpServers":{"a":{"command":"x"}}}"#)).unwrap();
         assert_eq!(servers[0].name, "a");
     }
@@ -741,7 +843,21 @@ mod tests {
         .into_iter()
         .map(invalid_key)
         .collect();
+        keys.extend(
+            [
+                Failure::NoAnswer,
+                Failure::NoClaude,
+                Failure::NoProfile,
+                Failure::Silent,
+            ]
+            .iter()
+            .map(|failure| failure_key(failure).expect("worded")),
+        );
+        // The engine's own words are shown as it said them.
+        assert_eq!(failure_key(&Failure::Said("x".into())), None);
         keys.extend([
+            "settings.mcp.exists",
+            "settings.mcp.unreachable",
             "settings.mcp.command_hint",
             "settings.mcp.url_hint",
             "settings.mcp.env_hint",
@@ -751,6 +867,12 @@ mod tests {
             for lang in ["en", "es"] {
                 assert!(catalog.lookup(lang, key).is_some(), "{lang} {key}");
             }
+        }
+        for lang in ["en", "es"] {
+            let exists = catalog
+                .lookup(lang, "settings.mcp.exists")
+                .unwrap_or_default();
+            assert!(exists.contains("{name}"), "{lang}");
         }
     }
 }

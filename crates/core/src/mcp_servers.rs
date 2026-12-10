@@ -27,7 +27,8 @@ pub enum Transport {
 pub struct Server {
     pub name: String,
     pub transport: Transport,
-    /// The command line it runs, or its URL.
+    /// The command line it runs, or its URL, as shown: secret-looking
+    /// argument values and URL paths, queries and user names left out.
     pub target: String,
     /// The names of its environment variables, values left out.
     pub env: Vec<String>,
@@ -57,18 +58,23 @@ pub fn parse_servers(json: &Value) -> Vec<Server> {
             };
             let target = match transport {
                 Transport::Stdio => {
-                    let mut words = vec![quoted(server["command"].as_str().unwrap_or_default())];
+                    let mut words = vec![server["command"].as_str().unwrap_or_default()];
                     words.extend(
                         server["args"]
                             .as_array()
                             .into_iter()
                             .flatten()
-                            .filter_map(Value::as_str)
-                            .map(quoted),
+                            .filter_map(Value::as_str),
                     );
-                    words.join(" ").trim().to_string()
+                    shown_words(&words)
+                        .iter()
+                        .map(|word| quoted(word))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .trim()
+                        .to_string()
                 }
-                _ => url.to_string(),
+                _ => shown_url(url),
             };
             let keys = |field: &str| -> Vec<String> {
                 server[field]
@@ -89,6 +95,85 @@ pub fn parse_servers(json: &Value) -> Vec<Server> {
         .collect();
     list.sort_by_key(|server| server.name.to_lowercase());
     list
+}
+
+/// What a hidden value shows as.
+const HIDDEN: &str = "•••";
+
+/// Parts of an option's name that mark its value as a secret.
+const SECRET_NAMES: [&str; 9] = [
+    "key",
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "pwd",
+    "auth",
+    "credential",
+    "pat",
+];
+
+/// An option (`--name` or `-name`) whose name looks like it carries a
+/// secret.
+fn secret_option(name: &str) -> bool {
+    let name = name.trim_start_matches('-').to_ascii_lowercase();
+    // `pat` and `auth` only as whole parts of the name (`--gh-pat`,
+    // `--auth`), so `--path` and `--author` keep their values.
+    name.split(['-', '_', '.'])
+        .any(|part| matches!(part, "pat" | "auth"))
+        || SECRET_NAMES
+            .iter()
+            .filter(|part| !matches!(**part, "pat" | "auth"))
+            .any(|part| name.contains(part))
+}
+
+/// A command line's words as a row shows them: the value of a
+/// secret-looking option (`--token=…`, or the word after `--token`) hidden,
+/// and every URL cut to its scheme and host.
+fn shown_words(words: &[&str]) -> Vec<String> {
+    let mut shown = Vec::with_capacity(words.len());
+    let mut hide_next = false;
+    for word in words {
+        if hide_next && !word.starts_with('-') {
+            hide_next = false;
+            shown.push(HIDDEN.to_string());
+            continue;
+        }
+        hide_next = false;
+        if word.starts_with('-') {
+            match word.split_once('=') {
+                Some((name, _)) if secret_option(name) => {
+                    shown.push(format!("{name}={HIDDEN}"));
+                    continue;
+                }
+                Some(_) => {}
+                None => hide_next = secret_option(word),
+            }
+        }
+        shown.push(shown_url(word));
+    }
+    shown
+}
+
+/// `text` with the URL in it (if any) cut to `scheme://host[:port]`: no
+/// user name or password, and `/…` in place of a path, query or fragment.
+/// Text with no `://` is returned as it is.
+fn shown_url(text: &str) -> String {
+    let Some(at) = text.find("://") else {
+        return text.to_string();
+    };
+    let (head, rest) = (&text[..at], &text[at + 3..]);
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let more = if tail.is_empty() || tail == "/" {
+        ""
+    } else {
+        "/…"
+    };
+    format!("{head}://{host}{more}")
 }
 
 /// A word of a command line as one would type it: in quotes when it holds
@@ -160,7 +245,11 @@ impl NewServer {
             vec![target.to_string()]
         } else {
             let words = split_command(target).ok_or(Invalid::Command)?;
-            if words.is_empty() || words.iter().any(|w| w.chars().any(char::is_control)) {
+            if words
+                .first()
+                .is_none_or(|program| program.trim().is_empty())
+                || words.iter().any(|w| w.chars().any(char::is_control))
+            {
                 return Err(Invalid::Command);
             }
             words
@@ -262,9 +351,28 @@ pub fn split_command(line: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
+/// The program and its arguments; on Windows (`windows`) through `cmd /c`,
+/// as a batch file (`npx`) only starts through cmd.exe, unless the program
+/// already is `cmd`.
+fn command_words(server: &Checked, windows: bool) -> Vec<String> {
+    let mut words = Vec::with_capacity(server.words.len() + 2);
+    let program = server
+        .words
+        .first()
+        .map(|word| word.to_ascii_lowercase())
+        .unwrap_or_default();
+    if windows && program != "cmd" && program != "cmd.exe" {
+        words.push("cmd".to_string());
+        words.push("/c".to_string());
+    }
+    words.extend(server.words.iter().cloned());
+    words
+}
+
 /// `gentle-shell`'s arguments to add the server to its global `mcp.json`
-/// (replacing one of the same name).
-pub fn gentle_add_args(server: &Checked) -> Vec<String> {
+/// (replacing one of the same name); `windows` starts a command through
+/// `cmd /c`.
+pub fn gentle_add_args(server: &Checked, windows: bool) -> Vec<String> {
     let mut args = vec!["mcp".to_string(), "add".to_string(), server.name.clone()];
     for (key, value) in &server.env {
         args.push("--env".into());
@@ -279,21 +387,22 @@ pub fn gentle_add_args(server: &Checked) -> Vec<String> {
         args.push(server.words[0].clone());
     } else {
         args.push("--".into());
-        args.extend(server.words.iter().cloned());
+        args.extend(command_words(server, windows));
     }
     args
 }
 
 /// `gentle-shell`'s arguments to remove a server from its global
-/// `mcp.json`.
+/// `mcp.json`, after `--` so the name is never read as an option.
 pub fn gentle_remove_args(name: &str) -> Vec<String> {
-    vec!["mcp".into(), "remove".into(), name.to_string()]
+    ["mcp", "remove", "--", name].map(String::from).to_vec()
 }
 
 /// `claude`'s arguments to add the server to the profile (`--scope user`,
 /// the profile's `.claude.json`): every option first, then `--`, so no
-/// name, command or URL is read as one.
-pub fn claude_add_args(server: &Checked) -> Vec<String> {
+/// name, command or URL is read as one; `windows` starts a command through
+/// `cmd /c`.
+pub fn claude_add_args(server: &Checked, windows: bool) -> Vec<String> {
     let mut args: Vec<String> = ["mcp", "add", "--scope", "user"].map(String::from).to_vec();
     if server.remote {
         args.push("--transport".into());
@@ -309,7 +418,11 @@ pub fn claude_add_args(server: &Checked) -> Vec<String> {
     }
     args.push("--".into());
     args.push(server.name.clone());
-    args.extend(server.words.iter().cloned());
+    if server.remote {
+        args.extend(server.words.iter().cloned());
+    } else {
+        args.extend(command_words(server, windows));
+    }
     args
 }
 
@@ -345,7 +458,7 @@ mod tests {
         assert_eq!(servers[1].target, "\"C:\\Program Files\\tool.exe\"");
         assert!(!servers[1].enabled);
         assert_eq!(servers[2].transport, Transport::Http);
-        assert_eq!(servers[2].target, "https://example.com/mcp");
+        assert_eq!(servers[2].target, "https://example.com/…");
         assert_eq!(servers[2].headers, ["Authorization"]);
         // No value is ever part of what is listed.
         assert!(!format!("{servers:?}").contains("secret"));
@@ -388,6 +501,11 @@ mod tests {
         assert_eq!(bad(|s| s.name = "-x".into()), Invalid::Name);
         assert_eq!(bad(|s| s.name = "a b".into()), Invalid::Name);
         assert_eq!(bad(|s| s.target = "  ".into()), Invalid::Command);
+        assert_eq!(
+            bad(|s| s.target = "\"\" server.js".into()),
+            Invalid::Command
+        );
+        assert_eq!(bad(|s| s.target = "''".into()), Invalid::Command);
         assert_eq!(bad(|s| s.env = "1BAD=x".into()), Invalid::Env);
         assert_eq!(bad(|s| s.env = "NOEQUALS".into()), Invalid::Env);
         let url = NewServer {
@@ -422,7 +540,7 @@ mod tests {
         .check()
         .unwrap();
         assert_eq!(
-            gentle_add_args(&stdio),
+            gentle_add_args(&stdio, false),
             [
                 "mcp",
                 "add",
@@ -438,7 +556,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            claude_add_args(&stdio),
+            claude_add_args(&stdio, false),
             [
                 "mcp",
                 "add",
@@ -465,7 +583,7 @@ mod tests {
         .check()
         .unwrap();
         assert_eq!(
-            gentle_add_args(&http),
+            gentle_add_args(&http, true),
             [
                 "mcp",
                 "add",
@@ -477,7 +595,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            claude_add_args(&http),
+            claude_add_args(&http, true),
             [
                 "mcp",
                 "add",
@@ -492,10 +610,123 @@ mod tests {
                 "https://example.com/mcp"
             ]
         );
-        assert_eq!(gentle_remove_args("web"), ["mcp", "remove", "web"]);
+        assert_eq!(gentle_remove_args("web"), ["mcp", "remove", "--", "web"]);
         assert_eq!(
             claude_remove_args("web"),
             ["mcp", "remove", "--scope", "user", "--", "web"]
+        );
+    }
+
+    /// On Windows a command starts through `cmd /c` (a batch file such as
+    /// `npx` only starts through cmd.exe), for both engines; a URL, and a
+    /// command that already is `cmd`, stay as they are.
+    #[test]
+    fn on_windows_a_command_starts_through_cmd() {
+        let checked = |target: &str| {
+            NewServer {
+                name: "demo".into(),
+                target: target.into(),
+                ..Default::default()
+            }
+            .check()
+            .unwrap()
+        };
+        let npx = checked("npx -y pkg");
+        assert_eq!(
+            gentle_add_args(&npx, true),
+            ["mcp", "add", "demo", "--", "cmd", "/c", "npx", "-y", "pkg"]
+        );
+        assert_eq!(
+            gentle_add_args(&npx, false),
+            ["mcp", "add", "demo", "--", "npx", "-y", "pkg"]
+        );
+        assert_eq!(
+            claude_add_args(&npx, true),
+            [
+                "mcp", "add", "--scope", "user", "--", "demo", "cmd", "/c", "npx", "-y", "pkg"
+            ]
+        );
+        assert_eq!(
+            claude_add_args(&npx, false),
+            [
+                "mcp", "add", "--scope", "user", "--", "demo", "npx", "-y", "pkg"
+            ]
+        );
+        let cmd = checked("CMD.exe /c npx pkg");
+        assert_eq!(
+            gentle_add_args(&cmd, true),
+            ["mcp", "add", "demo", "--", "CMD.exe", "/c", "npx", "pkg"]
+        );
+        assert_eq!(
+            claude_add_args(&checked("cmd /c npx pkg"), true),
+            [
+                "mcp", "add", "--scope", "user", "--", "demo", "cmd", "/c", "npx", "pkg"
+            ]
+        );
+    }
+
+    fn row(server: Value) -> String {
+        parse_servers(&json!({"mcpServers": {"s": server}}))
+            .remove(0)
+            .target
+    }
+
+    #[test]
+    fn a_url_row_shows_only_its_scheme_and_host() {
+        assert_eq!(
+            row(json!({"url": "https://mcp.zapier.com/api/mcp/s/abc/mcp?k=1"})),
+            "https://mcp.zapier.com/…"
+        );
+        assert_eq!(
+            row(json!({"url": "https://user:pw@example.com:8443/"})),
+            "https://example.com:8443"
+        );
+        assert_eq!(
+            row(json!({"url": "https://example.com?token=x"})),
+            "https://example.com/…"
+        );
+        assert_eq!(
+            row(json!({"command": "pg-mcp", "args": ["postgresql://user:PASS@db:5432/x"]})),
+            "pg-mcp postgresql://db:5432/…"
+        );
+        assert_eq!(
+            row(json!({"command": "tool", "args": ["--url=https://a.example/s/abc"]})),
+            "tool --url=https://a.example/…"
+        );
+    }
+
+    #[test]
+    fn a_secret_looking_option_shows_no_value() {
+        assert_eq!(
+            row(json!({"command": "tool", "args": [
+                "--api-key=abc", "-Token=def", "--password", "ghi", "--github-pat", "jkl",
+                "--Auth", "--verbose", "--client-secret=", "--port=3000", "x"
+            ]})),
+            "tool --api-key=••• -Token=••• --password ••• --github-pat ••• --Auth --verbose \
+             --client-secret=••• --port=3000 x"
+        );
+        assert_eq!(
+            row(json!({"command": "tool", "args": ["--credentials-file", "a b", "PWD=x"]})),
+            "tool --credentials-file ••• PWD=x"
+        );
+    }
+
+    /// `pat` and `auth` hide a value only as a whole part of the name.
+    #[test]
+    fn a_path_or_an_author_is_not_a_secret() {
+        assert_eq!(
+            row(json!({"command": "tool", "args": [
+                "--path", "/srv/data", "--author=ana", "--log-path=/tmp/x"
+            ]})),
+            "tool --path /srv/data --author=ana --log-path=/tmp/x"
+        );
+    }
+
+    #[test]
+    fn a_plain_command_row_is_shown_as_written() {
+        assert_eq!(
+            row(json!({"command": "npx", "args": ["-y", "@azure/mcp@latest", "server", "start"]})),
+            "npx -y @azure/mcp@latest server start"
         );
     }
 }

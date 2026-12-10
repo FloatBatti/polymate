@@ -401,6 +401,7 @@ impl SettingsView {
         self.bug_report.refresh_placeholder(window, cx);
         self.profiles.refresh_placeholder(window, cx);
         self.plugins.refresh_placeholder(window, cx);
+        self.mcp.refresh_placeholder(window, cx);
         cx.notify();
     }
 
@@ -631,5 +632,9 @@ impl SettingsView {
         // The Claude Code card's program, looked for again (the header's
         // refresh included).
         self.refresh_claude_code(cx);
+        // The MCP servers page's lists, read again while it is open.
+        if self.page == SettingsPage::IntegrationsMcp {
+            self.mcp_opened(cx);
+        }
     }
 }
