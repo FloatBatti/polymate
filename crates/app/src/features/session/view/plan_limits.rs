@@ -544,11 +544,22 @@ impl SessionView {
     /// Ask for the subscription usage outside the render pass, at most once
     /// per [`PLAN_SEED_EVERY`] while the chip has nothing to show.
     /// The providers the chip reads, and whether the Shell is too old to
-    /// report them: on a Claude Code tab, what Claude Code reported with its
-    /// last turn; otherwise the session's subscription usage.
+    /// report them: on a Claude Code tab, the newest windows Claude Code
+    /// reported with a turn of any tab of its profile; otherwise the
+    /// session's subscription usage.
     pub(super) fn plan_providers(&self, cx: &App) -> (Vec<RpcProviderUsage>, bool) {
         if self.claude() {
-            return (self.claude_plan.iter().cloned().collect(), false);
+            let shared = self
+                .claude_plan_profile
+                .as_deref()
+                .and_then(|profile| super::super::claude_plan::newest(profile, cx));
+            return (
+                shared
+                    .or_else(|| self.claude_plan.clone())
+                    .into_iter()
+                    .collect(),
+                false,
+            );
         }
         let snapshot = self.subscription_snapshot(cx);
         (snapshot.providers, snapshot.legacy)
@@ -796,6 +807,54 @@ mod tests {
                 assert_eq!(rows, [("5-hour limit", 75), ("Weekly · all models", 45)]);
             });
         }
+    }
+
+    /// The windows belong to the profile's account: a turn in one Claude
+    /// Code tab updates every tab of the same profile, not only its own.
+    #[gpui::test]
+    fn claude_tabs_of_a_profile_share_the_newest_windows(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let starts = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| cx.set_global(crate::features::session::InertTestBackend(starts)));
+        let event = gentle_core::claude_code::Translator::default().record(&serde_json::json!({
+            "type": "rate_limit_event",
+            "rate_limit_info": {"unifiedWindows": {
+                "five_hour": {"utilization": 0.25, "resetsAt": 1796797800, "status": "allowed"},
+            }},
+        }));
+        let claude_tab = |window: &mut gpui::Window, cx: &mut gpui::Context<_>| {
+            let mut view = crate::features::session::SessionView::new(
+                std::env::temp_dir(),
+                None,
+                window,
+                cx,
+                false,
+            );
+            view.set_engine(pi_rpc::Engine::Claude);
+            view
+        };
+        let (busy, cx) = cx.add_window_view(claude_tab);
+        let idle = cx.update(|window, cx| gpui::AppContext::new(cx, |cx| claude_tab(window, cx)));
+        idle.update_in(cx, |view, _, cx| {
+            view.read_claude_plan_profile();
+            assert!(view.plan_providers(cx).0.is_empty(), "no turn yet");
+        });
+        busy.update_in(cx, |view, window, cx| {
+            view.handle_event(&event[0], window, cx)
+        });
+        idle.update_in(cx, |view, _, cx| {
+            let (providers, _) = view.plan_providers(cx);
+            let percents: Vec<f64> = providers
+                .iter()
+                .flat_map(|provider| &provider.limits)
+                .flat_map(|limit| &limit.windows)
+                .map(|window| window.used_percent)
+                .collect();
+            assert_eq!(percents, [25.0], "the other tab's turn shows here too");
+        });
     }
 
     fn window(label: &str, percent: f64, reset_at: UsageResetAt) -> RpcUsageWindow {

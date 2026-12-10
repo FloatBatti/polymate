@@ -930,9 +930,20 @@ impl SessionView {
                         .filter_map(ModelInfo::parse)
                         .collect();
                 }
+                this.read_claude_plan_profile();
                 this.watch_sign_in(cx);
             },
         );
+    }
+
+    /// The Claude profile this tab runs on, for its plan windows: none
+    /// unless it is a Claude Code tab.
+    pub(super) fn read_claude_plan_profile(&mut self) {
+        self.claude_plan_profile = self
+            .claude()
+            .then(|| crate::features::claude_profile::for_folder(&self.cwd))
+            .flatten()
+            .map(|profile| profile.id().to_string());
     }
 
     /// The ↑ history of a resumed conversation: what was typed in it, in
