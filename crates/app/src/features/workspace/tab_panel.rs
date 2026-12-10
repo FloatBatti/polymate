@@ -216,7 +216,7 @@ impl Workspace {
             .child(div().min_w_0().truncate().child(label))
     }
 
-    /// Pin, rename, move and close one tab of the shown workspace. Sidebar
+    /// Pin, rename, fork, move and close one tab of the shown workspace. Sidebar
     /// rows keep Move up / Move down; horizontal tabs use `compact` to omit
     /// them.
     pub(super) fn tab_actions_menu(
@@ -234,8 +234,10 @@ impl Workspace {
             can_down,
             compact,
             on_server,
+            can_fork,
         } = tab;
-        let (pin, rename, up, down, leave, close) = (
+        let (pin, rename, fork, up, down, leave, close) = (
+            weak.clone(),
             weak.clone(),
             weak.clone(),
             weak.clone(),
@@ -276,6 +278,17 @@ impl Workspace {
                         });
                     }),
             );
+        // A copy of the whole conversation in a new tab under this one; only
+        // for an agent with a saved conversation.
+        if can_fork {
+            menu = menu.item(
+                PopupMenuItem::new(language::text(cx, "workspace.tabs.fork"))
+                    .icon(Icon::new(IconName::GitBranch))
+                    .on_click(move |_, window, cx| {
+                        let _ = fork.update(cx, |this, cx| this.fork_tab(id, window, cx));
+                    }),
+            );
+        }
         if !compact {
             menu = menu
                 .separator()
@@ -544,7 +557,7 @@ impl Workspace {
                     if self.closed.len() == closed::KEEP {
                         self.closed.remove(0);
                     }
-                    self.closed.push(closed);
+                    self.closed.push(closed.under(tab.parent));
                 }
             }
         }
@@ -709,6 +722,8 @@ pub(super) struct TabMenu {
     pub compact: bool,
     /// It has an agent a server runs: Leave running in background.
     pub on_server: bool,
+    /// Its agent has a saved conversation to copy: Fork.
+    pub can_fork: bool,
 }
 
 /// Apply `change` to the space's tabs; the active tab stays the same tab.
@@ -974,8 +989,10 @@ pub(super) mod tests {
         Tab {
             id,
             pinned,
+            parent: None,
             state: TabState::Unbuilt(SavedTab {
                 stamps: Default::default(),
+                parent: None,
                 layout: PaneTree::Leaf(SavedPane {
                     engine: None,
                     claude_transcript: None,
@@ -1427,6 +1444,7 @@ pub(super) mod tests {
                         next_id: 100,
                         tab_stamps: HashMap::new(),
                         last_stamp: 0,
+                        tab_lineage: HashMap::new(),
                         overlay: None,
                         floating_terminal: None,
                         web_shown: Default::default(),
@@ -1648,8 +1666,10 @@ pub(super) mod tests {
         let in_folder = |id: usize, folder: PathBuf| Tab {
             id,
             pinned: false,
+            parent: None,
             state: TabState::Unbuilt(SavedTab {
                 stamps: Default::default(),
+                parent: None,
                 layout: PaneTree::Leaf(SavedPane {
                     engine: None,
                     claude_transcript: None,

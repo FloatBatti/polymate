@@ -28,6 +28,9 @@ pub(super) struct Closed {
     pub(super) index: usize,
     /// Pin state to restore when an entire tab is reopened.
     pinned: bool,
+    /// The tab it was forked from: a reopened tab goes back under it while
+    /// that one is still open.
+    parent: Option<usize>,
     /// The tab's layout just before the close.
     layout: PaneTree<Slot>,
     /// What the notice names.
@@ -53,9 +56,15 @@ impl Closed {
             tab,
             index,
             pinned,
+            parent: None,
             layout,
             title,
         })
+    }
+
+    /// The same close, of a tab forked from tab `parent`.
+    pub(super) fn under(self, parent: Option<usize>) -> Self {
+        Self { parent, ..self }
     }
 }
 
@@ -155,6 +164,7 @@ impl Workspace {
             tab: tab.id,
             index,
             pinned: tab.pinned,
+            parent: tab.parent,
             layout,
             title,
         };
@@ -321,6 +331,7 @@ impl Workspace {
                         self.spaces[space].tabs.push(Tab {
                             id: tab_id,
                             pinned: false,
+                            parent: None,
                             state: TabState::Built {
                                 zoomed: false,
                                 tree: PaneTree::Leaf(id),
@@ -336,6 +347,9 @@ impl Workspace {
             // The whole tab closed: it comes back where it sat.
             None => {
                 let id = self.alloc_id();
+                let parent = closed
+                    .parent
+                    .filter(|parent| self.spaces[space].tabs.iter().any(|t| t.id == *parent));
                 let tabs = &mut self.spaces[space].tabs;
                 let boundary = tabs.iter().take_while(|tab| tab.pinned).count();
                 let index = if closed.pinned {
@@ -348,6 +362,7 @@ impl Workspace {
                     Tab {
                         id,
                         pinned: closed.pinned,
+                        parent,
                         state: TabState::Built {
                             tree,
                             focused,
@@ -433,6 +448,7 @@ mod tests {
         };
         let saved = |kind, cwd, path| SavedTab {
             stamps: Default::default(),
+            parent: None,
             layout: PaneTree::Leaf(SavedPane {
                 engine: None,
                 claude_transcript: None,
@@ -465,6 +481,7 @@ mod tests {
                 source.tabs.push(Tab {
                     id: 1,
                     pinned: false,
+                    parent: None,
                     state: TabState::Built {
                         zoomed: false,
                         tree: PaneTree::Leaf(1),
@@ -476,6 +493,7 @@ mod tests {
                     target.tabs.push(Tab {
                         id: 2,
                         pinned: false,
+                        parent: None,
                         state: TabState::Unbuilt(saved(PaneKind::Terminal, root.clone(), None)),
                     });
                 }
@@ -503,6 +521,7 @@ mod tests {
                     next_id: 3,
                     tab_stamps: HashMap::new(),
                     last_stamp: 0,
+                    tab_lineage: HashMap::new(),
                     overlay: None,
                     floating_terminal: None,
                     web_shown: Default::default(),
@@ -649,6 +668,7 @@ mod tests {
         source.tabs.push(Tab {
             id: 1,
             pinned: false,
+            parent: None,
             state: TabState::Built {
                 zoomed: false,
                 tree: PaneTree::Split {
@@ -685,6 +705,7 @@ mod tests {
                 tab: 1,
                 index: 0,
                 pinned: false,
+                parent: None,
                 layout: PaneTree::Split {
                     axis: SplitAxis::Horizontal,
                     ratio: 0.5,
@@ -723,6 +744,43 @@ mod tests {
         });
     }
 
+    /// A closed fork reopens under its tab while that one is still open;
+    /// once that one closed too, it reopens on its own.
+    #[gpui::test]
+    fn a_reopened_fork_goes_back_under_its_tab_while_it_is_open(cx: &mut TestAppContext) {
+        let mut space = super::super::tab_panel::tests::space_with("a", &[1, 2, 3]);
+        space.tabs[2].parent = Some(1);
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            let parent = |ws: &Workspace, other: &[usize]| {
+                ws.spaces[0]
+                    .tabs
+                    .iter()
+                    .find(|tab| !other.contains(&tab.id))
+                    .map(|tab| tab.parent)
+            };
+            ws.close_tab_by_id(3, window, cx);
+            ws.reopen_closed(window, cx);
+            assert_eq!(parent(ws, &[1, 2]), Some(Some(1)), "under its tab");
+
+            let fork = ws.spaces[0]
+                .tabs
+                .iter()
+                .find(|t| t.parent.is_some())
+                .unwrap()
+                .id;
+            ws.close_tab_by_id(fork, window, cx);
+            ws.close_tab_by_id(1, window, cx);
+            ws.reopen_closed(window, cx);
+            let back = ws.spaces[0].tabs.iter().find(|t| t.id != 2).unwrap().id;
+            ws.reopen_closed(window, cx);
+            assert_eq!(
+                parent(ws, &[2, back]),
+                Some(None),
+                "its tab came back as another"
+            );
+        });
+    }
+
     #[gpui::test]
     fn reopen_beside_a_too_small_pane_opens_a_new_tab(cx: &mut TestAppContext) {
         exercise_reopen_beside(cx, true);
@@ -757,6 +815,7 @@ mod tests {
         source.tabs.push(Tab {
             id: 1,
             pinned: false,
+            parent: None,
             state: TabState::Built {
                 zoomed: false,
                 tree: PaneTree::Leaf(1),
@@ -772,6 +831,7 @@ mod tests {
                 tab: 1,
                 index: 0,
                 pinned: false,
+                parent: None,
                 layout: PaneTree::Split {
                     axis: SplitAxis::Horizontal,
                     ratio: 0.5,
@@ -900,6 +960,7 @@ mod tests {
         source.tabs.push(Tab {
             id: 1,
             pinned: false,
+            parent: None,
             state: TabState::Built {
                 zoomed: false,
                 tree: PaneTree::Split {
@@ -914,6 +975,7 @@ mod tests {
         let shown_tab = Tab {
             id: 2,
             pinned: false,
+            parent: None,
             state: TabState::Built {
                 zoomed: false,
                 tree: PaneTree::Leaf(4),
@@ -943,6 +1005,7 @@ mod tests {
                 tab: 1,
                 index: 0,
                 pinned: false,
+                parent: None,
                 layout: PaneTree::Split {
                     axis: SplitAxis::Horizontal,
                     ratio: 0.5,
@@ -1008,6 +1071,7 @@ mod tests {
         source.tabs.push(Tab {
             id: 1,
             pinned: false,
+            parent: None,
             state: TabState::Built {
                 zoomed: false,
                 tree: PaneTree::Split {
@@ -1032,6 +1096,7 @@ mod tests {
                 tab: 1,
                 index: 0,
                 pinned: false,
+                parent: None,
                 layout: PaneTree::Split {
                     axis: SplitAxis::Vertical,
                     ratio: 0.5,
@@ -1101,6 +1166,7 @@ mod tests {
         source.tabs.push(Tab {
             id: 1,
             pinned: false,
+            parent: None,
             state: TabState::Built {
                 zoomed: false,
                 tree: PaneTree::Split {
@@ -1131,6 +1197,7 @@ mod tests {
                 tab: 1,
                 index: 0,
                 pinned: false,
+                parent: None,
                 // At close time the pane was stacked below its neighbour (2).
                 layout: PaneTree::Split {
                     axis: SplitAxis::Vertical,
@@ -1212,6 +1279,7 @@ mod tests {
         source.tabs.push(Tab {
             id: 1,
             pinned: false,
+            parent: None,
             state: TabState::Built {
                 zoomed: false,
                 tree: PaneTree::Split {

@@ -334,6 +334,7 @@ impl Workspace {
             .iter()
             .map(|space| {
                 let mut tabs = Vec::new();
+                let mut ids = Vec::new();
                 let mut active_tab = 0;
                 for (i, tab) in space.tabs.iter().enumerate() {
                     if let Some(saved) =
@@ -343,7 +344,17 @@ impl Workspace {
                             active_tab = tabs.len();
                         }
                         tabs.push(saved);
+                        ids.push(tab.id);
                     }
+                }
+                // Positions among the tabs saved, so after the ones dropped.
+                let parents: HashMap<usize, Option<usize>> = space
+                    .tabs
+                    .iter()
+                    .map(|tab| (tab.id, self.live_parent(space, tab)))
+                    .collect();
+                for (saved, parent) in tabs.iter_mut().zip(saved_parents(&ids, &parents)) {
+                    saved.parent = parent;
                 }
                 SavedWorkspace {
                     name: space.name.clone(),
@@ -426,6 +437,38 @@ impl Workspace {
     // ── Actions ─────────────────────────────────────────────────────────────
 }
 
+/// The saved parent of each tab saved (`ids`, in saved order): the position
+/// among them of its parent (`parents`, by id), else of the closest
+/// ancestor saved, since a tab that can't be described isn't. None for a
+/// root.
+fn saved_parents(ids: &[usize], parents: &HashMap<usize, Option<usize>>) -> Vec<Option<usize>> {
+    ids.iter()
+        .map(|&id| {
+            let mut seen = std::collections::HashSet::from([id]);
+            let mut at = parents.get(&id).copied().flatten()?;
+            loop {
+                if let Some(position) = ids.iter().position(|&saved| saved == at) {
+                    return Some(position);
+                }
+                if !seen.insert(at) {
+                    return None;
+                }
+                at = parents.get(&at).copied().flatten()?;
+            }
+        })
+        .collect()
+}
+
+/// The parent ids of tabs restored as `ids` from saved `parents`
+/// (positions among them). One naming no other restored tab is a root.
+pub(super) fn restored_parents(ids: &[usize], parents: &[Option<usize>]) -> Vec<Option<usize>> {
+    parents
+        .iter()
+        .enumerate()
+        .map(|(i, parent)| parent.filter(|&p| p != i).and_then(|p| ids.get(p).copied()))
+        .collect()
+}
+
 /// One tab as saved. A tab that was never built is written back exactly as
 /// it was restored; a built one is described from its live panes (`pane`),
 /// dropping those that can't be described.
@@ -438,6 +481,8 @@ fn saved_tab(
         TabState::Unbuilt(saved) => {
             return Some(SavedTab {
                 stamps,
+                // Positions change: the snapshot sets it again.
+                parent: None,
                 pinned: tab.pinned,
                 ..saved.clone()
             });
@@ -451,6 +496,8 @@ fn saved_tab(
         .collect();
     Some(SavedTab {
         stamps,
+        // Set by the snapshot, which knows which tabs are saved.
+        parent: None,
         pinned: tab.pinned,
         layout: tree.filter_map(&mut |id| pane(*id))?,
         focused: kept.iter().position(|id| *id == focused).unwrap_or(0),
@@ -461,7 +508,12 @@ fn saved_tab(
 mod tests {
     use std::path::PathBuf;
 
-    use super::{PaneKind, PaneTree, SavedPane, SavedTab, Tab, TabState, saved_tab};
+    use std::collections::HashMap;
+
+    use super::{
+        PaneKind, PaneTree, SavedPane, SavedTab, Tab, TabState, restored_parents, saved_parents,
+        saved_tab,
+    };
     use crate::shared::pane::SplitAxis;
 
     fn pane(kind: PaneKind, folder: &str) -> SavedPane {
@@ -481,8 +533,10 @@ mod tests {
         Tab {
             id,
             pinned,
+            parent: None,
             state: TabState::Unbuilt(SavedTab {
                 stamps: Default::default(),
+                parent: None,
                 layout: PaneTree::Split {
                     axis: SplitAxis::Horizontal,
                     ratio: 0.3,
@@ -493,6 +547,90 @@ mod tests {
                 focused: 1,
             }),
         }
+    }
+
+    /// Parents saved as positions come back as the restored tabs' ids,
+    /// whatever ids the tabs had before.
+    #[test]
+    fn parents_survive_a_save_and_a_restore() {
+        // 10 ← 11 ← 12, and 13 on its own.
+        let parents = HashMap::from([(10, None), (11, Some(10)), (12, Some(11)), (13, None)]);
+        let saved = saved_parents(&[10, 11, 12, 13], &parents);
+        assert_eq!(saved, [None, Some(0), Some(1), None]);
+        assert_eq!(
+            restored_parents(&[50, 51, 52, 53], &saved),
+            [None, Some(50), Some(51), None]
+        );
+    }
+
+    /// A tab that can't be saved (nothing in it can be described) doesn't
+    /// shift the others' links: they name the positions of the tabs saved,
+    /// and its own children go to its parent.
+    #[test]
+    fn a_tab_left_out_does_not_shift_the_links() {
+        // 1, 2 (left out, child of 1), 3 (child of 1), 4 (child of 3),
+        // 5 (child of 2).
+        let parents = HashMap::from([
+            (1, None),
+            (2, Some(1)),
+            (3, Some(1)),
+            (4, Some(3)),
+            (5, Some(2)),
+        ]);
+        let saved = saved_parents(&[1, 3, 4, 5], &parents);
+        assert_eq!(saved, [None, Some(0), Some(1), Some(0)]);
+        assert_eq!(
+            restored_parents(&[7, 8, 9, 10], &saved),
+            [None, Some(7), Some(8), Some(7)]
+        );
+        // A loop among tabs left out ends.
+        let looped = HashMap::from([(1, Some(2)), (2, Some(3)), (3, Some(2))]);
+        assert_eq!(saved_parents(&[1], &looped), [None]);
+    }
+
+    /// A position past the saved tabs, or the tab's own, makes a root.
+    #[test]
+    fn a_dangling_saved_parent_makes_a_root() {
+        assert_eq!(
+            restored_parents(&[1, 2, 3], &[Some(9), Some(1), Some(0)]),
+            [None, None, Some(1)]
+        );
+    }
+
+    /// A file from before forks nested loads with every tab a root, and a
+    /// tab without a parent writes none.
+    #[test]
+    fn an_older_tab_without_a_parent_loads_as_a_root() {
+        let TabState::Unbuilt(tab) = unbuilt(1, false).state else {
+            unreachable!()
+        };
+        // As an older build wrote it: no `parent` key at all.
+        let old = serde_json::to_value(&tab).unwrap();
+        assert!(old.get("parent").is_none(), "{old}");
+        let tab: SavedTab = serde_json::from_value(old).unwrap();
+        assert_eq!(tab.parent, None);
+        let child = SavedTab {
+            parent: Some(2),
+            ..tab
+        };
+        let text = serde_json::to_string(&child).unwrap();
+        assert_eq!(serde_json::from_str::<SavedTab>(&text).unwrap(), child);
+    }
+
+    /// The saved tab carries no parent of its own: positions change, so the
+    /// snapshot sets it.
+    #[test]
+    fn a_saved_tab_leaves_its_parent_to_the_snapshot() {
+        let mut tab = unbuilt(1, false);
+        if let TabState::Unbuilt(saved) = &mut tab.state {
+            saved.parent = Some(4);
+        }
+        assert_eq!(
+            saved_tab(&tab, Default::default(), |_| None)
+                .unwrap()
+                .parent,
+            None
+        );
     }
 
     /// A tab never shown is written back as restored, even though no live
@@ -524,6 +662,7 @@ mod tests {
         let tab = Tab {
             id: 2,
             pinned: true,
+            parent: None,
             state: TabState::Built {
                 zoomed: false,
                 tree: PaneTree::Split {

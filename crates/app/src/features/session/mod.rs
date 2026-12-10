@@ -41,6 +41,7 @@ mod rewind;
 mod rpc;
 mod state;
 mod submit;
+pub(crate) mod tab_fork;
 pub mod thinking_view;
 pub mod todo_style;
 mod tower;

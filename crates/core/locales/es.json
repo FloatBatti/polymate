@@ -2154,6 +2154,8 @@
   "workspace.menu.profile": "Perfil de Claude",
   "workspace.menu.profile_default": "Predeterminado",
   "workspace.menu.rename": "Renombrar",
+  "workspace.tabs.fork": "Bifurcar",
+  "workspace.tabs.fork_failed": "No se pudo bifurcar la pestaña:",
   "workspace.move_agent.ok": "Mover",
   "workspace.move_agent.title.prefix": "¿Mover este agente a",
   "workspace.move_agent.why": "Su conversación termina y empieza una sesión nueva en esa carpeta. La conversación anterior queda en el disco.",

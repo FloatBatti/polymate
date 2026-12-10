@@ -47,6 +47,7 @@ fn sample() -> SavedState {
                 root: PathBuf::from("/tmp"),
                 tabs: vec![SavedTab {
                     stamps: Default::default(),
+                    parent: None,
                     layout: PaneTree::Leaf(agent.clone()),
                     pinned: true,
                     focused: 0,
@@ -62,6 +63,7 @@ fn sample() -> SavedState {
                 root: PathBuf::from("/tmp/project"),
                 tabs: vec![SavedTab {
                     stamps: Default::default(),
+                    parent: None,
                     pinned: false,
                     layout: PaneTree::Split {
                         axis: SplitAxis::Horizontal,

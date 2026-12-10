@@ -991,8 +991,10 @@ mod tests {
         let tab = |id, layout: PaneTree<SavedPane>, focused| Tab {
             id,
             pinned: false,
+            parent: None,
             state: TabState::Unbuilt(SavedTab {
                 stamps: Default::default(),
+                parent: None,
                 layout,
                 pinned: false,
                 focused,

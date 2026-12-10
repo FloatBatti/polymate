@@ -588,8 +588,10 @@ mod tests {
         Tab {
             id,
             pinned: false,
+            parent: None,
             state: TabState::Unbuilt(SavedTab {
                 stamps: Default::default(),
+                parent: None,
                 layout: crate::shared::pane::PaneTree::Leaf(SavedPane {
                     engine: None,
                     claude_transcript: None,

@@ -2154,6 +2154,8 @@
   "workspace.menu.profile": "Claude profile",
   "workspace.menu.profile_default": "Default",
   "workspace.menu.rename": "Rename",
+  "workspace.tabs.fork": "Fork",
+  "workspace.tabs.fork_failed": "Could not fork the tab:",
   "workspace.move_agent.ok": "Move",
   "workspace.move_agent.title.prefix": "Move this agent to",
   "workspace.move_agent.why": "Its conversation ends and a new session starts in that folder. The previous conversation stays on disk.",

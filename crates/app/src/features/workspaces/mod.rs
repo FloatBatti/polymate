@@ -66,6 +66,11 @@ pub struct SavedTab {
     /// When it was opened and last active, for the tab order.
     #[serde(default, skip_serializing_if = "TabStamps::is_unset")]
     pub stamps: TabStamps,
+    /// The position, among its workspace's saved tabs, of the tab this one
+    /// was forked from (it is drawn under that one). Files from before forks
+    /// nested have none; one naming no other saved tab is ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -1221,6 +1221,7 @@ pub(super) mod tests {
             .map(|id| Tab {
                 id,
                 pinned: false,
+                parent: None,
                 state: TabState::Unbuilt(SavedTab {
                     layout: PaneTree::Leaf(SavedPane {
                         kind: PaneKind::Terminal,
@@ -1235,6 +1236,7 @@ pub(super) mod tests {
                     pinned: false,
                     focused: 0,
                     stamps: Default::default(),
+                    parent: None,
                 }),
             })
             .collect();

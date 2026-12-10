@@ -65,6 +65,30 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.push_child_tab(pane, None, window, cx);
+    }
+
+    /// Opens an already built pane as a new tab, a child of tab `parent`
+    /// (drawn right under it) when that one is open: in its workspace, which
+    /// is then shown.
+    pub(super) fn push_child_tab(
+        &mut self,
+        pane: PaneId,
+        parent: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let home = parent.and_then(|parent| {
+            self.spaces
+                .iter()
+                .position(|space| space.tabs.iter().any(|tab| tab.id == parent))
+        });
+        if let Some(home) = home
+            && home != self.current
+        {
+            self.switch_workspace(home, window, cx);
+        }
+        let parent = parent.filter(|_| home.is_some() && home == Some(self.current));
         // A tab lives in a workspace: with none open yet, the pane's folder
         // becomes the first one, as if chosen in the explorer.
         if self.spaces.is_empty() {
@@ -81,6 +105,7 @@ impl Workspace {
         space.tabs.push(Tab {
             id,
             pinned: false,
+            parent,
             state: TabState::Built {
                 zoomed: false,
                 tree: PaneTree::Leaf(pane),
@@ -257,6 +282,8 @@ impl Workspace {
         {
             agent.update(cx, |agent, _| agent.set_fork_backend(backend));
         }
+        // The tab it was forked from: the fork's tab goes under it.
+        let parent = self.tab().map(|tab| tab.id);
         if let Some(tab) = self.tab_mut() {
             if let Some(tree) = tab.built_tree_mut() {
                 tree.swap(&id, &restored);
@@ -265,7 +292,7 @@ impl Workspace {
                 tab.state.set_focused(restored);
             }
         }
-        self.push_pane_tab(id, window, cx);
+        self.push_child_tab(id, parent, window, cx);
         self.schedule_save(cx);
     }
 
@@ -1608,6 +1635,7 @@ impl Workspace {
             Tab {
                 id,
                 pinned,
+                parent: None,
                 state: TabState::Built {
                     zoomed: false,
                     tree: PaneTree::Leaf(pane),
@@ -1695,6 +1723,7 @@ impl Workspace {
                 Tab {
                     id,
                     pinned,
+                    parent: None,
                     state: TabState::Built {
                         zoomed: false,
                         tree: PaneTree::Leaf(pane),
@@ -2046,12 +2075,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (saved, tab_id, pinned) = {
+        let (saved, tab_id, pinned, parent) = {
             let tab = self.spaces.get(space).and_then(|s| s.tabs.get(index));
             let saved = tab.and_then(|t| t.state.unbuilt()).cloned();
             let id = tab.map(|t| t.id).unwrap_or(0);
             let pinned = tab.map(|t| t.pinned).unwrap_or(false);
-            (saved, id, pinned)
+            (saved, id, pinned, tab.and_then(|t| t.parent))
         };
         let Some(saved) = saved else { return };
         close_unbuilt_agents(&saved, cx);
@@ -2069,7 +2098,7 @@ impl Workspace {
             if self.closed.len() == closed::KEEP {
                 self.closed.remove(0);
             }
-            self.closed.push(closed);
+            self.closed.push(closed.under(parent));
         }
         self.spaces[space].tabs.remove(index);
         self.finish_tab_close(space, index, window, cx);
@@ -2582,8 +2611,10 @@ mod tests {
         elsewhere.tabs.push(Tab {
             id: 7,
             pinned: false,
+            parent: None,
             state: TabState::Unbuilt(SavedTab {
                 stamps: Default::default(),
+                parent: None,
                 layout: PaneTree::Leaf(SavedPane {
                     engine: None,
                     claude_transcript: None,
@@ -2930,6 +2961,39 @@ mod tests {
             );
         });
         let _ = std::fs::remove_dir_all(&files);
+    }
+
+    /// `/fork` keeps the forked live pane in a new tab and the original
+    /// conversation in the old tab, as before; the new tab is now the old
+    /// one's child.
+    #[gpui::test]
+    fn a_slash_fork_opens_its_tab_under_the_one_it_came_from(cx: &mut TestAppContext) {
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            ws.new_agent_tab_on(pi_rpc::Engine::Gentle, window, cx);
+            let original = ws.space().unwrap().tabs[0].id;
+            let live = ws.focused_pane().unwrap();
+            let session = ws.panes[&live].session.clone().unwrap();
+            let file = std::env::temp_dir().join("original.jsonl");
+            ws.finish_fork(live, &session, file.clone(), window, cx);
+            let tabs = &ws.space().unwrap().tabs;
+            assert_eq!(tabs.len(), 2);
+            assert_eq!(tabs[0].id, original);
+            assert_eq!(tabs[0].parent, None);
+            let restored = tabs[0].focused().unwrap();
+            assert_ne!(restored, live, "the old tab shows the original again");
+            assert_eq!(ws.panes[&restored].session_file.as_ref(), Some(&file));
+            assert_eq!(
+                tabs[1].focused(),
+                Some(live),
+                "the fork keeps the live pane"
+            );
+            assert_eq!(tabs[1].parent, Some(original));
+            assert_eq!(ws.space().unwrap().active, 1);
+        });
     }
 
     /// The new-tab menu names the engine; a new tab from the keyboard or the

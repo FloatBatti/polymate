@@ -215,6 +215,7 @@ impl Workspace {
                             can_down: false,
                             compact: true,
                             on_server: self.tab_runs_on_server(tab, cx),
+                            can_fork: self.fork_source(tab, cx).is_some(),
                         };
                         let item = h_flex()
                             .min_w_0()
@@ -1327,6 +1328,7 @@ pub(super) mod tests {
                         next_id: 0,
                         tab_stamps: HashMap::new(),
                         last_stamp: 0,
+                        tab_lineage: HashMap::new(),
                         overlay: None,
                         floating_terminal: None,
                         web_shown: Default::default(),
@@ -1583,8 +1585,10 @@ exec /bin/cat >/dev/null
                 workspace.spaces[1].tabs.push(Tab {
                     id: 1,
                     pinned: false,
+                    parent: None,
                     state: TabState::Unbuilt(SavedTab {
                         stamps: Default::default(),
+                        parent: None,
                         layout: PaneTree::Leaf(SavedPane {
                             engine: None,
                             claude_transcript: None,
@@ -2278,6 +2282,7 @@ exec /bin/cat >/dev/null
                             next_id: 1,
                             tab_stamps: HashMap::new(),
                             last_stamp: 0,
+                            tab_lineage: HashMap::new(),
                             overlay: None,
                             floating_terminal: None,
                             web_shown: Default::default(),
@@ -2361,6 +2366,7 @@ exec /bin/cat >/dev/null
                         ws.spaces[0].tabs.push(Tab {
                             id: 1,
                             pinned: false,
+                            parent: None,
                             state: TabState::Built {
                                 zoomed: false,
                                 tree: PaneTree::Leaf(1),

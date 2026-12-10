@@ -2685,6 +2685,7 @@ mod tests {
         Tab {
             id,
             pinned: false,
+            parent: None,
             state: TabState::Unbuilt(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
                     engine: None,
@@ -2699,6 +2700,7 @@ mod tests {
                 pinned: false,
                 focused: 0,
                 stamps: Default::default(),
+                parent: None,
             }),
         }
     }
@@ -3063,6 +3065,7 @@ mod tests {
         space.tabs.push(Tab {
             id: 1,
             pinned: false,
+            parent: None,
             state: TabState::Unbuilt(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
                     engine: None,
@@ -3077,6 +3080,7 @@ mod tests {
                 pinned: false,
                 focused: 0,
                 stamps: Default::default(),
+                parent: None,
             }),
         });
         let (workspace, mut cx) = drawn_workspace(cx, space, 1280., 1.);
@@ -3765,6 +3769,7 @@ mod tests {
         space.tabs.push(Tab {
             id: 1,
             pinned: false,
+            parent: None,
             state: TabState::Unbuilt(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
                     kind: PaneKind::Agent,
@@ -3779,6 +3784,7 @@ mod tests {
                 pinned: false,
                 focused: 0,
                 stamps: Default::default(),
+                parent: None,
             }),
         });
         cx.update(|cx| {
@@ -4163,6 +4169,7 @@ mod tests {
         space.tabs.push(Tab {
             id: 1,
             pinned: false,
+            parent: None,
             state: TabState::Unbuilt(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
                     kind: PaneKind::Agent,
@@ -4177,6 +4184,7 @@ mod tests {
                 pinned: false,
                 focused: 0,
                 stamps: Default::default(),
+                parent: None,
             }),
         });
         cx.update(|cx| {
@@ -4301,11 +4309,13 @@ mod tests {
             space.tabs.push(Tab {
                 id,
                 pinned: false,
+                parent: None,
                 state: TabState::Unbuilt(SavedTab {
                     layout,
                     pinned: false,
                     focused: 0,
                     stamps: Default::default(),
+                    parent: None,
                 }),
             });
         }
@@ -4579,6 +4589,7 @@ mod tests {
         space.tabs.push(Tab {
             id: 1,
             pinned: false,
+            parent: None,
             state: TabState::Unbuilt(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
                     kind: PaneKind::Agent,
@@ -4593,6 +4604,7 @@ mod tests {
                 pinned: false,
                 focused: 0,
                 stamps: Default::default(),
+                parent: None,
             }),
         });
         cx.update(|cx| {

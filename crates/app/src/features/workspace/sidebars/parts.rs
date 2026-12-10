@@ -12,6 +12,15 @@ pub(super) const ROW: f32 = 26.;
 /// A tab row's indent under its workspace row: the chevron and its gap, so
 /// the tab's icon lines up with the workspace's badge.
 pub(super) const INDENT: f32 = 22.;
+/// How much further in (px) each generation of forks sits under its parent.
+pub(super) const FORK_STEP: f32 = 12.;
+/// Forks deeper than this sit no further in.
+pub(super) const FORK_MAX_DEPTH: usize = 4;
+
+/// The extra indent of a tab `depth` forks deep.
+pub(super) fn fork_indent(depth: usize) -> f32 {
+    depth.min(FORK_MAX_DEPTH) as f32 * FORK_STEP
+}
 
 impl Workspace {
     /// The navigator's own compact/expand control, mirroring the right rail.
@@ -79,6 +88,10 @@ impl Workspace {
         let query = self.tab_search.read(cx).value().trim().to_lowercase();
         let mut tabs = self.sidebar_tabs(index, cx);
         if !query.is_empty() {
+            // Matches list flat: a fork's parent may not be among them.
+            for tab in &mut tabs {
+                tab.depth = 0;
+            }
             let workspace_matches = self.spaces[index].name.to_lowercase().contains(&query);
             tabs.retain(|tab| {
                 workspace_matches
@@ -517,5 +530,19 @@ impl Workspace {
             .on_drop(cx.listener(move |this, drag: &WorkspaceDrag, window, cx| {
                 this.move_workspace(drag.index, index, window, cx);
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FORK_STEP, fork_indent};
+
+    /// Each generation of forks sits one step further in, up to four.
+    #[test]
+    fn forks_indent_a_step_per_generation_up_to_four() {
+        assert_eq!(fork_indent(0), 0.);
+        assert_eq!(fork_indent(1), FORK_STEP);
+        assert_eq!(fork_indent(4), 4. * FORK_STEP);
+        assert_eq!(fork_indent(9), 4. * FORK_STEP);
     }
 }
