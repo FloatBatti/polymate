@@ -217,8 +217,23 @@ impl GitState {
 }
 
 pub struct FileTreeView {
+    /// The folder the tree lists: the workspace's ([`Self::home`]), the
+    /// focused tab's inside it ([`Self::follow_cwd`]), or another
+    /// machine's ([`Self::follow_files`]).
     root: PathBuf,
     name: SharedString,
+    /// The workspace's folder: git, the folder picker and the Git pane
+    /// keep to it whatever folder the tree lists.
+    home: PathBuf,
+    /// The folder the focused tab works in, when it is inside the
+    /// workspace and not the workspace itself: Files lists it unless the
+    /// user chose the workspace for it.
+    tab_folder: Option<PathBuf>,
+    /// Tab folders the user chose to see the workspace for, this session.
+    workspace_chosen: HashSet<PathBuf>,
+    /// This computer's listings not shown now, by folder: each comes back
+    /// as it was left.
+    shelved: HashMap<PathBuf, Parked>,
     tab: Tab,
     last_git_tab: Tab,
     original_tabs: bool,
@@ -373,8 +388,12 @@ impl FileTreeView {
             }),
         ];
         let mut this = Self {
+            home: root.clone(),
             root,
             name,
+            tab_folder: None,
+            workspace_chosen: HashSet::new(),
+            shelved: HashMap::new(),
             tab: Tab::Files,
             last_git_tab: Tab::Changes,
             original_tabs: true,
@@ -530,12 +549,7 @@ impl FileTreeView {
                 .to_string()
                 .into();
         }
-        std::mem::swap(&mut self.root, &mut listing.root);
-        std::mem::swap(&mut self.name, &mut listing.name);
-        std::mem::swap(&mut self.children, &mut listing.children);
-        std::mem::swap(&mut self.expanded, &mut listing.expanded);
-        std::mem::swap(&mut self.selected, &mut listing.selected);
-        std::mem::swap(&mut self.rows, &mut listing.rows);
+        self.swap_listing(&mut listing);
         std::mem::swap(&mut self.clipboard, &mut listing.clipboard);
         std::mem::swap(&mut self.changed, &mut listing.changed);
         std::mem::swap(&mut self.dirty_dirs, &mut listing.dirty_dirs);
@@ -548,7 +562,86 @@ impl FileTreeView {
         // A round under way lists the folder left: its answers are stale.
         self.round = None;
         self.reload_listings(cx);
+        // Back here, the focused tab may work in another folder by now.
+        self.sync_listing(cx);
         cx.notify();
+    }
+
+    /// Show `listing` (its folder, entries, open folders, selection and
+    /// rows) and keep the one shown in it.
+    fn swap_listing(&mut self, listing: &mut Parked) {
+        std::mem::swap(&mut self.root, &mut listing.root);
+        std::mem::swap(&mut self.name, &mut listing.name);
+        std::mem::swap(&mut self.children, &mut listing.children);
+        std::mem::swap(&mut self.expanded, &mut listing.expanded);
+        std::mem::swap(&mut self.selected, &mut listing.selected);
+        std::mem::swap(&mut self.rows, &mut listing.rows);
+    }
+
+    /// List the folder due for the focused tab ([`Self::follow_cwd`]): its
+    /// own, inside the workspace, unless the user chose the workspace for
+    /// it. Another machine's folder, while listed, stays.
+    fn sync_listing(&mut self, cx: &mut Context<Self>) {
+        if self.there.is_some() {
+            return;
+        }
+        let folder = match &self.tab_folder {
+            Some(folder) if !self.workspace_chosen.contains(folder) => folder.clone(),
+            _ => self.home.clone(),
+        };
+        if self.root == folder {
+            return;
+        }
+        self.editing = None;
+        let mut listing = self.shelved.remove(&folder).unwrap_or_else(|| Parked {
+            name: file_name(&folder).into(),
+            root: folder,
+            ..Parked::default()
+        });
+        self.swap_listing(&mut listing);
+        self.shelved.insert(listing.root.clone(), listing);
+        self.rebuild_rows();
+        self.reload_listings(cx);
+        cx.notify();
+    }
+
+    /// List the workspace's folder instead of the focused tab's, while the
+    /// tab works there (the header's Workspace button).
+    fn show_workspace(&mut self, cx: &mut Context<Self>) {
+        if let Some(folder) = self.tab_folder.clone() {
+            self.workspace_chosen.insert(folder);
+            self.sync_listing(cx);
+        }
+    }
+
+    /// List the focused tab's folder again (the header's This tab's folder
+    /// button).
+    fn show_tab_folder(&mut self, cx: &mut Context<Self>) {
+        if let Some(folder) = &self.tab_folder {
+            self.workspace_chosen.remove(folder);
+            self.sync_listing(cx);
+        }
+    }
+
+    /// Whether the tree lists the focused tab's folder, not the
+    /// workspace's.
+    fn lists_tab_folder(&self) -> bool {
+        self.there.is_none() && self.root != self.home
+    }
+
+    /// The focused tab's folder, while the tree lists the workspace's
+    /// instead because the user chose so.
+    fn tab_folder_hidden(&self) -> Option<&Path> {
+        self.tab_folder
+            .as_deref()
+            .filter(|_| self.there.is_none() && self.root == self.home)
+            .filter(|folder| self.workspace_chosen.contains(*folder))
+    }
+
+    /// The folder the tree lists.
+    #[cfg(test)]
+    fn listed_root(&self) -> &Path {
+        &self.root
     }
 
     /// The folder on another machine Files lists, while it does.
@@ -557,12 +650,10 @@ impl FileTreeView {
         self.there.as_ref()
     }
 
-    /// This computer's root folder, also while Files lists another
-    /// machine's.
+    /// This computer's workspace folder, also while Files lists another
+    /// machine's or the focused tab's.
     fn local_root(&self) -> &Path {
-        self.parked
-            .as_ref()
-            .map_or(&self.root, |parked| &parked.root)
+        &self.home
     }
 
     /// Another machine's files aren't changed or opened in an app from
@@ -631,8 +722,13 @@ impl FileTreeView {
     /// none; else the root's. The root itself when neither is in a
     /// repository, so they never stay on another machine's repository shown
     /// before. A newer folder replaces one still resolving.
+    ///
+    /// Files lists `cwd` when it is a folder inside the workspace's, unless
+    /// the user chose the workspace for it ([`folder_to_list`]).
     pub fn follow_cwd(&mut self, cwd: PathBuf, cx: &mut Context<Self>) {
         let root = self.local_root().to_path_buf();
+        self.tab_folder = Some(folder_to_list(&root, &cwd, false)).filter(|folder| *folder != root);
+        self.sync_listing(cx);
         let known = self
             .git
             .as_ref()
@@ -988,7 +1084,7 @@ impl FileTreeView {
     }
 
     fn git_job(&self) -> impl Future<Output = Option<GitState>> + Send + 'static + use<> {
-        let root = self.root.clone();
+        let root = self.home.clone();
         let toplevel = self
             .git
             .as_ref()
@@ -1031,7 +1127,8 @@ impl FileTreeView {
             for file in &state.snapshot.files {
                 let abs = state.toplevel.join(&file.path);
                 for dir in abs.ancestors().skip(1) {
-                    if !dir.starts_with(&self.root) || !self.dirty_dirs.insert(dir.to_path_buf()) {
+                    // The workspace's: the marks hold for every listing in it.
+                    if !dir.starts_with(&self.home) || !self.dirty_dirs.insert(dir.to_path_buf()) {
                         break;
                     }
                 }
@@ -1215,6 +1312,12 @@ impl FileTreeView {
         // Closed folders must not reuse listings from the previous setting.
         self.children
             .retain(|dir, _| dir == &self.root || self.expanded.contains(dir));
+        for listing in self.shelved.values_mut() {
+            let (root, expanded) = (&listing.root, &listing.expanded);
+            listing
+                .children
+                .retain(|dir, _| dir == root || expanded.contains(dir));
+        }
         // A round under way lists with the previous setting: stale.
         self.round = None;
         self.reload_listings(cx);
@@ -2361,6 +2464,39 @@ impl Render for FileTreeView {
             }
             None => language::text(cx, "files.tree.change_folder"),
         };
+        // The focused tab's folder: where it is in the workspace, over the
+        // picker's own words.
+        let change_folder = if self.lists_tab_folder() {
+            let at = ops::relative_path(&self.home, &self.root);
+            format!("{at}\n{change_folder}")
+        } else {
+            change_folder
+        };
+        // Back to the workspace's folder, or to the tab's, whichever the
+        // tree doesn't list.
+        let switch_folder = if !local_files {
+            None
+        } else if self.lists_tab_folder() {
+            Some(
+                Self::header_button(
+                    "file-tree-show-workspace",
+                    IconName::ArrowUp,
+                    language::text(cx, "files.tree.show_workspace"),
+                )
+                .debug_selector(|| "file-tree-show-workspace".into())
+                .on_click(cx.listener(|this, _, _, cx| this.show_workspace(cx))),
+            )
+        } else {
+            self.tab_folder_hidden().map(|_| {
+                Self::header_button(
+                    "file-tree-show-tab-folder",
+                    IconName::LocateFixed,
+                    language::text(cx, "files.tree.show_tab_folder"),
+                )
+                .debug_selector(|| "file-tree-show-tab-folder".into())
+                .on_click(cx.listener(|this, _, _, cx| this.show_tab_folder(cx)))
+            })
+        };
         let header = h_flex()
             .h(rems(40. / 16.))
             .pl_3()
@@ -2395,6 +2531,7 @@ impl Render for FileTreeView {
                     })
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(FileTreeEvent::ChooseFolder))),
             )
+            .children(switch_folder)
             .when(local_files && self.there.is_none(), |d| {
                 d.child(
                     Self::header_button(
@@ -2839,6 +2976,24 @@ fn tree_to_follow(
     }
 }
 
+/// The folder Files lists for a tab working in `cwd`, in a workspace at
+/// `root` ([`FileTreeView::follow_cwd`]): `cwd` when it is a folder inside
+/// the root and not the root itself, unless the user chose the
+/// `workspace` for it; the root otherwise. A folder written with the
+/// root's text in another letter case is joined under the root as
+/// written, so its rows' paths are the ones git marks.
+fn folder_to_list(root: &Path, cwd: &Path, workspace: bool) -> PathBuf {
+    if workspace || !inside(root, cwd) || inside(cwd, root) {
+        return root.to_path_buf();
+    }
+    if !inside_as_written(root, cwd) {
+        // Inside once links resolve: listed as the tab reaches it.
+        return cwd.to_path_buf();
+    }
+    let rest: PathBuf = cwd.components().skip(root.components().count()).collect();
+    root.join(rest)
+}
+
 /// Whether `folder` is `root` or below it; letter case aside where the
 /// file system ignores it, and once links resolve (`/tmp` is
 /// `/private/tmp` on macOS; a junction on Windows) when the text differs.
@@ -2868,8 +3023,48 @@ fn inside_as_written(root: &Path, folder: &Path) -> bool {
 mod follow_tests {
     use std::path::{Path, PathBuf};
 
-    use super::{inside, tree_to_follow};
+    use super::{folder_to_list, inside, tree_to_follow};
     use crate::features::git::Folder;
+
+    /// A tab working in a folder inside the workspace: Files lists it.
+    #[test]
+    fn a_tab_in_a_subfolder_lists_the_subfolder() {
+        let root = Path::new("/work/app");
+        assert_eq!(
+            folder_to_list(root, Path::new("/work/app/crates/core"), false),
+            PathBuf::from("/work/app/crates/core")
+        );
+    }
+
+    /// A tab at the workspace folder, or outside it: the workspace, as
+    /// before.
+    #[test]
+    fn a_tab_at_the_root_or_outside_it_lists_the_root() {
+        let root = Path::new("/work/app");
+        assert_eq!(folder_to_list(root, root, false), root);
+        assert_eq!(folder_to_list(root, Path::new("/work/app/"), false), root);
+        assert_eq!(folder_to_list(root, Path::new("/elsewhere"), false), root);
+        assert_eq!(folder_to_list(root, Path::new("/work/app2"), false), root);
+    }
+
+    /// The user chose the workspace for the tab's folder: the root.
+    #[test]
+    fn choosing_the_workspace_lists_the_root() {
+        let root = Path::new("/work/app");
+        assert_eq!(folder_to_list(root, Path::new("/work/app/lib"), true), root);
+    }
+
+    /// The tab's folder in another letter case, where the file system
+    /// ignores it, is listed under the root as written, so its rows match
+    /// git's paths.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn a_subfolder_in_another_letter_case_is_listed_under_the_root() {
+        assert_eq!(
+            folder_to_list(Path::new("/work/app"), Path::new("/Work/App/Lib"), false),
+            PathBuf::from("/work/app/Lib")
+        );
+    }
 
     fn here(path: &str) -> Folder {
         Folder::here(PathBuf::from(path))
@@ -3184,7 +3379,7 @@ mod remote_tests {
     use crate::features::remote::{OpenFile, Runner};
 
     /// A fresh scratch folder named after `tag`.
-    fn scratch(tag: &str) -> PathBuf {
+    pub(super) fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "gs-tree-{tag}-{}-{:?}",
             std::process::id(),
@@ -3196,7 +3391,7 @@ mod remote_tests {
     }
 
     /// The paths the tree shows, in order.
-    fn rows(tree: &Entity<FileTreeView>, cx: &mut VisualTestContext) -> Vec<PathBuf> {
+    pub(super) fn rows(tree: &Entity<FileTreeView>, cx: &mut VisualTestContext) -> Vec<PathBuf> {
         cx.run_until_parked();
         tree.read_with(cx, |tree, _| {
             tree.rows
@@ -3402,7 +3597,7 @@ mod remote_tests {
 
     /// Another machine played over 127.0.0.1 whose server answers each
     /// message as `answer` says; every message it got is heard.
-    fn scripted(
+    pub(super) fn scripted(
         answer: impl Fn(&serde_json::Value) -> serde_json::Value + Send + 'static,
     ) -> (Runner, git::tests::Heard) {
         use pi_rpc::remote::{Connection, Stream};
@@ -3426,7 +3621,7 @@ mod remote_tests {
     }
 
     /// An `fs_list_result` for `message` of `entries` (name, is a folder).
-    fn listing(
+    pub(super) fn listing(
         message: &serde_json::Value,
         entries: &[(&str, bool)],
         truncated: bool,
@@ -3442,7 +3637,7 @@ mod remote_tests {
     }
 
     /// A tree of `local`, in a window of its own.
-    fn open_tree(
+    pub(super) fn open_tree(
         local: PathBuf,
         cx: &mut TestAppContext,
     ) -> (Entity<FileTreeView>, &mut VisualTestContext) {
@@ -3721,5 +3916,129 @@ mod remote_tests {
         tree.update(cx, |tree, cx| tree.follow_files(None, cx));
         assert_eq!(rows(&tree, cx), here, "as it was left");
         let _ = std::fs::remove_dir_all(&local);
+    }
+}
+
+/// Files lists the folder the focused tab works in when it is inside the
+/// workspace, with a way back to the workspace and to it again.
+#[cfg(test)]
+mod tab_folder_tests {
+    use std::path::{Path, PathBuf};
+
+    use gpui_kit::{Modifiers, TestAppContext};
+
+    use super::remote_tests::{listing, open_tree, rows, scratch, scripted};
+    use crate::features::git::Folder;
+
+    /// A workspace with `app/` (holding `src/lib.rs` and `main.rs`) and
+    /// `top.txt`.
+    fn workspace(tag: &str) -> PathBuf {
+        let root = scratch(tag);
+        std::fs::create_dir_all(root.join("app/src")).unwrap();
+        std::fs::write(root.join("app/src/lib.rs"), "x").unwrap();
+        std::fs::write(root.join("app/main.rs"), "x").unwrap();
+        std::fs::write(root.join("top.txt"), "x").unwrap();
+        root
+    }
+
+    fn root_rows(root: &Path) -> Vec<PathBuf> {
+        vec![root.join("app"), root.join("top.txt")]
+    }
+
+    /// A tab at the workspace folder, or outside it, leaves the tree as it
+    /// was: the root's rows, no way to another folder.
+    #[gpui::test]
+    fn a_tab_at_the_root_lists_the_root_as_before(cx: &mut TestAppContext) {
+        let root = workspace("tab-at-root");
+        let (tree, cx) = open_tree(root.clone(), cx);
+        assert_eq!(rows(&tree, cx), root_rows(&root));
+        tree.update(cx, |tree, cx| tree.follow_cwd(root.clone(), cx));
+        assert_eq!(rows(&tree, cx), root_rows(&root));
+        tree.update(cx, |tree, cx| {
+            tree.follow_cwd(std::env::temp_dir().join("gs-tree-nowhere"), cx)
+        });
+        assert_eq!(rows(&tree, cx), root_rows(&root));
+        cx.update(|_, cx| {
+            let tree = tree.read(cx);
+            assert_eq!(tree.listed_root(), root.as_path());
+            assert!(!tree.lists_tab_folder() && tree.tab_folder_hidden().is_none());
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A tab in `app/`: Files lists `app/`; the header's Workspace button
+    /// lists the root again, and This tab's folder goes back to `app/` as
+    /// it was left, open folders included.
+    #[gpui::test]
+    fn a_tab_in_a_subfolder_lists_it_and_the_header_goes_back(cx: &mut TestAppContext) {
+        let root = workspace("tab-in-sub");
+        let app = root.join("app");
+        let (tree, cx) = open_tree(root.clone(), cx);
+        assert_eq!(rows(&tree, cx), root_rows(&root));
+
+        tree.update(cx, |tree, cx| tree.follow_cwd(app.clone(), cx));
+        assert_eq!(rows(&tree, cx), vec![app.join("src"), app.join("main.rs")]);
+        cx.update(|_, cx| {
+            let tree = tree.read(cx);
+            assert_eq!(tree.listed_root(), app.as_path());
+            assert_eq!(tree.name.as_ref(), "app");
+            assert!(tree.lists_tab_folder());
+        });
+        cx.update(|_, cx| tree.update(cx, |tree, cx| tree.toggle_dir(&app.join("src"), cx)));
+        let in_app = vec![app.join("src"), app.join("src/lib.rs"), app.join("main.rs")];
+        assert_eq!(rows(&tree, cx), in_app);
+
+        // The header's Workspace button.
+        cx.run_until_parked();
+        let at = cx
+            .debug_bounds("file-tree-show-workspace")
+            .expect("a Workspace button while a subfolder is listed")
+            .center();
+        cx.simulate_click(at, Modifiers::none());
+        assert_eq!(rows(&tree, cx), root_rows(&root));
+        cx.update(|_, cx| {
+            let tree = tree.read(cx);
+            assert_eq!(tree.listed_root(), root.as_path());
+            assert_eq!(tree.tab_folder_hidden(), Some(app.as_path()));
+        });
+        // The choice holds while the tab stays in that folder.
+        tree.update(cx, |tree, cx| tree.follow_cwd(app.clone(), cx));
+        assert_eq!(rows(&tree, cx), root_rows(&root));
+
+        // The header's This tab's folder button.
+        cx.run_until_parked();
+        let at = cx
+            .debug_bounds("file-tree-show-tab-folder")
+            .expect("a This tab's folder button while the root is listed")
+            .center();
+        cx.simulate_click(at, Modifiers::none());
+        assert_eq!(rows(&tree, cx), in_app, "as it was left");
+        assert!(cx.debug_bounds("file-tree-show-tab-folder").is_none());
+
+        // Another tab, at the root: the root, as it was left.
+        tree.update(cx, |tree, cx| tree.follow_cwd(root.clone(), cx));
+        assert_eq!(rows(&tree, cx), root_rows(&root));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// While Files lists another machine's folder, a tab folder here moves
+    /// nothing; back here, Files lists that folder.
+    #[gpui::test]
+    fn another_machines_folder_keeps_the_tree_until_back_here(cx: &mut TestAppContext) {
+        let root = workspace("tab-remote");
+        let app = root.join("app");
+        let (machine, _) = scripted(|m| listing(m, &[("one.rs", false)], false));
+        let there = PathBuf::from(format!("/gs-tree-tab-remote-{}/app", std::process::id()));
+        let (tree, cx) = open_tree(root.clone(), cx);
+        assert_eq!(rows(&tree, cx), root_rows(&root));
+        tree.update(cx, |tree, cx| {
+            tree.follow_files(Some(Folder::on(machine, &there)), cx)
+        });
+        assert_eq!(rows(&tree, cx), vec![there.join("one.rs")]);
+        tree.update(cx, |tree, cx| tree.follow_cwd(app.clone(), cx));
+        assert_eq!(rows(&tree, cx), vec![there.join("one.rs")]);
+        tree.update(cx, |tree, cx| tree.follow_files(None, cx));
+        assert_eq!(rows(&tree, cx), vec![app.join("src"), app.join("main.rs")]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

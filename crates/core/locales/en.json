@@ -1838,6 +1838,8 @@
   "files.tree.search": "Search files",
   "files.tree.change_folder": "Change folder",
   "files.tree.change_folder_remote": "Change folder on {}",
+  "files.tree.show_workspace": "Workspace: list the workspace folder",
+  "files.tree.show_tab_folder": "This tab's folder: list the folder this tab works in",
   "files.tree.new_file": "New File",
   "files.tree.new_folder": "New Folder",
   "files.tree.more": "More",
