@@ -17,6 +17,7 @@
 //! choices, install record and update check.
 
 pub mod import;
+pub mod plugins;
 pub mod store;
 
 use std::path::{Path, PathBuf};

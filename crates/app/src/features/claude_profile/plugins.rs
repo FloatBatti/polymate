@@ -1,0 +1,551 @@
+//! A Claude profile's plugins, through Claude Code's own `claude plugin`
+//! commands run with the profile's folders (`Profile::env`), so what is
+//! installed lands in the profile, never in `~/.claude`.
+//!
+//! Every command runs with `--json` and is parsed from that answer. None
+//! runs with `-y`: a plugin whose marketplace declares a command to run
+//! (an install by command, or an archive fetched through a helper) answers
+//! with that command (`shownCommand`), which the person reads and accepts
+//! before it is sent again with `--accept-command <sha256>`, which Claude
+//! Code honours for exactly that command. An uninstall keeps the plugin's
+//! saved data (`--keep-data`), so installing it again finds it. Claude
+//! Code's built-in plugins (`@builtin`) are left out of the lists.
+//!
+//! Blocking: run off the interface's thread.
+
+use std::time::Duration;
+
+use serde_json::Value;
+
+use super::Profile;
+
+/// How long a list may take: `--available` reads every marketplace.
+const READ_DEADLINE: Duration = Duration::from_secs(120);
+/// How long a change may take: an install or a new marketplace clones a
+/// repository.
+const CHANGE_DEADLINE: Duration = Duration::from_secs(300);
+/// The marketplace of Claude Code's own plugins, which are not managed here.
+const BUILTIN: &str = "builtin";
+/// The most search results shown at once.
+pub const SEARCH_LIMIT: usize = 30;
+
+/// An installed plugin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installed {
+    /// `name@marketplace`.
+    pub id: String,
+    pub version: Option<String>,
+    pub enabled: bool,
+}
+
+/// A plugin a marketplace offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Available {
+    /// `name@marketplace`.
+    pub id: String,
+    pub description: String,
+    /// How many times it was installed, when the marketplace says.
+    pub installs: Option<u64>,
+}
+
+/// A marketplace the profile reads plugins from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Marketplace {
+    pub name: String,
+    /// Where it comes from: `owner/repo`, a URL or a folder.
+    pub source: String,
+}
+
+/// What the profile has and can install.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Catalog {
+    pub installed: Vec<Installed>,
+    pub available: Vec<Available>,
+    pub marketplaces: Vec<Marketplace>,
+}
+
+/// A change to the profile's plugins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    Install(String),
+    Uninstall(String),
+    Enable(String),
+    Disable(String),
+    /// From `owner/repo`, a git or https URL, or a folder.
+    AddMarketplace(String),
+    RemoveMarketplace(String),
+}
+
+/// How a change went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Done, with Claude Code's message.
+    Done(String),
+    Failed(String),
+    /// The marketplace declares a command to run: it is shown to the person,
+    /// and accepted by sending the change again with its `sha256`.
+    Confirm {
+        command: String,
+        sha256: String,
+    },
+}
+
+/// `name` and `marketplace` of a `name@marketplace` id.
+pub fn split_id(id: &str) -> (&str, &str) {
+    id.rsplit_once('@').unwrap_or((id, ""))
+}
+
+fn builtin(id: &str) -> bool {
+    split_id(id).1 == BUILTIN
+}
+
+impl Change {
+    /// `claude`'s arguments for the change, accepting the command whose
+    /// `sha256` was shown, if any.
+    pub fn args(&self, accept: Option<&str>) -> Vec<String> {
+        let mut args: Vec<String> = match self {
+            Self::Install(id) => vec!["plugin".into(), "install".into(), id.clone()],
+            Self::Uninstall(id) => vec![
+                "plugin".into(),
+                "uninstall".into(),
+                id.clone(),
+                "--keep-data".into(),
+            ],
+            Self::Enable(id) => vec!["plugin".into(), "enable".into(), id.clone()],
+            Self::Disable(id) => vec!["plugin".into(), "disable".into(), id.clone()],
+            Self::AddMarketplace(source) => vec![
+                "plugin".into(),
+                "marketplace".into(),
+                "add".into(),
+                source.clone(),
+            ],
+            Self::RemoveMarketplace(name) => vec![
+                "plugin".into(),
+                "marketplace".into(),
+                "remove".into(),
+                name.clone(),
+            ],
+        };
+        args.push("--json".into());
+        if let (Self::Install(_), Some(sha256)) = (self, accept) {
+            args.push("--accept-command".into());
+            args.push(sha256.to_string());
+        }
+        args
+    }
+}
+
+/// The installed plugins in `plugin list --json`'s answer, built-ins left
+/// out.
+pub fn parse_installed(json: &Value) -> Vec<Installed> {
+    json.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|plugin| {
+            let id = plugin["id"].as_str()?;
+            (!builtin(id)).then(|| Installed {
+                id: id.to_string(),
+                version: plugin["version"].as_str().map(str::to_string),
+                enabled: plugin["enabled"].as_bool().unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
+/// The offered plugins in `plugin list --json --available`'s `available`.
+pub fn parse_available(json: &Value) -> Vec<Available> {
+    json.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|plugin| {
+            let id = plugin["pluginId"].as_str()?;
+            (!builtin(id)).then(|| Available {
+                id: id.to_string(),
+                description: plugin["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                installs: plugin["installCount"].as_u64(),
+            })
+        })
+        .collect()
+}
+
+/// The marketplaces in `plugin marketplace list --json`'s answer.
+pub fn parse_marketplaces(json: &Value) -> Vec<Marketplace> {
+    json.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|market| {
+            let name = market["name"].as_str()?.to_string();
+            let source = ["repo", "url", "path"]
+                .iter()
+                .find_map(|key| market[*key].as_str())
+                .unwrap_or_default()
+                .to_string();
+            Some(Marketplace { name, source })
+        })
+        .collect()
+}
+
+/// A change's answer: `stdout`'s last line is its JSON result. `ok` is
+/// whether `claude` exited well.
+pub fn parse_outcome(stdout: &str, ok: bool) -> Outcome {
+    let last = stdout.lines().rev().find(|line| !line.trim().is_empty());
+    let Some(json) = last.and_then(|line| serde_json::from_str::<Value>(line).ok()) else {
+        let text = stdout.trim();
+        return if ok {
+            Outcome::Done(text.to_string())
+        } else {
+            Outcome::Failed(text.to_string())
+        };
+    };
+    let message = json["message"].as_str().unwrap_or_default().to_string();
+    let shown = &json["shownCommand"];
+    if let Some(sha256) = shown["sha256"].as_str() {
+        let command = match &shown["command"] {
+            Value::String(command) => command.clone(),
+            Value::Array(parts) => parts
+                .iter()
+                .map(|part| {
+                    part.as_str()
+                        .map_or_else(|| part.to_string(), str::to_string)
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+            Value::Null => message.clone(),
+            other => other.to_string(),
+        };
+        return Outcome::Confirm {
+            command,
+            sha256: sha256.to_string(),
+        };
+    }
+    if ok && json["outcome"] == "ok" {
+        Outcome::Done(message)
+    } else {
+        Outcome::Failed(message)
+    }
+}
+
+/// The offered plugins whose name, marketplace or description holds every
+/// word of `query`, not installed yet, at most [`SEARCH_LIMIT`]: a name
+/// match first, then the most installed.
+pub fn search<'a>(catalog: &'a Catalog, query: &str) -> Vec<&'a Available> {
+    let words: Vec<String> = query
+        .split_whitespace()
+        .map(|word| word.to_lowercase())
+        .collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut found: Vec<(bool, &Available)> = catalog
+        .available
+        .iter()
+        .filter(|plugin| !catalog.installed.iter().any(|i| i.id == plugin.id))
+        .filter_map(|plugin| {
+            let id = plugin.id.to_lowercase();
+            let text = format!("{id} {}", plugin.description.to_lowercase());
+            words
+                .iter()
+                .all(|word| text.contains(word.as_str()))
+                .then(|| (words.iter().all(|word| id.contains(word.as_str())), plugin))
+        })
+        .collect();
+    found.sort_by(|(a_name, a), (b_name, b)| {
+        b_name
+            .cmp(a_name)
+            .then(b.installs.unwrap_or(0).cmp(&a.installs.unwrap_or(0)))
+            .then(a.id.cmp(&b.id))
+    });
+    found
+        .into_iter()
+        .take(SEARCH_LIMIT)
+        .map(|(_, plugin)| plugin)
+        .collect()
+}
+
+/// `claude` with `args`, run with `profile`'s folders; whether it exited
+/// well and what it printed, `None` when it can't start or runs past
+/// `deadline`.
+fn run(profile: &Profile, args: &[String], deadline: Duration) -> Option<(bool, String)> {
+    let program = pi_rpc::claude::program()?;
+    let mut claude = pi_rpc::command(program);
+    claude
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .env("PATH", pi_rpc::child_path())
+        .envs(profile.env());
+    pi_rpc::output_within(&mut claude, deadline)
+}
+
+/// What `profile` has installed, offers and reads from; the error says why
+/// it could not be read.
+pub fn read(profile: &Profile) -> Result<Catalog, String> {
+    let lists = |args: &[&str]| -> Result<Value, String> {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        let (ok, out) = run(profile, &args, READ_DEADLINE)
+            .ok_or_else(|| "claude did not answer".to_string())?;
+        if !ok {
+            return Err(out.trim().to_string());
+        }
+        serde_json::from_str(&out).map_err(|error| error.to_string())
+    };
+    let plugins = lists(&["plugin", "list", "--json", "--available"])?;
+    let markets = lists(&["plugin", "marketplace", "list", "--json"])?;
+    Ok(Catalog {
+        installed: parse_installed(&plugins["installed"]),
+        available: parse_available(&plugins["available"]),
+        marketplaces: parse_marketplaces(&markets),
+    })
+}
+
+/// Make `change` to `profile`, accepting the shown command whose `sha256`
+/// the person accepted, if any.
+pub fn apply(profile: &Profile, change: &Change, accept: Option<&str>) -> Outcome {
+    match run(profile, &change.args(accept), CHANGE_DEADLINE) {
+        Some((ok, out)) => parse_outcome(&out, ok),
+        None => Outcome::Failed("claude did not answer".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn changes_run_with_json_and_never_accept_blindly() {
+        let id = "godot-prompter@claude-community".to_string();
+        assert_eq!(
+            Change::Install(id.clone()).args(None),
+            [
+                "plugin",
+                "install",
+                "godot-prompter@claude-community",
+                "--json"
+            ]
+        );
+        assert_eq!(
+            Change::Install(id.clone()).args(Some("abc")),
+            [
+                "plugin",
+                "install",
+                "godot-prompter@claude-community",
+                "--json",
+                "--accept-command",
+                "abc"
+            ]
+        );
+        assert_eq!(
+            Change::Uninstall(id.clone()).args(None),
+            [
+                "plugin",
+                "uninstall",
+                "godot-prompter@claude-community",
+                "--keep-data",
+                "--json"
+            ]
+        );
+        assert_eq!(
+            Change::Enable(id.clone()).args(None),
+            [
+                "plugin",
+                "enable",
+                "godot-prompter@claude-community",
+                "--json"
+            ]
+        );
+        assert_eq!(
+            Change::Disable(id).args(None),
+            [
+                "plugin",
+                "disable",
+                "godot-prompter@claude-community",
+                "--json"
+            ]
+        );
+        assert_eq!(
+            Change::AddMarketplace("anthropics/claude-plugins-community".into()).args(None),
+            [
+                "plugin",
+                "marketplace",
+                "add",
+                "anthropics/claude-plugins-community",
+                "--json"
+            ]
+        );
+        assert_eq!(
+            Change::RemoveMarketplace("claude-community".into()).args(Some("ignored")),
+            [
+                "plugin",
+                "marketplace",
+                "remove",
+                "claude-community",
+                "--json"
+            ]
+        );
+        for change in [
+            Change::Install("a@b".into()),
+            Change::Uninstall("a@b".into()),
+            Change::AddMarketplace("a/b".into()),
+        ] {
+            assert!(
+                !change
+                    .args(None)
+                    .iter()
+                    .any(|arg| arg == "-y" || arg == "--yes")
+            );
+        }
+    }
+
+    /// The answers of claude 2.1.337, built-in plugins left out.
+    #[test]
+    fn lists_are_read_from_claudes_answers() {
+        let installed = json!([
+            {"id": "cc-plugin-verbs@builtin", "version": "1", "scope": "user", "enabled": true},
+            {"id": "godot-prompter@claude-community", "version": "1.13.1", "scope": "user", "enabled": true},
+            {"id": "playwright@claude-plugins-official", "scope": "user", "enabled": false}
+        ]);
+        assert_eq!(
+            parse_installed(&installed),
+            [
+                Installed {
+                    id: "godot-prompter@claude-community".into(),
+                    version: Some("1.13.1".into()),
+                    enabled: true
+                },
+                Installed {
+                    id: "playwright@claude-plugins-official".into(),
+                    version: None,
+                    enabled: false
+                }
+            ]
+        );
+        let available = json!([
+            {"pluginId": "brag@brag", "name": "brag", "description": "Launch video", "marketplaceName": "brag", "source": "./"},
+            {"pluginId": "x@claude-plugins-official", "name": "x", "description": "X", "installCount": 3583, "source": {"source": "url"}}
+        ]);
+        assert_eq!(
+            parse_available(&available),
+            [
+                Available {
+                    id: "brag@brag".into(),
+                    description: "Launch video".into(),
+                    installs: None
+                },
+                Available {
+                    id: "x@claude-plugins-official".into(),
+                    description: "X".into(),
+                    installs: Some(3583)
+                }
+            ]
+        );
+        let markets = json!([
+            {"name": "claude-community", "source": "github", "repo": "anthropics/claude-plugins-community", "installLocation": "C:\\x"},
+            {"name": "local", "source": "directory", "path": "C:\\market", "installLocation": "C:\\market"}
+        ]);
+        assert_eq!(
+            parse_marketplaces(&markets),
+            [
+                Marketplace {
+                    name: "claude-community".into(),
+                    source: "anthropics/claude-plugins-community".into()
+                },
+                Marketplace {
+                    name: "local".into(),
+                    source: "C:\\market".into()
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn a_changes_answer_says_how_it_went() {
+        assert_eq!(
+            parse_outcome(
+                "{\"command\":\"install\",\"outcome\":\"ok\",\"message\":\"Successfully installed plugin\"}\n",
+                true
+            ),
+            Outcome::Done("Successfully installed plugin".into())
+        );
+        assert_eq!(
+            parse_outcome(
+                "{\"command\":\"install\",\"outcome\":\"failed\",\"message\":\"Plugin \\\"nope\\\" not found\",\"failureCode\":\"not_found\"}\n",
+                false
+            ),
+            Outcome::Failed("Plugin \"nope\" not found".into())
+        );
+        // marketplace add prints progress first; its result is the last line.
+        assert_eq!(
+            parse_outcome(
+                "Cloning…\n{\"command\":\"marketplace-add\",\"outcome\":\"ok\",\"message\":\"Added\"}",
+                true
+            ),
+            Outcome::Done("Added".into())
+        );
+        assert_eq!(
+            parse_outcome(
+                "{\"outcome\":\"failed\",\"message\":\"confirm\",\"shownCommand\":{\"kind\":\"command\",\"command\":\"npx thing\",\"sha256\":\"f00\"}}",
+                false
+            ),
+            Outcome::Confirm {
+                command: "npx thing".into(),
+                sha256: "f00".into()
+            }
+        );
+        assert_eq!(
+            parse_outcome("not json", false),
+            Outcome::Failed("not json".into())
+        );
+    }
+
+    #[test]
+    fn search_finds_what_is_not_installed_names_first() {
+        let catalog = Catalog {
+            installed: vec![Installed {
+                id: "godot-prompter@claude-community".into(),
+                version: None,
+                enabled: true,
+            }],
+            available: vec![
+                Available {
+                    id: "godot-prompter@claude-community".into(),
+                    description: "Godot skills".into(),
+                    installs: Some(9),
+                },
+                Available {
+                    id: "scene-helper@m".into(),
+                    description: "Helps with Godot scenes".into(),
+                    installs: Some(500),
+                },
+                Available {
+                    id: "godot-lsp-bridge@claude-community".into(),
+                    description: "GDScript LSP".into(),
+                    installs: None,
+                },
+                Available {
+                    id: "unity@m".into(),
+                    description: "Unity".into(),
+                    installs: Some(1000),
+                },
+            ],
+            marketplaces: Vec::new(),
+        };
+        let ids = |query: &str| -> Vec<String> {
+            search(&catalog, query)
+                .into_iter()
+                .map(|plugin| plugin.id.clone())
+                .collect()
+        };
+        assert_eq!(
+            ids("Godot"),
+            ["godot-lsp-bridge@claude-community", "scene-helper@m"]
+        );
+        assert_eq!(ids("godot lsp"), ["godot-lsp-bridge@claude-community"]);
+        assert!(ids("   ").is_empty());
+        assert_eq!(split_id("a@b@c"), ("a@b", "c"));
+    }
+}
