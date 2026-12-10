@@ -3956,5 +3956,6 @@
   "poly.failed": "Poly no pudo responder ({})",
   "poly.missing": "{} no está configurado en esta computadora, así que Poly no puede responder con él. Configuralo en Configuración, o abrí una pestaña con el otro motor y preguntá desde ahí.",
   "poly.no_answer": "Poly no recibió respuesta a tiempo. Probá de nuevo.",
-  "poly.title": "Poly"
+  "poly.title": "Poly",
+  "poly.cost": "Cada pregunta consume tokens de {}: dos llamadas al modelo, de tu plan o proveedor como cualquier prompt."
 }

@@ -205,6 +205,7 @@ fn gentle_prefix() -> Option<PathBuf> {
 impl Render for PolyView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.task.is_some();
+        let cost = language::text(cx, "poly.cost").replace("{}", engine_name(&self.engine));
         let subtitle = language::text(cx, "poly.subtitle").replace("{}", engine_name(&self.engine));
         let rows: Vec<AnyElement> = if self.exchanges.is_empty() {
             vec![
@@ -344,6 +345,17 @@ impl Render for PolyView {
                                     cx.listener(|this, _, window, cx| this.submit(window, cx)),
                                 ),
                         ),
+                )
+                .child(
+                    // Every question is two model calls on the engine's
+                    // plan or provider, so the screen says so.
+                    div()
+                        .flex_none()
+                        .px_4()
+                        .pb_2()
+                        .text_xs()
+                        .text_color(ui::muted())
+                        .child(cost),
                 ),
         ))
     }

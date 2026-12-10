@@ -3956,5 +3956,6 @@
   "poly.failed": "Poly could not answer ({})",
   "poly.missing": "{} is not set up on this computer, so Poly cannot answer with it. Set it up in Configuration, or open a tab on the other engine and ask from there.",
   "poly.no_answer": "Poly got no answer in time. Try again.",
-  "poly.title": "Poly"
+  "poly.title": "Poly",
+  "poly.cost": "Each question uses tokens from {}: two model calls, on your plan or provider like any prompt."
 }
