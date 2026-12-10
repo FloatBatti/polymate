@@ -72,6 +72,8 @@ actions!(
         CopyPath,
         CopyRelativePath,
         RevealInFinder,
+        NewAgentHere,
+        NewTerminalHere,
         NewFile,
         NewFolder,
         Rename,
@@ -619,7 +621,9 @@ impl FileTreeView {
 
     /// Point Changes and Branches at the work tree of `cwd`, the focused
     /// tab's folder: another worktree of the root's repository when the tab
-    /// works in one, else the root's; the root itself when it is in no
+    /// works in one; the tab's own repository when it is another one inside
+    /// the root (a workspace holding several repositories) or the root is in
+    /// none; else the root's. The root itself when neither is in a
     /// repository, so they never stay on another machine's repository shown
     /// before. A newer folder replaces one still resolving.
     pub fn follow_cwd(&mut self, cwd: PathBuf, cx: &mut Context<Self>) {
@@ -633,17 +637,16 @@ impl FileTreeView {
             let (toplevel, other) = cx
                 .background_executor()
                 .spawn(async move {
-                    let Some(toplevel) = known.or_else(|| git::toplevel(&Folder::here(&root)))
-                    else {
-                        return (Folder::here(root), false);
+                    let root_top = known.or_else(|| git::toplevel(&Folder::here(&root)));
+                    let elsewhere = cwd != root;
+                    let other = match (&root_top, elsewhere) {
+                        (Some(top), true) => git::other_worktree_at(top, &cwd),
+                        _ => None,
                     };
-                    let other = (cwd != root)
-                        .then(|| git::other_worktree_at(&toplevel, &cwd))
+                    let cwd_top = (elsewhere && other.is_none())
+                        .then(|| git::toplevel(&Folder::here(&cwd)))
                         .flatten();
-                    match other {
-                        Some(tree) => (toplevel.at(tree), true),
-                        None => (toplevel, false),
-                    }
+                    tree_to_follow(&root, root_top, other, cwd_top)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -1249,6 +1252,32 @@ impl FileTreeView {
                 None => cx.emit(FileTreeEvent::OpenInNewTab(path)),
             }
         }
+    }
+
+    /// The folder the menu's "here" entries work in: the selected folder,
+    /// or the selected file's.
+    fn target_folder(&self) -> PathBuf {
+        let (path, is_dir) = self.target();
+        if is_dir {
+            return path;
+        }
+        path.parent()
+            .map_or_else(|| self.root.clone(), Path::to_path_buf)
+    }
+
+    fn new_agent_here(&mut self, _: &NewAgentHere, window: &mut Window, cx: &mut Context<Self>) {
+        let cwd = self.target_folder();
+        window.dispatch_action(Box::new(crate::shared::pane::OpenAgentAt { cwd }), cx);
+    }
+
+    fn new_terminal_here(
+        &mut self,
+        _: &NewTerminalHere,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cwd = self.target_folder();
+        window.dispatch_action(Box::new(crate::shared::pane::OpenTerminalAt { cwd }), cx);
     }
 
     fn open_with_default_app(
@@ -1965,6 +1994,8 @@ impl FileTreeView {
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::open_to_side))
             .on_action(cx.listener(Self::open_in_new_tab))
+            .on_action(cx.listener(Self::new_agent_here))
+            .on_action(cx.listener(Self::new_terminal_here))
             .on_action(cx.listener(Self::open_with_default_app))
             .on_action(cx.listener(Self::insert_path))
             .on_action(cx.listener(Self::copy_path))
@@ -2054,6 +2085,20 @@ impl FileTreeView {
                     Box::new(OpenWithDefaultApp),
                 ))
         };
+        // A tab working in this folder: one workspace can hold several
+        // repositories, each tab in its own.
+        let menu = menu
+            .separator()
+            .item(item(
+                "files.tree.menu_agent_here",
+                IconName::Bot,
+                Box::new(NewAgentHere),
+            ))
+            .item(item(
+                "files.tree.menu_terminal_here",
+                IconName::Terminal,
+                Box::new(NewTerminalHere),
+            ));
         let menu = menu
             .separator()
             .item(item(
@@ -2747,6 +2792,121 @@ mod show_ignored_tests {
         assert_eq!(settings["showIgnoredFiles"], false);
         assert_eq!(settings["theme"], "Studio");
         assert_eq!(settings["other"]["value"], 3);
+    }
+}
+
+/// What Changes and Branches show for the tab in front, in a
+/// workspace at `root` ([`FileTreeView::follow_cwd`]), and whether it is
+/// another work tree than the root's (named in their header): `other`, the
+/// root repository's worktree the tab is in; `cwd_top`, the repository the
+/// tab's folder is in, when looked up. The tab's own repository wins when
+/// the root is in none, or when it is a repository nested inside the root.
+fn tree_to_follow(
+    root: &Path,
+    root_top: Option<Folder>,
+    other: Option<PathBuf>,
+    cwd_top: Option<Folder>,
+) -> (Folder, bool) {
+    match (root_top, other, cwd_top) {
+        (Some(top), Some(tree), _) => (top.at(tree), true),
+        (None, _, Some(tab)) => (tab, true),
+        (Some(top), None, Some(tab)) if tab != top && inside(root, &tab) => (tab, true),
+        (Some(top), _, _) => (top, false),
+        (None, _, None) => (Folder::here(root), false),
+    }
+}
+
+/// Whether `folder` is `root` or below it; letter case aside where the
+/// file system ignores it.
+fn inside(root: &Path, folder: &Path) -> bool {
+    let fold = |path: &Path| {
+        let text = path.to_string_lossy().replace('\\', "/");
+        let text = text.trim_end_matches('/').to_string();
+        if cfg!(any(windows, target_os = "macos")) {
+            text.to_lowercase()
+        } else {
+            text
+        }
+    };
+    let (root, folder) = (fold(root), fold(folder));
+    folder == root || folder.starts_with(&format!("{root}/"))
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use std::path::{Path, PathBuf};
+
+    use super::{inside, tree_to_follow};
+    use crate::features::git::Folder;
+
+    fn here(path: &str) -> Folder {
+        Folder::here(PathBuf::from(path))
+    }
+
+    /// A workspace holding several repositories (and in none itself):
+    /// Git follows the repository of the tab in front.
+    #[test]
+    fn a_root_in_no_repository_follows_the_tab_repository() {
+        let (shown, other) = tree_to_follow(
+            Path::new("/work/repos"),
+            None,
+            None,
+            Some(here("/work/repos/api")),
+        );
+        assert_eq!((shown, other), (here("/work/repos/api"), true));
+    }
+
+    /// A tab outside any repository, in such a workspace: the root, as
+    /// before.
+    #[test]
+    fn no_repository_anywhere_keeps_the_root() {
+        let (shown, other) = tree_to_follow(Path::new("/work/repos"), None, None, None);
+        assert_eq!((shown, other), (here("/work/repos"), false));
+    }
+
+    /// A repository nested inside the root's own: the tab's.
+    #[test]
+    fn a_nested_repository_inside_the_root_is_followed() {
+        let (shown, other) = tree_to_follow(
+            Path::new("/work/app"),
+            Some(here("/work/app")),
+            None,
+            Some(here("/work/app/vendor/lib")),
+        );
+        assert_eq!((shown, other), (here("/work/app/vendor/lib"), true));
+    }
+
+    /// Unchanged: a tab in the root's repository shows the root's, and
+    /// one in another worktree of it shows that worktree.
+    #[test]
+    fn the_root_repository_and_its_worktrees_behave_as_before() {
+        let root = Path::new("/work/app");
+        let top = here("/work/app");
+        assert_eq!(
+            tree_to_follow(root, Some(top.clone()), None, Some(top.clone())),
+            (top.clone(), false)
+        );
+        assert_eq!(
+            tree_to_follow(
+                root,
+                Some(top.clone()),
+                Some(PathBuf::from("/work/app-feature")),
+                None
+            ),
+            (here("/work/app-feature"), true)
+        );
+        // A repository outside the root, with the root in one: the root's.
+        assert_eq!(
+            tree_to_follow(root, Some(top.clone()), None, Some(here("/elsewhere"))),
+            (top, false)
+        );
+    }
+
+    #[test]
+    fn inside_compares_whole_folder_names() {
+        assert!(inside(Path::new("/work/app"), Path::new("/work/app")));
+        assert!(inside(Path::new("/work/app"), Path::new("/work/app/lib")));
+        assert!(!inside(Path::new("/work/app"), Path::new("/work/app2")));
     }
 }
 

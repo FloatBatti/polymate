@@ -733,6 +733,42 @@ impl Workspace {
         );
     }
 
+    /// A new agent tab working in the action's folder.
+    pub(super) fn on_open_agent_at(
+        &mut self,
+        action: &OpenAgentAt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_tab(PaneKind::Agent, action.cwd.clone(), None, None, window, cx);
+    }
+
+    /// Ask for a folder, then open a new agent tab working there: one
+    /// workspace can hold several repositories, each tab in its own.
+    pub(super) fn new_tab_in_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ask_for_workspace(window, cx) {
+            return;
+        }
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(language::text(cx, "workspace.tab_in_folder.prompt").into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(cwd) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.open_tab(PaneKind::Agent, cwd, None, None, window, cx);
+            });
+        })
+        .detach();
+    }
+
     /// A terminal beside the focused pane, in `cwd`.
     pub(super) fn on_open_terminal_at(
         &mut self,
