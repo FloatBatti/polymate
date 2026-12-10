@@ -17,7 +17,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::shared::button::ActionButton;
-use gentle_core::claude_code::config_import::{self, PlannedServer, PlannedSkill, Scope, State};
+use gentle_core::claude_code::config_import::{
+    self, BringError, PlannedServer, PlannedSkill, Scope, State, Unreadable,
+};
 use gentle_core::mcp_servers::{self, Invalid, NewServer, Server, Transport};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::checkbox::Checkbox;
@@ -67,8 +69,8 @@ pub(super) struct McpUi {
     status_at: StatusAt,
     reading: Option<Task<()>>,
     /// What the user's own Claude Code has to bring into the profile, as
-    /// read (`None` while it is first read), and its reading.
-    bring: Option<Result<Bring, String>>,
+    /// read (`None` while it is read), and its reading.
+    bring: Option<Bring>,
     bring_reading: Option<Task<()>>,
     /// The servers (by scope and name) and skills picked to bring.
     picked_servers: HashSet<(Scope, String)>,
@@ -82,15 +84,16 @@ enum StatusAt {
     Bring,
 }
 
-/// The user's own Claude Code's servers and skills, against the profile's.
+/// The user's own Claude Code's servers and skills, against the profile's;
+/// each list read on its own, so one that can't be read leaves the other.
 pub(super) struct Bring {
-    servers: Vec<PlannedServer>,
-    skills: Vec<PlannedSkill>,
+    servers: Result<Vec<PlannedServer>, Unreadable>,
+    skills: Result<Vec<PlannedSkill>, Unreadable>,
 }
 
 impl Bring {
     fn is_empty(&self) -> bool {
-        self.servers.is_empty() && self.skills.is_empty()
+        matches!((&self.servers, &self.skills), (Ok(servers), Ok(skills)) if servers.is_empty() && skills.is_empty())
     }
 }
 
@@ -130,12 +133,13 @@ impl McpUi {
 
     /// The picked servers and skills that can be brought.
     fn picked(&self) -> (Vec<PlannedServer>, Vec<PlannedSkill>) {
-        let Some(Ok(bring)) = &self.bring else {
+        let Some(bring) = &self.bring else {
             return (Vec::new(), Vec::new());
         };
         let servers = bring
             .servers
             .iter()
+            .flatten()
             .filter(|s| {
                 s.state.selectable()
                     && self
@@ -147,6 +151,7 @@ impl McpUi {
         let skills = bring
             .skills
             .iter()
+            .flatten()
             .filter(|s| s.state.selectable() && self.picked_skills.contains(&s.name))
             .cloned()
             .collect();
@@ -242,18 +247,38 @@ fn claude_file(profile: &Profile) -> PathBuf {
 /// What the user's own Claude Code has to bring into `profile`: its
 /// servers (`.claude.json`) and skill folders, each against the profile's.
 /// Only reads.
-fn read_bring(profile: &Profile) -> Result<Bring, String> {
-    let servers = match claude_profile::import::source_claude_json() {
-        Some(file) => config_import::plan_server_files(&file, &claude_file(profile))
-            .map_err(|error| format!("{}: {error}", file.display()))?,
-        None => Vec::new(),
+fn read_bring(profile: &Profile) -> Bring {
+    read_bring_from(
+        claude_profile::import::source_claude_json().as_deref(),
+        claude_profile::import::source_skills().as_deref(),
+        profile,
+    )
+}
+
+/// [`read_bring`] from the user's `.claude.json` and `skills` folder given.
+fn read_bring_from(
+    source_file: Option<&Path>,
+    source_skills: Option<&Path>,
+    profile: &Profile,
+) -> Bring {
+    let servers = match source_file {
+        Some(file) => config_import::plan_server_files(file, &claude_file(profile)),
+        None => Ok(Vec::new()),
     };
-    let skills = match claude_profile::import::source_skills() {
-        Some(dir) => config_import::plan_skills(&dir, &profile.claude_dir().join("skills"))
-            .map_err(|error| format!("{}: {error}", dir.display()))?,
-        None => Vec::new(),
+    let skills = match source_skills {
+        Some(dir) => config_import::plan_skills(dir, &profile.claude_dir().join("skills")),
+        None => Ok(Vec::new()),
     };
-    Ok(Bring { servers, skills })
+    Bring { servers, skills }
+}
+
+/// The words before why a list couldn't be read: the user's own Claude
+/// Code's, or the profile's.
+fn unreadable_key(unreadable: &Unreadable) -> &'static str {
+    match unreadable {
+        Unreadable::Source(..) => "settings.mcp.bring.unreadable",
+        Unreadable::Profile(..) => "settings.mcp.bring.profile_unreadable",
+    }
 }
 
 fn parse(text: Option<&str>) -> Result<Vec<Server>, ReadError> {
@@ -280,6 +305,14 @@ enum Failure {
     Said(String),
     /// It failed and printed nothing.
     Silent,
+    /// The profile's own server `name` was removed to replace it, the new
+    /// one couldn't be added (`add`) and the profile's own couldn't be put
+    /// back (`restore`).
+    NotRestored {
+        name: String,
+        add: Box<Failure>,
+        restore: Box<Failure>,
+    },
 }
 
 /// The text a failure shows after "It didn't work:"; `None` for the
@@ -291,6 +324,7 @@ fn failure_key(failure: &Failure) -> Option<&'static str> {
         Failure::NoShell => Some("settings.mcp.no_shell"),
         Failure::NoProfile => Some("settings.plugins.no_profile"),
         Failure::Silent => Some("settings.mcp.silent"),
+        Failure::NotRestored { .. } => Some("settings.mcp.bring.not_restored"),
         Failure::Said(_) => None,
     }
 }
@@ -298,6 +332,12 @@ fn failure_key(failure: &Failure) -> Option<&'static str> {
 fn failure_reason(failure: Failure, cx: &App) -> String {
     match failure {
         Failure::Said(line) => line,
+        Failure::NotRestored { name, add, restore } => {
+            language::text(cx, "settings.mcp.bring.not_restored")
+                .replace("{name}", &name)
+                .replace("{error}", &failure_reason(*add, cx))
+                .replace("{restore}", &failure_reason(*restore, cx))
+        }
         other => failure_key(&other)
             .map(|key| language::text(cx, key))
             .unwrap_or_default(),
@@ -505,6 +545,19 @@ impl Brought {
 /// with the profile's folders, a local one in its project folder; skills
 /// are copied as folders. Blocking: call off the UI thread.
 fn bring(profile: &Profile, servers: &[PlannedServer], skills: &[PlannedSkill]) -> Brought {
+    bring_with(profile, servers, skills, |dir, args| {
+        run_claude_in(profile, dir, args)
+    })
+}
+
+/// [`bring`] with `claude` run by `run`, in the folder given (tests record
+/// it).
+fn bring_with(
+    profile: &Profile,
+    servers: &[PlannedServer],
+    skills: &[PlannedSkill],
+    mut run: impl FnMut(&Path, &[String]) -> Result<(), Failure>,
+) -> Brought {
     let mut brought = Brought::default();
     for server in servers {
         let dir = server
@@ -514,9 +567,17 @@ fn bring(profile: &Profile, servers: &[PlannedServer], skills: &[PlannedSkill]) 
         // A different one was picked to replace the profile's: if its add
         // fails, the profile's own is put back.
         let outcome = config_import::bring_server(server, server.state == State::Differs, |step| {
-            run_claude_in(profile, &dir, &step.args)
+            run(&dir, &step.args)
         })
-        .map(drop);
+        .map(drop)
+        .map_err(|error| match error {
+            BringError::Failed(failure) => failure,
+            BringError::NotRestored { name, add, restore } => Failure::NotRestored {
+                name,
+                add: Box::new(add),
+                restore: Box::new(restore),
+            },
+        });
         brought.tally(&server.name, outcome);
     }
     for skill in skills {
@@ -613,10 +674,10 @@ impl SettingsView {
                 .spawn(async move {
                     match &profile {
                         Some(profile) => read_bring(profile),
-                        None => Ok(Bring {
-                            servers: Vec::new(),
-                            skills: Vec::new(),
-                        }),
+                        None => Bring {
+                            servers: Ok(Vec::new()),
+                            skills: Ok(Vec::new()),
+                        },
                     }
                 })
                 .await;
@@ -625,20 +686,20 @@ impl SettingsView {
                 if this.mcp.profile != id {
                     return;
                 }
-                if let Ok(plan) = &plan {
-                    this.mcp.picked_servers = plan
-                        .servers
-                        .iter()
-                        .filter(|s| s.state.picked_first())
-                        .map(|s| (s.scope.clone(), s.name.clone()))
-                        .collect();
-                    this.mcp.picked_skills = plan
-                        .skills
-                        .iter()
-                        .filter(|s| s.state.picked_first())
-                        .map(|s| s.name.clone())
-                        .collect();
-                }
+                this.mcp.picked_servers = plan
+                    .servers
+                    .iter()
+                    .flatten()
+                    .filter(|s| s.state.picked_first())
+                    .map(|s| (s.scope.clone(), s.name.clone()))
+                    .collect();
+                this.mcp.picked_skills = plan
+                    .skills
+                    .iter()
+                    .flatten()
+                    .filter(|s| s.state.picked_first())
+                    .map(|s| s.name.clone())
+                    .collect();
                 this.mcp.bring = Some(plan);
                 this.mcp.bring_reading = None;
                 cx.notify();
@@ -674,6 +735,11 @@ impl SettingsView {
                 this.mcp.running = None;
                 let ok = brought.failed == 0;
                 this.mcp.note = Some((brought_text(brought, cx), ok));
+                // The plan is out of date: nothing can be brought again
+                // from it while both sides are read again.
+                this.mcp.bring = None;
+                this.mcp.picked_servers.clear();
+                this.mcp.picked_skills.clear();
                 this.read_mcp(cx);
                 cx.notify();
             });
@@ -924,9 +990,9 @@ impl SettingsView {
             ),
             language::text(cx, "settings.mcp.bring.description"),
         );
-        let plan = match &self.mcp.bring {
-            None => {
-                return head.child(
+        let Some(plan) = &self.mcp.bring else {
+            return head
+                .child(
                     h_flex()
                         .py_3()
                         .gap_2()
@@ -934,20 +1000,8 @@ impl SettingsView {
                         .text_color(ui::muted())
                         .child(Spinner::new().xsmall().color(ui::muted()))
                         .child(language::text(cx, "settings.mcp.bring.reading")),
-                );
-            }
-            Some(Err(reason)) => {
-                return head
-                    .child(note(
-                        Tone::Danger,
-                        format!(
-                            "{} {reason}",
-                            language::text(cx, "settings.mcp.bring.unreadable")
-                        ),
-                    ))
-                    .child(self.mcp_status(StatusAt::Bring));
-            }
-            Some(Ok(plan)) => plan,
+                )
+                .child(self.mcp_status(StatusAt::Bring));
         };
         if plan.is_empty() {
             return head
@@ -962,7 +1016,7 @@ impl SettingsView {
         }
         let global = language::text(cx, "settings.mcp.bring.global");
         let mut servers = v_flex();
-        for (index, server) in plan.servers.iter().enumerate() {
+        for (index, server) in plan.servers.iter().flatten().enumerate() {
             let scope = server.scope.folder().unwrap_or(&global).to_string();
             let key = (server.scope.clone(), server.name.clone());
             let picked = self.mcp.picked_servers.contains(&key);
@@ -987,7 +1041,7 @@ impl SettingsView {
             ));
         }
         let mut skills = v_flex();
-        for (index, skill) in plan.skills.iter().enumerate() {
+        for (index, skill) in plan.skills.iter().flatten().enumerate() {
             let name = skill.name.clone();
             let picked = self.mcp.picked_skills.contains(&name);
             let control = bring_control(
@@ -1006,7 +1060,12 @@ impl SettingsView {
             );
             skills = skills.child(setting(skill.name.clone(), None, control));
         }
-        let list = |title: &'static str, rows: Div, empty: bool, cx: &mut Context<Self>| {
+        // A list's rows, "None." when it has none, or why it couldn't be
+        // read (the other list still shows).
+        let list = |title: &'static str,
+                    rows: Div,
+                    read: Result<bool, &Unreadable>,
+                    cx: &mut Context<Self>| {
             v_flex()
                 .pt_2()
                 .child(
@@ -1016,14 +1075,20 @@ impl SettingsView {
                         .text_color(ui::muted())
                         .child(language::text(cx, title)),
                 )
-                .child(if empty {
-                    div()
+                .child(match read {
+                    Err(unreadable) => div().py_2().child(note(
+                        Tone::Danger,
+                        format!(
+                            "{} {unreadable}",
+                            language::text(cx, unreadable_key(unreadable))
+                        ),
+                    )),
+                    Ok(true) => div()
                         .py_2()
                         .text_xs()
                         .text_color(ui::muted())
-                        .child(language::text(cx, "settings.mcp.bring.none"))
-                } else {
-                    rows
+                        .child(language::text(cx, "settings.mcp.bring.none")),
+                    Ok(false) => rows,
                 })
         };
         let none_picked = {
@@ -1033,13 +1098,13 @@ impl SettingsView {
         head.child(list(
             "settings.mcp.bring.servers",
             servers,
-            plan.servers.is_empty(),
+            plan.servers.as_ref().map(Vec::is_empty),
             cx,
         ))
         .child(list(
             "settings.mcp.bring.skills",
             skills,
-            plan.skills.is_empty(),
+            plan.skills.as_ref().map(Vec::is_empty),
             cx,
         ))
         .child(
@@ -1307,6 +1372,8 @@ fn state_key(state: State) -> &'static str {
         State::Same => "settings.mcp.bring.same",
         State::Differs => "settings.mcp.bring.differs",
         State::FolderGone => "settings.mcp.bring.folder_gone",
+        State::Linked => "settings.mcp.bring.linked",
+        State::LinkedInProfile => "settings.mcp.bring.linked_in_profile",
     }
 }
 
@@ -1349,12 +1416,14 @@ fn invalid_key(invalid: Invalid) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     use super::{
-        Brought, Failure, ReadError, bring, failure_key, invalid_key, needs_cmd_in, parse,
-        state_key,
+        Brought, Failure, ReadError, bring, bring_with, claude_file, failure_key, invalid_key,
+        needs_cmd_in, parse, read_bring_from, state_key, unreadable_key,
     };
     use crate::features::claude_profile::Profile;
-    use gentle_core::claude_code::config_import::{self, State};
+    use gentle_core::claude_code::config_import::{self, Scope, State, Unreadable};
     use gentle_core::mcp_servers::Invalid;
 
     /// Only a batch file starts through cmd.exe: by its extension, or by the
@@ -1413,6 +1482,11 @@ mod tests {
                 Failure::NoShell,
                 Failure::NoProfile,
                 Failure::Silent,
+                Failure::NotRestored {
+                    name: "x".into(),
+                    add: Box::new(Failure::Silent),
+                    restore: Box::new(Failure::Silent),
+                },
             ]
             .iter()
             .map(|failure| failure_key(failure).expect("worded")),
@@ -1428,15 +1502,23 @@ mod tests {
             "settings.mcp.headers_hint",
         ]);
         keys.extend(
-            [State::New, State::Same, State::Differs, State::FolderGone]
-                .into_iter()
-                .map(state_key),
+            [
+                State::New,
+                State::Same,
+                State::Differs,
+                State::FolderGone,
+                State::Linked,
+                State::LinkedInProfile,
+            ]
+            .into_iter()
+            .map(state_key),
         );
         keys.extend([
             "settings.mcp.bring.title",
             "settings.mcp.bring.description",
             "settings.mcp.bring.reading",
             "settings.mcp.bring.unreadable",
+            "settings.mcp.bring.profile_unreadable",
             "settings.mcp.bring.empty",
             "settings.mcp.bring.servers",
             "settings.mcp.bring.skills",
@@ -1473,7 +1555,168 @@ mod tests {
                 text("settings.mcp.bring.differs"),
                 text("settings.mcp.bring.new")
             );
+            // A server that couldn't be put back is named, with both whys.
+            let lost = text("settings.mcp.bring.not_restored");
+            for part in ["{name}", "{error}", "{restore}"] {
+                assert!(lost.contains(part), "{lang} {part}");
+            }
+            // Whose files couldn't be read is said apart.
+            assert_ne!(
+                text("settings.mcp.bring.unreadable"),
+                text("settings.mcp.bring.profile_unreadable")
+            );
         }
+    }
+
+    /// A profile of its own under a fresh temporary folder.
+    fn profile_at(name: &str) -> (PathBuf, Profile) {
+        let root = std::env::temp_dir().join(format!("polymate-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let profile = Profile::at(&root.join("profiles"), "work").unwrap();
+        std::fs::create_dir_all(profile.claude_dir()).unwrap();
+        (root, profile)
+    }
+
+    /// A server of the profile that couldn't be read says so in its own
+    /// list, with the profile's path; the skills still list. One the user's
+    /// own Claude Code can't give says it is the user's.
+    #[test]
+    fn each_list_says_whose_files_it_couldnt_read() {
+        let (root, profile) = profile_at("bring-read");
+        let source = root.join("user/.claude.json");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, r#"{"mcpServers":{"a":{"command":"x"}}}"#).unwrap();
+        let skills = root.join("user/skills");
+        std::fs::create_dir_all(skills.join("tool")).unwrap();
+        std::fs::write(skills.join("tool/SKILL.md"), "tool").unwrap();
+        std::fs::write(claude_file(&profile), "{ broken").unwrap();
+
+        let bring = read_bring_from(Some(&source), Some(&skills), &profile);
+        let Err(unreadable) = &bring.servers else {
+            panic!("the profile's file is broken");
+        };
+        assert!(
+            matches!(unreadable, Unreadable::Profile(path, _) if *path == claude_file(&profile))
+        );
+        assert_eq!(
+            unreadable_key(unreadable),
+            "settings.mcp.bring.profile_unreadable"
+        );
+        assert!(
+            unreadable
+                .to_string()
+                .contains(&claude_file(&profile).display().to_string())
+        );
+        let listed: Vec<String> = bring
+            .skills
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        assert_eq!(listed, ["tool"]);
+        assert!(!bring.is_empty());
+
+        // The user's own file broken: theirs, and the skills still list.
+        std::fs::write(claude_file(&profile), "{}").unwrap();
+        std::fs::write(&source, "{ broken").unwrap();
+        let bring = read_bring_from(Some(&source), Some(&skills), &profile);
+        let Err(unreadable) = &bring.servers else {
+            panic!("the user's file is broken");
+        };
+        assert!(matches!(unreadable, Unreadable::Source(path, _) if path == &source));
+        assert_eq!(unreadable_key(unreadable), "settings.mcp.bring.unreadable");
+        assert!(bring.skills.is_ok());
+
+        // The user's skills unreadable (a file where the folder goes): the
+        // servers still list.
+        std::fs::write(&source, r#"{"mcpServers":{"a":{"command":"x"}}}"#).unwrap();
+        let bring = read_bring_from(Some(&source), Some(&source), &profile);
+        assert_eq!(bring.servers.as_ref().map(Vec::len).ok(), Some(1));
+        assert!(matches!(&bring.skills, Err(Unreadable::Source(..))));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A local server's `claude` runs in its project folder, a user one in
+    /// the profile's folder; a different one is replaced (removed, then
+    /// added), and one that can't be put back says so, naming it.
+    #[test]
+    fn each_server_runs_claude_in_its_scopes_folder_and_replaces_a_different_one() {
+        let (root, profile) = profile_at("bring-servers");
+        let game = root.join("game").to_string_lossy().into_owned();
+        let source = serde_json::json!({
+            "mcpServers": {
+                "fresh": {"command": "a"},
+                "changed": {"command": "node", "args": ["v2.js"]}
+            },
+            "projects": {game.clone(): {"mcpServers": {"unity": {"command": "uvx"}}}}
+        });
+        let theirs = serde_json::json!({
+            "mcpServers": {"changed": {"command": "node", "args": ["v1.js"]}}
+        });
+        let plan = config_import::plan_servers(&source, &theirs, |_| true);
+        let states: Vec<(&str, State)> = plan.iter().map(|s| (s.name.as_str(), s.state)).collect();
+        assert_eq!(
+            states,
+            [
+                ("changed", State::Differs),
+                ("fresh", State::New),
+                ("unity", State::New)
+            ]
+        );
+        assert_eq!(plan[2].scope, Scope::Local(game.clone()));
+
+        let mut runs: Vec<(PathBuf, Vec<String>)> = Vec::new();
+        let brought = bring_with(&profile, &plan, &[], |dir: &Path, args: &[String]| {
+            runs.push((dir.to_path_buf(), args.to_vec()));
+            Ok(())
+        });
+        assert_eq!((brought.copied, brought.failed), (3, 0));
+        let seen: Vec<(PathBuf, &str, &str, &str)> = runs
+            .iter()
+            .map(|(dir, args)| {
+                (
+                    dir.clone(),
+                    args[1].as_str(),
+                    args[3].as_str(),
+                    args[5].as_str(),
+                )
+            })
+            .collect();
+        let home = profile.claude_dir();
+        assert_eq!(
+            seen,
+            [
+                (home.clone(), "remove", "user", "changed"),
+                (home.clone(), "add-json", "user", "changed"),
+                (home.clone(), "add-json", "user", "fresh"),
+                (PathBuf::from(&game), "add-json", "local", "unity"),
+            ]
+        );
+
+        // The add and the put-back both fail: named, both reasons kept.
+        let mut count = 0;
+        let brought = bring_with(&profile, &plan[..1], &[], |_: &Path, _: &[String]| {
+            count += 1;
+            match count {
+                1 => Ok(()),
+                2 => Err(Failure::Said("add failed".into())),
+                _ => Err(Failure::Said("put back failed".into())),
+            }
+        });
+        assert_eq!(brought.failed, 1);
+        assert_eq!(
+            brought.error,
+            Some((
+                "changed".to_string(),
+                Failure::NotRestored {
+                    name: "changed".into(),
+                    add: Box::new(Failure::Said("add failed".into())),
+                    restore: Box::new(Failure::Said("put back failed".into())),
+                }
+            ))
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Picked skills are copied into the profile (a different one

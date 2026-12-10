@@ -73,6 +73,12 @@ pub enum State {
     /// A server of a project folder that no longer exists: it can't be
     /// brought, as `--scope local` needs to run in that folder.
     FolderGone,
+    /// A skill that is a symbolic link (or a Windows junction) in the
+    /// user's Claude Code: never followed, so never brought.
+    Linked,
+    /// A skill that is a symbolic link (or a Windows junction) in the
+    /// profile: never replaced.
+    LinkedInProfile,
 }
 
 impl State {
@@ -229,10 +235,29 @@ pub fn read_config(file: &Path) -> io::Result<Value> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
+/// What couldn't be read while planning, and on which side.
+#[derive(Debug)]
+pub enum Unreadable {
+    /// The user's own Claude Code: the path, and why.
+    Source(PathBuf, io::Error),
+    /// The profile's: the path, and why.
+    Profile(PathBuf, io::Error),
+}
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Unreadable::Source(path, error) | Unreadable::Profile(path, error)) = self;
+        write!(f, "{}: {error}", path.display())
+    }
+}
+
 /// [`plan_servers`] for the files `source` and `profile`; a project folder
 /// counts as there when it is a folder on this computer.
-pub fn plan_server_files(source: &Path, profile: &Path) -> io::Result<Vec<PlannedServer>> {
-    let (source, profile) = (read_config(source)?, read_config(profile)?);
+pub fn plan_server_files(source: &Path, profile: &Path) -> Result<Vec<PlannedServer>, Unreadable> {
+    let source =
+        read_config(source).map_err(|error| Unreadable::Source(source.to_path_buf(), error))?;
+    let profile =
+        read_config(profile).map_err(|error| Unreadable::Profile(profile.to_path_buf(), error))?;
     Ok(plan_servers(&source, &profile, |folder| {
         Path::new(folder).is_dir()
     }))
@@ -291,28 +316,48 @@ pub fn remove_args(server: &PlannedServer) -> Vec<String> {
     .to_vec()
 }
 
+/// Why [`bring_server`] failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BringError<E> {
+    /// A run failed; the profile's servers are as they were (a replaced one
+    /// put back).
+    Failed(E),
+    /// The profile's own server `name` was removed, the new one couldn't be
+    /// added (`add`) and the profile's own couldn't be put back
+    /// (`restore`): the profile no longer has it.
+    NotRestored { name: String, add: E, restore: E },
+}
+
 /// Bring `server` into the profile through `run`: a new one is added; a
 /// different one, only when `replace`, is removed from the profile and then
 /// added, and if that add fails the profile's own entry is added back (in
-/// the same scope) before the add's failure is returned. `Ok(false)` when
-/// there was nothing to do.
+/// the same scope) before the add's failure is returned; if that fails too,
+/// [`BringError::NotRestored`] says so. `Ok(false)` when there was nothing
+/// to do.
 pub fn bring_server<E>(
     server: &PlannedServer,
     replace: bool,
     mut run: impl FnMut(&Step) -> Result<(), E>,
-) -> Result<bool, E> {
+) -> Result<bool, BringError<E>> {
     let add = add_step(&server.name, &server.scope, &server.entry);
     match server.state {
-        State::New => run(&add).map(|()| true),
+        State::New => run(&add).map(|()| true).map_err(BringError::Failed),
         State::Differs if replace => {
             run(&Step {
                 args: remove_args(server),
-            })?;
+            })
+            .map_err(BringError::Failed)?;
             if let Err(error) = run(&add) {
-                if let Some(theirs) = &server.theirs {
-                    let _ = run(&add_step(&server.name, &server.scope, theirs));
+                if let Some(theirs) = &server.theirs
+                    && let Err(restore) = run(&add_step(&server.name, &server.scope, theirs))
+                {
+                    return Err(BringError::NotRestored {
+                        name: server.name.clone(),
+                        add: error,
+                        restore,
+                    });
                 }
-                return Err(error);
+                return Err(BringError::Failed(error));
             }
             Ok(true)
         }
@@ -326,7 +371,8 @@ pub struct PlannedSkill {
     pub name: String,
     pub source: PathBuf,
     pub target: PathBuf,
-    /// [`State::New`], [`State::Same`] or [`State::Differs`].
+    /// [`State::New`], [`State::Same`], [`State::Differs`],
+    /// [`State::Linked`] or [`State::LinkedInProfile`].
     pub state: State,
 }
 
@@ -358,15 +404,28 @@ fn tree(dir: &Path) -> io::Result<Vec<(PathBuf, bool)>> {
     Ok(out)
 }
 
-/// Whether `a` and `b` hold the same files and folders with the same
-/// contents (symbolic links left out).
-fn same_tree(a: &Path, b: &Path) -> io::Result<bool> {
-    let (left, right) = (tree(a)?, tree(b)?);
+/// Whether `a` (the user's) and `b` (the profile's) hold the same files and
+/// folders with the same contents (symbolic links left out).
+fn same_tree(a: &Path, b: &Path) -> Result<bool, Unreadable> {
+    let source = |path: &Path| {
+        let path = path.to_path_buf();
+        move |error| Unreadable::Source(path, error)
+    };
+    let profile = |path: &Path| {
+        let path = path.to_path_buf();
+        move |error| Unreadable::Profile(path, error)
+    };
+    let left = tree(a).map_err(source(a))?;
+    let right = tree(b).map_err(profile(b))?;
     if left != right {
         return Ok(false);
     }
     for (rel, is_dir) in &left {
-        if !is_dir && fs::read(a.join(rel))? != fs::read(b.join(rel))? {
+        if *is_dir {
+            continue;
+        }
+        let (ours, theirs) = (a.join(rel), b.join(rel));
+        if fs::read(&ours).map_err(source(&ours))? != fs::read(&theirs).map_err(profile(&theirs))? {
             return Ok(false);
         }
     }
@@ -374,18 +433,25 @@ fn same_tree(a: &Path, b: &Path) -> io::Result<bool> {
 }
 
 /// Every skill folder in `from` (the user's `skills`), by name, against the
-/// one of that name in `to` (the profile's). Files, symbolic links and
-/// names starting with `.` are left out; no `from` is no skills.
-pub fn plan_skills(from: &Path, to: &Path) -> io::Result<Vec<PlannedSkill>> {
+/// one of that name in `to` (the profile's). Files and names starting with
+/// `.` are left out; a symbolic link (or junction) is listed as
+/// [`State::Linked`], never followed, and one in the profile makes it
+/// [`State::LinkedInProfile`]. No `from` is no skills.
+pub fn plan_skills(from: &Path, to: &Path) -> Result<Vec<PlannedSkill>, Unreadable> {
+    let unreadable = |error| Unreadable::Source(from.to_path_buf(), error);
     let entries = match fs::read_dir(from) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
+        Err(error) => return Err(unreadable(error)),
     };
     let mut plan = Vec::new();
     for entry in entries {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
+        let entry = entry.map_err(unreadable)?;
+        let kind = entry
+            .file_type()
+            .map_err(|error| Unreadable::Source(entry.path(), error))?;
+        let linked = kind.is_symlink();
+        if !linked && !kind.is_dir() {
             continue;
         }
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
@@ -396,11 +462,17 @@ pub fn plan_skills(from: &Path, to: &Path) -> io::Result<Vec<PlannedSkill>> {
         }
         let source = entry.path();
         let target = to.join(&name);
-        let state = match fs::symlink_metadata(&target) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => State::New,
-            Err(error) => return Err(error),
-            Ok(meta) if meta.is_dir() && same_tree(&source, &target)? => State::Same,
-            Ok(_) => State::Differs,
+        let state = if linked {
+            State::Linked
+        } else {
+            match fs::symlink_metadata(&target) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => State::New,
+                Err(error) => return Err(Unreadable::Profile(target, error)),
+                // Never followed: the profile's link stays as it is.
+                Ok(meta) if meta.file_type().is_symlink() => State::LinkedInProfile,
+                Ok(meta) if meta.is_dir() && same_tree(&source, &target)? => State::Same,
+                Ok(_) => State::Differs,
+            }
         };
         plan.push(PlannedSkill {
             name,
@@ -427,11 +499,28 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Remove whatever is at `path`, if anything.
+/// Remove whatever is at `path`, if anything; a symbolic link (or junction)
+/// is removed itself, never what it points to.
 fn clear(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
+        Ok(meta) if meta.file_type().is_symlink() => {
+            // Windows removes a folder's link (a junction included) as a
+            // folder, and refuses to remove it as a file.
+            #[cfg(windows)]
+            let folder_link = {
+                use std::os::windows::fs::FileTypeExt as _;
+                meta.file_type().is_symlink_dir()
+            };
+            #[cfg(not(windows))]
+            let folder_link = false;
+            if folder_link {
+                fs::remove_dir(path)
+            } else {
+                fs::remove_file(path)
+            }
+        }
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
         Ok(_) => fs::remove_file(path),
     }
@@ -440,9 +529,13 @@ fn clear(path: &Path) -> io::Result<()> {
 /// Bring `skill` into the profile: a new one always, a different one only
 /// when `replace`. `Ok(true)` when it was copied, `Ok(false)` when there
 /// was nothing to do. The copy is made in a staging folder next to the
-/// target and renamed in; a replaced folder is moved aside first, put back
-/// if the new one can't be renamed in, and deleted once it is. Symbolic
-/// links are skipped. Blocking.
+/// target and renamed in; a replaced folder is moved aside first
+/// (`.<name>.polymate-old`), put back if the new one can't be renamed in,
+/// and deleted once it is. If it can't be put back, both folders stay and
+/// the error says where the profile's old copy is; a replace that finds
+/// that folder already there refuses, naming it, and never deletes it. A
+/// target that is a symbolic link (or junction) is never replaced.
+/// Symbolic links are skipped. Blocking.
 pub fn copy_skill(skill: &PlannedSkill, replace: bool) -> io::Result<bool> {
     copy_skill_with(skill, replace, &mut |from, to| fs::rename(from, to))
 }
@@ -465,7 +558,31 @@ fn copy_skill_with(
     fs::create_dir_all(parent)?;
     let staging = parent.join(format!(".{}.polymate-new", skill.name));
     let aside = parent.join(format!(".{}.polymate-old", skill.name));
-    // Left over by a run that stopped halfway.
+    if skill.state == State::Differs {
+        // Left by a replace that couldn't put the profile's old copy back:
+        // it may be the only one, so it is never deleted here.
+        match fs::symlink_metadata(&aside) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "{} is left from an earlier replace and may hold the profile's old copy of {}: move it away, then try again",
+                        aside.display(),
+                        skill.name
+                    ),
+                ));
+            }
+        }
+        if fs::symlink_metadata(&skill.target).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} is a link: not replaced", skill.target.display()),
+            ));
+        }
+    }
+    // Left over by a run that stopped halfway: a copy of the source only.
     clear(&staging)?;
     let staged = copy_tree(&skill.source, &staging);
     let fail = |error: io::Error| {
@@ -487,15 +604,23 @@ fn copy_skill_with(
         }
         return Ok(true);
     }
-    if let Err(error) = clear(&aside) {
-        return fail(error);
-    }
     if let Err(error) = rename(&skill.target, &aside) {
         return fail(error);
     }
     if let Err(error) = rename(&staging, &skill.target) {
         // The old one goes back where it was.
-        let _ = rename(&aside, &skill.target);
+        if let Err(restore) = rename(&aside, &skill.target) {
+            // Both stay: the profile's old copy is only in `aside` now.
+            return Err(io::Error::new(
+                error.kind(),
+                format!(
+                    "{error}; the profile's old copy of {} could not be put back ({restore}) and is in {} (the new one is in {})",
+                    skill.name,
+                    aside.display(),
+                    staging.display()
+                ),
+            ));
+        }
         return fail(error);
     }
     let _ = clear(&aside);
@@ -510,8 +635,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        PlannedServer, Scope, State, Step, bring_server, copy_skill, copy_skill_with,
-        global_config_file, plan_server_files, plan_servers, plan_skills, same_tree,
+        BringError, PlannedServer, PlannedSkill, Scope, State, Step, Unreadable, bring_server,
+        clear, copy_skill, copy_skill_with, global_config_file, plan_server_files, plan_servers,
+        plan_skills, same_tree,
     };
 
     /// A fresh folder of its own under the system's temporary folder.
@@ -666,7 +792,7 @@ mod tests {
         server: &PlannedServer,
         replace: bool,
         fail: &[usize],
-    ) -> (Result<bool, usize>, Vec<Step>) {
+    ) -> (Result<bool, BringError<usize>>, Vec<Step>) {
         let mut seen = Vec::new();
         let result = bring_server(server, replace, |step: &Step| {
             seen.push(step.clone());
@@ -740,14 +866,27 @@ mod tests {
         // The add fails: the profile's own entry goes back, in the same
         // scope, and the add's failure is what is returned.
         let (result, steps) = runs(other, true, &[1]);
-        assert_eq!(result, Err(1));
+        assert_eq!(result, Err(BringError::Failed(1)));
         assert_eq!(steps.len(), 3);
         assert_eq!(steps[2].args[..6], add);
         assert_eq!(entry(&steps[2]), json!({"command": "b", "args": ["old"]}));
 
+        // The add and the put-back both fail: the error says the profile's
+        // own one is gone, and names it.
+        let (result, steps) = runs(other, true, &[1, 2]);
+        assert_eq!(
+            result,
+            Err(BringError::NotRestored {
+                name: "other".into(),
+                add: 1,
+                restore: 2
+            })
+        );
+        assert_eq!(steps.len(), 3);
+
         // The remove fails: nothing else runs.
         let (result, steps) = runs(other, true, &[0]);
-        assert_eq!((result, steps.len()), (Err(0), 1));
+        assert_eq!((result, steps.len()), (Err(BringError::Failed(0)), 1));
 
         let changed = plan.iter().find(|s| s.name == "changed").unwrap();
         let (_, steps) = runs(changed, true, &[1]);
@@ -787,9 +926,18 @@ mod tests {
         );
         assert_eq!(plan[1].scope, Scope::Local(folder));
         assert_eq!(fs::read(&source_file).unwrap(), before);
-        // A broken source says why.
+        // A broken file says why, and whose it is.
+        let profile_file = root.join("profile/.claude.json");
+        write(&profile_file, "{ broken");
+        assert!(matches!(
+            plan_server_files(&source_file, &profile_file),
+            Err(Unreadable::Profile(path, _)) if path == profile_file
+        ));
         write(&source_file, "{ broken");
-        assert!(plan_server_files(&source_file, &root.join("none")).is_err());
+        assert!(matches!(
+            plan_server_files(&source_file, &root.join("none")),
+            Err(Unreadable::Source(path, _)) if path == source_file
+        ));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -938,10 +1086,16 @@ mod tests {
             &from.join("linked/file.txt"),
         );
         let plan = plan_skills(&from, &to).unwrap();
+        // A linked skill is its own row, never brought.
         assert_eq!(
-            plan.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
-            ["linked"]
+            plan.iter()
+                .map(|s| (s.name.as_str(), s.state))
+                .collect::<Vec<_>>(),
+            [("linked", State::New), ("whole", State::Linked)]
         );
+        assert!(!State::Linked.selectable() && !State::Linked.picked_first());
+        assert!(!copy_skill(&plan[1], true).unwrap());
+        assert!(fs::symlink_metadata(to.join("whole")).is_err());
         assert!(copy_skill(&plan[0], false).unwrap());
         assert!(to.join("linked/SKILL.md").is_file());
         assert!(fs::symlink_metadata(to.join("linked/out")).is_err());
@@ -950,6 +1104,119 @@ mod tests {
         }
         // The linked folder's files are still where they were.
         assert!(root.join("outside/secret.txt").is_file());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The names in `dir`, sorted.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_swap_that_cant_put_the_old_skill_back_keeps_both_and_says_where() {
+        let root = scratch("skills-stuck");
+        let (from, to) = skills(&root);
+        let plan = plan_skills(&from, &to).unwrap();
+        let changed = plan.iter().find(|s| s.name == "changed").unwrap();
+        let aside = to.join(".changed.polymate-old");
+        let staging = to.join(".changed.polymate-new");
+        // Renaming the new copy in fails, and so does putting the old back.
+        let mut rename = |a: &Path, b: &Path| {
+            let name = a.file_name().unwrap().to_string_lossy().into_owned();
+            if name.ends_with("polymate-new") || name.ends_with("polymate-old") {
+                Err(std::io::Error::other("in use"))
+            } else {
+                fs::rename(a, b)
+            }
+        };
+        let error = copy_skill_with(changed, true, &mut rename)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(&aside.display().to_string()), "{error}");
+        assert!(error.contains("changed"), "{error}");
+        // The old copy is kept aside, and the new one staged.
+        assert_eq!(fs::read_to_string(aside.join("SKILL.md")).unwrap(), "v1");
+        assert_eq!(fs::read_to_string(staging.join("SKILL.md")).unwrap(), "v2");
+
+        // A later replace never deletes it: it refuses, naming it.
+        let error = copy_skill(changed, true).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(error.to_string().contains(&aside.display().to_string()));
+        assert_eq!(fs::read_to_string(aside.join("SKILL.md")).unwrap(), "v1");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_replace_refuses_when_an_old_copy_is_left_aside() {
+        let root = scratch("skills-leftover");
+        let (from, to) = skills(&root);
+        let aside = to.join(".changed.polymate-old");
+        write(&aside.join("SKILL.md"), "v0");
+        let plan = plan_skills(&from, &to).unwrap();
+        let changed = plan.iter().find(|s| s.name == "changed").unwrap();
+        let error = copy_skill(changed, true).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(error.to_string().contains(&aside.display().to_string()));
+        // Everything as it was, nothing staged.
+        assert_eq!(fs::read_to_string(aside.join("SKILL.md")).unwrap(), "v0");
+        assert_eq!(
+            fs::read_to_string(to.join("changed/SKILL.md")).unwrap(),
+            "v1"
+        );
+        assert_eq!(names(&to), [".changed.polymate-old", "changed", "same"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clearing_a_folder_link_removes_the_link_only() {
+        let root = scratch("clear-link");
+        write(&root.join("kept/file.txt"), "kept");
+        let at = root.join(".x.polymate-new");
+        assert!(link(&root.join("kept"), &at));
+        assert!(fs::symlink_metadata(&at).unwrap().file_type().is_symlink());
+        clear(&at).unwrap();
+        assert!(fs::symlink_metadata(&at).is_err());
+        assert_eq!(
+            fs::read_to_string(root.join("kept/file.txt")).unwrap(),
+            "kept"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_skill_linked_in_the_profile_is_never_replaced() {
+        let root = scratch("skills-linked-target");
+        let (from, to) = (root.join("user/skills"), root.join("profile/skills"));
+        write(&from.join("tool/SKILL.md"), "v2");
+        write(&root.join("elsewhere/SKILL.md"), "elsewhere");
+        fs::create_dir_all(&to).unwrap();
+        assert!(link(&root.join("elsewhere"), &to.join("tool")));
+        let plan = plan_skills(&from, &to).unwrap();
+        assert_eq!(plan[0].state, State::LinkedInProfile);
+        assert!(!State::LinkedInProfile.selectable());
+        assert!(!copy_skill(&plan[0], true).unwrap());
+        // Even planned as different, the link is not replaced.
+        let differs = PlannedSkill {
+            state: State::Differs,
+            ..plan[0].clone()
+        };
+        assert!(copy_skill(&differs, true).is_err());
+        assert!(
+            fs::symlink_metadata(to.join("tool"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("elsewhere/SKILL.md")).unwrap(),
+            "elsewhere"
+        );
+        assert_eq!(names(&to), ["tool"]);
         let _ = fs::remove_dir_all(&root);
     }
 }
