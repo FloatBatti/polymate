@@ -236,7 +236,7 @@ pub(super) fn switch(
 }
 
 /// What a [`note`] is about.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tone {
     Info,
     Success,

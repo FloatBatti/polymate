@@ -595,6 +595,7 @@
   "settings.nav.agents.kit": "Kit",
   "settings.nav.agents.kit.description": "Claude Code and Gentle Shell setup: persona, plugins, skills and models",
   "settings.kit.description": "The setup the poly kit keeps for Claude Code and Gentle Shell: choose it here, then install it and check it, on this machine or in this folder.",
+  "settings.kit.differences": "found {} difference(s); Install brings them in line.",
   "settings.kit.looking": "Reading the kit…",
   "settings.kit.missing_script": "The kit was not found. It ships inside Polymate (kit/poly.ps1); set POLYMATE_SCRIPT to use another poly.ps1.",
   "settings.kit.missing_pwsh": "The kit needs PowerShell 7 (pwsh), which was not found on your PATH.",
