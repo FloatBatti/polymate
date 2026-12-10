@@ -3,10 +3,16 @@
 //! activity (a message sent, a reply finished) or by when they were opened,
 //! newest first. Only what is drawn follows it: the saved tab list, the
 //! active index and drag targets keep the tabs' own positions.
+//!
+//! A tab forked from another ([`Tab::parent`]) is drawn right under it, one
+//! step further in, with the whole family at its first tab's place. A tab
+//! that closes passes its children to its own parent.
 
 use std::collections::HashSet;
 
-use gentle_core::workspaces::{TabOrder, TabStamps, next_stamp, tab_display_order};
+use gentle_core::workspaces::{
+    TabOrder, TabRow, TabStamps, next_stamp, surviving_parent, tab_tree_order,
+};
 
 use super::*;
 use crate::shared::themes;
@@ -86,6 +92,35 @@ impl Workspace {
             let opened = self.next_stamp();
             self.tab_stamps.insert(id, TabStamps { opened, active: 0 });
         }
+        self.relink_tab_parents();
+    }
+
+    /// Tabs whose parent closed (or left for another workspace) go to the
+    /// closest of its ancestors still in their workspace, else become
+    /// roots; then every tab's parent is remembered for the next time.
+    pub(super) fn relink_tab_parents(&mut self) {
+        let lineage = &self.tab_lineage;
+        for space in &mut self.spaces {
+            let ids: HashSet<usize> = space.tabs.iter().map(|tab| tab.id).collect();
+            for tab in &mut space.tabs {
+                tab.parent = surviving_parent(tab.parent, |id| ids.contains(&id), lineage);
+            }
+        }
+        self.tab_lineage = self
+            .spaces
+            .iter()
+            .flat_map(|space| space.tabs.iter().map(|tab| (tab.id, tab.parent)))
+            .collect();
+    }
+
+    /// The parent tab `tab` of `space` has now: its own while it is open in
+    /// the same workspace, else its closest ancestor that is.
+    pub(super) fn live_parent(&self, space: &Space, tab: &Tab) -> Option<usize> {
+        surviving_parent(
+            tab.parent,
+            |id| space.tabs.iter().any(|tab| tab.id == id),
+            &self.tab_lineage,
+        )
     }
 
     /// Pane `pane` sent a message or finished a reply: its tab, in whatever
@@ -169,6 +204,15 @@ impl Workspace {
 
     /// Workspace `space`'s tab positions in the order they are drawn.
     pub(super) fn tab_display_order(&self, space: usize, cx: &App) -> Vec<usize> {
+        self.tab_display_rows(space, cx)
+            .into_iter()
+            .map(|row| row.index)
+            .collect()
+    }
+
+    /// Workspace `space`'s tabs in the order they are drawn, each with how
+    /// many forks deep it sits.
+    pub(super) fn tab_display_rows(&self, space: usize, cx: &App) -> Vec<TabRow> {
         let Some(space) = self.spaces.get(space) else {
             return Vec::new();
         };
@@ -177,6 +221,79 @@ impl Workspace {
             .iter()
             .map(|tab| (tab.pinned, self.tab_stamps(tab.id)))
             .collect();
-        tab_display_order(&tabs, choice(cx))
+        let parents: Vec<Option<usize>> = space
+            .tabs
+            .iter()
+            .map(|tab| {
+                let parent = self.live_parent(space, tab)?;
+                space.tabs.iter().position(|tab| tab.id == parent)
+            })
+            .collect();
+        tab_tree_order(&tabs, &parents, choice(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+
+    use super::super::tab_panel::tests::{space_with, with_workspace};
+
+    /// Rows as (tab id, depth), in the order drawn.
+    fn drawn(workspace: &super::Workspace, cx: &gpui_kit::App) -> Vec<(usize, usize)> {
+        let tabs = &workspace.spaces[0].tabs;
+        workspace
+            .tab_display_rows(0, cx)
+            .into_iter()
+            .map(|row| (tabs[row.index].id, row.depth))
+            .collect()
+    }
+
+    /// Tabs without parents draw as they always did; a fork goes right
+    /// under its parent, a fork of the fork under it, and the sidebar
+    /// indents them. A closed parent passes its children to its own parent.
+    #[gpui::test]
+    fn forks_draw_under_their_parent_and_climb_when_it_closes(cx: &mut TestAppContext) {
+        with_workspace(cx, vec![space_with("a", &[1, 2, 3, 4])], 0, |ws, _, cx| {
+            ws.sync_tab_stamps();
+            let flat = gentle_core::workspaces::tab_display_order(
+                &ws.spaces[0]
+                    .tabs
+                    .iter()
+                    .map(|tab| (tab.pinned, ws.tab_stamps(tab.id)))
+                    .collect::<Vec<_>>(),
+                super::choice(cx),
+            );
+            assert_eq!(ws.tab_display_order(0, cx), flat, "no parents: as before");
+            assert_eq!(drawn(ws, cx), [(4, 0), (3, 0), (2, 0), (1, 0)]);
+
+            ws.spaces[0].tabs[1].parent = Some(1);
+            ws.spaces[0].tabs[2].parent = Some(2);
+            ws.sync_tab_stamps();
+            assert_eq!(drawn(ws, cx), [(4, 0), (1, 0), (2, 1), (3, 2)]);
+            let depths: Vec<(usize, usize)> = ws
+                .sidebar_tabs(0, cx)
+                .iter()
+                .map(|tab| (tab.id, tab.depth))
+                .collect();
+            assert_eq!(depths, [(4, 0), (1, 0), (2, 1), (3, 2)]);
+            // Saved as positions among the saved tabs.
+            let saved: Vec<Option<usize>> = ws.snapshot(cx).workspaces[0]
+                .tabs
+                .iter()
+                .map(|tab| tab.parent)
+                .collect();
+            assert_eq!(saved, [None, Some(0), Some(1), None]);
+
+            ws.spaces[0].tabs.remove(1);
+            ws.sync_tab_stamps();
+            assert_eq!(ws.spaces[0].tabs[1].parent, Some(1));
+            assert_eq!(drawn(ws, cx), [(4, 0), (1, 0), (3, 1)]);
+
+            ws.spaces[0].tabs.remove(0);
+            ws.sync_tab_stamps();
+            assert_eq!(ws.spaces[0].tabs[0].parent, None, "a root now");
+            assert_eq!(drawn(ws, cx), [(4, 0), (3, 0)]);
+        });
     }
 }

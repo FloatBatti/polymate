@@ -1222,8 +1222,10 @@ pub(super) mod tests {
             .map(|id| Tab {
                 id,
                 pinned: false,
-                state: TabState::Unbuilt(SavedTab {
+                parent: None,
+                state: TabState::Unbuilt(Box::new(SavedTab {
                     layout: PaneTree::Leaf(SavedPane {
+                        claude_fork: None,
                         kind: PaneKind::Terminal,
                         cwd: std::env::temp_dir(),
                         path: None,
@@ -1236,7 +1238,8 @@ pub(super) mod tests {
                     pinned: false,
                     focused: 0,
                     stamps: Default::default(),
-                }),
+                    parent: None,
+                })),
             })
             .collect();
         drawn_workspace(cx, space, width, scale).1

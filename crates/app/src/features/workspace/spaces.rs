@@ -979,6 +979,7 @@ mod tests {
     #[gpui::test]
     fn agent_tabs_are_the_ones_showing_an_agent(cx: &mut TestAppContext) {
         let pane = |kind| SavedPane {
+            claude_fork: None,
             engine: None,
             claude_transcript: None,
             kind,
@@ -991,12 +992,14 @@ mod tests {
         let tab = |id, layout: PaneTree<SavedPane>, focused| Tab {
             id,
             pinned: false,
-            state: TabState::Unbuilt(SavedTab {
+            parent: None,
+            state: TabState::Unbuilt(Box::new(SavedTab {
                 stamps: Default::default(),
+                parent: None,
                 layout,
                 pinned: false,
                 focused,
-            }),
+            })),
         };
         let split = || PaneTree::Split {
             axis: crate::shared::pane::SplitAxis::Horizontal,

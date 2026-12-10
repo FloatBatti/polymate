@@ -9,6 +9,7 @@ use crate::shared::pane::{PaneKind, PaneTree, SplitAxis};
 
 fn sample() -> SavedState {
     let agent = SavedPane {
+        claude_fork: None,
         engine: None,
         claude_transcript: None,
         kind: PaneKind::Agent,
@@ -19,6 +20,7 @@ fn sample() -> SavedState {
         served: None,
     };
     let terminal = SavedPane {
+        claude_fork: None,
         engine: None,
         claude_transcript: None,
         kind: PaneKind::Terminal,
@@ -29,6 +31,7 @@ fn sample() -> SavedState {
         served: None,
     };
     let file = SavedPane {
+        claude_fork: None,
         engine: None,
         claude_transcript: None,
         kind: PaneKind::File,
@@ -47,6 +50,7 @@ fn sample() -> SavedState {
                 root: PathBuf::from("/tmp"),
                 tabs: vec![SavedTab {
                     stamps: Default::default(),
+                    parent: None,
                     layout: PaneTree::Leaf(agent.clone()),
                     pinned: true,
                     focused: 0,
@@ -62,6 +66,7 @@ fn sample() -> SavedState {
                 root: PathBuf::from("/tmp/project"),
                 tabs: vec![SavedTab {
                     stamps: Default::default(),
+                    parent: None,
                     pinned: false,
                     layout: PaneTree::Split {
                         axis: SplitAxis::Horizontal,
@@ -269,6 +274,62 @@ fn unknown_pane_kinds_drop_only_those_panes() {
     // The focused pane was the dropped one: focus falls back to the first.
     assert_eq!(tab.focused, 0);
     assert!(!dir.join("workspaces.json.unreadable").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Dropping an unreadable tab keeps every other tab's `parent` on the tab
+/// it named: positions after the dropped one shift down, and a tab forked
+/// from the dropped one goes under that one's own parent, else the top.
+#[test]
+fn dropped_tabs_keep_the_saved_parents_on_their_tabs() {
+    let dir = std::env::temp_dir().join(format!("gentle-ws-parents-{}", std::process::id()));
+    let path = dir.join("workspaces.json");
+    std::fs::create_dir_all(&dir).unwrap();
+    let tab = |title: &str, parent: Option<usize>| {
+        let mut tab = serde_json::to_value(&sample().workspaces[0].tabs[0]).unwrap();
+        tab["layout"]["leaf"]["title"] = title.into();
+        if let Some(parent) = parent {
+            tab["parent"] = parent.into();
+        }
+        tab
+    };
+    let titles = |state: &SavedState| -> Vec<(String, Option<usize>)> {
+        state.workspaces[0]
+            .tabs
+            .iter()
+            .map(|tab| (tab.layout.leaves()[0].title.clone().unwrap(), tab.parent))
+            .collect()
+    };
+    // [A, X (unknown, forked from A), B, C (forked from X), D (forked from B)].
+    let mut unknown = tab("X", Some(0));
+    unknown["layout"]["leaf"]["kind"] = "from_a_newer_build".into();
+    let mut json = serde_json::to_value(sample()).unwrap();
+    json["workspaces"][0]["tabs"] = serde_json::json!([
+        tab("A", None),
+        unknown.clone(),
+        tab("B", None),
+        tab("C", Some(1)),
+        tab("D", Some(2)),
+    ]);
+    std::fs::write(&path, json.to_string()).unwrap();
+    let state = load_from(&path).expect("loads despite the unknown tab");
+    assert_eq!(
+        titles(&state),
+        [
+            ("A".to_string(), None),
+            ("B".to_string(), None),
+            ("C".to_string(), Some(0)),
+            ("D".to_string(), Some(1)),
+        ]
+    );
+
+    // A dropped tab with no parent of its own leaves its child at the top.
+    unknown.as_object_mut().unwrap().remove("parent");
+    json["workspaces"][0]["tabs"][1] = unknown;
+    std::fs::write(&path, json.to_string()).unwrap();
+    let state = load_from(&path).unwrap();
+    assert_eq!(titles(&state)[2], ("C".to_string(), None));
+    assert_eq!(titles(&state)[3], ("D".to_string(), Some(1)));
     let _ = std::fs::remove_dir_all(dir);
 }
 
