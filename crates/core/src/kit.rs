@@ -191,8 +191,21 @@ impl Updates {
 }
 
 /// Reads `poly api state`'s output (PowerShell may start it with a BOM).
+/// One of the kit's events (`{"type": "error", "text": …}`, printed when
+/// the state could not be read) is not a state: its text is the error,
+/// rather than a page of empty choices.
 pub fn parse_state(text: &str) -> Result<State, String> {
-    serde_json::from_str(text.trim_start_matches('\u{feff}').trim()).map_err(|e| e.to_string())
+    let text = text.trim_start_matches('\u{feff}').trim();
+    let value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if value.get("type").is_some_and(Value::is_string) {
+        let said = value
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or(text)
+            .to_string();
+        return Err(said);
+    }
+    serde_json::from_value(value).map_err(|e| e.to_string())
 }
 
 /// What `poly api save` answers: the file it wrote, or why it refused.
@@ -476,6 +489,17 @@ mod tests {
     #[test]
     fn state_rejects_text_that_is_not_json() {
         assert!(parse_state("poly: unknown command").is_err());
+    }
+
+    /// The kit prints an error event when it cannot read a folder's
+    /// choices; that is the error, not an empty state.
+    #[test]
+    fn an_error_event_is_not_a_state() {
+        assert_eq!(
+            parse_state(r#"{"type":"error","text":"poly.local.json is not valid JSON"}"#),
+            Err("poly.local.json is not valid JSON".to_string())
+        );
+        assert!(parse_state(r#"{"updates": {"floatAi": 3}}"#).is_ok());
     }
 
     #[test]
