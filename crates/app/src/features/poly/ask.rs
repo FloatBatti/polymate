@@ -180,8 +180,8 @@ fn gentle_args(model: Option<&str>) -> Vec<&str> {
 /// a long request never meets the command line's limits.
 fn stdin_of(text: &str) -> Option<std::fs::File> {
     let path = temp_file("request");
-    std::fs::write(&path, text).ok()?;
-    let file = std::fs::File::open(&path).ok();
+    let written = std::fs::write(&path, text);
+    let file = written.ok().and_then(|()| std::fs::File::open(&path).ok());
     // Removed while open; on Windows the handle keeps it readable.
     let _ = std::fs::remove_file(&path);
     file

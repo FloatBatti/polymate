@@ -152,7 +152,7 @@ fn settings_lines(settings: &Value) -> Vec<String> {
                     .into_iter()
                     .flatten()
                     .flat_map(|group| group["hooks"].as_array().cloned().unwrap_or_default())
-                    .filter_map(|hook| hook["command"].as_str().map(str::to_string))
+                    .filter_map(|hook| hook["command"].as_str().map(redact))
                     .collect();
                 out.push(format!("- hook {event}: {}", commands.join(" | ")));
             }
@@ -204,6 +204,58 @@ fn settings_lines(settings: &Value) -> Vec<String> {
         ));
     }
     out
+}
+
+/// A hook's command with what may be a secret hidden: the word after
+/// `Bearer`/`Basic` or after a flag naming a token, key, secret or
+/// password, the value of such a `NAME=value`, and any long word with
+/// letters and digits that is not a path.
+pub fn redact(command: &str) -> String {
+    const HIDDEN: &str = "<hidden>";
+    let secret_name = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        [
+            "token", "key", "secret", "password", "passwd", "auth", "bearer", "basic", "cookie",
+        ]
+        .iter()
+        .any(|word| name.contains(word))
+    };
+    let looks_secret = |word: &str| {
+        let core = word.trim_matches(|c: char| "\"'`,;".contains(c));
+        core.len() >= 20
+            && !core.contains(['/', '\\', '.'])
+            && core.chars().any(|c| c.is_ascii_digit())
+            && core.chars().any(|c| c.is_ascii_alphabetic())
+            && core
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
+    };
+    let mut hide_next = false;
+    command
+        .split(' ')
+        .map(|word| {
+            let bare = word.trim_matches(|c: char| "\"'`".contains(c));
+            let out = if hide_next && !bare.is_empty() {
+                hide_next = false;
+                HIDDEN.to_string()
+            } else if let Some((name, value)) = bare.split_once(['=', ':'])
+                && secret_name(name)
+                && !value.is_empty()
+            {
+                format!("{name}={HIDDEN}")
+            } else if looks_secret(word) {
+                HIDDEN.to_string()
+            } else {
+                word.to_string()
+            };
+            let flag = bare.trim_start_matches('-').trim_end_matches(':');
+            if !bare.is_empty() && secret_name(flag) && !bare.contains('=') {
+                hide_next = true;
+            }
+            out
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// `CLAUDE.md`: its size and top headings, not its text.
@@ -343,6 +395,28 @@ mod tests {
         assert!(text.contains("permissions.defaultMode: bypassPermissions"));
         assert!(text.contains("plugins on: a@m"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a hook command may carry as a secret never reaches the model;
+    /// the command itself still reads.
+    #[test]
+    fn a_hook_command_s_secrets_are_hidden() {
+        let shown =
+            redact("curl -H \"Authorization: Bearer sk-x\" --token abc API_KEY=xyz https://h/x");
+        assert!(!shown.contains("sk-x"), "{shown}");
+        assert!(!shown.contains("abc"), "{shown}");
+        assert!(!shown.contains("xyz"), "{shown}");
+        assert!(shown.starts_with("curl -H"), "{shown}");
+        assert!(shown.ends_with("https://h/x"), "{shown}");
+        assert!(!redact("run ghp_1234567890abcdefABCDEF").contains("ghp_"));
+        assert_eq!(
+            redact("gentle-ai review stop-hook"),
+            "gentle-ai review stop-hook"
+        );
+        assert_eq!(
+            redact(r"node C:\\Users\\a\\prepare-verifier.mjs"),
+            r"node C:\\Users\\a\\prepare-verifier.mjs"
+        );
     }
 
     /// The profile's credentials are never read, even when they sit next to

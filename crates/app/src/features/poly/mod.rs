@@ -132,6 +132,28 @@ impl PolyView {
     }
 }
 
+/// The agent of the tab in front, as Poly needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrontAgent {
+    pub claude: bool,
+    pub cwd: PathBuf,
+    /// Its model (`provider/id`), if it reported one.
+    pub model: Option<String>,
+}
+
+/// The engine Poly answers with: the front tab's agent's, else the one new
+/// tabs open on (`new_tabs_claude`), from `cwd`.
+pub fn engine_for(front: Option<FrontAgent>, cwd: PathBuf, new_tabs_claude: bool) -> Engine {
+    match front {
+        Some(FrontAgent {
+            claude: true, cwd, ..
+        }) => Engine::Claude { cwd },
+        Some(FrontAgent { cwd, model, .. }) => Engine::Gentle { cwd, model },
+        None if new_tabs_claude => Engine::Claude { cwd },
+        None => Engine::Gentle { cwd, model: None },
+    }
+}
+
 /// The earlier exchanges that got an answer, as the model is told them.
 fn answered(exchanges: &[Exchange]) -> Vec<Turn> {
     exchanges
@@ -363,11 +385,53 @@ impl Render for PolyView {
 
 #[cfg(test)]
 mod tests {
+    /// The front tab's agent decides; with none in front, the engine new
+    /// tabs open on, never another tab's.
+    #[test]
+    fn poly_answers_with_the_front_agent_else_the_new_tab_engine() {
+        let folder = PathBuf::from("/work");
+        let gentle = FrontAgent {
+            claude: false,
+            cwd: PathBuf::from("/tab"),
+            model: Some("anthropic/x".into()),
+        };
+        assert_eq!(
+            engine_for(Some(gentle.clone()), folder.clone(), true),
+            Engine::Gentle {
+                cwd: PathBuf::from("/tab"),
+                model: Some("anthropic/x".into())
+            }
+        );
+        let claude = FrontAgent {
+            claude: true,
+            ..gentle
+        };
+        assert_eq!(
+            engine_for(Some(claude), folder.clone(), false),
+            Engine::Claude {
+                cwd: PathBuf::from("/tab")
+            }
+        );
+        assert_eq!(
+            engine_for(None, folder.clone(), true),
+            Engine::Claude {
+                cwd: folder.clone()
+            }
+        );
+        assert_eq!(
+            engine_for(None, folder.clone(), false),
+            Engine::Gentle {
+                cwd: folder,
+                model: None
+            }
+        );
+    }
+
     use std::path::PathBuf;
 
     use gentle_core::poly::Turn;
 
-    use super::{Answer, Engine, Exchange, answered, engine_name};
+    use super::{Answer, Engine, Exchange, FrontAgent, answered, engine_for, engine_name};
 
     #[test]
     fn only_answered_exchanges_are_told_to_the_model() {
