@@ -3452,6 +3452,7 @@
   "artifacts.error.rename_prefix": "No se pudo renombrar:",
   "artifacts.error.delete_prefix": "No se pudo borrar:",
   "artifacts.error.restore_prefix": "No se pudo restaurar:",
+  "artifacts.error.storage_prefix": "No se pudieron guardar los datos de la página:",
   "artifacts.error.export_prefix": "No se pudo exportar:",
   "artifacts.error.ask_prefix": "No se pudo preguntar dónde guardar:",
   "diagnostics.error.no_folder": "no hay carpeta de datos donde grabar",

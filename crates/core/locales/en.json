@@ -3452,6 +3452,7 @@
   "artifacts.error.rename_prefix": "Couldn't rename it:",
   "artifacts.error.delete_prefix": "Couldn't delete it:",
   "artifacts.error.restore_prefix": "Couldn't restore it:",
+  "artifacts.error.storage_prefix": "Couldn't save the page's data:",
   "artifacts.error.export_prefix": "Couldn't export it:",
   "artifacts.error.ask_prefix": "Couldn't ask where to save:",
   "diagnostics.error.no_folder": "no data folder to record into",

@@ -443,16 +443,16 @@ What you do there can message the agent, share context it reads on its next turn
 
 ### Artifacts (⌘K) — Pages the agent made, kept
 
-When the agent names an html page (`"artifact": "<name>"` in its spec), the page becomes an artifact, kept in the app's data folder, and each change the agent makes to it is a new version. Any html panel can be kept the same way with the panel's **Save as artifact** button. Artifacts work with Claude Code and Gentle Shell alike.
+When the agent names an html page (`"artifact": "<name>"` in its spec), the page becomes an artifact, kept in the app's data folder, and each change the agent makes to the page is a new version (new data for the same page refreshes the latest version instead). Any html panel can be kept with the panel's **Save as artifact** button, which always makes a new artifact: under the panel's title, or `Title (2)`, `Title (3)`… when that name is taken. Artifacts work with Claude Code and Gentle Shell alike.
 
 <details>
 <summary><kbd>More</kbd> <strong>Versions, saved data and the Artifacts screen</strong></summary>
 
 <br>
 
-An artifact's page has its own data through `window.storage`: `get`, `set`, `delete` and `list`, with string values, separate for each artifact and kept in `<data>/polymate/artifacts/<id>/data.json` (up to 10 MiB), so a tracker or a form keeps what you entered after you close Polymate.
+An artifact's page has its own data through `window.storage`: `get`, `set`, `delete` and `list`, with string values, separate for each artifact and kept in `<data>/polymate/artifacts/<id>/data.json` (up to 10 MiB), so a tracker or a form keeps what you entered after you close Polymate. Each artifact keeps its latest 50 versions; the oldest goes when a new one comes.
 
-The **Artifacts** screen (⌘K › Artifacts) lists them, the most recently changed first, with their latest version, how many versions they have and when they last changed. Click one to open it at full size; step through its versions with the arrows and, on an older one, **Restore this version** to make it the latest again (as a new version). Each artifact can also be renamed, deleted (after you confirm), exported or sent to an agent: **Export** saves the page as a standalone `.html` file, where `window.storage` falls back to the browser's `localStorage`; **Send to agent** opens an agent tab that keeps working on it and saves its next version. Artifacts stay on this computer: there is no sharing by link.
+The **Artifacts** screen (⌘K › Artifacts) lists them, the most recently changed first, with their latest version, how many versions they have and when they last changed. Click one to open it at full size; step through its versions with the arrows and, on an older one, **Restore this version** to make it the latest again (as a new version). Each artifact can also be renamed, deleted (after you confirm), exported or sent to an agent. A renamed artifact keeps answering to its old names, so an agent (or an older conversation) that still uses one updates it, and no other artifact can take them. A deleted artifact doesn't come back when you reopen a conversation that showed it; **Save as artifact** can use its name again. **Export** saves the page as a standalone `.html` file, where `window.storage` falls back to the browser's `localStorage`, kept apart for each artifact; **Send to agent** opens an agent tab that keeps working on it and saves its next version. Artifacts stay on this computer: there is no sharing by link.
 
 </details>
 

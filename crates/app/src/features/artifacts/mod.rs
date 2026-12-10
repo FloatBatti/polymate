@@ -12,7 +12,7 @@ mod view;
 
 use std::path::{Path, PathBuf};
 
-use gentle_core::genui::artifact::Meta;
+use gentle_core::genui::artifact::{Meta, STORAGE_SHIM};
 use gentle_core::genui::html::HtmlSpec;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
@@ -321,7 +321,7 @@ impl ArtifactsView {
                 .background_executor()
                 .spawn(async move {
                     let spec = artifacts::version(&dir, &id, number)?;
-                    let page = standalone_page(&spec)?;
+                    let page = standalone_page(&id, &spec)?;
                     std::fs::write(&target, page)
                         .map_err(|error| format!("{}: {error}", target.display()))
                 })
@@ -402,11 +402,17 @@ fn export_name(name: &str) -> String {
 }
 
 /// An html spec as a page that runs on its own: `window.storage` falls back
-/// to the browser's `localStorage` there.
-fn standalone_page(spec: &Value) -> Result<String, String> {
-    HtmlSpec::parse(spec)
+/// to the browser's `localStorage` there, under keys of artifact `id`'s own
+/// (`artifact:<id>:`), so two exported artifacts never share their data.
+fn standalone_page(id: &str, spec: &Value) -> Result<String, String> {
+    let page = HtmlSpec::parse(spec)
         .map(|spec| spec.document(EXPORT_CSS))
-        .map_err(|errors| errors.join("; "))
+        .map_err(|errors| errors.join("; "))?;
+    let namespace = serde_json::to_string(&format!("artifact:{id}:"))
+        .map_err(|error| error.to_string())?
+        .replace("</", "<\\/");
+    let script = format!("<script>window.__artifactNamespace={namespace}</script>");
+    Ok(page.replacen(STORAGE_SHIM, &format!("{script}{STORAGE_SHIM}"), 1))
 }
 
 /// The version numbers to pick from, the newest first.
@@ -480,11 +486,29 @@ mod tests {
 
     #[test]
     fn the_exported_page_carries_storage_and_the_page() {
-        let page = standalone_page(&json!({"html": "<p>hi</p>"})).unwrap();
+        let page = standalone_page("tracker-1", &json!({"html": "<p>hi</p>"})).unwrap();
         assert!(page.contains("<p>hi</p>"));
         assert!(page.contains("window.storage"));
         assert!(page.contains("color-scheme:light dark"));
-        assert!(standalone_page(&json!({"html": ""})).is_err());
+        assert!(standalone_page("tracker-1", &json!({"html": ""})).is_err());
+    }
+
+    /// Two exported artifacts keep their `localStorage` data apart, and the
+    /// namespace is set before the storage shim reads it.
+    #[test]
+    fn each_exported_page_keeps_its_data_under_its_own_namespace() {
+        let one = standalone_page("tracker-1", &json!({"html": "<p>1</p>"})).unwrap();
+        let two = standalone_page("budget-2", &json!({"html": "<p>2</p>"})).unwrap();
+        let set_one = r#"window.__artifactNamespace="artifact:tracker-1:""#;
+        let set_two = r#"window.__artifactNamespace="artifact:budget-2:""#;
+        assert!(one.contains(set_one) && !one.contains(set_two));
+        assert!(two.contains(set_two) && !two.contains(set_one));
+        assert!(
+            one.find(set_one).unwrap()
+                < one
+                    .find("Object.defineProperty(window,\"storage\"")
+                    .unwrap()
+        );
     }
 
     #[test]

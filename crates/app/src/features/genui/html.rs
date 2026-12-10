@@ -19,6 +19,7 @@
 
 use crate::shared::button::ActionButton;
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -115,14 +116,16 @@ pub struct HtmlView {
     pub(super) env: super::share::Env,
     /// The artifact this page is kept as (its folder), once saved.
     artifact: Option<String>,
-    /// What the page saved through `window.storage`: the artifact's, or
-    /// this view's own until the page is kept as one.
+    /// What the page saved through `window.storage` while it isn't kept as
+    /// an artifact (an artifact's data stays on disk).
     data: Data,
-    /// The artifact's `data.json` was read into `data`.
-    data_read: bool,
-    /// A write of `data` is running, and whether another is due after it.
-    writing: bool,
-    dirty: bool,
+    /// `window.storage` calls waiting for their turn: they are answered in
+    /// the order they came, one at a time.
+    storage_queue: VecDeque<(Value, StorageOp)>,
+    /// A storage call runs on the artifact's data.
+    storage_busy: bool,
+    /// Saves as an artifact running (storage calls wait for them).
+    keeping: u32,
     /// Shown by the Artifacts screen: no conversation behind the page.
     standalone: bool,
     /// The last save as an artifact: its name, or why it failed.
@@ -133,6 +136,29 @@ impl EventEmitter<DiagramEvent> for HtmlView {}
 
 impl HtmlView {
     pub fn new(snapshot: &Snapshot, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::build(snapshot, None, cx);
+        view.keep_named(cx);
+        view
+    }
+
+    /// Version `number` of an artifact, for the Artifacts screen: the page
+    /// with the artifact's data, and no conversation to send to. It never
+    /// saves a version: the spec's `artifact` name may be an old one.
+    pub fn artifact(meta: &Meta, number: u32, spec: Value, cx: &mut Context<Self>) -> Self {
+        let snapshot = Snapshot {
+            id: format!("artifact-{}", meta.id),
+            version: u64::from(number),
+            kind: "html".into(),
+            title: meta.name.clone(),
+            spec,
+            closed: false,
+        };
+        Self::build(&snapshot, Some(meta.id.clone()), cx)
+    }
+
+    /// The view, kept as nothing yet; `standalone` (the Artifacts screen)
+    /// shows that artifact's page.
+    fn build(snapshot: &Snapshot, standalone: Option<String>, cx: &mut Context<Self>) -> Self {
         let (ipc, inbox) = async_channel::unbounded::<String>();
         let receiver = cx.spawn(async move |this, cx| {
             while let Ok(message) = inbox.recv().await {
@@ -174,38 +200,21 @@ impl HtmlView {
             area: Rc::default(),
             _ipc: receiver,
             env: Default::default(),
-            artifact: None,
+            standalone: standalone.is_some(),
+            artifact: standalone,
             data: Data::default(),
-            data_read: false,
-            writing: false,
-            dirty: false,
-            standalone: false,
+            storage_queue: VecDeque::new(),
+            storage_busy: false,
+            keeping: 0,
             kept: None,
         };
         view.read_spec(&snapshot.spec);
-        view.keep_named(cx);
-        view
-    }
-
-    /// Version `number` of an artifact, for the Artifacts screen: the page
-    /// with the artifact's data, and no conversation to send to.
-    pub fn artifact(meta: &Meta, number: u32, spec: Value, cx: &mut Context<Self>) -> Self {
-        let snapshot = Snapshot {
-            id: format!("artifact-{}", meta.id),
-            version: u64::from(number),
-            kind: "html".into(),
-            title: meta.name.clone(),
-            spec,
-            closed: false,
-        };
-        let mut view = Self::new(&snapshot, cx);
-        view.standalone = true;
-        view.artifact = Some(meta.id.clone());
         view
     }
 
     /// A page the agent named (`artifact` in its spec) is kept as that
-    /// artifact: a new version when the page is new to it.
+    /// artifact: a new version when the page is new to it. A page kept
+    /// already moves to the artifact a newer spec names, without its data.
     fn keep_named(&mut self, cx: &mut Context<Self>) {
         if self.standalone {
             return;
@@ -213,113 +222,129 @@ impl HtmlView {
         let Some(name) = self.spec.as_ref().and_then(|spec| spec.artifact.clone()) else {
             return;
         };
-        self.keep(name, cx);
+        self.keep(name, false, cx);
     }
 
-    /// "Save as artifact": the page under its title, with what it saved.
+    /// "Save as artifact": a new artifact under the page's title (made
+    /// free), with what the page saved.
     fn save_as_artifact(&mut self, cx: &mut Context<Self>) {
-        if self.spec.is_some() {
-            self.keep(self.display_title().to_string(), cx);
+        if self.spec.is_some() && self.artifact.is_none() {
+            self.keep(self.display_title().to_string(), true, cx);
         }
     }
 
-    fn keep(&mut self, name: String, cx: &mut Context<Self>) {
+    /// Save the page as artifact `name` (`new`: always a new artifact). What
+    /// the page saved while it wasn't kept goes along; storage calls wait
+    /// until it's done.
+    fn keep(&mut self, name: String, new: bool, cx: &mut Context<Self>) {
         let Some(dir) = super::store::dir(cx) else {
             return;
         };
         let spec = self.spec_value.clone();
+        let data = if self.artifact.is_none() {
+            self.data.clone()
+        } else {
+            Data::default()
+        };
+        self.keeping += 1;
         cx.spawn(async move |this, cx| {
             let saved = cx
                 .background_executor()
-                .spawn(async move { super::artifacts::save(&dir, &name, &spec, false) })
+                .spawn(async move {
+                    if new {
+                        super::artifacts::create(&dir, &name, &spec, &data).map(Some)
+                    } else {
+                        super::artifacts::save(&dir, &name, &spec, &data)
+                    }
+                })
                 .await;
             let _ = this.update(cx, |view, cx| {
+                view.keeping -= 1;
                 match saved {
-                    Ok(saved) => {
+                    Ok(Some(saved)) => {
                         view.kept = Some(Ok(saved.meta.name.clone()));
-                        view.adopt(saved.meta.id, cx);
+                        view.adopt(saved.meta.id);
                     }
+                    // An artifact by that name was deleted.
+                    Ok(None) => {}
                     Err(why) => view.kept = Some(Err(why)),
                 }
+                view.pump_storage(cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    /// The page is kept as artifact `id` from now on: what it saved so far
-    /// goes with it; else the artifact's own data is read when asked for.
-    fn adopt(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.artifact.as_deref() == Some(id.as_str()) {
-            return;
-        }
-        self.artifact = Some(id);
-        if self.data.is_empty() {
-            self.data_read = false;
-        } else {
-            self.data_read = true;
-            self.dirty = true;
-            self.flush(cx);
+    /// The page is kept as artifact `id` from now on: what it saved went
+    /// with the save, and the artifact's own data is used.
+    fn adopt(&mut self, id: String) {
+        if self.artifact.as_deref() != Some(id.as_str()) {
+            self.artifact = Some(id);
+            self.data = Data::default();
         }
     }
 
-    /// A `window.storage` call: answered from the artifact's data (read
-    /// from disk the first time), or from this view's own.
+    /// A `window.storage` call: answered in turn ([`Self::pump_storage`]).
     fn storage(&mut self, id: Value, op: StorageOp, cx: &mut Context<Self>) {
-        if let Some(artifact) = self.artifact.clone().filter(|_| !self.data_read) {
-            let read = super::store::dir(cx)
-                .ok_or_else(|| "no data folder".to_string())
-                .and_then(|dir| super::artifacts::data(&dir, &artifact));
-            match read {
-                Ok(data) => {
-                    self.data = data;
-                    self.data_read = true;
-                }
-                Err(why) => {
-                    self.post(&apps::error(&id, apps::DENIED, &why), cx);
-                    return;
-                }
-            }
-        }
-        match self.data.apply(&op) {
-            Ok((answer, changed)) => {
-                self.post(&apps::reply(&id, answer), cx);
-                if changed && self.artifact.is_some() {
-                    self.dirty = true;
-                    self.flush(cx);
-                }
-            }
-            Err(why) => self.post(&apps::error(&id, apps::DENIED, &why), cx),
-        }
+        self.storage_queue.push_back((id, op));
+        self.pump_storage(cx);
     }
 
-    /// Write the data to the artifact: one write at a time, the latest
-    /// data last.
-    fn flush(&mut self, cx: &mut Context<Self>) {
-        if self.writing || !self.dirty {
+    /// Answer the storage calls waiting, in the order they came: from this
+    /// view's own data while the page isn't kept, else on the artifact's
+    /// data on disk, one at a time, each answered once it is written. None
+    /// runs while the page is being saved (its data may go along).
+    fn pump_storage(&mut self, cx: &mut Context<Self>) {
+        if self.storage_busy || self.keeping > 0 {
             return;
         }
-        let (Some(id), Some(dir)) = (self.artifact.clone(), super::store::dir(cx)) else {
+        let Some(artifact) = self.artifact.clone() else {
+            while let Some((id, op)) = self.storage_queue.pop_front() {
+                match self.data.apply(&op) {
+                    Ok((answer, _)) => self.post(&apps::reply(&id, answer), cx),
+                    Err(why) => self.post(&apps::error(&id, apps::DENIED, &why), cx),
+                }
+            }
             return;
         };
-        self.writing = true;
-        self.dirty = false;
-        let data = self.data.clone();
+        let Some((id, op)) = self.storage_queue.pop_front() else {
+            return;
+        };
+        let dir = super::store::dir(cx);
+        self.storage_busy = true;
         cx.spawn(async move |this, cx| {
-            let written = cx
-                .background_executor()
-                .spawn(async move { super::artifacts::write_data(&dir, &id, &data) })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                view.writing = false;
-                if let Err(why) = written {
-                    view.kept = Some(Err(why));
-                    cx.notify();
+            let result = match dir {
+                Some(dir) => {
+                    cx.background_executor()
+                        .spawn(async move { super::artifacts::apply(&dir, &artifact, &op) })
+                        .await
                 }
-                view.flush(cx);
+                None => Err("there's no data folder".to_string()),
+            };
+            let _ = this.update(cx, |view, cx| {
+                view.storage_busy = false;
+                match result {
+                    Ok(answer) => view.post(&apps::reply(&id, answer), cx),
+                    Err(why) => view.storage_failed(&id, &why, cx),
+                }
+                view.pump_storage(cx);
             });
         })
         .detach();
+    }
+
+    /// The page hears its storage call failed, and so does the user: in
+    /// the Artifacts screen's notice, or the header's chip.
+    fn storage_failed(&mut self, id: &Value, why: &str, cx: &mut Context<Self>) {
+        self.post(&apps::error(id, apps::DENIED, why), cx);
+        if self.standalone {
+            let prefix = language::text(cx, "artifacts.error.storage_prefix");
+            cx.emit(DiagramEvent::Notice(Err(format!("{prefix} {why}"))));
+        } else {
+            self.kept = Some(Err(why.to_string()));
+            cx.notify();
+        }
     }
 
     pub fn id(&self) -> &str {
@@ -1269,21 +1294,21 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
+    use gentle_core::genui::artifact::{Data, StorageOp};
     use gentle_core::genui::{Outcome, Snapshot};
     // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
     use gpui_kit::{AppContext as _, Entity, TestAppContext};
-    use serde_json::json;
+    use serde_json::{Value, json};
 
+    use super::super::{artifacts, store::StoreDir};
     use super::{DiagramEvent, HtmlView, PageMessage, SendState, Sending};
 
     const COMMAND: &str = "/gentle-ui:event {\"id\":\"page\",\"version\":1}";
 
-    /// A page the agent names is kept as that artifact, and what it saves
-    /// through `window.storage` lands in the artifact's `data.json`.
-    #[gpui_kit::test]
-    fn a_named_page_is_kept_with_what_it_saves(cx: &mut TestAppContext) {
+    /// A data folder of the test's own, used by the views.
+    fn data_dir(cx: &mut TestAppContext, name: &str) -> std::path::PathBuf {
         let data = std::env::temp_dir().join(format!(
-            "polymate-html-artifact-{}-{}",
+            "polymate-html-{name}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1291,44 +1316,180 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&data).unwrap();
-        cx.update(|cx| cx.set_global(super::super::store::StoreDir(data.clone())));
-        let snapshot = Snapshot {
-            id: "budget".into(),
+        cx.update(|cx| cx.set_global(StoreDir(data.clone())));
+        data
+    }
+
+    fn snapshot(id: &str, title: &str, spec: Value) -> Snapshot {
+        Snapshot {
+            id: id.into(),
             version: 1,
             kind: "html".into(),
-            title: "Budget".into(),
-            spec: json!({"html": "<p>budget</p>", "artifact": "Budget"}),
+            title: title.into(),
+            spec,
             closed: false,
-        };
+        }
+    }
+
+    fn set(view: &Entity<HtmlView>, key: &str, value: &str, cx: &mut TestAppContext) {
+        view.update(cx, |view, cx| {
+            let op = StorageOp::Set {
+                key: key.into(),
+                value: value.into(),
+            };
+            view.storage(json!(key), op, cx)
+        });
+    }
+
+    fn stored(data: &std::path::Path, id: &str, key: &str) -> Value {
+        artifacts::data(data, id)
+            .unwrap()
+            .apply(&StorageOp::Get { key: key.into() })
+            .unwrap()
+            .0["value"]
+            .clone()
+    }
+
+    /// The Artifacts screen opens an artifact whose page still names it by
+    /// a name it no longer has: no other artifact is made, and the page's
+    /// data goes to the one opened.
+    #[gpui_kit::test]
+    fn opening_an_artifact_saves_no_version(cx: &mut TestAppContext) {
+        let data = data_dir(cx, "open");
+        let spec = json!({"html": "<p>budget</p>", "artifact": "Budget"});
+        let saved = artifacts::save(&data, "Budget", &spec, &Data::default())
+            .unwrap()
+            .unwrap();
+        let id = saved.meta.id.clone();
+        let mut meta = artifacts::rename(&data, &id, "Home budget").unwrap();
+        // As a rename before old names were kept left it: no alias.
+        meta.aliases.clear();
+        let meta_file = data.join("artifacts").join(&id).join("meta.json");
+        std::fs::write(&meta_file, meta.to_json()).unwrap();
+        let before = std::fs::read_to_string(&meta_file).unwrap();
+
+        let view = cx.update(|cx| cx.new(|cx| HtmlView::artifact(&meta, 1, spec.clone(), cx)));
+        assert_eq!(view.read_with(cx, |view, _| view.keeping), 0);
+        set(&view, "rent", "900", cx);
+        cx.run_until_parked();
+        assert_eq!(artifacts::list(&data).len(), 1);
+        assert_eq!(std::fs::read_to_string(&meta_file).unwrap(), before);
+        assert_eq!(stored(&data, &id, "rent"), "900");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// Two views of one artifact, each saving a key: both keys stay.
+    #[gpui_kit::test]
+    fn two_views_of_one_artifact_keep_both_keys(cx: &mut TestAppContext) {
+        let data = data_dir(cx, "two-views");
+        let spec = json!({"html": "<p>shared</p>"});
+        let meta = artifacts::save(&data, "Shared", &spec, &Data::default())
+            .unwrap()
+            .unwrap()
+            .meta;
+        let one = cx.update(|cx| cx.new(|cx| HtmlView::artifact(&meta, 1, spec.clone(), cx)));
+        let two = cx.update(|cx| cx.new(|cx| HtmlView::artifact(&meta, 1, spec.clone(), cx)));
+        set(&one, "a", "1", cx);
+        set(&two, "b", "2", cx);
+        set(&one, "c", "3", cx);
+        cx.run_until_parked();
+        assert_eq!(stored(&data, &meta.id, "a"), "1");
+        assert_eq!(stored(&data, &meta.id, "b"), "2");
+        assert_eq!(stored(&data, &meta.id, "c"), "3");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A storage call on a deleted artifact fails, the Artifacts screen
+    /// hears it, and the artifact isn't made again.
+    #[gpui_kit::test]
+    fn a_failed_write_reaches_the_artifacts_screen(cx: &mut TestAppContext) {
+        let data = data_dir(cx, "notice");
+        let spec = json!({"html": "<p>gone</p>"});
+        let meta = artifacts::save(&data, "Gone", &spec, &Data::default())
+            .unwrap()
+            .unwrap()
+            .meta;
+        let view = cx.update(|cx| cx.new(|cx| HtmlView::artifact(&meta, 1, spec.clone(), cx)));
+        let notices = Rc::new(RefCell::new(Vec::new()));
+        let log = notices.clone();
+        cx.update(|cx| {
+            cx.subscribe(&view, move |_, event: &DiagramEvent, _| {
+                if let DiagramEvent::Notice(notice) = event {
+                    log.borrow_mut().push(notice.clone());
+                }
+            })
+            .detach()
+        });
+        artifacts::delete(&data, &meta.id).unwrap();
+        set(&view, "k", "v", cx);
+        cx.run_until_parked();
+        assert!(matches!(notices.borrow().as_slice(), [Err(_)]));
+        assert!(!data.join("artifacts").join(&meta.id).exists());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// "Save as artifact" on two untitled panels makes two artifacts, each
+    /// with what its page saved; a page kept already doesn't bring its data
+    /// to the artifact a newer spec names.
+    #[gpui_kit::test]
+    fn save_as_artifact_never_joins_another(cx: &mut TestAppContext) {
+        let data = data_dir(cx, "save-as");
+        let one = cx.update(|cx| {
+            cx.new(|cx| HtmlView::new(&snapshot("one", "", json!({"html": "<p>1</p>"})), cx))
+        });
+        let two = cx.update(|cx| {
+            cx.new(|cx| HtmlView::new(&snapshot("two", "", json!({"html": "<p>2</p>"})), cx))
+        });
+        set(&one, "k", "one", cx);
+        set(&two, "k", "two", cx);
+        one.update(cx, |view, cx| view.save_as_artifact(cx));
+        cx.run_until_parked();
+        two.update(cx, |view, cx| view.save_as_artifact(cx));
+        cx.run_until_parked();
+        let listed = artifacts::list(&data);
+        let mut names: Vec<&str> = listed.iter().map(|meta| meta.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["HTML", "HTML (2)"]);
+        let id_one = one.read_with(cx, |view, _| view.artifact.clone()).unwrap();
+        let id_two = two.read_with(cx, |view, _| view.artifact.clone()).unwrap();
+        assert_eq!(stored(&data, &id_one, "k"), "one");
+        assert_eq!(stored(&data, &id_two, "k"), "two");
+
+        // The agent names another artifact for the first page.
+        let next = snapshot("one", "", json!({"html": "<p>1</p>", "artifact": "Other"}));
+        one.update(cx, |view, cx| view.set_snapshot(&next, true, cx));
+        cx.run_until_parked();
+        let other = artifacts::find(&data, "Other").unwrap();
+        assert_eq!(
+            one.read_with(cx, |view, _| view.artifact.clone()),
+            Some(other.id.clone())
+        );
+        assert!(artifacts::data(&data, &other.id).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A page the agent names is kept as that artifact, and what it saves
+    /// through `window.storage` lands in the artifact's `data.json`.
+    #[gpui_kit::test]
+    fn a_named_page_is_kept_with_what_it_saves(cx: &mut TestAppContext) {
+        let data = data_dir(cx, "artifact");
+        let snapshot = snapshot(
+            "budget",
+            "Budget",
+            json!({"html": "<p>budget</p>", "artifact": "Budget"}),
+        );
         let view = cx.update(|cx| cx.new(|cx| HtmlView::new(&snapshot, cx)));
         cx.run_until_parked();
-        let listed = super::super::artifacts::list(&data);
+        let listed = artifacts::list(&data);
         assert_eq!(listed.len(), 1);
         let id = listed[0].id.clone();
         assert_eq!(
             view.read_with(cx, |view, _| view.artifact.clone()),
             Some(id.clone())
         );
-        view.update(cx, |view, cx| {
-            view.storage(
-                json!("polymate-storage-1"),
-                gentle_core::genui::artifact::StorageOp::Set {
-                    key: "rent".into(),
-                    value: "900".into(),
-                },
-                cx,
-            )
-        });
+        set(&view, "rent", "900", cx);
         cx.run_until_parked();
-        let saved = super::super::artifacts::data(&data, &id).unwrap();
-        assert_eq!(
-            saved
-                .clone()
-                .apply(&gentle_core::genui::artifact::StorageOp::Get { key: "rent".into() })
-                .unwrap()
-                .0["value"],
-            "900"
-        );
+        assert_eq!(stored(&data, &id, "rent"), "900");
         let _ = std::fs::remove_dir_all(&data);
     }
 

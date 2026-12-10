@@ -1513,12 +1513,12 @@ const MAX_ORIGINS = 20;
 // Web origins only (as the app checks): https/wss anywhere, http/ws on loopback.
 const ORIGIN = /^(?:(?:https|wss):\/\/(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*|(?:http|ws):\/\/(?:localhost|127\.0\.0\.1))(?::\d{1,5})?(?:\/[A-Za-z0-9\-._~%/]*)?$/i;
 
-/** An html spec `{ html, height?, csp?, data? }`, checked; throws readable errors. */
 /** The longest artifact name kept (the app cuts it the same way). */
 const ARTIFACT_NAME_MAX = 80;
 
+/** An html spec `{ html, height?, csp?, data?, artifact? }`, checked; throws readable errors. */
 function normalizeHtml(raw: unknown): Json {
-	if (!isObject(raw)) throw new Error("spec must be an object: { html, height?, csp?, data? }");
+	if (!isObject(raw)) throw new Error("spec must be an object: { html, height?, csp?, data?, artifact? }");
 	const errors: string[] = [];
 	const spec: Json = {};
 	if (typeof raw.html !== "string" || raw.html.trim() === "") errors.push("spec.html must be a non-empty string with the page");

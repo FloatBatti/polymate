@@ -664,7 +664,8 @@ mod tests {
             &mut b,
             json!({"jsonrpc": "2.0", "id": 3, "method": "polymate/storage/clear", "params": {}}),
         );
-        assert_eq!(unknown.post[0]["error"]["code"], INVALID_PARAMS);
+        assert_eq!(unknown.ask, None);
+        assert_eq!(unknown.post[0]["error"]["code"], METHOD_NOT_FOUND);
     }
 
     #[test]
