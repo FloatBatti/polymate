@@ -65,6 +65,23 @@ pub struct Catalog {
     pub installed: Vec<Installed>,
     pub available: Vec<Available>,
     pub marketplaces: Vec<Marketplace>,
+    /// Why the plugins could not be listed, when the marketplaces could:
+    /// a broken marketplace can still be removed.
+    pub plugins_problem: Option<Problem>,
+}
+
+/// Why a list or a change did not work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// Claude Code is not installed.
+    Missing,
+    /// `claude` could not start, or ran past its deadline.
+    NoAnswer,
+    /// A plugin, marketplace or source starting with `-`, or holding a
+    /// control character, which `claude` would read as an option.
+    Unsafe,
+    /// What Claude Code said (empty when it said nothing).
+    Said(String),
 }
 
 /// A change to the profile's plugins.
@@ -84,7 +101,7 @@ pub enum Change {
 pub enum Outcome {
     /// Done, with Claude Code's message.
     Done(String),
-    Failed(String),
+    Failed(Problem),
     /// The marketplace declares a command to run: it is shown to the person,
     /// and accepted by sending the change again with its `sha256`.
     Confirm {
@@ -103,6 +120,26 @@ fn builtin(id: &str) -> bool {
 }
 
 impl Change {
+    /// The plugin, marketplace or source the change names.
+    fn value(&self) -> &str {
+        match self {
+            Self::Install(value)
+            | Self::Uninstall(value)
+            | Self::Enable(value)
+            | Self::Disable(value)
+            | Self::AddMarketplace(value)
+            | Self::RemoveMarketplace(value) => value,
+        }
+    }
+
+    /// Whether `claude` reads the change's value as a value: not empty, not
+    /// starting with `-` (an option), no control character. Ids come from
+    /// marketplaces and sources from the person, so neither is trusted.
+    pub fn valid(&self) -> bool {
+        let value = self.value();
+        !value.is_empty() && !value.starts_with('-') && !value.chars().any(char::is_control)
+    }
+
     /// `claude`'s arguments for the change, accepting the command whose
     /// `sha256` was shown, if any.
     pub fn args(&self, accept: Option<&str>) -> Vec<String> {
@@ -192,51 +229,85 @@ pub fn parse_marketplaces(json: &Value) -> Vec<Marketplace> {
         .collect()
 }
 
-/// A change's answer: `stdout`'s last line is its JSON result. `ok` is
-/// whether `claude` exited well.
-pub fn parse_outcome(stdout: &str, ok: bool) -> Outcome {
-    let last = stdout.lines().rev().find(|line| !line.trim().is_empty());
-    let Some(json) = last.and_then(|line| serde_json::from_str::<Value>(line).ok()) else {
-        let text = stdout.trim();
+/// A change's answer: `stdout`'s last line is its JSON result, `stderr`
+/// what it said otherwise. `ok` is whether `claude` exited well; `install`
+/// whether the change was an install, the only one a shown command can be
+/// accepted for.
+pub fn parse_outcome(stdout: &str, stderr: &str, ok: bool, install: bool) -> Outcome {
+    let last_line = |text: &str| {
+        text.lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let json = stdout
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .and_then(|line| serde_json::from_str::<Value>(line).ok());
+    let Some(json) = json else {
         return if ok {
-            Outcome::Done(text.to_string())
+            Outcome::Done(last_line(stdout))
+        } else if stderr.trim().is_empty() {
+            Outcome::Failed(Problem::Said(stdout.trim().to_string()))
         } else {
-            Outcome::Failed(text.to_string())
+            Outcome::Failed(Problem::Said(last_line(stderr)))
         };
     };
     let message = json["message"].as_str().unwrap_or_default().to_string();
-    let shown = &json["shownCommand"];
-    if let Some(sha256) = shown["sha256"].as_str() {
-        let command = match &shown["command"] {
-            Value::String(command) => command.clone(),
-            Value::Array(parts) => parts
-                .iter()
-                .map(|part| {
-                    part.as_str()
-                        .map_or_else(|| part.to_string(), str::to_string)
-                })
-                .collect::<Vec<_>>()
-                .join(" "),
-            Value::Null => message.clone(),
-            other => other.to_string(),
-        };
-        return Outcome::Confirm {
-            command,
-            sha256: sha256.to_string(),
-        };
-    }
     if ok && json["outcome"] == "ok" {
         // Progress lines come first (a clone's); the result is the last.
-        let result = message.lines().rev().find(|line| !line.trim().is_empty());
-        Outcome::Done(result.unwrap_or_default().trim().to_string())
+        return Outcome::Done(last_line(&message));
+    }
+    let said = if message.trim().is_empty() {
+        last_line(stderr)
     } else {
-        Outcome::Failed(message)
+        message
+    };
+    let shown = &json["shownCommand"];
+    match (shown["sha256"].as_str(), shown_command(&shown["command"])) {
+        // Only an install takes `--accept-command`, and only a command the
+        // person can read is offered.
+        (Some(sha256), Some(command)) if install => Outcome::Confirm {
+            command,
+            sha256: sha256.to_string(),
+        },
+        _ => Outcome::Failed(Problem::Said(said)),
     }
 }
 
-/// The offered plugins whose name, marketplace or description holds every
-/// word of `query`, not installed yet, at most [`SEARCH_LIMIT`]: a name
-/// match first, then the most installed.
+/// A shown command as it reads: a string, or its parts quoted where they
+/// hold spaces or quotes; `None` for anything else.
+fn shown_command(command: &Value) -> Option<String> {
+    match command {
+        Value::String(command) if !command.trim().is_empty() => Some(command.clone()),
+        Value::Array(parts) if !parts.is_empty() => parts
+            .iter()
+            .map(|part| {
+                let part = part.as_str()?;
+                Some(
+                    if part.is_empty()
+                        || part
+                            .chars()
+                            .any(|c| c.is_whitespace() || c == '"' || c == '\\')
+                    {
+                        format!("\"{}\"", part.replace('\\', "\\\\").replace('"', "\\\""))
+                    } else {
+                        part.to_string()
+                    },
+                )
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(|parts| parts.join(" ")),
+        _ => None,
+    }
+}
+
+/// The offered plugins whose name or description holds every word of
+/// `query`, not installed yet, at most [`SEARCH_LIMIT`]: a name match first,
+/// then the most installed.
 pub fn search<'a>(catalog: &'a Catalog, query: &str) -> Vec<&'a Available> {
     let words: Vec<String> = query
         .split_whitespace()
@@ -250,12 +321,17 @@ pub fn search<'a>(catalog: &'a Catalog, query: &str) -> Vec<&'a Available> {
         .iter()
         .filter(|plugin| !catalog.installed.iter().any(|i| i.id == plugin.id))
         .filter_map(|plugin| {
-            let id = plugin.id.to_lowercase();
-            let text = format!("{id} {}", plugin.description.to_lowercase());
+            let name = split_id(&plugin.id).0.to_lowercase();
+            let text = format!("{name} {}", plugin.description.to_lowercase());
             words
                 .iter()
                 .all(|word| text.contains(word.as_str()))
-                .then(|| (words.iter().all(|word| id.contains(word.as_str())), plugin))
+                .then(|| {
+                    (
+                        words.iter().all(|word| name.contains(word.as_str())),
+                        plugin,
+                    )
+                })
         })
         .collect();
     found.sort_by(|(a_name, a), (b_name, b)| {
@@ -271,12 +347,29 @@ pub fn search<'a>(catalog: &'a Catalog, query: &str) -> Vec<&'a Available> {
         .collect()
 }
 
-/// `claude` with `args`, run with `profile`'s folders; whether it exited
-/// well and what it printed, `None` when it can't start or runs past
-/// `deadline`.
-fn run(profile: &Profile, args: &[String], deadline: Duration) -> Option<(bool, String)> {
-    let program = pi_rpc::claude::program()?;
+/// What `claude` answered: whether it exited well, its stdout and stderr.
+struct Answer {
+    ok: bool,
+    stdout: String,
+    stderr: String,
+}
+
+/// `claude` with `args`, run with `profile`'s folders in the profile's own
+/// folder.
+fn run(profile: &Profile, args: &[String], deadline: Duration) -> Result<Answer, Problem> {
+    static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let program = pi_rpc::claude::program().ok_or(Problem::Missing)?;
     let env = profile.env();
+    // Its reason for failing goes to stderr: kept in a file of its own, as
+    // only stdout is read while it runs.
+    let errors = std::env::temp_dir().join(format!(
+        "polymate-claude-plugin-{}-{}.txt",
+        std::process::id(),
+        RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let stderr = std::fs::File::create(&errors)
+        .map(std::process::Stdio::from)
+        .unwrap_or_else(|_| std::process::Stdio::null());
     let mut claude = pi_rpc::command(program);
     claude
         // The profile's folder: a project's `.claude` (the home folder's
@@ -284,39 +377,75 @@ fn run(profile: &Profile, args: &[String], deadline: Duration) -> Option<(bool, 
         .current_dir(profile.claude_dir())
         .args(args)
         .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(stderr)
         .env("PATH", pi_rpc::child_path())
         .envs(env);
-    pi_rpc::output_within(&mut claude, deadline)
+    let answer = pi_rpc::output_within(&mut claude, deadline);
+    let stderr = std::fs::read_to_string(&errors).unwrap_or_default();
+    let _ = std::fs::remove_file(&errors);
+    let (ok, stdout) = answer.ok_or(Problem::NoAnswer)?;
+    Ok(Answer { ok, stdout, stderr })
+}
+
+/// A list's JSON answer.
+fn list(profile: &Profile, args: &[&str]) -> Result<Value, Problem> {
+    let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    let answer = run(profile, &args, READ_DEADLINE)?;
+    let said = |text: &str| {
+        Problem::Said(
+            text.lines()
+                .rev()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+        )
+    };
+    if !answer.ok {
+        return Err(said(if answer.stderr.trim().is_empty() {
+            &answer.stdout
+        } else {
+            &answer.stderr
+        }));
+    }
+    serde_json::from_str(&answer.stdout).map_err(|error| Problem::Said(error.to_string()))
 }
 
 /// What `profile` has installed, offers and reads from; the error says why
-/// it could not be read.
-pub fn read(profile: &Profile) -> Result<Catalog, String> {
-    let lists = |args: &[&str]| -> Result<Value, String> {
-        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-        let (ok, out) = run(profile, &args, READ_DEADLINE)
-            .ok_or_else(|| "claude did not answer".to_string())?;
-        if !ok {
-            return Err(out.trim().to_string());
-        }
-        serde_json::from_str(&out).map_err(|error| error.to_string())
-    };
-    let plugins = lists(&["plugin", "list", "--json", "--available"])?;
-    let markets = lists(&["plugin", "marketplace", "list", "--json"])?;
-    Ok(Catalog {
-        installed: parse_installed(&plugins["installed"]),
-        available: parse_available(&plugins["available"]),
-        marketplaces: parse_marketplaces(&markets),
-    })
+/// the marketplaces could not be read. The plugins are read apart, so a
+/// marketplace that breaks their list can still be removed.
+pub fn read(profile: &Profile) -> Result<Catalog, Problem> {
+    let marketplaces = parse_marketplaces(&list(
+        profile,
+        &["plugin", "marketplace", "list", "--json"],
+    )?);
+    Ok(
+        match list(profile, &["plugin", "list", "--json", "--available"]) {
+            Ok(plugins) => Catalog {
+                installed: parse_installed(&plugins["installed"]),
+                available: parse_available(&plugins["available"]),
+                marketplaces,
+                plugins_problem: None,
+            },
+            Err(problem) => Catalog {
+                marketplaces,
+                plugins_problem: Some(problem),
+                ..Catalog::default()
+            },
+        },
+    )
 }
 
 /// Make `change` to `profile`, accepting the shown command whose `sha256`
 /// the person accepted, if any.
 pub fn apply(profile: &Profile, change: &Change, accept: Option<&str>) -> Outcome {
+    if !change.valid() {
+        return Outcome::Failed(Problem::Unsafe);
+    }
+    let install = matches!(change, Change::Install(_));
     match run(profile, &change.args(accept), CHANGE_DEADLINE) {
-        Some((ok, out)) => parse_outcome(&out, ok),
-        None => Outcome::Failed("claude did not answer".into()),
+        Ok(answer) => parse_outcome(&answer.stdout, &answer.stderr, answer.ok, install),
+        Err(problem) => Outcome::Failed(problem),
     }
 }
 
@@ -476,9 +605,12 @@ mod tests {
 
     #[test]
     fn a_changes_answer_says_how_it_went() {
+        let failed = |text: &str| Outcome::Failed(Problem::Said(text.into()));
         assert_eq!(
             parse_outcome(
                 "{\"command\":\"install\",\"outcome\":\"ok\",\"message\":\"Successfully installed plugin\"}\n",
+                "",
+                true,
                 true
             ),
             Outcome::Done("Successfully installed plugin".into())
@@ -486,32 +618,98 @@ mod tests {
         assert_eq!(
             parse_outcome(
                 "{\"command\":\"install\",\"outcome\":\"failed\",\"message\":\"Plugin \\\"nope\\\" not found\",\"failureCode\":\"not_found\"}\n",
-                false
+                "",
+                false,
+                true
             ),
-            Outcome::Failed("Plugin \"nope\" not found".into())
+            failed("Plugin \"nope\" not found")
         );
         // marketplace add prints progress first; its result is the last line.
         assert_eq!(
             parse_outcome(
                 "Cloning…\n{\"command\":\"marketplace-add\",\"outcome\":\"ok\",\"message\":\"Cloning repository…\\nSuccessfully added marketplace: m\"}",
-                true
+                "",
+                true,
+                false
             ),
             Outcome::Done("Successfully added marketplace: m".into())
         );
+        // A reason only on stderr (an option an older claude lacks) is kept.
         assert_eq!(
             parse_outcome(
-                "{\"outcome\":\"failed\",\"message\":\"confirm\",\"shownCommand\":{\"kind\":\"command\",\"command\":\"npx thing\",\"sha256\":\"f00\"}}",
+                "",
+                "warning\nerror: unknown option '--keep-data'\n",
+                false,
                 false
             ),
+            failed("error: unknown option '--keep-data'")
+        );
+        assert_eq!(
+            parse_outcome("not json", "", false, false),
+            failed("not json")
+        );
+    }
+
+    /// A shown command is offered only for an install that has not
+    /// happened, and only as text the person can read.
+    #[test]
+    fn a_command_is_offered_only_when_it_can_be_read() {
+        let shown = |command: &str, outcome: &str| {
+            format!(
+                "{{\"outcome\":\"{outcome}\",\"message\":\"confirm\",\"shownCommand\":{{\"kind\":\"command\",\"command\":{command},\"sha256\":\"f00\"}}}}"
+            )
+        };
+        assert_eq!(
+            parse_outcome(&shown("\"npx thing\"", "failed"), "", false, true),
             Outcome::Confirm {
                 command: "npx thing".into(),
                 sha256: "f00".into()
             }
         );
         assert_eq!(
-            parse_outcome("not json", false),
-            Outcome::Failed("not json".into())
+            parse_outcome(&shown("[\"sh\",\"-c\",\"a b\"]", "failed"), "", false, true),
+            Outcome::Confirm {
+                command: "sh -c \"a b\"".into(),
+                sha256: "f00".into()
+            }
         );
+        let refused = Outcome::Failed(Problem::Said("confirm".into()));
+        for unreadable in ["null", "\"\"", "[]", "[\"sh\", 1]", "{\"x\":1}"] {
+            assert_eq!(
+                parse_outcome(&shown(unreadable, "failed"), "", false, true),
+                refused,
+                "{unreadable}"
+            );
+        }
+        // Not an install: nothing can be accepted for it.
+        assert_eq!(
+            parse_outcome(&shown("\"npx thing\"", "failed"), "", false, false),
+            refused
+        );
+        // An accepted install that went well is done, even if it repeats
+        // what it ran.
+        assert_eq!(
+            parse_outcome(&shown("\"npx thing\"", "ok"), "", true, true),
+            Outcome::Done("confirm".into())
+        );
+    }
+
+    /// Ids come from marketplaces and sources from the person: one `claude`
+    /// would read as an option is never sent.
+    #[test]
+    fn a_value_claude_would_read_as_an_option_is_refused() {
+        for bad in ["", "-y", "--accept-command", "a\nb", "a\u{0}b"] {
+            assert!(!Change::Install(bad.into()).valid(), "{bad:?}");
+            assert!(!Change::AddMarketplace(bad.into()).valid(), "{bad:?}");
+        }
+        for good in [
+            "godot-prompter@claude-community",
+            "anthropics/claude-plugins-community",
+            r"C:\market",
+            "https://x/y.git",
+        ] {
+            assert!(Change::AddMarketplace(good.into()).valid(), "{good}");
+        }
     }
 
     #[test]
@@ -543,8 +741,14 @@ mod tests {
                     description: "Unity".into(),
                     installs: Some(1000),
                 },
+                // Its marketplace's name is not its name.
+                Available {
+                    id: "physics@godot-tools".into(),
+                    description: "Rigid bodies".into(),
+                    installs: Some(7000),
+                },
             ],
-            marketplaces: Vec::new(),
+            ..Catalog::default()
         };
         let ids = |query: &str| -> Vec<String> {
             search(&catalog, query)

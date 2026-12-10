@@ -17,7 +17,7 @@ use super::SettingsView;
 use super::layout::{Tone, note, section_described, setting, switch};
 use crate::features::claude_profile::{
     self, DEFAULT,
-    plugins::{self, Catalog, Change, Outcome},
+    plugins::{self, Catalog, Change, Outcome, Problem},
     store::{self, Listed},
 };
 use crate::shared::{language, ui};
@@ -27,6 +27,8 @@ use crate::shared::{language, ui};
 #[derive(Clone)]
 enum Asking {
     Command {
+        /// The profile it was offered for: accepted only while shown.
+        profile: String,
         change: Change,
         command: String,
         sha256: String,
@@ -40,7 +42,7 @@ pub(super) struct PluginsUi {
     /// The profile shown.
     profile: String,
     /// Its plugins, once read (`Err`: why they could not be).
-    catalog: Option<Result<Catalog, String>>,
+    catalog: Option<Result<Catalog, Problem>>,
     reading: Option<Task<()>>,
     /// The change running, in words, and its task.
     running: Option<(String, Task<()>)>,
@@ -115,7 +117,10 @@ impl SettingsView {
             .iter()
             .any(|profile| profile.id == self.plugins.profile)
         {
+            // The profile shown was removed: nothing offered for it stays.
             self.plugins.profile = DEFAULT.to_string();
+            self.plugins.asking = None;
+            self.plugins.note = None;
         }
         self.read_plugins(cx);
     }
@@ -123,7 +128,8 @@ impl SettingsView {
     fn read_plugins(&mut self, cx: &mut Context<Self>) {
         self.plugins.catalog = None;
         let Some(profile) = claude_profile::engine_profile(&self.plugins.profile) else {
-            self.plugins.catalog = Some(Err(language::text(cx, "settings.plugins.no_profile")));
+            let gone = language::text(cx, "settings.plugins.no_profile");
+            self.plugins.catalog = Some(Err(Problem::Said(gone)));
             return;
         };
         let id = self.plugins.profile.clone();
@@ -170,6 +176,7 @@ impl SettingsView {
         self.plugins.asking = None;
         self.plugins.note = None;
         let words = describe(&change, cx);
+        let shown_profile = self.plugins.profile.clone();
         let task = cx.spawn(async move |this, cx| {
             let asked = change.clone();
             let outcome = cx
@@ -185,12 +192,16 @@ impl SettingsView {
                             Some((if message.is_empty() { done } else { message }, true));
                         this.read_plugins(cx);
                     }
-                    Outcome::Failed(message) => {
+                    Outcome::Failed(problem) => {
                         let failed = language::text(cx, "settings.plugins.failed");
-                        this.plugins.note = Some((format!("{failed} {message}"), false));
+                        let reason = problem_text(&problem, cx);
+                        this.plugins.note = Some((format!("{failed} {reason}"), false));
+                        // It may have done part of its work before failing.
+                        this.read_plugins(cx);
                     }
                     Outcome::Confirm { command, sha256 } => {
                         this.plugins.asking = Some(Asking::Command {
+                            profile: shown_profile,
                             change: asked,
                             command,
                             sha256,
@@ -261,13 +272,7 @@ impl SettingsView {
                     .child(Spinner::new().xsmall().color(ui::muted()))
                     .child(language::text(cx, "settings.plugins.reading")),
             ),
-            Some(Err(error)) => page.child(div().pt_2().child(note(
-                Tone::Danger,
-                format!(
-                    "{} {error}",
-                    language::text(cx, "settings.plugins.unreadable")
-                ),
-            ))),
+            Some(Err(problem)) => page.child(unreadable(problem, cx)),
             Some(Ok(catalog)) => self.plugin_lists(catalog, busy, cx, page),
         };
         page.when_some(ui_state.asking.clone(), |d, asking| {
@@ -305,7 +310,9 @@ impl SettingsView {
             cx,
             "settings.plugins.installed",
         )));
-        if catalog.installed.is_empty() {
+        if let Some(problem) = &catalog.plugins_problem {
+            page = page.child(unreadable(problem, cx));
+        } else if catalog.installed.is_empty() {
             page = page.child(empty(language::text(cx, "settings.plugins.none_installed")));
         }
         for (index, plugin) in catalog.installed.iter().enumerate() {
@@ -519,8 +526,19 @@ fn asking_card(asking: Asking, cx: &mut Context<SettingsView>) -> Div {
                         .danger()
                         .label(language::text(cx, accept_key))
                         .on_click(cx.listener(move |this, _, _, cx| match asking.clone() {
-                            Asking::Command { change, sha256, .. } => {
-                                this.change_plugins(change, Some(sha256), cx)
+                            // Accepted only for the profile it was offered for.
+                            Asking::Command {
+                                profile,
+                                change,
+                                sha256,
+                                ..
+                            } => {
+                                if profile == this.plugins.profile {
+                                    this.change_plugins(change, Some(sha256), cx)
+                                } else {
+                                    this.plugins.asking = None;
+                                    cx.notify();
+                                }
                             }
                             Asking::RemoveMarketplace(name) => {
                                 this.change_plugins(Change::RemoveMarketplace(name), None, cx)
@@ -537,6 +555,44 @@ fn asking_card(asking: Asking, cx: &mut Context<SettingsView>) -> Div {
                             cx.notify();
                         })),
                 ),
+        )
+}
+
+/// A problem, in words.
+fn problem_text(problem: &Problem, cx: &App) -> String {
+    match problem {
+        Problem::Missing => language::text(cx, "settings.models.claude.not_installed"),
+        Problem::NoAnswer => language::text(cx, "settings.plugins.no_answer"),
+        Problem::Unsafe => language::text(cx, "settings.plugins.unsafe_value"),
+        Problem::Said(text) if text.trim().is_empty() => {
+            language::text(cx, "settings.plugins.no_reason")
+        }
+        Problem::Said(text) => text.clone(),
+    }
+}
+
+/// Why a list could not be read, with a way to read it again.
+fn unreadable(problem: &Problem, cx: &mut Context<SettingsView>) -> Div {
+    v_flex()
+        .pt_2()
+        .gap_2()
+        .child(note(
+            Tone::Danger,
+            format!(
+                "{} {}",
+                language::text(cx, "settings.plugins.unreadable"),
+                problem_text(problem, cx)
+            ),
+        ))
+        .child(
+            h_flex().child(
+                ActionButton::new("claude-plugins-read-again")
+                    .small()
+                    .secondary()
+                    .icon(Icon::new(IconName::RefreshCw))
+                    .label(language::text(cx, "settings.plugins.read_again"))
+                    .on_click(cx.listener(|this, _, _, cx| this.read_plugins(cx))),
+            ),
         )
 }
 
