@@ -657,6 +657,7 @@ impl SessionView {
         // draft.
         let tools = h_flex()
             .min_w_0()
+            .overflow_hidden()
             .gap_0p5()
             .items_center()
             .child(attach)
