@@ -223,7 +223,12 @@ pub fn hook_summary(command: &str) -> String {
         return String::new();
     };
     let mut shown = vec![program_name(first).unwrap_or(HIDDEN).to_string()];
-    let script = rest
+    // The command's own words: a shell operator starts another command.
+    let own = rest
+        .iter()
+        .position(|word| SHELL_OPERATORS.contains(&word.as_str()))
+        .unwrap_or(rest.len());
+    let script = rest[..own]
         .iter()
         .position(|word| rooted_path(word))
         .and_then(|at| Some((at, base_name(&rest[at]).filter(|n| plain_name(n))?)));
@@ -237,9 +242,21 @@ pub fn hook_summary(command: &str) -> String {
     out
 }
 
-/// The program's file name, unless the word is a URL or carries a value.
+/// Words that end one shell command and start another.
+const SHELL_OPERATORS: [&str; 8] = ["&&", "||", ";", "|", ">", ">>", "<", "&"];
+
+/// Extensions of the scripts a hook runs; a rooted path ending in another
+/// (or none) is not shown.
+const SCRIPT_EXTENSIONS: [&str; 13] = [
+    "sh", "bash", "zsh", "js", "mjs", "cjs", "ts", "py", "ps1", "cmd", "bat", "rb", "pl",
+];
+
+/// The program's file name, unless the word is a URL, carries a value, or
+/// names a host or credentials (`user:pass@host/x`, `git@host:repo`)
+/// rather than a rooted local path.
 fn program_name(word: &str) -> Option<&str> {
-    (!word.contains("://") && !word.contains(['?', '=']))
+    let credentials = word.contains('@') || word.char_indices().any(|(i, c)| c == ':' && i != 1);
+    (!word.contains("://") && !word.contains(['?', '=']) && (!credentials || rooted(word)))
         .then(|| base_name(word))
         .flatten()
         .filter(|name| plain_name(name))
@@ -252,17 +269,34 @@ fn base_name(word: &str) -> Option<&str> {
         .filter(|name| !name.is_empty())
 }
 
-/// A local path that starts at a root: `/`, `~`, `.`, `$`, `%` or a drive
-/// letter (`C:\`, `C:/`), with no scheme, query or value. A host name
-/// (`ntfy.sh/topic`) is not one.
+/// A script's local path: it starts at a root ([`rooted`]) and ends in one
+/// of [`SCRIPT_EXTENSIONS`], so a variable holding a URL
+/// (`$HOOK_URL/topic`) or a device (`/dev/null`) is not one. It has no
+/// scheme, query, value or `@`, and a host name (`ntfy.sh/topic`,
+/// `//host/x`) is not one either.
 fn rooted_path(word: &str) -> bool {
+    let script = base_name(word)
+        .and_then(|name| name.rsplit_once('.'))
+        .is_some_and(|(stem, extension)| {
+            !stem.is_empty() && SCRIPT_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
+        });
+    rooted(word)
+        && script
+        && word.contains(['/', '\\'])
+        && !word.starts_with("//")
+        && !word.contains("://")
+        && !word.contains(['?', '=', '@'])
+}
+
+/// Whether `word` starts at a root: `/`, `~`, `.`, `$`, `%` or a drive
+/// letter followed by a separator.
+fn rooted(word: &str) -> bool {
     let bytes = word.as_bytes();
     let drive = bytes.len() > 2
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && matches!(bytes[2], b'\\' | b'/');
-    let rooted = drive || word.starts_with(['/', '~', '.', '$', '%']);
-    rooted && word.contains(['/', '\\']) && !word.contains("://") && !word.contains(['?', '=', '@'])
+    drive || word.starts_with(['/', '~', '.', '$', '%'])
 }
 
 /// `command` split on whitespace outside quotes, each word with its
@@ -443,7 +477,7 @@ mod tests {
     }
 
     /// What a hook command may carry as a secret never reaches the model;
-    /// the program and its subcommands still read.
+    /// the program and the script it runs still read.
     #[test]
     fn a_hook_command_shows_only_its_program_and_script() {
         for (command, secret) in [
@@ -470,6 +504,12 @@ mod tests {
             ("ntfy publish k3j9x2m8q7w1z5r4t6y0", "k3j9x2m8q7w1z5r4t6y0"),
             ("echo hunter2", "hunter2"),
             ("tool --key=SECRET11 /opt/x/run.sh", "SECRET11"),
+            ("curl -d done \"$NTFY_URL/SECRET12\"", "SECRET12"),
+            ("curl %HOOK%/T0/B0/SECRET13", "SECRET13"),
+            ("curl //ntfy.sh/SECRET14", "SECRET14"),
+            ("user:pass@host/SECRET15 run", "SECRET15"),
+            ("git@host:org/SECRET16 x", "SECRET16"),
+            ("run ./SECRET17", "SECRET17"),
         ] {
             let shown = hook_summary(command);
             assert!(!shown.contains(secret), "{command} -> {shown}");
@@ -487,6 +527,12 @@ mod tests {
         assert_eq!(
             hook_summary("tool --key=SECRET11 /opt/x/run.sh"),
             "tool run.sh …"
+        );
+        assert_eq!(hook_summary("curl -o /dev/null https://x"), "curl …");
+        assert_eq!(hook_summary("cd /work && ./run.sh"), "cd …");
+        assert_eq!(
+            hook_summary(r"powershell -File %USERPROFILE%\hooks\stop.ps1"),
+            "powershell stop.ps1 …"
         );
         assert_eq!(
             hook_summary(r"node C:\Users\a\x\prepare-verifier.mjs"),

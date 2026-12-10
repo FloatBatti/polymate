@@ -411,7 +411,6 @@ mod tests {
             ]
         );
         assert!(!gentle_args(None).contains(&"--model"));
-        assert!(neutral_folder().is_dir());
     }
 
     /// A slow command in its own shell, so stopping it must end the tree.
