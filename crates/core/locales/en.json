@@ -994,6 +994,7 @@
   "session.builtins.gentle_music": "Open the music player (play, pause, next, stop, status or mood)",
   "session.builtins.gentle_voice": "Dictate into the message with Gentle Shell's local voice (the composer's microphone)",
   "session.builtins.tower": "Open Gentle Tower: every session as a floor of its project's building",
+  "session.image_view.close": "Close (Esc)",
   "session.tower.sent": "Sent to the agent",
   "session.tower.stopping": "Stopping the helper",
   "session.tower.no_helper": "That helper is no longer running",

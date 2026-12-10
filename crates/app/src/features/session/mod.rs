@@ -364,6 +364,9 @@ pub struct SessionView {
     capture: Option<builtins::Capture>,
     /// Numbers [`builtins::Capture`]s, to match Pi's replies.
     capture_seq: u64,
+    /// The conversation image shown whole over the tab
+    /// (`view::image_view`), if any.
+    image_view: Option<std::sync::Arc<gpui_kit::Image>>,
     /// This tab's window, for work that finishes outside a window update.
     window_handle: AnyWindowHandle,
     /// The local UTC offset in seconds, read once per tab: the plan-limits
@@ -652,6 +655,7 @@ impl SessionView {
             history_search,
             capture: None,
             capture_seq: 0,
+            image_view: None,
             window_handle: window.window_handle(),
             local_offset: std::cell::OnceCell::new(),
             plan_seed_asked: std::cell::Cell::new(None),

@@ -994,6 +994,7 @@
   "session.builtins.gentle_music": "Abre el reproductor de música (play, pause, next, stop, status o mood)",
   "session.builtins.gentle_voice": "Dicta en el mensaje con la voz local de Gentle Shell (el micrófono del composer)",
   "session.builtins.tower": "Abre Gentle Tower: cada sesión como un piso del edificio de su proyecto",
+  "session.image_view.close": "Cerrar (Esc)",
   "session.tower.sent": "Enviado al agente",
   "session.tower.stopping": "Deteniendo el helper",
   "session.tower.no_helper": "Ese helper ya no está corriendo",
