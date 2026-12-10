@@ -214,6 +214,7 @@ settings/
 ├── layout.rs       # row, section, or_dash
 ├── snapshot.rs     # reading the configuration and launcher probes
 ├── claude.rs       # Claude Code sign-in per Claude profile
+├── claude_plugins.rs # Claude plugins page: each Claude profile's plugins and marketplaces
 ├── background.rs   # background subagents policy and Gentle AI section
 ├── upgrade.rs      # gentle-shell upgrade, its result and the card
 ├── packages.rs     # install and remove packages

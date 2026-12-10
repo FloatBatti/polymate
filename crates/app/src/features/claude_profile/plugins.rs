@@ -9,7 +9,10 @@
 //! before it is sent again with `--accept-command <sha256>`, which Claude
 //! Code honours for exactly that command. An uninstall keeps the plugin's
 //! saved data (`--keep-data`), so installing it again finds it. Claude
-//! Code's built-in plugins (`@builtin`) are left out of the lists.
+//! Code's built-in plugins (`@builtin`) are left out of the lists, and so is
+//! anything not installed for the profile itself (`scope` other than
+//! `user`): `claude` runs in the profile's own folder, so no project's
+//! `.claude` is read as the profile's.
 //!
 //! Blocking: run off the interface's thread.
 
@@ -143,7 +146,8 @@ pub fn parse_installed(json: &Value) -> Vec<Installed> {
         .flatten()
         .filter_map(|plugin| {
             let id = plugin["id"].as_str()?;
-            (!builtin(id)).then(|| Installed {
+            let profiles_own = plugin["scope"].as_str().is_none_or(|scope| scope == "user");
+            (profiles_own && !builtin(id)).then(|| Installed {
                 id: id.to_string(),
                 version: plugin["version"].as_str().map(str::to_string),
                 enabled: plugin["enabled"].as_bool().unwrap_or(false),
@@ -222,7 +226,9 @@ pub fn parse_outcome(stdout: &str, ok: bool) -> Outcome {
         };
     }
     if ok && json["outcome"] == "ok" {
-        Outcome::Done(message)
+        // Progress lines come first (a clone's); the result is the last.
+        let result = message.lines().rev().find(|line| !line.trim().is_empty());
+        Outcome::Done(result.unwrap_or_default().trim().to_string())
     } else {
         Outcome::Failed(message)
     }
@@ -270,13 +276,17 @@ pub fn search<'a>(catalog: &'a Catalog, query: &str) -> Vec<&'a Available> {
 /// `deadline`.
 fn run(profile: &Profile, args: &[String], deadline: Duration) -> Option<(bool, String)> {
     let program = pi_rpc::claude::program()?;
+    let env = profile.env();
     let mut claude = pi_rpc::command(program);
     claude
+        // The profile's folder: a project's `.claude` (the home folder's
+        // included) would add its own plugins and skills to the lists.
+        .current_dir(profile.claude_dir())
         .args(args)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .env("PATH", pi_rpc::child_path())
-        .envs(profile.env());
+        .envs(env);
     pi_rpc::output_within(&mut claude, deadline)
 }
 
@@ -407,7 +417,9 @@ mod tests {
         let installed = json!([
             {"id": "cc-plugin-verbs@builtin", "version": "1", "scope": "user", "enabled": true},
             {"id": "godot-prompter@claude-community", "version": "1.13.1", "scope": "user", "enabled": true},
-            {"id": "playwright@claude-plugins-official", "scope": "user", "enabled": false}
+            {"id": "playwright@claude-plugins-official", "scope": "user", "enabled": false},
+            {"id": "(suppressed)@skills-dir", "version": "unknown", "scope": "project", "enabled": false},
+            {"id": "team@m", "scope": "local", "enabled": true}
         ]);
         assert_eq!(
             parse_installed(&installed),
@@ -481,10 +493,10 @@ mod tests {
         // marketplace add prints progress first; its result is the last line.
         assert_eq!(
             parse_outcome(
-                "Cloning…\n{\"command\":\"marketplace-add\",\"outcome\":\"ok\",\"message\":\"Added\"}",
+                "Cloning…\n{\"command\":\"marketplace-add\",\"outcome\":\"ok\",\"message\":\"Cloning repository…\\nSuccessfully added marketplace: m\"}",
                 true
             ),
-            Outcome::Done("Added".into())
+            Outcome::Done("Successfully added marketplace: m".into())
         );
         assert_eq!(
             parse_outcome(

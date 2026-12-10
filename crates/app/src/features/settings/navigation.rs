@@ -134,6 +134,7 @@ pub(super) enum SettingsPage {
     KeyboardShortcuts,
     AgentsKit,
     AgentsProfiles,
+    AgentsPlugins,
     AgentsGentleAi,
     AgentsAgentUi,
     ModelsDefaults,
@@ -168,7 +169,7 @@ struct PageInfo {
 
 impl SettingsPage {
     /// Every page, in the rail's order.
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 36] = [
         Self::GeneralShell,
         Self::GeneralBackend,
         Self::GeneralWorkspaces,
@@ -184,6 +185,7 @@ impl SettingsPage {
         Self::KeyboardShortcuts,
         Self::AgentsKit,
         Self::AgentsProfiles,
+        Self::AgentsPlugins,
         Self::AgentsGentleAi,
         Self::AgentsAgentUi,
         Self::ModelsDefaults,
@@ -313,6 +315,13 @@ impl SettingsPage {
                 "settings.nav.agents.profiles",
                 "settings.nav.agents.profiles.description",
                 "claude profiles profile accounts account sign in login isolation unity unreal stack claude_config_dir",
+            ),
+            Self::AgentsPlugins => (
+                C::Agents,
+                "settings-nav-agents-plugins",
+                "settings.nav.agents.plugins",
+                "settings.nav.agents.plugins.description",
+                "claude plugins plugin marketplace marketplaces install uninstall enable disable skills agents hooks godot profile",
             ),
             Self::AgentsGentleAi => (
                 C::Agents,

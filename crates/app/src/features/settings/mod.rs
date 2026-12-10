@@ -20,6 +20,7 @@ mod bug_report;
 mod changelog;
 mod claude;
 mod claude_code;
+mod claude_plugins;
 mod devices;
 mod diagnostics;
 mod events;
@@ -138,6 +139,7 @@ pub struct SettingsView {
     kit: kit::KitUi,
     /// Claude profiles: the list, each one's sign-in, the edits.
     profiles: profiles::ProfilesUi,
+    plugins: claude_plugins::PluginsUi,
     /// General's Claude Code card: the `claude` program found.
     claude_code: claude_code::ClaudeCode,
     /// Gentle Tower: whether its web app is there, building it.
@@ -331,6 +333,7 @@ impl SettingsView {
             music: music::Music::default(),
             kit: kit::KitUi::default(),
             profiles: profiles::ProfilesUi::new(window, cx),
+            plugins: claude_plugins::PluginsUi::new(window, cx),
             claude_code: claude_code::ClaudeCode::default(),
             tower: tower::Tower::default(),
             devices: devices::Devices::default(),
@@ -393,6 +396,7 @@ impl SettingsView {
         self.keymap.refresh_placeholder(window, cx);
         self.bug_report.refresh_placeholder(window, cx);
         self.profiles.refresh_placeholder(window, cx);
+        self.plugins.refresh_placeholder(window, cx);
         cx.notify();
     }
 
@@ -542,6 +546,9 @@ impl SettingsView {
         }
         if page == SettingsPage::AgentsProfiles {
             self.profiles_opened(cx);
+        }
+        if page == SettingsPage::AgentsPlugins {
+            self.plugins_opened(cx);
         }
         self.page_opened(page, cx);
         cx.notify();
