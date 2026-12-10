@@ -1838,6 +1838,8 @@
   "files.tree.search": "Buscar archivos",
   "files.tree.change_folder": "Cambiar carpeta",
   "files.tree.change_folder_remote": "Cambiar carpeta en {}",
+  "files.tree.show_workspace": "Workspace: mostrar la carpeta del workspace",
+  "files.tree.show_tab_folder": "Carpeta de esta pestaña: mostrar la carpeta en la que trabaja esta pestaña",
   "files.tree.new_file": "Archivo nuevo",
   "files.tree.new_folder": "Carpeta nueva",
   "files.tree.more": "Más",

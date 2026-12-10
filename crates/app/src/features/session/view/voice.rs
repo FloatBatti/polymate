@@ -104,39 +104,20 @@ impl SessionView {
                 let seconds = Voice::recording_for(cx).map_or(0, |d| d.as_secs());
                 let clock = format!("{}:{:02}", seconds / 60, seconds % 60);
                 Some(
-                    h_flex()
-                        .debug_selector(|| "composer-voice-recording".into())
-                        .min_w_0()
-                        .gap_2()
-                        .pl_1()
-                        .items_center()
-                        .child(ui::pulse(
-                            div()
-                                .flex_none()
-                                .size(px(7.))
-                                .rounded_full()
-                                .bg(ui::danger()),
-                        ))
-                        .child(label(
-                            language::text(cx, "session.voice.recording"),
-                            ui::fg(),
-                        ))
-                        .child(label(clock, ui::muted()))
-                        .when(!narrow, |row| row.child(waveform(Voice::levels(cx))))
-                        .child(
-                            Button::new("voice-discard")
-                                .debug_selector(|| "voice-cancel".into())
-                                .ghost()
-                                .xsmall()
-                                .text_color(ui::muted())
-                                .icon(Icon::new(IconName::Close))
-                                .tooltip(language::text(cx, "session.voice.discard"))
-                                .on_click(
-                                    cx.listener(|_, _, _, cx| Voice::cancel(cx.entity_id(), cx)),
-                                ),
-                        )
-                        .child(ui::each_second())
-                        .into_any_element(),
+                    recording_row(
+                        label(language::text(cx, "session.voice.recording"), ui::fg()),
+                        label(clock, ui::muted()),
+                        (!narrow).then(|| Voice::levels(cx)),
+                        Button::new("voice-discard")
+                            .debug_selector(|| "voice-cancel".into())
+                            .ghost()
+                            .xsmall()
+                            .text_color(ui::muted())
+                            .icon(Icon::new(IconName::Close))
+                            .tooltip(language::text(cx, "session.voice.discard"))
+                            .on_click(cx.listener(|_, _, _, cx| Voice::cancel(cx.entity_id(), cx))),
+                    )
+                    .into_any_element(),
                 )
             }
             Phase::Transcribing => Some(
@@ -317,8 +298,41 @@ fn line_card(
     ui::pop_in(ElementId::Name("voice-line-card".into()), card).into_any_element()
 }
 
+/// The recording line: a breathing red dot, `label`, `clock`, the waveform
+/// of `levels` (none in a narrow pane) and `discard`. It gives up its width
+/// to the composer's other controls (the waveform first) instead of drawing
+/// over them.
+fn recording_row(
+    label: impl IntoElement,
+    clock: impl IntoElement,
+    levels: Option<Vec<u8>>,
+    discard: impl IntoElement,
+) -> Div {
+    h_flex()
+        .debug_selector(|| "composer-voice-recording".into())
+        .min_w_0()
+        .flex_shrink(1.)
+        .overflow_hidden()
+        .gap_2()
+        .pl_1()
+        .items_center()
+        .child(ui::pulse(
+            div()
+                .flex_none()
+                .size(px(7.))
+                .rounded_full()
+                .bg(ui::danger()),
+        ))
+        .child(label)
+        .child(clock)
+        .when_some(levels, |row, levels| row.child(waveform(levels)))
+        .child(discard)
+        .child(ui::each_second())
+}
+
 /// The microphone's latest loudness as thin bars, newest on the right, flat
-/// until the first reading.
+/// until the first reading. Short of room it keeps the newest bars and cuts
+/// the oldest.
 fn waveform(levels: Vec<u8>) -> Div {
     let pad = voice::WAVE_BARS.saturating_sub(levels.len());
     let bars = std::iter::repeat_n(0u8, pad).chain(levels).map(|level| {
@@ -332,7 +346,10 @@ fn waveform(levels: Vec<u8>) -> Div {
     });
     h_flex()
         .debug_selector(|| "voice-waveform".into())
-        .flex_none()
+        .min_w_0()
+        .flex_shrink(1.)
+        .overflow_hidden()
+        .justify_end()
         .h(px(18.))
         .gap(px(2.))
         .items_center()
@@ -356,4 +373,82 @@ fn note_card(note: Note, cx: &mut Context<SessionView>) -> AnyElement {
         ),
     );
     ui::pop_in(ElementId::Name("voice-note-card".into()), card).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
+    use gpui_kit::component::h_flex;
+    use gpui_kit::{
+        AppContext as _, Bounds, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+        Point, Render, Styled as _, TestAppContext, VisualTestContext, Window, WindowBounds,
+        WindowOptions, div, px, size,
+    };
+
+    use super::recording_row;
+
+    /// The composer's bar, cut down: the tools (with the recording line)
+    /// beside controls that keep their width, in a bar with room for the
+    /// line's text and button but not its whole waveform.
+    struct Bar;
+
+    impl Render for Bar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let tools = h_flex()
+                .min_w_0()
+                .overflow_hidden()
+                .child(div().flex_none().w(px(24.)))
+                .child(recording_row(
+                    div().flex_none().w(px(70.)).child("Recording"),
+                    div().flex_none().w(px(30.)).child("0:01"),
+                    Some(vec![50; 28]),
+                    div()
+                        .debug_selector(|| "discard".into())
+                        .flex_none()
+                        .w(px(20.)),
+                ));
+            let controls = div()
+                .debug_selector(|| "controls".into())
+                .flex_none()
+                .w(px(180.));
+            h_flex().w(px(400.)).child(tools).child(controls)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_recording_line_never_draws_over_the_controls(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let window = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds {
+                            origin: Point::default(),
+                            size: size(px(640.), px(200.)),
+                        })),
+                        ..Default::default()
+                    },
+                    cx,
+                    |_, cx| cx.new(|_| Bar),
+                )
+            })
+            .expect("open the test window")
+            .0;
+        let mut visual = VisualTestContext::from_window(window, cx);
+        visual.run_until_parked();
+        let controls = visual
+            .debug_bounds("controls")
+            .expect("the controls were drawn");
+        // Everything in the line, its last button included, stays clear of
+        // the controls: the waveform gave up its width.
+        for part in ["composer-voice-recording", "voice-waveform", "discard"] {
+            let bounds = visual.debug_bounds(part).expect("drawn");
+            assert!(
+                bounds.right() <= controls.left(),
+                "{part} ends at {:?}, controls start at {:?}",
+                bounds.right(),
+                controls.left()
+            );
+        }
+    }
 }
