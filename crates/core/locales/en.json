@@ -3954,7 +3954,7 @@
   "palette.commands.poly": "Poly, the help assistant",
   "palette.commands.poly_why": "Ask how to use Polymate, its kit and agents; it reads the guide and your setup, never changes anything",
   "palette.commands.tab_in_folder": "New agent tab in a folder…",
-  "palette.commands.tab_in_folder_why": "Pick a folder (a repository inside this workspace, say) and open an agent tab working there; Git follows it.",
+  "palette.commands.tab_in_folder_why": "Pick a folder (a repository inside this workspace, say) and open an agent tab working there; Git follows it inside the workspace.",
   "workspace.tab_in_folder.prompt": "Open the tab here",
   "settings.appearance.layout.tool.poly": "Poly",
   "poly.subtitle": "Help with Polymate · answers with {}",

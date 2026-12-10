@@ -203,6 +203,9 @@ struct GitState {
     /// ([`FileTreeView::followed`]): the branch and count the footer shows.
     /// The tree's own marks stay the root's.
     followed: Option<GitSnapshot>,
+    /// Whether `toplevel` is the root's own repository; `false` when the
+    /// root is in none and the state is the focused tab's repository's.
+    own: bool,
 }
 
 impl GitState {
@@ -244,8 +247,10 @@ pub struct FileTreeView {
     ides: Rc<Vec<ides::Installed>>,
     /// Resolving the work tree a focused tab's folder is in ([`Self::follow_cwd`]).
     _follow: Task<()>,
-    /// The other worktree of the root's repository the focused tab works
-    /// in; `None` while it works in the root's.
+    /// The work tree the focused tab works in when it is not the root's:
+    /// another worktree of the root's repository, a repository nested in
+    /// the root, or the tab's own when the root is in none ([`tree_to_follow`]);
+    /// `None` while it works in the root's.
     followed: Option<Folder>,
     /// Why Files and Git don't apply to the focused tab (it follows another
     /// machine's session); shown instead of them, or of Files only while
@@ -632,6 +637,7 @@ impl FileTreeView {
             .git
             .as_ref()
             .and_then(|g| g.as_ref())
+            .filter(|g| g.own)
             .map(|g| g.toplevel.clone());
         self._follow = cx.spawn(async move |this, cx| {
             let (toplevel, other) = cx
@@ -987,17 +993,27 @@ impl FileTreeView {
             .git
             .as_ref()
             .and_then(|g| g.as_ref())
+            .filter(|g| g.own)
             .map(|g| g.toplevel.clone());
         let followed = self.followed.clone();
         async move {
-            let toplevel = toplevel.or_else(|| show_toplevel(&root))?;
-            let snapshot = crate::features::git::snapshot(&Folder::here(&root))?;
-            let followed = followed.and_then(|tree| crate::features::git::snapshot(&tree));
-            Some(GitState {
-                toplevel,
-                snapshot,
-                followed,
-            })
+            let shown = followed.as_ref().and_then(crate::features::git::snapshot);
+            match toplevel.or_else(|| show_toplevel(&root)) {
+                Some(toplevel) => Some(GitState {
+                    toplevel,
+                    snapshot: crate::features::git::snapshot(&Folder::here(&root))?,
+                    followed: shown,
+                    own: true,
+                }),
+                // A root holding repositories: the footer, the badge and
+                // the tree's marks are the focused tab's repository's.
+                None => Some(GitState {
+                    toplevel: followed?,
+                    snapshot: shown.clone()?,
+                    followed: shown,
+                    own: false,
+                }),
+            }
         }
     }
 
@@ -1266,6 +1282,10 @@ impl FileTreeView {
     }
 
     fn new_agent_here(&mut self, _: &NewAgentHere, window: &mut Window, cx: &mut Context<Self>) {
+        // Another machine's folder is no folder here.
+        if self.read_only(window, cx) {
+            return;
+        }
         let cwd = self.target_folder();
         window.dispatch_action(Box::new(crate::shared::pane::OpenAgentAt { cwd }), cx);
     }
@@ -1276,6 +1296,9 @@ impl FileTreeView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only(window, cx) {
+            return;
+        }
         let cwd = self.target_folder();
         window.dispatch_action(Box::new(crate::shared::pane::OpenTerminalAt { cwd }), cx);
     }
@@ -2810,15 +2833,24 @@ fn tree_to_follow(
     match (root_top, other, cwd_top) {
         (Some(top), Some(tree), _) => (top.at(tree), true),
         (None, _, Some(tab)) => (tab, true),
-        (Some(top), None, Some(tab)) if tab != top && inside(root, &tab) => (tab, true),
+        (Some(top), None, Some(tab)) if !inside(&tab, &top) && inside(root, &tab) => (tab, true),
         (Some(top), _, _) => (top, false),
         (None, _, None) => (Folder::here(root), false),
     }
 }
 
 /// Whether `folder` is `root` or below it; letter case aside where the
-/// file system ignores it.
+/// file system ignores it, and once links resolve (`/tmp` is
+/// `/private/tmp` on macOS; a junction on Windows) when the text differs.
 fn inside(root: &Path, folder: &Path) -> bool {
+    inside_as_written(root, folder)
+        || match (dunce::canonicalize(root), dunce::canonicalize(folder)) {
+            (Ok(root), Ok(folder)) => inside_as_written(&root, &folder),
+            _ => false,
+        }
+}
+
+fn inside_as_written(root: &Path, folder: &Path) -> bool {
     let fold = |path: &Path| {
         let text = path.to_string_lossy().replace('\\', "/");
         let text = text.trim_end_matches('/').to_string();
@@ -2907,6 +2939,45 @@ mod follow_tests {
         assert!(inside(Path::new("/work/app"), Path::new("/work/app")));
         assert!(inside(Path::new("/work/app"), Path::new("/work/app/lib")));
         assert!(!inside(Path::new("/work/app"), Path::new("/work/app2")));
+    }
+
+    /// The root's own repository, printed in another letter case where the
+    /// file system ignores it, is still the root's.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn the_root_repository_in_another_letter_case_is_the_roots() {
+        let top = here("/Work/App");
+        assert_eq!(
+            tree_to_follow(
+                Path::new("/work/app"),
+                Some(top.clone()),
+                None,
+                Some(here("/work/app"))
+            ),
+            (top, false)
+        );
+    }
+
+    /// A folder reached through a link is inside the folder it links to.
+    #[test]
+    fn inside_reads_links_through() {
+        let dir = std::env::temp_dir().join(format!("polymate-inside-{}", std::process::id()));
+        let real = dir.join("real");
+        let _ = std::fs::create_dir_all(real.join("repo"));
+        let link = dir.join("link");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&real, &link).is_ok();
+        #[cfg(windows)]
+        let linked = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&real)
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if linked {
+            assert!(inside(&link, &real.join("repo")));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

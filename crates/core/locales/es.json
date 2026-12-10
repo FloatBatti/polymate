@@ -3954,7 +3954,7 @@
   "palette.commands.poly": "Poly, el asistente de ayuda",
   "palette.commands.poly_why": "Pregunta cómo usar Polymate, su kit y sus agentes; lee la guía y tu instalación, nunca cambia nada",
   "palette.commands.tab_in_folder": "Nueva pestaña de agente en una carpeta…",
-  "palette.commands.tab_in_folder_why": "Elige una carpeta (por ejemplo, un repositorio dentro de este espacio de trabajo) y abre ahí una pestaña de agente; Git la sigue.",
+  "palette.commands.tab_in_folder_why": "Elige una carpeta (por ejemplo, un repositorio dentro de este espacio de trabajo) y abre ahí una pestaña de agente; dentro del espacio de trabajo, Git la sigue.",
   "workspace.tab_in_folder.prompt": "Abrir la pestaña aquí",
   "settings.appearance.layout.tool.poly": "Poly",
   "poly.subtitle": "Ayuda con Polymate · responde con {}",
