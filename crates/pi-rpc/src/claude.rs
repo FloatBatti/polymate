@@ -442,6 +442,9 @@ pub(crate) struct Engine {
     /// until Claude Code names the new conversation, its history is the
     /// resumed one's cut there.
     branch: Mutex<Option<String>>,
+    /// Whether the translator took what the resumed conversation left
+    /// ([`Self::go_on`]).
+    went_on: std::sync::atomic::AtomicBool,
     /// Claude Code's folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`): its
     /// `projects` hold each conversation's transcript.
     config: std::sync::OnceLock<PathBuf>,
@@ -1192,8 +1195,21 @@ impl Engine {
         self.translator.lock().unwrap().session.id.clone()
     }
 
+    /// Before its first record, the translator takes the task list the
+    /// conversation this launch resumes left: until Claude Code names its
+    /// own, the saved transcript is that one's. A new conversation has none.
+    fn go_on(&self) {
+        if self.went_on.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        if let Some(text) = self.saved_text() {
+            self.translator.lock().unwrap().resume(&text);
+        }
+    }
+
     /// What one stdout line means for the app.
     pub(crate) fn line(&self, record: &Value) -> Vec<Incoming> {
+        self.go_on();
         match record["type"].as_str() {
             Some("control_response") => {
                 self.answered(&record["response"]);
@@ -2153,6 +2169,76 @@ mod tests {
             None
         );
         assert_eq!(conversation_id(Path::new("s1.json")), None);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    /// A resumed conversation goes on with its task list, as it stood at the
+    /// entry a fork or rewind goes on from; a new one starts with none.
+    #[test]
+    fn a_resumed_conversation_goes_on_with_its_tasks() {
+        let config =
+            std::env::temp_dir().join(format!("pi-rpc-claude-tasks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&config);
+        let folder = config.join("projects").join("C--work");
+        std::fs::create_dir_all(&folder).unwrap();
+        let id = "4101518f-899d-4c0a-a6f8-ebf23c162a12";
+        let create = |n: u32, subject: &str, after: Value| {
+            [
+                json!({"type": "assistant", "uuid": format!("a{n}"), "parentUuid": after, "message": {"id": format!("m{n}"), "content": [
+                    {"type": "tool_use", "id": format!("c{n}"), "name": "TaskCreate", "input": {"subject": subject, "description": "d"}}]}}),
+                json!({"type": "user", "uuid": format!("r{n}"), "parentUuid": format!("a{n}"),
+                    "toolUseResult": {"task": {"id": n.to_string(), "subject": subject}},
+                    "message": {"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": format!("c{n}"), "content": "ok"}]}}),
+            ]
+        };
+        let text: Vec<String> = [
+            create(1, "Build", Value::Null),
+            create(2, "Test", json!("r1")),
+        ]
+        .concat()
+        .iter()
+        .map(Value::to_string)
+        .collect();
+        std::fs::write(folder.join(format!("{id}.jsonl")), text.join("\n")).unwrap();
+
+        // The list after task 1 is completed, live, in a launch `set` up.
+        let completed = |set: &dyn Fn(&Engine)| {
+            let engine = Engine::default();
+            engine.set_config(config.clone());
+            set(&engine);
+            engine.line(&json!({"type": "system", "subtype": "init", "session_id": id}));
+            engine.line(&json!({"type": "assistant", "message": {"id": "m9", "content": [
+                {"type": "tool_use", "id": "u1", "name": "TaskUpdate", "input": {"taskId": "1", "status": "completed"}}]}}));
+            let events = engine.line(&json!({"type": "user",
+                "tool_use_result": {"success": true, "taskId": "1", "updatedFields": ["status"]},
+                "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "u1", "content": "ok"}]}}));
+            events
+                .iter()
+                .find_map(|event| match event {
+                    Incoming::Event(event) if event["type"] == "tool_execution_end" => {
+                        gentle_core::tools::todo_tasks(&event["result"]["details"])
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default()
+                .into_iter()
+                .map(|task| format!("{}:{}", task.title, task.status))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            completed(&|engine| engine.resuming(id.into())),
+            ["Build:done", "Test:pending"]
+        );
+        assert_eq!(
+            completed(&|engine| {
+                engine.resuming(id.into());
+                engine.branching("r1".into());
+            }),
+            ["Build:done"]
+        );
+        assert!(completed(&|_| ()).is_empty(), "a new conversation");
         let _ = std::fs::remove_dir_all(&config);
     }
 

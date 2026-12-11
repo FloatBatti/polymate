@@ -1255,15 +1255,14 @@ impl SessionView {
         );
     }
 
-    /// The task list as the conversation's last `todo` call left it, unless
-    /// the session feed reports the list itself.
+    /// The task list as the conversation's last call that carries it left
+    /// it, unless the session feed reports the list itself.
     fn sync_todo_from_history(&mut self) {
         if self.desktop.sections().todo().is_some() {
             return;
         }
         for item in self.transcript.items.iter().rev() {
-            if let gentle_core::transcript::Item::Tool { name, details, .. } = item
-                && name == "todo"
+            if let gentle_core::transcript::Item::Tool { details, .. } = item
                 && let Some(tasks) = gentle_core::tools::todo_tasks(details)
             {
                 self.todo.load(tasks);

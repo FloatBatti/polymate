@@ -129,7 +129,8 @@ pub struct TodoTask {
 }
 
 /// The todo list snapshot every successful `todo` result carries in
-/// `details.gentleTodo` (gentle-pi `lib/shell-todo.ts`).
+/// `details.gentleTodo` (gentle-pi `lib/shell-todo.ts`); Claude Code's task
+/// calls are given the same one (`claude_code::task_list`).
 pub fn todo_tasks(details: &Value) -> Option<Vec<TodoTask>> {
     let tasks = details["gentleTodo"]["tasks"].as_array()?;
     Some(
