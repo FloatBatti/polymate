@@ -34,6 +34,96 @@ pub(super) struct WorkspaceRename {
     pub _subscription: Subscription,
 }
 
+/// The folders a new agent is offered, read when its menu opens.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct AgentPlace {
+    /// The workspace the tab goes in.
+    pub space: Option<String>,
+    pub root: Option<PathBuf>,
+    /// The folder of the tab in front, when it isn't the workspace's.
+    pub tab: Option<PathBuf>,
+}
+
+/// An agent entry's submenu: in the workspace's folder, in the folder of the
+/// tab in front when it works elsewhere, or in one picked now.
+pub(super) fn agent_place_menu(
+    menu: PopupMenu,
+    place: &AgentPlace,
+    engine: pi_rpc::Engine,
+    weak: WeakEntity<Workspace>,
+    window: &Window,
+    cx: &App,
+) -> PopupMenu {
+    let text = |key| language::text(cx, key);
+    let shown = |path: &Option<PathBuf>| {
+        path.as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default()
+    };
+    let item = |icon: IconName, label: String, detail: String| {
+        PopupMenuItem::element(move |_, _| {
+            super::view::menu_row(icon, label.clone(), detail.clone(), None)
+        })
+    };
+    // Leave the popup's event dispatch before constructing the session and
+    // its backend.
+    let open = |cwd: Option<PathBuf>| {
+        let (weak, space) = (weak.clone(), place.space.clone());
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            let (cwd, space) = (cwd.clone(), space.clone());
+            let _ = weak.update(cx, |_, cx| {
+                cx.spawn_in(window, async move |this, cx| {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.open_agent_in(space.as_deref(), Some(engine), cwd, window, cx)
+                    });
+                })
+                .detach();
+            });
+        }
+    };
+    let choose = {
+        let (weak, space) = (weak.clone(), place.space.clone());
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            let space = space.clone();
+            let _ = weak.update(cx, |this, cx| {
+                this.choose_agent_folder(space, Some(engine), window, cx)
+            });
+        }
+    };
+    let menu = super::view::row_menu(menu, 260., window)
+        .label(text(match engine {
+            pi_rpc::Engine::Gentle => "workspace.new_tab.agent_why",
+            pi_rpc::Engine::Claude => "workspace.new_tab.agent_why_claude",
+        }))
+        .item(
+            item(
+                IconName::LayoutDashboard,
+                text("workspace.agent_place.workspace"),
+                shown(&place.root),
+            )
+            .on_click(open(None)),
+        );
+    let menu = match &place.tab {
+        Some(_) => menu.item(
+            item(
+                IconName::Folder,
+                text("workspace.agent_place.tab"),
+                shown(&place.tab),
+            )
+            .on_click(open(place.tab.clone())),
+        ),
+        None => menu,
+    };
+    menu.item(
+        item(
+            IconName::FolderOpen,
+            text("workspace.agent_place.other"),
+            text("workspace.agent_place.other_why"),
+        )
+        .on_click(choose),
+    )
+}
+
 impl Workspace {
     /// Whether any workspace-owned popup (context menu or badge picker) is
     /// open. Tooltips on workspaces and tabs are gated on this being false.
@@ -102,8 +192,24 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The plus in a workspace row opens a two-entry menu independent of
-    /// the row's selection and drag handlers.
+    /// Where a new agent of workspace `index` can work, for
+    /// [`agent_place_menu`].
+    pub(super) fn agent_place(&self, index: usize, cx: &App) -> AgentPlace {
+        let space = self.spaces.get(index);
+        let root = space.map(|space| space.root.clone());
+        // The tab in front may work somewhere else than its workspace.
+        let tab = (index == self.current)
+            .then(|| self.active_cwd(cx))
+            .filter(|cwd| Some(cwd) != root.as_ref() && cwd.is_dir());
+        AgentPlace {
+            space: space.map(|space| space.name.clone()),
+            root,
+            tab,
+        }
+    }
+
+    /// The plus in a workspace row opens the new-tab entries in a menu
+    /// independent of the row's selection and drag handlers.
     pub(super) fn open_workspace_add_menu(
         &mut self,
         index: usize,
@@ -115,6 +221,7 @@ impl Workspace {
             return;
         };
         let name = space.name.clone();
+        let place = self.agent_place(index, cx);
         let weak = cx.entity().downgrade();
         self.open_owned_menu(
             "workspace-add-menu",
@@ -124,19 +231,26 @@ impl Workspace {
                 // What the tab strip's new-tab menu offers, in its order: an
                 // agent on Gentle Shell, one on Claude Code (the user's own
                 // Claude subscription), a terminal, a canvas, and Gentle Tower.
-                for (kind, key, engine) in [
-                    (
-                        PaneKind::Agent,
-                        "workspace.menu.new_agent",
-                        Some(pi_rpc::Engine::Gentle),
-                    ),
-                    (
-                        PaneKind::Agent,
-                        "workspace.menu.new_claude_agent",
-                        Some(pi_rpc::Engine::Claude),
-                    ),
-                    (PaneKind::Terminal, "workspace.menu.new_terminal", None),
-                    (PaneKind::Canvas, "workspace.menu.new_canvas", None),
+                // Each agent asks where it works.
+                for (key, engine) in [
+                    ("workspace.menu.new_agent", pi_rpc::Engine::Gentle),
+                    ("workspace.menu.new_claude_agent", pi_rpc::Engine::Claude),
+                ] {
+                    let weak = weak.clone();
+                    let place = place.clone();
+                    menu = menu.submenu_with_icon(
+                        Some(Icon::new(PaneKind::Agent.icon())),
+                        language::text(cx, key),
+                        window,
+                        cx,
+                        move |menu, window, cx| {
+                            agent_place_menu(menu, &place, engine, weak.clone(), window, cx)
+                        },
+                    );
+                }
+                for (kind, key) in [
+                    (PaneKind::Terminal, "workspace.menu.new_terminal"),
+                    (PaneKind::Canvas, "workspace.menu.new_canvas"),
                 ] {
                     let weak = weak.clone();
                     let name = name.clone();
@@ -156,9 +270,7 @@ impl Workspace {
                                                 .iter()
                                                 .position(|space| space.name == name)
                                             {
-                                                this.next_engine = engine;
                                                 this.open_workspace_tab(index, kind, window, cx);
-                                                this.next_engine = None;
                                             }
                                         });
                                     })

@@ -746,6 +746,18 @@ impl Workspace {
     /// Ask for a folder, then open a new agent tab working there: one
     /// workspace can hold several repositories, each tab in its own.
     pub(super) fn new_tab_in_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_agent_folder(None, None, window, cx);
+    }
+
+    /// [`Self::new_tab_in_folder`] in the workspace named `space` (else the
+    /// one shown), on `engine` (else the one chosen for new tabs).
+    pub(super) fn choose_agent_folder(
+        &mut self,
+        space: Option<String>,
+        engine: Option<pi_rpc::Engine>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.ask_for_workspace(window, cx) {
             return;
         }
@@ -763,10 +775,32 @@ impl Workspace {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                this.open_tab(PaneKind::Agent, cwd, None, None, window, cx);
+                this.open_agent_in(space.as_deref(), engine, Some(cwd), window, cx);
             });
         })
         .detach();
+    }
+
+    /// A new agent tab working in `cwd` (else the workspace's folder), in the
+    /// workspace named `space`, shown first; with none named, or one gone
+    /// while a folder was being picked, in the one shown.
+    pub(super) fn open_agent_in(
+        &mut self,
+        space: Option<&str>,
+        engine: Option<pi_rpc::Engine>,
+        cwd: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ask_for_workspace(window, cx) {
+            return;
+        }
+        let index = space
+            .and_then(|name| self.spaces.iter().position(|space| space.name == name))
+            .unwrap_or(self.current);
+        self.next_engine = engine;
+        self.open_workspace_tab_in(index, PaneKind::Agent, cwd, window, cx);
+        self.next_engine = None;
     }
 
     /// A terminal beside the focused pane, in `cwd`.

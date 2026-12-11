@@ -426,6 +426,7 @@ impl Workspace {
             .child(strip)
             .child(
                 div()
+                    .debug_selector(|| "new-tab-trigger".into())
                     .flex_none()
                     .ml(px(2.))
                     .occlude()
@@ -1117,81 +1118,82 @@ pub(super) fn title_button(id: &'static str, icon: IconName) -> ActionButton {
 pub(super) fn new_tab_menu(
     menu: PopupMenu,
     weak: WeakEntity<Workspace>,
-    window: &Window,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
+    // The icon goes in the menu's own icon column, which the agents'
+    // submenu rows share.
     let item = |icon: IconName, label: String, detail: String, keys: Option<SharedString>| {
-        PopupMenuItem::element(move |_, _| {
-            menu_row(icon, label.clone(), detail.clone(), keys.clone())
-        })
+        PopupMenuItem::element(move |_, _| menu_text(label.clone(), detail.clone(), keys.clone()))
+            .icon(Icon::new(icon))
     };
-    let (agent, claude, terminal, canvas, tower) =
-        (weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak);
-    row_menu(menu, 260., window)
-        .item(
-            item(
-                IconName::Bot,
-                language::text(cx, "workspace.new_tab.agent"),
-                language::text(cx, "workspace.new_tab.agent_why"),
-                None,
-            )
-            .on_click(move |_, window, cx| {
-                let _ = agent.update(cx, |this, cx| {
-                    this.new_agent_tab_on(pi_rpc::Engine::Gentle, window, cx)
-                });
-            }),
+    let place = weak
+        .read_with(cx, |this, cx| this.agent_place(this.current, cx))
+        .unwrap_or_default();
+    let mut menu = row_menu(menu, 260., window);
+    // Each agent asks where it works. The user's own Claude subscription
+    // runs on Claude Code.
+    for (icon, key, engine) in [
+        (
+            IconName::Bot,
+            "workspace.new_tab.agent",
+            pi_rpc::Engine::Gentle,
+        ),
+        (
+            IconName::Sparkles,
+            "workspace.new_tab.claude_agent",
+            pi_rpc::Engine::Claude,
+        ),
+    ] {
+        let (weak, place) = (weak.clone(), place.clone());
+        menu = menu.submenu_with_icon(
+            Some(Icon::new(icon)),
+            language::text(cx, key),
+            window,
+            cx,
+            move |menu, window, cx| {
+                super::menu::agent_place_menu(menu, &place, engine, weak.clone(), window, cx)
+            },
+        );
+    }
+    let (terminal, canvas, tower) = (weak.clone(), weak.clone(), weak);
+    menu.item(
+        item(
+            IconName::SquareTerminal,
+            language::text(cx, "workspace.new_tab.terminal"),
+            language::text(cx, "workspace.new_tab.terminal_why"),
+            ui::action_keys(&NewTerminalTab, None, cx),
         )
-        // The user's own Claude subscription runs on Claude Code.
-        .item(
-            item(
-                IconName::Sparkles,
-                language::text(cx, "workspace.new_tab.claude_agent"),
-                language::text(cx, "workspace.new_tab.agent_why_claude"),
-                None,
-            )
-            .on_click(move |_, window, cx| {
-                let _ = claude.update(cx, |this, cx| {
-                    this.new_agent_tab_on(pi_rpc::Engine::Claude, window, cx)
-                });
-            }),
+        .on_click(move |_, window, cx| {
+            let _ = terminal.update(cx, |this, cx| {
+                this.on_new_terminal_tab(&NewTerminalTab, window, cx)
+            });
+        }),
+    )
+    .item(
+        item(
+            IconName::PenTool,
+            language::text(cx, "workspace.new_tab.canvas"),
+            language::text(cx, "workspace.new_tab.canvas_why"),
+            ui::action_keys(&NewCanvasTab, None, cx),
         )
-        .item(
-            item(
-                IconName::SquareTerminal,
-                language::text(cx, "workspace.new_tab.terminal"),
-                language::text(cx, "workspace.new_tab.terminal_why"),
-                ui::action_keys(&NewTerminalTab, None, cx),
-            )
-            .on_click(move |_, window, cx| {
-                let _ = terminal.update(cx, |this, cx| {
-                    this.on_new_terminal_tab(&NewTerminalTab, window, cx)
-                });
-            }),
+        .on_click(move |_, window, cx| {
+            let _ = canvas.update(cx, |this, cx| {
+                this.on_new_canvas_tab(&NewCanvasTab, window, cx)
+            });
+        }),
+    )
+    .item(
+        item(
+            IconName::Building2,
+            language::text(cx, "workspace.new_tab.tower"),
+            language::text(cx, "workspace.new_tab.tower_why"),
+            None,
         )
-        .item(
-            item(
-                IconName::PenTool,
-                language::text(cx, "workspace.new_tab.canvas"),
-                language::text(cx, "workspace.new_tab.canvas_why"),
-                ui::action_keys(&NewCanvasTab, None, cx),
-            )
-            .on_click(move |_, window, cx| {
-                let _ = canvas.update(cx, |this, cx| {
-                    this.on_new_canvas_tab(&NewCanvasTab, window, cx)
-                });
-            }),
-        )
-        .item(
-            item(
-                IconName::Building2,
-                language::text(cx, "workspace.new_tab.tower"),
-                language::text(cx, "workspace.new_tab.tower_why"),
-                None,
-            )
-            .on_click(move |_, window, cx| {
-                let _ = tower.update(cx, |this, cx| this.open_tower(window, cx));
-            }),
-        )
+        .on_click(move |_, window, cx| {
+            let _ = tower.update(cx, |this, cx| this.open_tower(window, cx));
+        }),
+    )
 }
 
 /// The width of a menu of [`menu_row`]s: at least `min` px at 100 %, and at
@@ -1211,7 +1213,6 @@ pub(super) fn menu_row(
     detail: String,
     keys: Option<SharedString>,
 ) -> impl IntoElement {
-    let detail_selector = format!("{label} detail");
     h_flex()
         .debug_selector({
             let selector = label.clone();
@@ -1234,22 +1235,40 @@ pub(super) fn menu_row(
                 .text_color(ui::petal())
                 .child(Icon::new(icon).small()),
         )
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(div().text_sm().text_color(ui::fg()).child(label))
-                .child(
-                    div()
-                        .debug_selector(move || detail_selector)
-                        // Wraps instead of running past the menu's edge.
-                        .max_w(rems(416. / 16.))
-                        .text_xs()
-                        .text_color(ui::muted())
-                        .child(detail),
-                ),
-        )
+        .child(menu_lines(label, detail))
         .when_some(keys, |d, keys| d.child(ui::kbd(keys)))
+}
+
+/// [`menu_row`] for a menu that draws its rows' icons itself.
+fn menu_text(label: String, detail: String, keys: Option<SharedString>) -> impl IntoElement {
+    h_flex()
+        .debug_selector({
+            let selector = label.clone();
+            move || selector
+        })
+        .gap_2p5()
+        .py_0p5()
+        .w_full()
+        .child(menu_lines(label, detail))
+        .when_some(keys, |d, keys| d.child(ui::kbd(keys)))
+}
+
+/// A menu entry's label over its muted description.
+fn menu_lines(label: String, detail: String) -> impl IntoElement {
+    let detail_selector = format!("{label} detail");
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .child(div().text_sm().text_color(ui::fg()).child(label))
+        .child(
+            div()
+                .debug_selector(move || detail_selector)
+                // Wraps instead of running past the menu's edge.
+                .max_w(rems(416. / 16.))
+                .text_xs()
+                .text_color(ui::muted())
+                .child(detail),
+        )
 }
 
 /// Where a dragged pane would land on the pane under the pointer: that half
@@ -2041,6 +2060,145 @@ exec /bin/cat >/dev/null
             })
         });
         (settings, cx)
+    }
+
+    /// Draw, then click the middle of what `target` names.
+    fn click_on(target: &'static str, cx: &mut gpui_kit::VisualTestContext) {
+        settle(cx);
+        let at = cx
+            .debug_bounds(target)
+            .unwrap_or_else(|| panic!("missing {target}"))
+            .center();
+        cx.simulate_click(at, gpui_kit::Modifiers::none());
+        settle(cx);
+    }
+
+    fn settle(cx: &mut gpui_kit::VisualTestContext) {
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        }
+    }
+
+    /// Open the title bar's + and its Claude agent entry, the row right
+    /// above Terminal's.
+    fn open_claude_places(cx: &mut gpui_kit::VisualTestContext) {
+        click_on("new-tab-trigger", cx);
+        let terminal = cx.debug_bounds("Terminal tab").expect("terminal entry");
+        let above = gpui_kit::point(terminal.center().x, terminal.top() - gpui_kit::px(16.));
+        cx.simulate_click(above, gpui_kit::Modifiers::none());
+        settle(cx);
+    }
+
+    /// The + asks where an agent works: the workspace's folder whatever the
+    /// tab in front works in, that tab's folder when it is another one, or
+    /// a folder picked now. The tab runs on the engine its entry names.
+    #[gpui::test]
+    fn the_new_tab_menu_asks_where_an_agent_works(cx: &mut TestAppContext) {
+        if isolated("features::workspace::view::tests::the_new_tab_menu_asks_where_an_agent_works")
+        {
+            return;
+        }
+        let (workspace, mut cx) = workspace_window(cx);
+        // A repository inside the workspace's folder.
+        let elsewhere = std::env::temp_dir().join("backend");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        cx.update(|_, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+        });
+        let shown = |ws: &gpui_kit::Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext| {
+            ws.read_with(cx, |ws, cx| {
+                let engine = ws.active_session().map(|s| s.read(cx).engine());
+                (ws.space().unwrap().tabs.len(), engine, ws.active_cwd(cx))
+            })
+        };
+
+        // The title bar's +, with horizontal tabs.
+        let claude = Some(pi_rpc::Engine::Claude);
+        let gentle = Some(pi_rpc::Engine::Gentle);
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.layout_profiles.current_mut().tab_layout = TabLayout::Horizontal;
+                ws.open_agent_in(None, gentle, None, window, cx);
+            })
+        });
+        open_claude_places(&mut cx);
+        assert!(cx.debug_bounds("In this tab's folder").is_none());
+        click_on("In this workspace", &mut cx);
+        assert_eq!(
+            shown(&workspace, &mut cx),
+            (2, claude, std::env::temp_dir())
+        );
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.open_agent_in(None, gentle, Some(elsewhere.clone()), window, cx);
+            })
+        });
+        assert_eq!(shown(&workspace, &mut cx), (3, gentle, elsewhere.clone()));
+
+        open_claude_places(&mut cx);
+        click_on("In this tab's folder", &mut cx);
+        assert_eq!(shown(&workspace, &mut cx), (4, claude, elsewhere.clone()));
+
+        open_claude_places(&mut cx);
+        click_on("In this workspace", &mut cx);
+        assert_eq!(
+            shown(&workspace, &mut cx),
+            (5, claude, std::env::temp_dir())
+        );
+
+        open_claude_places(&mut cx);
+        click_on("Another folder…", &mut cx);
+        assert_eq!(shown(&workspace, &mut cx).0, 5, "waits for a folder");
+        let picked = elsewhere.clone();
+        cx.simulate_path_prompt_response(move |options| {
+            assert!(options.directories && !options.files && !options.multiple);
+            Some(vec![picked])
+        });
+        settle(&mut cx);
+        assert_eq!(shown(&workspace, &mut cx), (6, claude, elsewhere));
+
+        open_claude_places(&mut cx);
+        click_on("Another folder…", &mut cx);
+        cx.simulate_path_prompt_response(|_| None);
+        settle(&mut cx);
+        assert_eq!(shown(&workspace, &mut cx).0, 6, "cancelled");
+        workspace.read_with(&cx, |ws, _| assert_eq!(ws.next_engine, None));
+    }
+
+    /// The + of a workspace row opens in that workspace, shown first; a
+    /// name gone meanwhile falls back to the one shown.
+    #[gpui::test]
+    fn an_agent_opens_in_the_workspace_its_menu_named(cx: &mut TestAppContext) {
+        if isolated(
+            "features::workspace::view::tests::an_agent_opens_in_the_workspace_its_menu_named",
+        ) {
+            return;
+        }
+        let (workspace, mut cx) = workspace_window(cx);
+        let picked = std::env::temp_dir().join("backend");
+        cx.update(|window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            workspace.update(cx, |ws, cx| {
+                let at = gpui_kit::point(gpui_kit::px(10.), gpui_kit::px(10.));
+                ws.open_workspace_add_menu(1, at, window, cx);
+                assert_eq!(ws.agent_place(1, cx).tab, None);
+                let cwd = Some(picked);
+                let claude = Some(pi_rpc::Engine::Claude);
+                ws.open_agent_in(Some("B"), claude, cwd.clone(), window, cx);
+                assert_eq!((ws.current, ws.spaces[1].tabs.len()), (1, 1));
+                assert_eq!(Some(ws.active_cwd(cx)), cwd);
+                ws.open_agent_in(Some("gone"), claude, cwd, window, cx);
+                assert_eq!((ws.current, ws.spaces[1].tabs.len()), (1, 2));
+            });
+        });
     }
 
     fn activate_split(

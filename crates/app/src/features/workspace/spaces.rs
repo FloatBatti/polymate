@@ -258,15 +258,28 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_workspace_tab_in(index, kind, None, window, cx);
+    }
+
+    /// [`Self::open_workspace_tab`] working in `cwd` instead of the
+    /// workspace's folder.
+    pub(super) fn open_workspace_tab_in(
+        &mut self,
+        index: usize,
+        kind: PaneKind,
+        cwd: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(space) = self.spaces.get_mut(index) else {
             return;
         };
         space.sidebar_expanded = true;
-        let root = space.root.clone();
+        let cwd = cwd.unwrap_or_else(|| space.root.clone());
         if index != self.current {
             self.switch_workspace(index, window, cx);
         }
-        self.open_tab(kind, root, None, None, window, cx);
+        self.open_tab(kind, cwd, None, None, window, cx);
         self.schedule_save(cx);
         cx.notify();
     }
