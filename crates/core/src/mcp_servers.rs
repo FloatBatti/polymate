@@ -47,54 +47,59 @@ pub fn parse_servers(json: &Value) -> Vec<Server> {
     };
     let mut list: Vec<Server> = servers
         .iter()
-        .filter(|(_, server)| server.is_object())
-        .map(|(name, server)| {
-            let url = server["url"].as_str().unwrap_or_default();
-            let transport = match server["type"].as_str() {
-                Some("sse") => Transport::Sse,
-                Some("http") | Some("streamable-http") => Transport::Http,
-                _ if !url.is_empty() => Transport::Http,
-                _ => Transport::Stdio,
-            };
-            let target = match transport {
-                Transport::Stdio => {
-                    let mut words = vec![server["command"].as_str().unwrap_or_default()];
-                    words.extend(
-                        server["args"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str),
-                    );
-                    shown_words(&words)
-                        .iter()
-                        .map(|word| quoted(word))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                        .trim()
-                        .to_string()
-                }
-                _ => shown_url(url),
-            };
-            let keys = |field: &str| -> Vec<String> {
-                server[field]
-                    .as_object()
-                    .map(|map| map.keys().cloned().collect())
-                    .unwrap_or_default()
-            };
-            Server {
-                name: name.clone(),
-                transport,
-                target,
-                env: keys("env"),
-                headers: keys("headers"),
-                enabled: server["enabled"].as_bool() != Some(false)
-                    && server["disabled"].as_bool() != Some(true),
-            }
-        })
+        .filter_map(|(name, server)| parse_server(name, server))
         .collect();
     list.sort_by_key(|server| server.name.to_lowercase());
     list
+}
+
+/// One `mcpServers` entry, as listed; `None` when it is not an object.
+pub fn parse_server(name: &str, server: &Value) -> Option<Server> {
+    if !server.is_object() {
+        return None;
+    }
+    let url = server["url"].as_str().unwrap_or_default();
+    let transport = match server["type"].as_str() {
+        Some("sse") => Transport::Sse,
+        Some("http") | Some("streamable-http") => Transport::Http,
+        _ if !url.is_empty() => Transport::Http,
+        _ => Transport::Stdio,
+    };
+    let target = match transport {
+        Transport::Stdio => {
+            let mut words = vec![server["command"].as_str().unwrap_or_default()];
+            words.extend(
+                server["args"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
+            );
+            shown_words(&words)
+                .iter()
+                .map(|word| quoted(word))
+                .collect::<Vec<_>>()
+                .join(" ")
+                .trim()
+                .to_string()
+        }
+        _ => shown_url(url),
+    };
+    let keys = |field: &str| -> Vec<String> {
+        server[field]
+            .as_object()
+            .map(|map| map.keys().cloned().collect())
+            .unwrap_or_default()
+    };
+    Some(Server {
+        name: name.to_string(),
+        transport,
+        target,
+        env: keys("env"),
+        headers: keys("headers"),
+        enabled: server["enabled"].as_bool() != Some(false)
+            && server["disabled"].as_bool() != Some(true),
+    })
 }
 
 /// What a hidden value shows as.

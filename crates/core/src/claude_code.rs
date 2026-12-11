@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 pub mod branch;
+pub mod config_import;
 pub mod conversations;
 mod helpers;
 pub mod rules;
@@ -179,6 +180,28 @@ fn shell_job(id: &str, label: &str, status: &str, output: Option<&str>) -> Value
         "status": status,
         "outputPath": output,
     }}})
+}
+
+/// Claude Code's note that a background task finished (a subagent or a
+/// shell), sent to the model as a user turn: `origin.kind` names it, and
+/// older versions only start the text with `<task-notification>`. The
+/// tab's background tasks already show the outcome, so it is never drawn
+/// as the user's message.
+fn task_notification(record: &Value) -> bool {
+    if record["origin"]["kind"] == "task-notification" {
+        return true;
+    }
+    let content = &record["message"]["content"];
+    let text = match content {
+        Value::String(text) => text.as_str(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .find(|block| block["type"] == "text")
+            .and_then(|block| block["text"].as_str())
+            .unwrap_or_default(),
+        _ => "",
+    };
+    text.trim_start().starts_with("<task-notification>")
 }
 
 /// The tags Claude Code echoes a slash command as, in place of the prompt.
@@ -805,6 +828,12 @@ impl Translator {
             {
                 return;
             }
+            // A background task's note starts a turn of its own, but it is
+            // not something the user wrote.
+            if task_notification(record) {
+                self.start(out);
+                return;
+            }
             // The prompt, echoed back by `--replay-user-messages`.
             self.start(out);
             let content = match (content, typed_command(content)) {
@@ -910,6 +939,7 @@ pub fn transcript_messages(text: &str) -> Vec<Value> {
                 if results.is_empty() {
                     // The Handoff button's prompt was sent out of the chat.
                     if record["isMeta"] == true
+                        || task_notification(&record)
                         || content.as_str().is_some_and(crate::handoff::is_prompt)
                     {
                         continue;
@@ -1451,6 +1481,26 @@ mod tests {
         assert!(prompts(&[skill_body, caveat]).is_empty());
     }
 
+    /// A background task's note reaches the model as a user turn; it starts
+    /// the turn that answers it but is never drawn as the user's message.
+    #[test]
+    fn a_background_tasks_note_is_not_the_users_message() {
+        let note = "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n</task-notification>";
+        let mut tagged = echo(json!(note));
+        tagged["origin"] = json!({"kind": "task-notification", "producer": "session-task"});
+        let untagged = echo(json!([{"type": "text", "text": note}]));
+        assert!(prompts(&[tagged.clone(), untagged]).is_empty());
+        let events = feed(&mut Translator::default(), &[tagged]);
+        assert_eq!(
+            events.iter().filter(|e| e["type"] == "agent_start").count(),
+            1,
+            "the turn answering it starts"
+        );
+        // A prompt that only quotes the tag later on is the user's.
+        let quoted = "What does <task-notification> mean?";
+        assert_eq!(prompts(&[echo(json!(quoted))]), vec![json!(quoted)]);
+    }
+
     #[test]
     fn a_message_without_a_stream_shows_whole_and_subagents_stay_out() {
         let mut t = Translator::default();
@@ -1777,6 +1827,8 @@ mod tests {
 <command-name>/review</command-name>
 <command-args>PR 12</command-args>"}}),
             json!({"type": "user", "message": {"role": "user", "content": "Edit the file"}}),
+            json!({"type": "user", "origin": {"kind": "task-notification"},
+                "message": {"role": "user", "content": "<task-notification>\n<task-id>b1</task-id>\n</task-notification>"}}),
             json!({"type": "user", "isCompactSummary": true, "isVisibleInTranscriptOnly": true,
                 "message": {"role": "user", "content": "This session is being continued"}}),
             json!({"type": "system", "subtype": "local_command", "content": "<local-command-stdout>x</local-command-stdout>"}),
