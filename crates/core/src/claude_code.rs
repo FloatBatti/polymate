@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 pub mod branch;
+pub mod config_import;
 pub mod conversations;
 mod helpers;
 pub mod rules;
