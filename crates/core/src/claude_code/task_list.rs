@@ -49,6 +49,9 @@ struct Task {
     /// As Claude Code says it: `pending`, `in_progress` or `completed`.
     status: String,
     active_form: Option<String>,
+    /// [`Call::highest`] of the create that made it, when that was seen: the
+    /// creates made at once share it.
+    after: Option<Option<u64>>,
 }
 
 impl TaskList {
@@ -178,9 +181,18 @@ impl TaskList {
                     None => !id.is_empty() && self.tasks.iter().any(|task| task.id == id),
                 };
                 if over {
-                    self.tasks.clear();
+                    // One made with this call that ended first, with an id
+                    // past the old list's, is of the new list already.
+                    self.tasks.retain(|task| {
+                        let past = task.id.parse::<u64>().ok() > call.highest;
+                        number.is_some() && past && task.after == Some(call.highest)
+                    });
                     self.finished.clear();
-                    self.highest = None;
+                    self.highest = self
+                        .tasks
+                        .iter()
+                        .filter_map(|task| task.id.parse().ok())
+                        .max();
                     // The creates made with this one are of the new list.
                     for call in self.calls.values_mut() {
                         call.highest = None;
@@ -202,6 +214,7 @@ impl TaskList {
                     subject,
                     status: "pending".into(),
                     active_form: text(&input["activeForm"]),
+                    after: Some(call.highest),
                 });
                 true
             }
@@ -260,6 +273,7 @@ impl TaskList {
                             subject: text(&task["subject"])?,
                             status,
                             active_form,
+                            after: None,
                         })
                     })
                     .collect();
@@ -597,6 +611,12 @@ mod tests {
                 ended.map(|(subject, _)| format!("{subject}:pending:"))
             );
         }
+        // Past the old list's ids too, the first one to end is of the new list.
+        let mut list = three_and_four();
+        create_together(&mut list, &["A", "B"], &[("B", "5"), ("A", "1")]);
+        assert_eq!(shown(&list), ["B:pending:", "A:pending:"]);
+        create(&mut list, "6", "C");
+        assert_eq!(shown(&list), ["B:pending:", "A:pending:", "C:pending:"]);
         // An id that is no number starts over when it is given out again.
         let mut list = TaskList::default();
         create(&mut list, "b", "B");
