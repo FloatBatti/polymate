@@ -3,6 +3,7 @@
 //! device cards live in `stages.rs`.
 
 use super::*;
+use crate::features::session::InUse;
 use crate::shared::language;
 
 /// The keymap pop-up: a new one replaces the previous one.
@@ -1016,31 +1017,48 @@ impl Workspace {
         self.show_overlay(Overlay::Sessions(view), subscription, window, cx);
     }
 
-    /// Every conversation a tab of this window shows, in every workspace:
-    /// built panes with their agent (a canvas keeps its floating agent's
-    /// file), and the saved panes of tabs not built yet.
-    fn open_conversations(&self, cx: &App) -> Vec<OpenTab> {
-        let mut open: Vec<OpenTab> = self
-            .panes
-            .values()
-            .filter_map(|pane| match &pane.session {
-                Some(session) => session.read(cx).session_file().map(|file| OpenTab {
-                    file,
-                    session: Some(session.clone()),
-                }),
-                None => pane.session_file.clone().map(|file| OpenTab {
-                    file,
-                    session: None,
-                }),
-            })
-            .collect();
+    /// Every conversation a tab of this window shows or needs, in every
+    /// workspace: built panes with their agent, also while it starts or after
+    /// it could not (a canvas, with its floating agent or the file it keeps
+    /// for it), and the saved panes of tabs not built yet.
+    pub(super) fn open_conversations(&self, cx: &App) -> Vec<OpenTab> {
+        let mut open: Vec<OpenTab> = Vec::new();
+        for (id, pane) in &self.panes {
+            let agent = pane.session.clone().or_else(|| {
+                let canvas = self.canvas_view(*id)?;
+                canvas.read(cx).agent_session()
+            });
+            let uses = match agent {
+                Some(agent) => agent.read(cx).in_use(),
+                None => pane
+                    .session_file
+                    .clone()
+                    .map(InUse::File)
+                    .into_iter()
+                    .collect(),
+            };
+            open.extend(uses.into_iter().map(|uses| OpenTab {
+                uses,
+                session: pane.session.clone(),
+            }));
+        }
         for tab in self.spaces.iter().flat_map(|space| &space.tabs) {
             if let Some(saved) = tab.state.unbuilt() {
-                open.extend(saved.layout.leaves().into_iter().filter_map(|pane| {
-                    pane.session.map(|file| OpenTab {
-                        file,
-                        session: None,
-                    })
+                // A Gentle Shell session file, a Claude Code transcript, or
+                // the conversation a Claude Code fork goes on from.
+                open.extend(saved.layout.leaves().into_iter().flat_map(|pane| {
+                    [pane.session, pane.claude_transcript]
+                        .into_iter()
+                        .flatten()
+                        .map(InUse::File)
+                        .chain(pane.claude_fork.map(|fork| InUse::Claude {
+                            id: fork.session,
+                            fork: true,
+                        }))
+                        .map(|uses| OpenTab {
+                            uses,
+                            session: None,
+                        })
                 }));
             }
         }

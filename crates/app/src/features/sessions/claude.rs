@@ -35,6 +35,8 @@ pub(super) enum ImportState {
         total: usize,
     },
     Done(Outcome),
+    /// Nothing would be copied and some can't be: what an import would say.
+    Stuck(Outcome),
 }
 
 /// The Claude Code half of the screen.
@@ -124,7 +126,11 @@ impl SessionsView {
                     let (list, current_rows) =
                         load(profile.as_ref(), &cwd, scope, current.as_deref());
                     let plan = match (check, profile, source) {
-                        (true, Some(profile), Some(from)) => Some(import::plan(&from, &profile)),
+                        (true, Some(profile), Some(from)) => {
+                            let items = import::plan(&from, &profile);
+                            let stuck = import::unsure(&profile, &items);
+                            Some((items, stuck))
+                        }
                         _ => None,
                     };
                     (list, current_rows, plan)
@@ -137,9 +143,11 @@ impl SessionsView {
                 claude.loading = false;
                 if check {
                     claude.import = match plan {
-                        Some(items) if !items.is_empty() => {
-                            let (copy, keep) = import::pending(&items);
-                            ImportState::Ready { copy, keep }
+                        Some((items, stuck)) if !items.is_empty() => {
+                            match (import::pending(&items), stuck) {
+                                ((0, _), Some(outcome)) => ImportState::Stuck(outcome),
+                                ((copy, keep), _) => ImportState::Ready { copy, keep },
+                            }
                         }
                         _ => ImportState::Hidden,
                     };

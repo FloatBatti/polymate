@@ -67,6 +67,12 @@ pub(super) enum Target {
 }
 
 impl Target {
+    /// Whether its name can be changed here: Claude Code's conversations are
+    /// renamed in Claude Code itself.
+    pub(super) fn renames(&self) -> bool {
+        !matches!(self, Target::Claude(_))
+    }
+
     pub(super) fn key(&self) -> RowKey {
         match self {
             Target::File(session) => RowKey::File(session.path.clone()),

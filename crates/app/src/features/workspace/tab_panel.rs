@@ -216,9 +216,9 @@ impl Workspace {
             .child(div().min_w_0().truncate().child(label))
     }
 
-    /// Pin, rename, fork, move and close one tab of the shown workspace. Sidebar
-    /// rows keep Move up / Move down; horizontal tabs use `compact` to omit
-    /// them.
+    /// Pin, rename, fork, move and close one tab of the shown workspace, or
+    /// delete its conversation. Sidebar rows keep Move up / Move down;
+    /// horizontal tabs use `compact` to omit them.
     pub(super) fn tab_actions_menu(
         menu: PopupMenu,
         weak: WeakEntity<Self>,
@@ -235,8 +235,10 @@ impl Workspace {
             compact,
             on_server,
             can_fork,
+            can_delete,
         } = tab;
-        let (pin, rename, fork, up, down, leave, close) = (
+        let (pin, rename, fork, up, down, leave, delete, close) = (
+            weak.clone(),
             weak.clone(),
             weak.clone(),
             weak.clone(),
@@ -321,12 +323,24 @@ impl Workspace {
                     }),
             );
         }
-        menu.item(
+        let menu = menu.item(
             PopupMenuItem::new(language::text(cx, "workspace.tabs.close"))
                 .icon(Icon::new(IconName::X))
                 .on_click(move |_, window, cx| {
                     let _ = close.update(cx, |this, cx| {
                         this.close_tab_by_id(id, window, cx);
+                    });
+                }),
+        );
+        if !can_delete {
+            return menu;
+        }
+        menu.separator().item(
+            PopupMenuItem::new(language::text(cx, "sessions.menu.delete"))
+                .icon(Icon::new(IconName::Trash))
+                .on_click(move |_, window, cx| {
+                    let _ = delete.update(cx, |this, cx| {
+                        this.ask_delete_conversation(id, window, cx);
                     });
                 }),
         )
@@ -724,6 +738,9 @@ pub(super) struct TabMenu {
     pub on_server: bool,
     /// Its agent has a saved conversation to copy: Fork.
     pub can_fork: bool,
+    /// It is one agent with a saved conversation of this computer: Delete
+    /// conversation ([`Workspace::tab_conversation`]).
+    pub can_delete: bool,
 }
 
 /// Apply `change` to the space's tabs; the active tab stays the same tab.
