@@ -45,9 +45,9 @@ struct OpenPopovers(HashSet<EntityId>);
 impl Global for OpenPopovers {}
 
 /// Call it where the content of one of the composer's popovers is drawn: for
-/// as long as it is, [`popover_open`] says so. Only the page expanded above a
-/// composer hides for it; the window's other pages (the browser's, Tower's)
-/// are not under it and stay.
+/// as long as it is, [`popover_open`] says so. The pages expanded above a
+/// composer and the artifacts in the tab hide for it (it may reach past its
+/// own pane); the browser's and Tower's stay.
 pub fn popover_over_pages(window: &mut Window, cx: &mut App) {
     window.use_keyed_state("over-pages", cx, |window, cx| {
         let id = cx.entity_id();
@@ -64,6 +64,17 @@ pub fn popover_over_pages(window: &mut Window, cx: &mut App) {
         cx.on_release_in(window, move |_, window, cx| set(false, window, cx))
             .detach();
     });
+}
+
+/// Opens (or closes) a composer's popover for a test.
+#[cfg(test)]
+pub fn test_popover(open: bool, window: &mut Window, cx: &mut App) {
+    let popovers = &mut cx.default_global::<OpenPopovers>().0;
+    popovers.clear();
+    if open {
+        popovers.insert(EntityId::from(1u64));
+    }
+    window.refresh();
 }
 
 /// A popover of a composer is open.

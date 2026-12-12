@@ -793,6 +793,7 @@ impl Workspace {
                 });
             }
         }
+        let popover = crate::features::genui::popover_open(cx);
         let shown: std::collections::HashSet<PaneId> = if covered {
             Default::default()
         } else {
@@ -800,9 +801,12 @@ impl Workspace {
                 .into_iter()
                 .filter(|id| zoomed.is_none_or(|target| target == *id))
                 .filter(|id| {
-                    self.panes
-                        .get(id)
-                        .is_some_and(|p| p.session.is_some() || p.item.kind == PaneKind::Artifacts)
+                    self.panes.get(id).is_some_and(|pane| {
+                        // A composer's popover may be wider or taller than its
+                        // own pane, over the artifact beside it.
+                        pane.session.is_some()
+                            || (pane.item.kind == PaneKind::Artifacts && !popover)
+                    })
                 })
                 .collect()
         };

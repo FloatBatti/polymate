@@ -61,6 +61,8 @@ pub(crate) use extension::write_if_changed;
 pub use html::HtmlView;
 use live::SharedEnv;
 pub use live::todo_records;
+#[cfg(test)]
+pub use menus::test_popover;
 pub use menus::{popover_open, popover_over_pages};
 pub use panel::PanelView;
 pub use templates::{TemplatesEvent, TemplatesView};

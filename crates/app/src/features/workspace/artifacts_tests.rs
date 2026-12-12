@@ -114,6 +114,14 @@ fn an_artifacts_page_hides_when_something_is_over_it(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(state(first, cx), (view, false, loads));
 
+    // A composer's popover, which may reach past its own pane.
+    cx.update(|window, cx| crate::features::genui::test_popover(true, window, cx));
+    settle(cx);
+    assert_eq!(state(first, cx), (view, true, loads), "under a popover");
+    cx.update(|window, cx| crate::features::genui::test_popover(false, window, cx));
+    settle(cx);
+    assert_eq!(state(first, cx), (view, false, loads));
+
     // A screen.
     act(&workspace, cx, |ws, window, cx| {
         ws.open_palette(Category::Commands, window, cx)
