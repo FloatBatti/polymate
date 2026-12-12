@@ -186,8 +186,10 @@ impl SessionView {
     pub fn change_cwd(&mut self, cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.paths = std::sync::Arc::new(super::view::PathLookup::new(cwd.clone()));
         self.cwd = cwd;
-        // A conversation still waiting to be resumed belongs to the old folder.
+        // A conversation still waiting to be resumed, or that could not be,
+        // belongs to the old folder.
         self.backend.pending_session = None;
+        self.starting_on = None;
         self.backend.claude_session = None;
         self.backend.claude_branch = None;
         self.restored_title = None;
@@ -406,9 +408,8 @@ impl SessionView {
     /// The conversation a start took and never got to: the next start, on the
     /// same conversation, resumes it.
     fn resume_failed_start(&mut self) {
-        let left = self.starting_on.take();
-        if self.session_file().is_none() {
-            self.backend.pending_session = left;
+        if let Some(left) = self.starting_on.take() {
+            self.backend.pending_session = Some(left);
         }
     }
 
@@ -1887,7 +1888,15 @@ mod tests {
                 assert_eq!(view.in_use(), needed, "failed {n}")
             });
         }
+        // Try again resumes it too in a tab that had already shown it.
         view.update_in(cx, |view, window, cx| {
+            view.session_file = Some(file.clone());
+            view.resume_failed_start();
+            assert_eq!(view.backend.pending_session, Some(file.clone()));
+            view.session_file = None;
+            view.take_pending_session();
+            // A move whose start has to wait (a setup install runs).
+            view.backend.started = false;
             view.change_cwd(cwd.clone(), window, cx);
             assert_eq!(view.in_use(), [], "a fresh conversation");
         });
