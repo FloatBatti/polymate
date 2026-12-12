@@ -821,7 +821,12 @@ impl Workspace {
             if let Some(session) = &pane.session {
                 session.update(cx, |session, cx| session.set_web_shown(on, cx));
             } else if let Some(artifacts) = self.artifacts_view(*id) {
-                artifacts.update(cx, |artifacts, cx| artifacts.set_web_shown(on, cx));
+                // Not while the window draws: a view touched before its cached
+                // pane is drawn is left out of what that pane watches, and
+                // its next notify (the list was read) would redraw nothing.
+                cx.defer(move |cx| {
+                    artifacts.update(cx, |artifacts, cx| artifacts.set_web_shown(on, cx));
+                });
             }
         }
         self.web_shown = shown;
