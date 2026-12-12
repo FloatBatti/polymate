@@ -684,6 +684,7 @@ impl Engine {
             || !record["parent_tool_use_id"].is_null()
             || record["isMeta"] == true
             || record["isSynthetic"] == true
+            || gentle_core::claude_code::own_note(record)
         {
             return None;
         }
@@ -2906,6 +2907,14 @@ mod tests {
         let result = json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user",
             "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}});
         assert_eq!(in_line(engine.line(&result)), None);
+        // Nor are Claude Code's own notes: what a model change prints, a
+        // background task that finished.
+        for note in [
+            "<local-command-stdout>Set model to `opus`</local-command-stdout>",
+            "<task-notification>\n<task-id>b1</task-id>\n</task-notification>",
+        ] {
+            assert_eq!(in_line(engine.line(&echo(note))), None);
+        }
         // Claude Code takes them one by one.
         let taken = in_line(engine.line(&echo("second"))).unwrap();
         assert_eq!(taken["followUp"], json!(["third"]));

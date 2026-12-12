@@ -193,11 +193,32 @@ fn shell_job(id: &str, label: &str, status: &str, output: Option<&str>) -> Value
 /// tab's background tasks already show the outcome, so it is never drawn
 /// as the user's message.
 fn task_notification(record: &Value) -> bool {
-    if record["origin"]["kind"] == "task-notification" {
-        return true;
-    }
-    let content = &record["message"]["content"];
-    let text = match content {
+    record["origin"]["kind"] == "task-notification"
+        || first_text(record)
+            .trim_start()
+            .starts_with("<task-notification>")
+}
+
+/// What a command Claude Code ran itself printed, saved and echoed as a user
+/// message: a model change leaves one (`Set model to …`) while nothing runs.
+/// It is not the user's and no turn answers it.
+fn command_output(record: &Value) -> bool {
+    let text = first_text(record).trim();
+    ["local-command-stdout", "local-command-stderr"]
+        .iter()
+        .any(|tag| text.starts_with(&format!("<{tag}>")) && text.ends_with(&format!("</{tag}>")))
+}
+
+/// Whether user message `record` is a note of Claude Code's own rather than
+/// something the user sent: the tab doesn't show it, so neither may what
+/// counts the user's messages (a rewind, the queue).
+pub fn own_note(record: &Value) -> bool {
+    task_notification(record) || command_output(record)
+}
+
+/// The text of user message `record`, or its first text block's.
+fn first_text(record: &Value) -> &str {
+    match &record["message"]["content"] {
         Value::String(text) => text.as_str(),
         Value::Array(blocks) => blocks
             .iter()
@@ -205,8 +226,7 @@ fn task_notification(record: &Value) -> bool {
             .and_then(|block| block["text"].as_str())
             .unwrap_or_default(),
         _ => "",
-    };
-    text.trim_start().starts_with("<task-notification>")
+    }
 }
 
 /// The tags Claude Code echoes a slash command as, in place of the prompt.
@@ -863,6 +883,11 @@ impl Translator {
             {
                 return;
             }
+            // Nothing runs for what a command printed: a turn started here
+            // would never end.
+            if command_output(record) {
+                return;
+            }
             // A background task's note starts a turn of its own, but it is
             // not something the user wrote.
             if task_notification(record) {
@@ -984,7 +1009,7 @@ pub fn transcript_messages(text: &str) -> Vec<Value> {
                 if results.is_empty() {
                     // The Handoff button's prompt was sent out of the chat.
                     if record["isMeta"] == true
-                        || task_notification(&record)
+                        || own_note(&record)
                         || content.as_str().is_some_and(crate::handoff::is_prompt)
                     {
                         continue;
@@ -1551,6 +1576,43 @@ mod tests {
         assert_eq!(prompts(&[echo(json!(quoted))]), vec![json!(quoted)]);
     }
 
+    /// What a model change prints comes as a user message while nothing
+    /// runs: it is not the user's, and no turn starts, as none would end.
+    #[test]
+    fn what_a_command_prints_is_not_the_users_message_and_starts_no_turn() {
+        let printed = |tag: &str, text: &str| format!("<{tag}>{text}</{tag}>");
+        let mut model = echo(json!(printed(
+            "local-command-stdout",
+            "Set model to `claude-fable-5-2`"
+        )));
+        model["isReplay"] = json!(true);
+        let failed = echo(json!([{"type": "text", "text":
+            printed("local-command-stderr", "Unknown model")}]));
+        let mut t = Translator::default();
+        assert_eq!(feed(&mut t, &[model.clone(), failed]), Vec::<Value>::new());
+        assert!(!t.running());
+
+        // During a turn it changes nothing either: the turn goes on and ends.
+        let events = feed(
+            &mut t,
+            &[
+                echo(json!("go on")),
+                model,
+                json!({"type": "result", "subtype": "success", "is_error": false}),
+            ],
+        );
+        let kinds: Vec<&str> = events.iter().filter_map(|e| e["type"].as_str()).collect();
+        assert_eq!(kinds, ["agent_start", "message_start", "agent_settled"]);
+
+        // A prompt that quotes the tag is the user's, also at its start.
+        for quoted in [
+            "What does <local-command-stdout> mean?",
+            "<local-command-stdout>x</local-command-stdout> shows up in my chat",
+        ] {
+            assert_eq!(prompts(&[echo(json!(quoted))]), vec![json!(quoted)]);
+        }
+    }
+
     #[test]
     fn a_message_without_a_stream_shows_whole_and_subagents_stay_out() {
         let mut t = Translator::default();
@@ -2073,6 +2135,8 @@ mod tests {
                 "message": {"role": "user", "content": "<task-notification>\n<task-id>b1</task-id>\n</task-notification>"}}),
             json!({"type": "user", "isCompactSummary": true, "isVisibleInTranscriptOnly": true,
                 "message": {"role": "user", "content": "This session is being continued"}}),
+            json!({"type": "user", "message": {"role": "user",
+                "content": "<local-command-stdout>Set model to `claude-fable-5-2`</local-command-stdout>"}}),
             json!({"type": "system", "subtype": "local_command", "content": "<local-command-stdout>x</local-command-stdout>"}),
             json!({"type": "assistant", "message": {"id": "m1", "content": [{"type": "thinking", "thinking": "", "signature": "x"}]}}),
             json!({"type": "assistant", "message": {"id": "m1", "content": [{"type": "text", "text": "On it."}]}}),
