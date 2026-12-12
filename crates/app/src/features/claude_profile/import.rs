@@ -4,10 +4,13 @@
 //! the user's Claude Code folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`); a
 //! profile keeps its own. An import copies them over, one way: it never
 //! writes to or deletes from the user's folder, refreshes a copy only while
-//! nothing was said in it here, and can run again at any time
+//! nothing was said in it here, leaves out the copies deleted here
+//! ([`delete_copy`]), and can run again at any time
 //! (`gentle_core::claude_code::conversations`).
 
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 use gentle_core::claude_code::config_import;
 use gentle_core::claude_code::conversations::{self, ImportError, Imported, Item, Record, Step};
@@ -131,16 +134,49 @@ pub fn describe(outcome: &Outcome, cx: &gpui_kit::App) -> String {
     parts.join(" ")
 }
 
+/// Held while the record and the copies it names change: one import at a time
+/// (Sessions, Claude profiles and the offer can each start one), and no
+/// delete of a copy meanwhile, as each loads and saves the record whole.
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static RUNNING: Mutex<()> = Mutex::new(());
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Delete `profile`'s conversation `key` (`conversations::Stored::key`) with
+/// `delete`, noting it in the record first, so no import brings it back. Every
+/// conversation is noted, wherever it came from: the user's own Claude Code
+/// may have it now or later, and a note about one it never has does nothing.
+/// When `delete` fails the note is taken back. `Err` when it could not be
+/// noted: nothing was deleted then. Waits for a running import; blocking:
+/// call off the UI thread.
+pub fn delete_copy<T, E>(
+    profile: &Profile,
+    key: &str,
+    delete: impl FnOnce() -> Result<T, E>,
+) -> io::Result<Result<T, E>> {
+    let _one = one_at_a_time();
+    let path = record_path(profile);
+    let mut record = Record::load(&path);
+    let noted = record.deleted.insert(key.to_string());
+    if noted {
+        record.save(&path)?;
+    }
+    let deleted = delete();
+    if deleted.is_err() && noted {
+        // Left there, the note would say nothing while the copy is.
+        record.deleted.remove(key);
+        let _ = record.save(&path);
+    }
+    Ok(deleted)
+}
+
 /// Copy `items` into `profile`, calling `progress(done, total)` after each
 /// planned copy it handles, and keep the record of what was copied, saved
 /// before each copy is put in place so none is ever there without it; an
 /// import whose record cannot be saved stops there. Blocking: call off the
 /// UI thread.
 pub fn run(profile: &Profile, items: &[Item], mut progress: impl FnMut(usize, usize)) -> Outcome {
-    // One import at a time (Sessions, Claude profiles and the offer can each
-    // start one): each loads and saves the record whole.
-    static RUNNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = one_at_a_time();
     let path = record_path(profile);
     let mut record = Record::load(&path);
     let total = pending(items).0;
@@ -198,7 +234,7 @@ mod tests {
 
     use gentle_core::claude_code::conversations::Record;
 
-    use super::{Outcome, pending, plan, run};
+    use super::{Outcome, delete_copy, pending, plan, run};
     use crate::features::claude_profile::Profile;
 
     const ID: &str = "4101518f-899d-4c0a-a6f8-ebf23c162a12";
@@ -395,6 +431,76 @@ mod tests {
         let outcome = run(&profile, &items, |done, total| seen.push((done, total)));
         assert_eq!(outcome, Outcome::default());
         assert_eq!(seen, [(1, 2), (2, 2)]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A deleted copy is not offered again, not even when its source grows,
+    /// and an import planned before the delete doesn't bring it back; nothing
+    /// of the user's own folder changes. Restored, it is refreshed as before.
+    #[test]
+    fn a_deleted_copy_is_not_brought_back() {
+        let root =
+            std::env::temp_dir().join(format!("poly-claude-import-gone-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let from = root.join("home/.claude");
+        let source = from.join("projects/C--work").join(format!("{ID}.jsonl"));
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, LINE).unwrap();
+        aged(&source, 3600);
+        let profile = Profile::at(&root.join("profiles"), "work").unwrap();
+        run(&profile, &plan(&from, &profile), |_, _| {});
+        let copy = profile
+            .claude_dir()
+            .join("projects/C--work")
+            .join(format!("{ID}.jsonl"));
+        let grown = format!("{LINE}{LINE}");
+        fs::write(&source, &grown).unwrap();
+        aged(&source, 60);
+        let planned = plan(&from, &profile);
+        assert_eq!(pending(&planned), (1, 0));
+
+        let key = format!("C--work/{ID}.jsonl");
+        let trash = root.join("trash.jsonl");
+        let record_path = root.join("profiles/work/claude-import.json");
+        // One that fails leaves the copy, and no note of it.
+        let failed = delete_copy(&profile, &key, || Err::<(), _>("in use")).unwrap();
+        assert_eq!(failed, Err("in use"));
+        assert!(Record::load(&record_path).deleted.is_empty());
+        assert_eq!(pending(&plan(&from, &profile)), (1, 0));
+
+        delete_copy(&profile, &key, || {
+            // Noted by the time the copy goes.
+            assert!(Record::load(&record_path).deleted.contains(&key));
+            fs::rename(&copy, &trash)
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(pending(&plan(&from, &profile)), (0, 0));
+        assert_eq!(run(&profile, &planned, |_, _| {}), Outcome::default());
+        assert!(!copy.exists());
+        assert_eq!(fs::read_to_string(&source).unwrap(), grown);
+
+        fs::rename(&trash, &copy).unwrap();
+        let items = plan(&from, &profile);
+        assert_eq!(pending(&items), (1, 0));
+        assert_eq!(run(&profile, &items, |_, _| {}).copied, 1);
+        assert_eq!(fs::read_to_string(&copy).unwrap(), grown);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A delete that cannot be noted deletes nothing: the next import would
+    /// bring the copy back.
+    #[test]
+    fn a_delete_that_cannot_be_noted_deletes_nothing() {
+        let root =
+            std::env::temp_dir().join(format!("poly-claude-import-note-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let profile = Profile::at(&root.join("profiles"), "work").unwrap();
+        fs::create_dir_all(root.join("profiles/work/claude-import.json/in-the-way")).unwrap();
+        let result = delete_copy(&profile, "C--work/a.jsonl", || -> Result<(), ()> {
+            panic!("nothing may be deleted")
+        });
+        assert!(result.is_err());
         let _ = fs::remove_dir_all(&root);
     }
 

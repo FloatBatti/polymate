@@ -21,7 +21,8 @@
 //!
 //! Each row also renames or deletes its session the way Pi's `/resume` does
 //! (`manage`), since Gentle Shell's Desktop RPC offers neither for a saved
-//! session.
+//! session. A Claude Code conversation can be deleted too (`delete`), not
+//! renamed. A right click on a row offers the same, and opening it.
 //!
 //! A tab following another machine's session browses that session's folder
 //! there through its Shell only, over the relay: it resumes by id in the same
@@ -40,6 +41,7 @@ use pi_rpc::desktop_rpc::{SessionEntry, SessionsScope};
 use crate::features::session::{ReadTicket, SessionView};
 
 mod claude;
+pub(crate) mod delete;
 mod discovery;
 mod manage;
 mod render;

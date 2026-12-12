@@ -1019,7 +1019,7 @@ impl Workspace {
     /// Every conversation a tab of this window shows, in every workspace:
     /// built panes with their agent (a canvas keeps its floating agent's
     /// file), and the saved panes of tabs not built yet.
-    fn open_conversations(&self, cx: &App) -> Vec<OpenTab> {
+    pub(super) fn open_conversations(&self, cx: &App) -> Vec<OpenTab> {
         let mut open: Vec<OpenTab> = self
             .panes
             .values()
@@ -1036,11 +1036,15 @@ impl Workspace {
             .collect();
         for tab in self.spaces.iter().flat_map(|space| &space.tabs) {
             if let Some(saved) = tab.state.unbuilt() {
-                open.extend(saved.layout.leaves().into_iter().filter_map(|pane| {
-                    pane.session.map(|file| OpenTab {
-                        file,
-                        session: None,
-                    })
+                // A Gentle Shell session file or a Claude Code transcript.
+                open.extend(saved.layout.leaves().into_iter().flat_map(|pane| {
+                    [pane.session, pane.claude_transcript]
+                        .into_iter()
+                        .flatten()
+                        .map(|file| OpenTab {
+                            file,
+                            session: None,
+                        })
                 }));
             }
         }

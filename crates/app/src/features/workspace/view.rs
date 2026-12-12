@@ -216,6 +216,7 @@ impl Workspace {
                             compact: true,
                             on_server: self.tab_runs_on_server(tab, cx),
                             can_fork: self.fork_source(tab, cx).is_some(),
+                            can_delete: self.tab_conversation(tab, cx).is_some(),
                         };
                         let item = h_flex()
                             .min_w_0()

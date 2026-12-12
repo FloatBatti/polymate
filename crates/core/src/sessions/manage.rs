@@ -121,12 +121,13 @@ where
     Ok(text)
 }
 
-/// Who publishes a desktop snapshot for a session.
+/// Who says it runs a session: a Gentle Shell in its desktop snapshot, or a
+/// Claude Code in its own file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Publisher {
-    /// The Gentle Shell process with this pid.
+    /// The process with this pid.
     Pid(u32),
-    /// The snapshot names no usable pid: nothing proves it gone.
+    /// It names no usable pid: nothing proves it gone.
     Unknown,
 }
 
@@ -139,17 +140,32 @@ pub fn feed_publisher(snapshot: &str, session_id: &str) -> Option<Publisher> {
     if identity.get("sessionId")?.as_str()? != session_id {
         return None;
     }
-    Some(
-        match identity
-            .get("pid")
-            .and_then(Value::as_u64)
-            .and_then(|pid| u32::try_from(pid).ok())
-            .filter(|&pid| pid > 0)
-        {
-            Some(pid) => Publisher::Pid(pid),
-            None => Publisher::Unknown,
-        },
-    )
+    Some(publisher(identity))
+}
+
+/// The Claude Code process that runs conversation `session_id`, when `text`
+/// (one of the `<config>/sessions/<pid>.json` files each Claude Code keeps
+/// while it runs) is its; `None` for another conversation's and for text
+/// that is not one. A process that ended badly leaves its file behind.
+pub fn claude_publisher(text: &str, session_id: &str) -> Option<Publisher> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    if value.get("sessionId")?.as_str()? != session_id {
+        return None;
+    }
+    Some(publisher(&value))
+}
+
+/// The process `value` names in its `pid`.
+fn publisher(value: &Value) -> Publisher {
+    match value
+        .get("pid")
+        .and_then(Value::as_u64)
+        .and_then(|pid| u32::try_from(pid).ok())
+        .filter(|&pid| pid > 0)
+    {
+        Some(pid) => Publisher::Pid(pid),
+        None => Publisher::Unknown,
+    }
 }
 
 /// Why a session cannot be deleted now.
@@ -157,7 +173,8 @@ pub fn feed_publisher(snapshot: &str, session_id: &str) -> Option<Publisher> {
 pub enum DeleteBlocker {
     /// A tab of this window shows it (running or waiting to resume it).
     OpenInTab,
-    /// A Gentle Shell somewhere (a terminal, another app) runs it.
+    /// A Gentle Shell (or Claude Code, for its own conversations) somewhere
+    /// (a terminal, another app) runs it.
     Running,
 }
 
@@ -317,6 +334,19 @@ mod tests {
         );
         assert_eq!(feed_publisher("{half", "s1"), None);
         assert_eq!(feed_publisher(r#"{"identity":{}}"#, "s1"), None);
+    }
+
+    #[test]
+    fn a_claude_code_file_names_its_conversation_and_process() {
+        let file = r#"{"pid":4242,"sessionId":"c1","cwd":"/w","startedAt":1}"#;
+        assert_eq!(claude_publisher(file, "c1"), Some(Publisher::Pid(4242)));
+        assert_eq!(claude_publisher(file, "c2"), None);
+        assert_eq!(
+            claude_publisher(r#"{"sessionId":"c1"}"#, "c1"),
+            Some(Publisher::Unknown)
+        );
+        assert_eq!(claude_publisher("{half", "c1"), None);
+        assert_eq!(claude_publisher(r#"{"pid":4242}"#, "c1"), None);
     }
 
     #[test]

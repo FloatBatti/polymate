@@ -57,6 +57,7 @@ mod browser_pane;
 mod claude_offer;
 mod closed;
 mod commands;
+mod delete_conversation;
 mod floating_terminal;
 mod fork_tab;
 pub(crate) mod last_tab;

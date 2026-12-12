@@ -418,6 +418,7 @@ impl Workspace {
             compact: false,
             on_server: self.tab_runs_on_server(&tabs[index], cx),
             can_fork: self.fork_source(&tabs[index], cx).is_some(),
+            can_delete: self.tab_conversation(&tabs[index], cx).is_some(),
         };
         // The menu works on any tab, built or not, in any workspace: it only
         // reorders, pins or closes. Dragging reorders within the shown one.
