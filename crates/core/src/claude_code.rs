@@ -477,13 +477,19 @@ pub struct Translator {
     compacting: bool,
     /// The conversation's task list, for the Tasks list.
     tasks: task_list::TaskList,
+    /// The conversation `tasks` came from ([`Self::resume`]), until the
+    /// first init names the one it is.
+    resumed: Option<String>,
 }
 
 impl Translator {
     /// Go on from the saved conversation `text`: its task list is the one
-    /// the next task calls change. Call it before the first record.
-    pub fn resume(&mut self, text: &str) {
+    /// the next task calls change. `conversation` is its id when it is the
+    /// one that goes on, `None` for a fork of it, which gets an id of its
+    /// own. Call it before the first record.
+    pub fn resume(&mut self, text: &str, conversation: Option<&str>) {
         self.tasks.read(text);
+        self.resumed = conversation.map(str::to_string);
     }
 
     /// Whether a turn is running.
@@ -582,13 +588,10 @@ impl Translator {
         match record["subtype"].as_str() {
             Some("init") => {
                 let id = record["session_id"].as_str().map(str::to_string);
-                // Another conversation than the one named before (`/clear`)
-                // starts with no tasks.
-                if id.is_some()
-                    && self.session.id.is_some()
-                    && self.session.id != id
-                    && self.tasks.clear()
-                {
+                // Another conversation than the one named before, or resumed
+                // (`/clear`), starts with no tasks.
+                let before = self.session.id.take().or(self.resumed.take());
+                if id.is_some() && before.is_some() && before != id && self.tasks.clear() {
                     out.push(json!({"type": TASKS_EVENT, "details": self.tasks.details()}));
                 }
                 let session = &mut self.session;
@@ -1962,8 +1965,8 @@ mod tests {
     #[test]
     fn a_resumed_conversation_goes_on_with_its_list() {
         let mut t = Translator::default();
-        t.resume(&saved(&two_tasks()));
-        // Naming the conversation (a fork's copy too) keeps it.
+        t.resume(&saved(&two_tasks()), Some("s1"));
+        // Naming the conversation keeps it.
         let init = |id: &str| json!({"type": "system", "subtype": "init", "session_id": id});
         assert!(t.record(&init("s1")).is_empty());
         assert!(t.record(&init("s1")).is_empty(), "each turn says it again");
@@ -1978,6 +1981,20 @@ mod tests {
         assert_eq!(events[0]["type"], TASKS_EVENT);
         assert_eq!(listed(&events[0]["details"]), Some(Vec::new()));
         assert!(t.record(&init("s3")).is_empty(), "nothing left to clear");
+
+        // `/clear` as the first message: no turn named the conversation.
+        let mut t = Translator::default();
+        t.resume(&saved(&two_tasks()), Some("s1"));
+        let events = t.record(&init("s2"));
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["type"], TASKS_EVENT);
+        assert_eq!(listed(&events[0]["details"]), Some(Vec::new()));
+
+        // A fork's copy always has a name of its own: it keeps the list.
+        let mut t = Translator::default();
+        t.resume(&saved(&two_tasks()), None);
+        assert!(t.record(&init("s2")).is_empty());
+        assert_eq!(t.record(&init("s3")).len(), 1, "`/clear` in the fork");
     }
 
     #[test]

@@ -8,7 +8,7 @@
 //! records and saved ones differ only in the structured result's key
 //! (`tool_use_result`, `toolUseResult`). A failed call changes nothing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
@@ -24,8 +24,21 @@ const TOOLS: [&str; 4] = [CREATE, UPDATE, LIST, TODO_WRITE];
 #[derive(Default)]
 pub(super) struct TaskList {
     tasks: Vec<Task>,
-    /// Each task call still waiting for its result: its tool and input.
-    calls: HashMap<String, (String, Value)>,
+    /// Each task call still waiting for its result.
+    calls: HashMap<String, Call>,
+    /// The highest id known, of a task gone since too.
+    highest: Option<u64>,
+    /// The ids of the finished tasks that went as the next batch started:
+    /// `TaskList` still tells them.
+    finished: HashSet<String>,
+}
+
+struct Call {
+    tool: String,
+    input: Value,
+    /// [`TaskList::highest`] as the call was made: creates made at once may
+    /// end in any order.
+    highest: Option<u64>,
 }
 
 #[derive(Default)]
@@ -57,8 +70,14 @@ impl TaskList {
                     if let (Some(id), Some(tool)) = (call["id"].as_str(), call["name"].as_str())
                         && TOOLS.contains(&tool)
                     {
-                        self.calls
-                            .insert(id.into(), (tool.into(), call["input"].clone()));
+                        self.calls.insert(
+                            id.into(),
+                            Call {
+                                tool: tool.into(),
+                                input: call["input"].clone(),
+                                highest: self.highest,
+                            },
+                        );
                     }
                 }
             }
@@ -75,7 +94,7 @@ impl TaskList {
                     &Value::Null
                 };
                 for result in blocks("tool_result") {
-                    let Some((id, (tool, input))) = result["tool_use_id"]
+                    let Some((id, call)) = result["tool_use_id"]
                         .as_str()
                         .and_then(|id| self.calls.remove_entry(id))
                     else {
@@ -84,7 +103,7 @@ impl TaskList {
                     // A failure's structured result is the error's text.
                     if result["is_error"] != true
                         && !structured.is_string()
-                        && self.apply(&tool, &input, structured, &result["content"])
+                        && self.apply(&call, structured, &result["content"])
                     {
                         ended.push((id, self.details()));
                     }
@@ -109,8 +128,7 @@ impl TaskList {
 
     /// Forget the list; whether there was one.
     pub(super) fn clear(&mut self) -> bool {
-        self.calls.clear();
-        !std::mem::take(&mut self.tasks).is_empty()
+        !std::mem::take(self).tasks.is_empty()
     }
 
     /// The list as a Gentle Shell `todo` result's details.
@@ -137,10 +155,11 @@ impl TaskList {
     }
 
     /// Apply a successful call from its `structured` result, or from its
-    /// `input` and the text of its `content` where an older record has none;
+    /// input and the text of its `content` where an older record has none;
     /// whether it said anything about the list.
-    fn apply(&mut self, tool: &str, input: &Value, structured: &Value, content: &Value) -> bool {
-        match tool {
+    fn apply(&mut self, call: &Call, structured: &Value, content: &Value) -> bool {
+        let input = &call.input;
+        match call.tool.as_str() {
             CREATE => {
                 let created = &structured["task"];
                 let Some(subject) = text(&created["subject"]).or_else(|| text(&input["subject"]))
@@ -150,13 +169,34 @@ impl TaskList {
                 let id = id(&created["id"])
                     .or_else(|| created_id(&super::helpers::output(content)))
                     .unwrap_or_default();
-                // A finished batch goes as the next one starts. An id given
-                // out again means Claude Code started its list over.
-                if self.tasks.iter().all(|task| task.status == "completed")
-                    || (!id.is_empty() && self.tasks.iter().any(|task| task.id == id))
-                {
+                // Claude Code counts up: an id not above those known when the
+                // call was made means it started its list over. One that is
+                // no number does when it is given out again.
+                let number = id.parse::<u64>().ok();
+                let over = match number {
+                    Some(_) => number <= call.highest,
+                    None => !id.is_empty() && self.tasks.iter().any(|task| task.id == id),
+                };
+                if over {
                     self.tasks.clear();
+                    self.finished.clear();
+                    self.highest = None;
+                    // The creates made with this one are of the new list.
+                    for call in self.calls.values_mut() {
+                        call.highest = None;
+                    }
+                } else {
+                    // A `TaskList` made with this call may have told it.
+                    if number.is_some() {
+                        self.tasks.retain(|task| task.id != id);
+                    }
+                    // A finished batch goes as the next one starts.
+                    if self.tasks.iter().all(|task| task.status == "completed") {
+                        self.finished
+                            .extend(self.tasks.drain(..).map(|task| task.id));
+                    }
                 }
+                self.highest = self.highest.max(number);
                 self.tasks.push(Task {
                     id,
                     subject,
@@ -202,6 +242,14 @@ impl TaskList {
                     .iter()
                     .filter_map(|task| {
                         let id = id(&task["id"])?;
+                        self.highest = self.highest.max(id.parse().ok());
+                        let status = text(&task["status"]).unwrap_or_default();
+                        // One taken up again is of this batch from now on.
+                        if status != "completed" {
+                            self.finished.remove(&id);
+                        } else if self.finished.contains(&id) {
+                            return None;
+                        }
                         // The active form is not in the answer.
                         let active_form = known
                             .iter_mut()
@@ -210,7 +258,7 @@ impl TaskList {
                         Some(Task {
                             id,
                             subject: text(&task["subject"])?,
-                            status: text(&task["status"]).unwrap_or_default(),
+                            status,
                             active_form,
                         })
                     })
@@ -496,6 +544,136 @@ mod tests {
         // An id given out twice means it started over, finished or not.
         create(&mut list, "1", "E");
         assert_eq!(shown(&list), ["E:pending:"]);
+    }
+
+    /// Make the creates `calls` at once, then end them as `ended`, each a
+    /// call and the id its task got.
+    fn create_together(list: &mut TaskList, calls: &[&str], ended: &[(&str, &str)]) {
+        for call in calls {
+            list.record(&json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": call, "name": CREATE, "input": {"subject": call}},
+            ]}}));
+        }
+        for (call, id) in ended {
+            list.record(
+                &json!({"type": "user", "tool_use_result": {"task": {"id": id, "subject": call}},
+                "message": {"content": [{"type": "tool_result", "tool_use_id": call, "content": "ok"}]}}),
+            );
+        }
+    }
+
+    /// A list whose unfinished tasks are 3 and 4.
+    fn three_and_four() -> TaskList {
+        let mut list = TaskList::default();
+        for id in ["1", "2"] {
+            create(&mut list, id, "Old");
+            update(&mut list, id, json!({"status": "deleted"}));
+        }
+        create(&mut list, "3", "C");
+        create(&mut list, "4", "D");
+        assert_eq!(shown(&list), ["C:pending:", "D:pending:"]);
+        list
+    }
+
+    #[test]
+    fn ids_that_start_over_start_a_new_list() {
+        let mut list = three_and_four();
+        create(&mut list, "1", "E");
+        assert_eq!(shown(&list), ["E:pending:"]);
+        create(&mut list, "2", "F");
+        // The old list's ids come again: nothing is left of it to collide.
+        create(&mut list, "3", "G");
+        create(&mut list, "4", "H");
+        assert_eq!(
+            shown(&list),
+            ["E:pending:", "F:pending:", "G:pending:", "H:pending:"]
+        );
+        // The same from creates made at once, in either order.
+        for ended in [[("A", "1"), ("B", "2")], [("B", "2"), ("A", "1")]] {
+            let mut list = three_and_four();
+            create_together(&mut list, &["A", "B"], &ended);
+            assert_eq!(
+                shown(&list),
+                ended.map(|(subject, _)| format!("{subject}:pending:"))
+            );
+        }
+        // An id that is no number starts over when it is given out again.
+        let mut list = TaskList::default();
+        create(&mut list, "b", "B");
+        create(&mut list, "a", "A");
+        assert_eq!(shown(&list), ["B:pending:", "A:pending:"]);
+        create(&mut list, "b", "C");
+        assert_eq!(shown(&list), ["C:pending:"]);
+    }
+
+    #[test]
+    fn creates_that_end_out_of_order_do_not_start_over() {
+        let mut list = three_and_four();
+        create_together(&mut list, &["E", "F"], &[("F", "6"), ("E", "5")]);
+        assert_eq!(
+            shown(&list),
+            ["C:pending:", "D:pending:", "F:pending:", "E:pending:"]
+        );
+        // A `TaskList` made with a create may already have its task.
+        list.record(&json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "G", "name": CREATE, "input": {"subject": "G"}},
+        ]}}));
+        call(
+            &mut list,
+            LIST,
+            json!({}),
+            "",
+            json!({"tasks": [
+                {"id": "6", "subject": "F", "status": "pending"},
+                {"id": "7", "subject": "G", "status": "pending"},
+            ]}),
+        );
+        create_together(&mut list, &[], &[("G", "7")]);
+        assert_eq!(shown(&list), ["F:pending:", "G:pending:"]);
+    }
+
+    #[test]
+    fn a_finished_batch_stays_out_of_the_next_task_list() {
+        let mut list = TaskList::default();
+        let tasks = |list: &mut TaskList, tasks: &[(&str, &str)]| {
+            let tasks: Vec<Value> = tasks
+                .iter()
+                .map(
+                    |(id, status)| json!({"id": id, "subject": format!("T{id}"), "status": status}),
+                )
+                .collect();
+            assert!(call(list, LIST, json!({}), "", json!({"tasks": tasks})));
+        };
+        for id in ["1", "2"] {
+            create(&mut list, id, &format!("T{id}"));
+        }
+        for id in ["1", "2"] {
+            update(&mut list, id, json!({"status": "completed"}));
+        }
+        tasks(&mut list, &[("1", "completed"), ("2", "completed")]);
+        assert_eq!(shown(&list), ["T1:done:", "T2:done:"], "no next one yet");
+        create(&mut list, "3", "T3");
+        tasks(
+            &mut list,
+            &[("1", "completed"), ("2", "completed"), ("3", "pending")],
+        );
+        assert_eq!(shown(&list), ["T3:pending:"]);
+        // One taken up again is of this batch from then on.
+        tasks(
+            &mut list,
+            &[("1", "in_progress"), ("2", "completed"), ("3", "pending")],
+        );
+        assert_eq!(shown(&list), ["T1:in_progress:", "T3:pending:"]);
+        tasks(
+            &mut list,
+            &[("1", "completed"), ("2", "completed"), ("3", "pending")],
+        );
+        assert_eq!(shown(&list), ["T1:done:", "T3:pending:"]);
+        // Ids that start over name other tasks.
+        create(&mut list, "1", "T1");
+        create(&mut list, "2", "T2");
+        tasks(&mut list, &[("1", "pending"), ("2", "completed")]);
+        assert_eq!(shown(&list), ["T1:pending:", "T2:done:"]);
     }
 
     #[test]

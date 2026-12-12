@@ -1203,7 +1203,16 @@ impl Engine {
             return;
         }
         if let Some(text) = self.saved_text() {
-            self.translator.lock().unwrap().resume(&text);
+            // A fork or rewind goes on in a conversation of its own.
+            let same = self
+                .branch_point()
+                .is_none()
+                .then(|| self.session_id())
+                .flatten();
+            self.translator
+                .lock()
+                .unwrap()
+                .resume(&text, same.as_deref());
         }
     }
 
@@ -2239,6 +2248,27 @@ mod tests {
             ["Build:done"]
         );
         assert!(completed(&|_| ()).is_empty(), "a new conversation");
+
+        // What the first init tells the app when it names conversation `s2`:
+        // after `/clear` the list goes, while a fork's copy keeps it.
+        let cleared = |at: Option<&str>| {
+            let engine = Engine::default();
+            engine.set_config(config.clone());
+            engine.resuming(id.into());
+            if let Some(at) = at {
+                engine.branching(at.into());
+            }
+            engine
+                .line(&json!({"type": "system", "subtype": "init", "session_id": "s2"}))
+                .iter()
+                .any(|event| {
+                    matches!(event, Incoming::Event(event)
+                        if event["type"] == gentle_core::claude_code::TASKS_EVENT
+                            && event["details"]["gentleTodo"]["tasks"] == json!([]))
+                })
+        };
+        assert!(cleared(None), "`/clear` as the first message");
+        assert!(!cleared(Some("r2")), "a fork");
         let _ = std::fs::remove_dir_all(&config);
     }
 
