@@ -57,7 +57,10 @@ pub(super) fn agent_place_menu(
     let text = |key| language::text(cx, key);
     let shown = |path: &Option<PathBuf>| {
         path.as_ref()
-            .map(|path| path.display().to_string())
+            .map(|path| {
+                let (folder, name) = ui::split_path(path);
+                folder + &name
+            })
             .unwrap_or_default()
     };
     let item = |icon: IconName, label: String, detail: String| {
