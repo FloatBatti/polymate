@@ -273,18 +273,22 @@ const OFF_RULE: &str = "The user turned Agent UI off: gentle_ui is unavailable. 
 /// dialog with the plan (`claude::Engine::asked`).
 const PLAN_RULE: &str = "The user picks the permission mode in the app. In plan mode, explore without editing; when the plan is ready, call ExitPlanMode with it: the app shows it to the user, who starts you on it or keeps you planning.";
 
+/// What fills the app's Tasks list on a Claude Code tab: Claude Code's task
+/// tools are deferred, and the model hardly ever calls them unasked.
+const TASKS_RULE: &str = "For work of three or more steps, keep a task list with TaskCreate and TaskUpdate (load them with ToolSearch if they are deferred): one task per TaskCreate call, with a subject and a description. Mark each task in_progress when you start it and completed when it is done: the app shows the list to the user as Tasks, so don't also show those steps as a checklist. Skip it for small requests.";
+
 /// The system prompt's addition for Agent UI in `mode`.
 pub fn prompt(mode: &str) -> String {
     // The rules are the extension's own words; the tool goes by the name
     // Claude Code knows it by.
     let named = |rule: &str| rule.replace(gentle_core::genui::TOOL, TOOL);
     let policy: Vec<String> = match mode {
-        "off" => return format!("{}\n{PLAN_RULE}", named(OFF_RULE)),
+        "off" => return format!("{}\n{PLAN_RULE}\n{TASKS_RULE}", named(OFF_RULE)),
         "asked" => vec![named(ASKED)],
         _ => PROACTIVE.iter().map(|rule| named(rule)).collect(),
     };
     format!(
-        "The user works in the polymate desktop app, which can show interactive panels in the conversation: diagrams, sequence diagrams, data models, state machines, timelines, tables, forms, checklists, kanban boards, charts, change reviews and html pages. Its tool is `{TOOL}` (load it with ToolSearch before its first use; its description says how to use it).\n{}\n{PLAN_RULE}",
+        "The user works in the polymate desktop app, which can show interactive panels in the conversation: diagrams, sequence diagrams, data models, state machines, timelines, tables, forms, checklists, kanban boards, charts, change reviews and html pages. Its tool is `{TOOL}` (load it with ToolSearch before its first use; its description says how to use it).\n{}\n{PLAN_RULE}\n{TASKS_RULE}",
         policy.join("\n")
     )
 }
@@ -458,7 +462,8 @@ mod tests {
             prompt("off"),
             format!(
                 "{}
-{PLAN_RULE}",
+{PLAN_RULE}
+{TASKS_RULE}",
                 named(OFF_RULE)
             )
         );
@@ -466,6 +471,8 @@ mod tests {
         // told how the app leaves it, whatever Agent UI's mode.
         for mode in ["proactive", "asked", "off"] {
             assert!(prompt(mode).contains(PLAN_RULE), "{mode}");
+            // So is how to fill the app's Tasks list.
+            assert!(prompt(mode).contains(TASKS_RULE), "{mode}");
         }
         // The model only ever reads the name Claude Code gives the tool.
         for mode in ["proactive", "asked", "off"] {

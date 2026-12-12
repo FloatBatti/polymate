@@ -73,7 +73,7 @@ fn status(raw: &str) -> String {
 }
 
 /// A tool result's content as text.
-fn output(content: &Value) -> String {
+pub(super) fn output(content: &Value) -> String {
     let text = match content {
         Value::String(text) => text.clone(),
         Value::Array(blocks) => blocks

@@ -17,7 +17,6 @@ use crate::features::browser::CanvasNotice;
 use crate::features::genui::{DiagramEvent, Surface, TemplatesEvent, TemplatesView};
 use crate::features::git;
 use crate::shared::language;
-use gentle_core::tools;
 use gentle_core::transcript::{self, NoticeLevel};
 use gentle_core::web;
 
@@ -96,6 +95,10 @@ impl SessionView {
                 if let Some(job) = gentle_core::gentle_state::job_from_details(&event["details"]) {
                     gentle_core::gentle_state::upsert_job(&mut self.activity.jobs, job, None);
                 }
+            }
+            // Claude Code's task list, changed outside the calls it shows.
+            Some(gentle_core::claude_code::TASKS_EVENT) => {
+                self.apply_todo_details(&event["details"], cx);
             }
             // Claude Code's plan windows, for the plan-limits chip.
             Some(gentle_core::claude_code::PLAN_LIMITS_EVENT) => {
@@ -181,14 +184,7 @@ impl SessionView {
                 // The tool may have made a place an answer names next.
                 self.paths.forget_missing();
                 let details = &event["result"]["details"];
-                // The session feed's todo section, when it reports one, is
-                // the list's source; the tool result is the older Shells'.
-                if event["toolName"] == "todo"
-                    && self.desktop.sections().todo().is_none()
-                    && let Some(tasks) = tools::todo_tasks(details)
-                {
-                    self.apply_todo(tasks, cx);
-                }
+                self.apply_todo_details(details, cx);
                 self.activity.tool_ended(event);
                 if event["toolName"] == "gentle_design"
                     && let Some(canvas) =

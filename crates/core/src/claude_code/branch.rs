@@ -8,7 +8,7 @@
 //! left as it was.
 
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A prompt the person sent, as a transcript saved it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +75,11 @@ fn prompt(record: &Value) -> Option<Prompt> {
 /// entries it follows, as a resume at `at` holds them. A compaction's
 /// boundary, which follows nothing, goes on through the entry it summed up
 /// (`logicalParentUuid`). Empty when no entry is `at`.
+///
+/// Calls an answer makes at once are saved one an entry, and so are their
+/// results, each following its call: the entries after them follow only the
+/// last result saved. The rest of such an answer (the entries with its
+/// `message.id`) and its calls' results are kept too, as far as `at`.
 pub fn until(text: &str, at: &str) -> String {
     let records: Vec<(&str, Value)> = text
         .lines()
@@ -90,19 +95,65 @@ pub fn until(text: &str, at: &str) -> String {
             Some((id, parent))
         })
         .collect();
-    let mut kept = std::collections::HashSet::new();
+    let mut chain = HashSet::new();
     let mut next = parents.contains_key(at).then_some(at);
     while let Some(id) = next {
-        if !kept.insert(id) {
+        if !chain.insert(id) {
             break;
         }
         next = parents.get(id).copied().flatten();
     }
+    let chained = |record: &Value| record["uuid"].as_str().is_some_and(|id| chain.contains(id));
+    let mut answers = HashSet::new();
+    // The calls that have their result: another one is another branch's.
+    let mut ended = HashSet::new();
+    for (_, record) in records.iter().filter(|(_, record)| chained(record)) {
+        if record["type"] == "assistant" {
+            answers.extend(record["message"]["id"].as_str());
+        }
+        ended.extend(block_ids(record, "tool_result", "tool_use_id"));
+    }
+    let mut calls = HashSet::new();
+    let mut past = false;
     records
         .iter()
-        .filter(|(_, record)| record["uuid"].as_str().is_some_and(|id| kept.contains(id)))
+        .filter(|(_, record)| {
+            let Some(id) = record["uuid"].as_str() else {
+                return false;
+            };
+            let keep = chained(record)
+                || !past
+                    && match record["type"].as_str() {
+                        Some("assistant") => record["message"]["id"]
+                            .as_str()
+                            .is_some_and(|id| answers.contains(id)),
+                        Some("user") => block_ids(record, "tool_result", "tool_use_id")
+                            .any(|call| calls.contains(call) && !ended.contains(call)),
+                        _ => false,
+                    };
+            if keep {
+                calls.extend(block_ids(record, "tool_use", "id"));
+                ended.extend(block_ids(record, "tool_result", "tool_use_id"));
+            }
+            past |= id == at;
+            keep
+        })
         .map(|(line, _)| format!("{line}\n"))
         .collect()
+}
+
+/// The `key` of each of `record`'s content blocks of `kind`.
+fn block_ids<'a>(
+    record: &'a Value,
+    kind: &'static str,
+    key: &'static str,
+) -> impl Iterator<Item = &'a str> {
+    record["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(move |block| block["type"] == kind)
+        .filter_map(move |block| block[key].as_str())
 }
 
 #[cfg(test)]
@@ -206,5 +257,95 @@ mod tests {
             user("u2", Some("b1"), json!("second")),
         ]);
         assert_eq!(until(&text, "u2").lines().count(), 4);
+    }
+
+    /// An assistant entry of answer `message` that calls tool `call`.
+    fn calls(id: &str, parent: &str, message: &str, call: &str) -> Value {
+        json!({"type": "assistant", "uuid": id, "parentUuid": parent, "message": {"id": message, "role": "assistant", "content": [
+            {"type": "tool_use", "id": call, "name": "TaskCreate", "input": {"subject": call}}]}})
+    }
+
+    fn result(id: &str, parent: &str, call: &str) -> Value {
+        json!({"type": "user", "uuid": id, "parentUuid": parent, "sourceToolAssistantUUID": parent, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": call, "content": "ok"}]}})
+    }
+
+    /// The entries of `records` a cut at `at` keeps, in its order.
+    fn kept(records: &[Value], at: &str) -> Vec<String> {
+        until(&transcript(records), at)
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .map(|record| record["uuid"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_cut_keeps_parallel_calls_with_their_results() {
+        let start = [
+            user("u1", None, json!("go")),
+            calls("a1", "u1", "m1", "c1"),
+            calls("a2", "a1", "m1", "c2"),
+        ];
+        // The results in the calls' order: the first is off the chain.
+        let in_order = [
+            &start[..],
+            &[
+                result("r1", "a1", "c1"),
+                result("r2", "a2", "c2"),
+                user("u2", Some("r2"), json!("next")),
+            ],
+        ]
+        .concat();
+        assert_eq!(kept(&in_order, "r2"), ["u1", "a1", "a2", "r1", "r2"]);
+        assert_eq!(kept(&in_order, "u2"), ["u1", "a1", "a2", "r1", "r2", "u2"]);
+        // Out of order: the second call is off the chain with its result.
+        let out_of_order = [
+            &start[..],
+            &[
+                result("r2", "a2", "c2"),
+                result("r1", "a1", "c1"),
+                user("u2", Some("r1"), json!("next")),
+            ],
+        ]
+        .concat();
+        assert_eq!(kept(&out_of_order, "r1"), ["u1", "a1", "a2", "r2", "r1"]);
+        assert_eq!(
+            kept(&out_of_order, "u2"),
+            ["u1", "a1", "a2", "r2", "r1", "u2"]
+        );
+        // What comes after the entry stays out, of the same answer too.
+        assert_eq!(kept(&out_of_order, "a1"), ["u1", "a1"]);
+        assert_eq!(kept(&out_of_order, "r2"), ["u1", "a1", "a2", "r2"]);
+
+        // The fork's history shows both calls, each with its result.
+        let messages = super::super::transcript_messages(&until(&transcript(&out_of_order), "r1"));
+        let ended: Vec<&str> = messages
+            .iter()
+            .filter_map(|message| message["toolCallId"].as_str())
+            .collect();
+        assert_eq!(ended, ["c2", "c1"]);
+        assert_eq!(messages[1]["content"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_cut_leaves_out_the_calls_of_another_branch() {
+        let records = [
+            user("u1", None, json!("go")),
+            // An answer made again: the first one is another branch.
+            calls("x1", "u1", "m0", "c0"),
+            calls("x2", "x1", "m0", "c9"),
+            result("y1", "x1", "c0"),
+            result("y2", "x2", "c9"),
+            calls("a1", "u1", "m1", "c1"),
+            calls("a2", "a1", "m1", "c2"),
+            // Another branch's end for a call the chain has a result of.
+            result("z2", "a2", "c2"),
+            result("r1", "a1", "c1"),
+            result("r2", "a2", "c2"),
+            user("u2", Some("r2"), json!("next")),
+            user("w2", Some("r2"), json!("other")),
+        ];
+        assert_eq!(kept(&records, "u2"), ["u1", "a1", "a2", "r1", "r2", "u2"]);
+        assert_eq!(kept(&records, "y2"), ["u1", "x1", "x2", "y1", "y2"]);
     }
 }
