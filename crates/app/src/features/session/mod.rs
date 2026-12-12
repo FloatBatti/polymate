@@ -68,6 +68,17 @@ const ESCAPE_SETTLE: std::time::Duration = std::time::Duration::from_millis(600)
 /// How much of the first prompt a tab shows while the session has no name.
 const TITLE_CHARS: usize = 48;
 
+/// A saved conversation a tab needs, whatever it shows: one that is deleted
+/// would go from under it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InUse {
+    /// A Gentle Shell session file, or a Claude Code transcript.
+    File(PathBuf),
+    /// The Claude Code conversation `id` its agent resumes, or, for a
+    /// `fork`, goes on from in a conversation Claude Code hasn't saved yet.
+    Claude { id: String, fork: bool },
+}
+
 /// Requests a tab makes of its window.
 pub enum SessionEvent {
     OpenProviders,
@@ -299,6 +310,9 @@ pub struct SessionView {
     /// Code tab's session started with (`get_state`'s `mcpServers`).
     mcp_servers: Vec<(String, String)>,
     session_file: Option<PathBuf>,
+    /// The saved conversation the last start resumes, until its backend is
+    /// up and holds it (`session_file` then); kept when that start fails.
+    starting_on: Option<PathBuf>,
     fork_pending: bool,
     /// The message whose rewind choice shows under it.
     rewind_ask: Option<usize>,
@@ -625,6 +639,7 @@ impl SessionView {
             session_name: None,
             mcp_servers: Vec::new(),
             session_file: None,
+            starting_on: None,
             fork_pending: false,
             rewind_ask: None,
             conversation: 0,
@@ -1041,6 +1056,46 @@ impl SessionView {
             .pending_session
             .clone()
             .or_else(|| self.session_file.clone())
+    }
+
+    /// The saved conversations this tab needs: [`Self::session_file`], the
+    /// one it is starting on or could not start on, and the Claude Code one
+    /// its agent resumes or goes on from until the tab knows its own
+    /// transcript (a fork or rewind before its first turn).
+    pub(crate) fn in_use(&self) -> Vec<InUse> {
+        let mut files: Vec<PathBuf> = self.session_file().into_iter().collect();
+        files.extend(
+            self.starting_on
+                .clone()
+                .filter(|file| !files.contains(file)),
+        );
+        // Kept by the tab until its agent runs (and while a server runs it),
+        // else by the process it launched.
+        let claude = match (&self.backend.claude_session, self.process()) {
+            _ if !self.claude() || self.session_file.is_some() => None,
+            (Some(id), _) => Some((id.clone(), self.backend.claude_branch.is_some())),
+            (None, Some(process)) => process
+                .resume_id()
+                .map(|id| (id, process.branch_point().is_some())),
+            (None, None) => None,
+        }
+        .filter(|(id, _)| {
+            !files
+                .iter()
+                .any(|file| pi_rpc::claude::conversation_id(file).as_ref() == Some(id))
+        });
+        files
+            .into_iter()
+            .map(InUse::File)
+            .chain(claude.map(|(id, fork)| InUse::Claude { id, fork }))
+            .collect()
+    }
+
+    /// What a start leaves until its backend is up, for tests whose backend
+    /// never starts ([`InertTestBackend`]).
+    #[cfg(test)]
+    pub(crate) fn take_off_for_test(&mut self) {
+        self.take_pending_session();
     }
 
     /// The conversation file its running backend has open now: `None`

@@ -561,7 +561,9 @@ impl SessionsView {
                     .replacen("{}", &total.to_string(), 1),
                 None,
             ),
-            ImportState::Done(outcome) => (false, import::describe(outcome, cx), None),
+            ImportState::Done(outcome) | ImportState::Stuck(outcome) => {
+                (false, import::describe(outcome, cx), None)
+            }
         };
         Some(
             h_flex()

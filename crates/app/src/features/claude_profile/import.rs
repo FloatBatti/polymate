@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use gentle_core::claude_code::config_import;
-use gentle_core::claude_code::conversations::{self, ImportError, Imported, Item, Record, Step};
+use gentle_core::claude_code::conversations::{
+    self, Deleted, ImportError, Imported, Item, Record, Step,
+};
 
 use super::{CONFIG_ENV, Profile};
 use crate::shared::language;
@@ -57,6 +59,21 @@ pub fn source_claude_json() -> Option<PathBuf> {
     Some(config_import::global_config_file(env.as_deref(), &home))
 }
 
+/// The user's own Claude Code folders, where nothing is ever deleted from
+/// `profile`: [`source_config`], and `~/.claude` whatever `CLAUDE_CONFIG_DIR`
+/// says. The profile's own folder is none: an app started from one of its
+/// terminals has it as its `CLAUDE_CONFIG_DIR`.
+pub fn own_configs(profile: &Profile) -> Vec<PathBuf> {
+    [
+        source_config(),
+        source_home().map(|home| home.join(".claude")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|own| *own != profile.claude_dir())
+    .collect()
+}
+
 /// The user's own Claude Code skills folder.
 pub fn source_skills() -> Option<PathBuf> {
     source_config().map(|config| config.join("skills"))
@@ -68,13 +85,38 @@ fn record_path(profile: &Profile) -> PathBuf {
     profile.root.join("claude-import.json")
 }
 
+/// The conversations deleted from `profile`, beside the record: a file of its
+/// own, which versions from before it leave alone.
+fn deleted_path(profile: &Profile) -> PathBuf {
+    profile.root.join("claude-deleted.json")
+}
+
 /// What an import into `profile` would do. Blocking: call off the UI thread.
 pub fn plan(from: &Path, profile: &Profile) -> Vec<Item> {
     conversations::plan(
         from,
         &profile.claude_dir(),
         &Record::load(&record_path(profile)),
+        Deleted::load(&deleted_path(profile)).ok().as_ref(),
     )
+}
+
+/// What an import of `items` leaves out because the notes of what was
+/// deleted from `profile` can't be read: the conversations that aren't there,
+/// new or deleted. `None` when there is none. Blocking: call off the UI
+/// thread.
+pub fn unsure(profile: &Profile, items: &[Item]) -> Option<Outcome> {
+    let failed = items.iter().filter(|i| i.step == Step::Unsure).count();
+    if failed == 0 {
+        return None;
+    }
+    let error = Deleted::load(&deleted_path(profile)).err()?;
+    Some(Outcome {
+        kept: pending(items).1,
+        failed,
+        error: Some(error.to_string()),
+        ..Outcome::default()
+    })
 }
 
 /// How many of `items` an import would copy, and how many it keeps as they
@@ -143,11 +185,12 @@ fn one_at_a_time() -> MutexGuard<'static, ()> {
 }
 
 /// Delete `profile`'s conversation `key` (`conversations::Stored::key`) with
-/// `delete`, noting it in the record first, so no import brings it back. Every
+/// `delete`, noting it first ([`Deleted`]), so no import brings it back. Every
 /// conversation is noted, wherever it came from: the user's own Claude Code
 /// may have it now or later, and a note about one it never has does nothing.
 /// When `delete` fails the note is taken back. `Err` when it could not be
-/// noted: nothing was deleted then. Waits for a running import; blocking:
+/// noted, also when the earlier notes can't be read: nothing was deleted
+/// then, and that file stays as it is. Waits for a running import; blocking:
 /// call off the UI thread.
 pub fn delete_copy<T, E>(
     profile: &Profile,
@@ -155,17 +198,17 @@ pub fn delete_copy<T, E>(
     delete: impl FnOnce() -> Result<T, E>,
 ) -> io::Result<Result<T, E>> {
     let _one = one_at_a_time();
-    let path = record_path(profile);
-    let mut record = Record::load(&path);
-    let noted = record.deleted.insert(key.to_string());
+    let path = deleted_path(profile);
+    let mut notes = Deleted::load(&path)?;
+    let noted = notes.conversations.insert(key.to_string());
     if noted {
-        record.save(&path)?;
+        notes.save(&path)?;
     }
     let deleted = delete();
     if deleted.is_err() && noted {
         // Left there, the note would say nothing while the copy is.
-        record.deleted.remove(key);
-        let _ = record.save(&path);
+        notes.conversations.remove(key);
+        let _ = notes.save(&path);
     }
     Ok(deleted)
 }
@@ -173,25 +216,35 @@ pub fn delete_copy<T, E>(
 /// Copy `items` into `profile`, calling `progress(done, total)` after each
 /// planned copy it handles, and keep the record of what was copied, saved
 /// before each copy is put in place so none is ever there without it; an
-/// import whose record cannot be saved stops there. Blocking: call off the
-/// UI thread.
+/// import whose record cannot be saved stops there. While the notes of what
+/// was deleted can't be read, what isn't in `profile` counts as not copied,
+/// as it may have been deleted. Blocking: call off the UI thread.
 pub fn run(profile: &Profile, items: &[Item], mut progress: impl FnMut(usize, usize)) -> Outcome {
     let _one = one_at_a_time();
     let path = record_path(profile);
     let mut record = Record::load(&path);
+    let deleted = Deleted::load(&deleted_path(profile));
     let total = pending(items).0;
-    let mut outcome = Outcome {
+    let mut outcome = unsure(profile, items).unwrap_or_else(|| Outcome {
         kept: pending(items).1,
         ..Outcome::default()
-    };
+    });
     // The planned copies handled so far, whatever became of them.
     let mut done = 0;
     for item in items {
         if !matches!(item.step, Step::New | Step::Update) {
             continue;
         }
-        let result = conversations::import(item, &mut record, |record| record.save(&path));
         done += 1;
+        if let (Step::New, Err(error)) = (item.step, &deleted) {
+            outcome.failed += 1;
+            outcome.error.get_or_insert_with(|| error.to_string());
+            progress(done, total);
+            continue;
+        }
+        let result = conversations::import(item, &mut record, deleted.as_ref().ok(), |record| {
+            record.save(&path)
+        });
         let stop = match result {
             Ok(Imported::Copied) => {
                 outcome.copied += 1;
@@ -232,9 +285,9 @@ mod tests {
     use std::fs;
     use std::time::{Duration, SystemTime};
 
-    use gentle_core::claude_code::conversations::Record;
+    use gentle_core::claude_code::conversations::{Deleted, Record};
 
-    use super::{Outcome, delete_copy, pending, plan, run};
+    use super::{Outcome, delete_copy, pending, plan, run, unsure};
     use crate::features::claude_profile::Profile;
 
     const ID: &str = "4101518f-899d-4c0a-a6f8-ebf23c162a12";
@@ -462,15 +515,21 @@ mod tests {
         let key = format!("C--work/{ID}.jsonl");
         let trash = root.join("trash.jsonl");
         let record_path = root.join("profiles/work/claude-import.json");
+        let record = fs::read(&record_path).unwrap();
+        let notes = || {
+            Deleted::load(&root.join("profiles/work/claude-deleted.json"))
+                .unwrap()
+                .conversations
+        };
         // One that fails leaves the copy, and no note of it.
         let failed = delete_copy(&profile, &key, || Err::<(), _>("in use")).unwrap();
         assert_eq!(failed, Err("in use"));
-        assert!(Record::load(&record_path).deleted.is_empty());
+        assert!(notes().is_empty());
         assert_eq!(pending(&plan(&from, &profile)), (1, 0));
 
         delete_copy(&profile, &key, || {
             // Noted by the time the copy goes.
-            assert!(Record::load(&record_path).deleted.contains(&key));
+            assert!(notes().contains(&key));
             fs::rename(&copy, &trash)
         })
         .unwrap()
@@ -479,6 +538,9 @@ mod tests {
         assert_eq!(run(&profile, &planned, |_, _| {}), Outcome::default());
         assert!(!copy.exists());
         assert_eq!(fs::read_to_string(&source).unwrap(), grown);
+        // The notes have a file of their own: the record stays as older
+        // versions know it, and they leave the notes alone.
+        assert_eq!(fs::read(&record_path).unwrap(), record);
 
         fs::rename(&trash, &copy).unwrap();
         let items = plan(&from, &profile);
@@ -496,11 +558,63 @@ mod tests {
             std::env::temp_dir().join(format!("poly-claude-import-note-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let profile = Profile::at(&root.join("profiles"), "work").unwrap();
-        fs::create_dir_all(root.join("profiles/work/claude-import.json/in-the-way")).unwrap();
+        // A folder where the notes' temporary file goes.
+        fs::create_dir_all(root.join("profiles/work/claude-deleted.json.part/in-the-way")).unwrap();
         let result = delete_copy(&profile, "C--work/a.jsonl", || -> Result<(), ()> {
             panic!("nothing may be deleted")
         });
         assert!(result.is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Notes that can't be read stay as they are: nothing more is deleted, and
+    /// an import brings nothing that may have been, saying which file it is;
+    /// what is here is still refreshed.
+    #[test]
+    fn unreadable_notes_stop_deletes_and_new_copies() {
+        const OTHER: &str = "510e7c5e-2126-4d9a-8fcb-b6d8d490c553";
+        let root =
+            std::env::temp_dir().join(format!("poly-claude-import-notes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let from = root.join("home/.claude");
+        let folder = from.join("projects/C--work");
+        fs::create_dir_all(&folder).unwrap();
+        let source = folder.join(format!("{ID}.jsonl"));
+        fs::write(&source, LINE).unwrap();
+        aged(&source, 3600);
+        let profile = Profile::at(&root.join("profiles"), "work").unwrap();
+        run(&profile, &plan(&from, &profile), |_, _| {});
+        fs::write(&source, format!("{LINE}{LINE}")).unwrap();
+        fs::write(folder.join(format!("{OTHER}.jsonl")), LINE).unwrap();
+        let before = plan(&from, &profile);
+        assert_eq!(pending(&before), (2, 0));
+        assert_eq!(unsure(&profile, &before), None);
+
+        let notes = root.join("profiles/work/claude-deleted.json");
+        fs::write(&notes, "{half").unwrap();
+        let deleted = delete_copy(&profile, "C--work/a.jsonl", || -> Result<(), ()> {
+            panic!("nothing may be deleted")
+        });
+        let why = deleted.unwrap_err().to_string();
+        assert!(why.contains("claude-deleted.json"), "{why}");
+        assert_eq!(fs::read_to_string(&notes).unwrap(), "{half");
+
+        let items = plan(&from, &profile);
+        assert_eq!(pending(&items), (1, 0), "only what is here is offered");
+        let told = unsure(&profile, &items).expect("the screen says why");
+        assert_eq!((told.copied, told.failed), (0, 1));
+        // Planned before or after they broke.
+        for items in [before, items] {
+            let outcome = run(&profile, &items, |_, _| {});
+            assert_eq!(outcome.failed, 1, "{outcome:?}");
+            assert!(outcome.error.unwrap().contains("claude-deleted.json"));
+        }
+        let copies = profile.claude_dir().join("projects/C--work");
+        assert!(!copies.join(format!("{OTHER}.jsonl")).exists());
+        assert_eq!(
+            fs::read_to_string(copies.join(format!("{ID}.jsonl"))).unwrap(),
+            format!("{LINE}{LINE}")
+        );
         let _ = fs::remove_dir_all(&root);
     }
 

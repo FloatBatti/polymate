@@ -27,7 +27,7 @@ use super::render::first_message_line;
 use super::summary::{cached_summary_in, summarize};
 use super::view::{Row, choose_source, current_rows, opens_elsewhere, switch_scope};
 use super::{Listing, Scope, SessionsEvent, SessionsView, Source};
-use crate::features::session::{ReadFailure, ReadSupport};
+use crate::features::session::{InUse, ReadFailure, ReadSupport};
 
 fn read_summary(path: &Path) -> Option<SessionSummary> {
     summarize(std::fs::File::open(path).ok()?, path)
@@ -735,7 +735,7 @@ fn a_delete_waits_for_every_tab_and_gentle_shell_running_the_session() {
     assert_eq!(
         delete_blocker(
             &session,
-            &[tmp.0.join("other.jsonl"), spelled],
+            &[tmp.0.join("other.jsonl"), spelled].map(InUse::File),
             &agent,
             true
         ),
@@ -1097,7 +1097,30 @@ fn a_claude_delete_waits_for_every_tab_and_process_running_it() {
         .unwrap()
         .join(".")
         .join(path.file_name().unwrap());
-    assert_eq!(saved.blocker(&[spelled]), Some(DeleteBlocker::OpenInTab));
+    assert_eq!(
+        saved.blocker(&[InUse::File(spelled)]),
+        Some(DeleteBlocker::OpenInTab)
+    );
+    // Known by its id alone: a tab that resumes it, or one that goes on from
+    // it and has no conversation of its own yet.
+    let claude = |id: &str, fork| InUse::Claude {
+        id: id.into(),
+        fork,
+    };
+    let (resumed, forked) = (claude(CLAUDE_A, false), claude(CLAUDE_A, true));
+    assert_eq!(saved.blocker(&[claude(CLAUDE_B, true)]), None);
+    assert_eq!(
+        saved.blocker(std::slice::from_ref(&forked)),
+        Some(DeleteBlocker::Forked)
+    );
+    assert!(matches!(
+        saved.delete(std::slice::from_ref(&forked), &no_trash()),
+        Err(DeleteError::Blocked(DeleteBlocker::Forked))
+    ));
+    assert_eq!(
+        saved.blocker(&[forked, resumed]),
+        Some(DeleteBlocker::OpenInTab)
+    );
 
     claude_process(&config, std::process::id(), CLAUDE_B);
     claude_process(&config, exited_pid(), CLAUDE_A);
@@ -1132,10 +1155,132 @@ fn a_claude_delete_takes_only_a_transcript_of_its_profile() {
         saved.delete(&[], &no_trash()),
         Err(DeleteError::Missing)
     ));
-    let record = dir.0.join("profiles/default/claude-import.json");
-    assert!(!record.exists(), "nothing to note");
+    for notes in ["claude-import.json", "claude-deleted.json"] {
+        let notes = dir.0.join("profiles/default").join(notes);
+        assert!(!notes.exists(), "nothing to note");
+    }
     let settings = profile.claude_dir().join("settings.json");
     assert!(Saved::claude_in(profile, &settings).is_none());
+}
+
+/// What is asked names the conversation and says it goes to the Trash, and
+/// that the tab it is asked from closes.
+#[gpui::test]
+fn the_question_names_the_conversation_and_the_trash(cx: &mut TestAppContext) {
+    let dir = TempDir::new("question");
+    let (profile, path) = claude_conversation(&dir.0);
+    let claude = Saved::claude_in(profile, &path).unwrap();
+    let session = write_session(
+        &dir.0,
+        "a.jsonl",
+        &[header("abc", "/w", "2024-12-03T14:00:00.000Z")],
+    );
+    let gentle = Saved::Gentle(Box::new(read_summary(&session).unwrap()));
+    cx.update(|cx| {
+        for saved in [&claude, &gentle] {
+            let (heading, description) = saved.question("Fix the login", false, cx);
+            assert!(
+                heading.contains("\u{201c}Fix the login\u{201d}"),
+                "{heading}"
+            );
+            assert!(description.contains("Trash"), "{description}");
+            let (_, from_tab) = saved.question("Fix the login", true, cx);
+            assert!(from_tab.ends_with(&description) && from_tab != description);
+        }
+    });
+}
+
+/// The button a row shows on hover asks first too; Esc deletes nothing. A
+/// tab forked from the conversation stops it, and the screen says so.
+#[gpui::test]
+fn a_row_s_button_asks_before_it_deletes(cx: &mut TestAppContext) {
+    let dir = TempDir::new("claude-button");
+    let (profile, path) = claude_conversation(&dir.0);
+    let cwd = dir.0.clone();
+    let trash = dir.0.join("trash");
+    let bin = trash_into(&trash, &[]);
+    let (view, cx) = rooted(cx, move |window, cx| {
+        cx.set_global(TestTrash(bin));
+        let mut view = SessionsView::empty(cwd, None, None, window, cx);
+        view.claude.profile = Some(profile);
+        view.set_listing(Listing::Claude, cx);
+        view
+    });
+    let click = |cx: &mut gpui_kit::VisualTestContext| {
+        let row = cx.debug_bounds("session-row-0").unwrap();
+        // The last thing in the row, inside its padding.
+        let at = gpui_kit::point(row.right() - gpui_kit::px(22.), row.center().y);
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+    };
+    click(cx);
+    assert!(asking(cx), "it asks first");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!asking(cx) && path.exists());
+
+    cx.update(|_, cx| {
+        view.update(cx, |view, _| {
+            view.open_tabs = vec![super::OpenTab {
+                uses: InUse::Claude {
+                    id: CLAUDE_A.into(),
+                    fork: true,
+                },
+                session: None,
+            }]
+        })
+    });
+    click(cx);
+    assert!(!asking(cx));
+    let why = error_of(&view, cx).expect("it says why");
+    assert!(
+        why.contains("Fix the login") && why.contains("forked"),
+        "{why}"
+    );
+
+    cx.update(|_, cx| view.update(cx, |view, _| view.open_tabs.clear()));
+    click(cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!path.exists() && trash.join(format!("{CLAUDE_A}.jsonl")).is_file());
+}
+
+/// While the notes of what was deleted can't be read, the import line says
+/// so instead of offering what may have been deleted.
+#[gpui::test]
+fn the_import_line_says_the_notes_cannot_be_read(cx: &mut TestAppContext) {
+    let dir = TempDir::new("claude-notes");
+    let (profile, _) = claude_conversation(&dir.0);
+    let from = dir.0.join("home").join(".claude");
+    claude_transcript(&from, "C--work", CLAUDE_B, &dir.0, "Deleted here once");
+    let notes = dir.0.join("profiles/default/claude-deleted.json");
+    std::fs::write(&notes, "{half").unwrap();
+    let cwd = dir.0.clone();
+    let (view, cx) = rooted(cx, move |window, cx| {
+        let mut view = SessionsView::empty(cwd, None, None, window, cx);
+        view.claude.profile = Some(profile);
+        view.claude.source = Some(from);
+        view.set_listing(Listing::Claude, cx);
+        view
+    });
+    let import = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|_, cx| view.read(cx).claude.import.clone())
+    };
+    let ImportState::Stuck(outcome) = import(cx) else {
+        panic!("{:?}", import(cx));
+    };
+    assert_eq!((outcome.copied, outcome.failed), (0, 1));
+    assert!(outcome.error.unwrap().contains("claude-deleted.json"));
+
+    std::fs::remove_file(&notes).unwrap();
+    cx.update(|_, cx| view.update(cx, |view, cx| view.reload(cx)));
+    cx.run_until_parked();
+    assert_eq!(import(cx), ImportState::Ready { copy: 1, keep: 0 });
 }
 
 /// A transcript that goes while its folder can't: the row goes and the

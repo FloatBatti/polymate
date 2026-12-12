@@ -22,6 +22,7 @@ use super::discovery::find_session;
 use super::view::{Row, Target, same_file};
 use super::{Listing, Renaming, RowKey, SessionsEvent, SessionsView};
 use crate::features::claude_profile::Profile;
+use crate::features::session::InUse;
 use crate::shared::language;
 
 /// Why a name could not be written.
@@ -132,18 +133,24 @@ pub(super) fn publishers(
         .collect()
 }
 
+/// Whether one of `open` is the conversation file `path`.
+pub(super) fn shown(open: &[InUse], path: &Path) -> bool {
+    open.iter()
+        .any(|used| matches!(used, InUse::File(file) if same_file(file, path)))
+}
+
 /// What stops `session` from being deleted now: a tab of this window that
-/// shows it (`open`, the tabs' conversation files), or a Gentle Shell that
+/// shows it (`open`, what the tabs use), or a Gentle Shell that
 /// runs it. A snapshot's pid proves its Gentle Shell gone only when agents
 /// run on this computer (`local_pids`): a WSL distro's or a VM's pids are
 /// not this computer's. Blocking: call off the UI thread.
 pub(super) fn delete_blocker(
     session: &SessionSummary,
-    open: &[PathBuf],
+    open: &[InUse],
     agent: &Path,
     local_pids: bool,
 ) -> Option<DeleteBlocker> {
-    let open_in_tab = open.iter().any(|file| same_file(file, &session.path));
+    let open_in_tab = shown(open, &session.path);
     let running = publishers(&agent.join("desktop").join("sessions"), |text| {
         manage::feed_publisher(text, &session.id)
     });
@@ -156,7 +163,7 @@ pub(super) fn delete_blocker(
 /// before. Blocking: call off the UI thread.
 pub(super) fn trash_session(
     session: &SessionSummary,
-    open: &[PathBuf],
+    open: &[InUse],
     agent: &Path,
     local_pids: bool,
     trash: &Trash,
@@ -208,8 +215,9 @@ impl SessionsView {
         true
     }
 
-    fn open_files(&self) -> Vec<PathBuf> {
-        self.open_tabs.iter().map(|tab| tab.file.clone()).collect()
+    /// What the tabs of the window use.
+    fn in_use(&self) -> Vec<InUse> {
+        self.open_tabs.iter().map(|tab| tab.uses.clone()).collect()
     }
 
     /// The name field of `row`, when its name is being edited.
@@ -304,7 +312,7 @@ impl SessionsView {
     fn rename(&mut self, target: Target, name: String, cx: &mut Context<Self>) {
         let key = target.key();
         let agent = pi_rpc::resolve_homes().agent;
-        let open = self.open_files();
+        let open = self.in_use();
         self._manage = cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
@@ -312,6 +320,10 @@ impl SessionsView {
                     let session = locate(target, &agent)?;
                     let shown: Vec<PathBuf> = open
                         .into_iter()
+                        .filter_map(|used| match used {
+                            InUse::File(file) => Some(file),
+                            InUse::Claude { .. } => None,
+                        })
                         .filter(|file| same_file(file, &session.path))
                         .collect();
                     Some((session.path, shown))
@@ -399,7 +411,7 @@ impl SessionsView {
         let target = target.clone();
         let agent = pi_rpc::resolve_homes().agent;
         let profile = self.claude.profile.clone();
-        let open = self.open_files();
+        let open = self.in_use();
         self._manage = cx.spawn_in(window, async move |this, cx| {
             let checked = cx
                 .background_executor()
@@ -439,7 +451,7 @@ impl SessionsView {
     }
 
     fn delete(&mut self, saved: Saved, title: String, cx: &mut Context<Self>) {
-        let open = self.open_files();
+        let open = self.in_use();
         let trash = delete::trash(cx);
         self._manage = cx.spawn(async move |this, cx| {
             let (saved, result) = cx

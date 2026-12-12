@@ -3633,6 +3633,7 @@
   "sessions.delete.why": "It moves to the Trash, where you can still restore it. Gentle Shell stops listing it, here and in the terminal's /resume.",
   "sessions.delete.ok": "Move to Trash",
   "sessions.delete.open_in_tab": "is open in a tab. Close that tab to delete it.",
+  "sessions.delete.forked": "has a tab forked from it that hasn't started its own conversation yet. Send a message in that tab, or close it, to delete this one.",
   "sessions.delete.running": "is running in another Gentle Shell (a terminal or another app). Quit it there to delete it.",
   "sessions.delete.failed_prefix": "Couldn't move",
   "sessions.delete.failed_suffix": "to the Trash",

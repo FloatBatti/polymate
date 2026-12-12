@@ -160,6 +160,7 @@ impl SessionView {
             BackendStatus::Starting | BackendStatus::Ready(_) => false,
         };
         if self.backend.started && never_ran {
+            self.resume_failed_start();
             self.start(window, cx);
         }
     }
@@ -395,10 +396,27 @@ impl SessionView {
     pub(super) fn restart_backend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.backend.restart_pending = false;
         self.remember_claude_session(false);
+        self.resume_failed_start();
         if let Some(path) = self.session_file() {
             self.backend.pending_session = Some(path);
         }
         self.start(window, cx);
+    }
+
+    /// The conversation a start took and never got to: the next start, on the
+    /// same conversation, resumes it.
+    fn resume_failed_start(&mut self) {
+        let left = self.starting_on.take();
+        if self.session_file().is_none() {
+            self.backend.pending_session = left;
+        }
+    }
+
+    /// The conversation a start resumes, from now on the one the tab is
+    /// starting on.
+    pub(super) fn take_pending_session(&mut self) -> Option<PathBuf> {
+        self.starting_on = self.backend.pending_session.take();
+        self.starting_on.clone()
     }
 
     /// Keep the Claude Code conversation the running backend holds, for the
@@ -507,6 +525,7 @@ impl SessionView {
             return;
         }
         self.backend.after_setup = false;
+        self.starting_on = None;
         self._after_setup = Task::ready(());
         self.shutdown_backend();
         self.backend.started = true;
@@ -590,7 +609,7 @@ impl SessionView {
         // `switch_session` after: Gentle Shell treats the launch session as
         // fresh, so it starts in the saved permission mode, while a switched
         // one starts in Normal.
-        let resume = self.backend.pending_session.take();
+        let resume = self.take_pending_session();
         // Kept until the new backend runs, which then holds it: a restart
         // while this one starts, or a launch that fails, still resumes it.
         let claude_resume = self.backend.claude_session.clone();
@@ -844,6 +863,7 @@ impl SessionView {
                 this.runs_on = Some(runs_on);
                 this.genui_mode = genui_mode;
                 this.sync_genui_mode(cx);
+                this.starting_on = None;
                 if let Some(path) = launched {
                     this.session_file = Some(path);
                 }
@@ -1808,6 +1828,125 @@ mod tests {
                 assert_eq!(view.backend.claude_session.as_deref(), resumed, "{file:?}");
             });
         }
+    }
+
+    /// A tab needs the conversation it is starting on from the moment the
+    /// start takes it: while its backend comes up, once it could not, and
+    /// through Try again and a restart, which resume it. In another folder it
+    /// starts on none.
+    #[gpui::test]
+    fn a_tab_needs_the_conversation_it_could_not_start_on(cx: &mut gpui::TestAppContext) {
+        use super::super::InUse;
+        use super::BackendStatus;
+        if crate::features::workspace::isolate_test_homes(
+            "features::session::lifecycle::tests::a_tab_needs_the_conversation_it_could_not_start_on",
+        ) {
+            return;
+        }
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        cx.executor().allow_parking();
+        let cwd = std::env::temp_dir();
+        let missing = cwd.join("no-such-launcher");
+        let prefix = vec![missing.to_string_lossy().into_owned()];
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = super::SessionView::new(cwd.clone(), None, window, cx, false);
+            view.runs_on = Some(gentle_core::backend::Backend::Command { prefix });
+            view
+        });
+        let file = cwd.join("conversation.jsonl");
+        let needed = vec![InUse::File(file.clone())];
+        view.update(cx, |view, cx| view.resume_when_ready(file.clone(), cx));
+        view.read_with(cx, |view, _| assert_eq!(view.in_use(), needed, "waiting"));
+        let starts: [fn(&mut super::SessionView, &mut gpui::Window, &mut gpui::Context<_>); 3] = [
+            |view, window, cx| view.start(window, cx),
+            |view, window, cx| view.retry_start(window, cx),
+            |view, window, cx| view.restart_stopped(window, cx),
+        ];
+        for (n, start) in starts.into_iter().enumerate() {
+            view.update_in(cx, |view, window, cx| {
+                start(view, window, cx);
+                assert!(matches!(view.backend.status, BackendStatus::Starting));
+                assert_eq!(view.in_use(), needed, "starting {n}");
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                cx.run_until_parked();
+                let failed = view.read_with(cx, |view, _| {
+                    matches!(view.backend.status, BackendStatus::Failed(_))
+                });
+                if failed {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "it did not fail {n}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            view.read_with(cx, |view, _| {
+                assert_eq!(view.in_use(), needed, "failed {n}")
+            });
+        }
+        view.update_in(cx, |view, window, cx| {
+            view.change_cwd(cwd.clone(), window, cx);
+            assert_eq!(view.in_use(), [], "a fresh conversation");
+        });
+    }
+
+    /// A Claude Code tab needs the transcript it resumes, and the
+    /// conversation a fork or rewind goes on from until it has a transcript
+    /// of its own.
+    #[gpui::test]
+    fn a_claude_tab_needs_the_conversation_it_goes_on_from(cx: &mut gpui::TestAppContext) {
+        use super::super::InUse;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let starts = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| cx.set_global(super::super::InertTestBackend(starts)));
+        let id = "4101518f-899d-4c0a-a6f8-ebf23c162a12";
+        let resumed = |fork| InUse::Claude {
+            id: id.into(),
+            fork,
+        };
+        let cwd = std::env::temp_dir();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = super::SessionView::new(cwd.clone(), None, window, cx, false);
+            view.set_engine(pi_rpc::Engine::Claude);
+            // Before its first start, as the fork's new tab does.
+            view.fork_claude_on_start(id.into(), "a1".into());
+            assert_eq!(view.in_use(), [resumed(true)], "a fork not shown yet");
+            view
+        });
+        let file = cwd.join(format!("{id}.jsonl"));
+        view.update_in(cx, |view, window, cx| {
+            view.start(window, cx);
+            assert_eq!(view.in_use(), [resumed(true)], "a fork starting");
+
+            // A tab restored on its transcript.
+            view.backend.claude_session = None;
+            view.backend.claude_branch = None;
+            view.backend.pending_session = Some(file.clone());
+            view.start(window, cx);
+            view.take_off_for_test();
+            assert_eq!(view.session_file(), None, "the gap");
+            assert_eq!(view.in_use(), [InUse::File(file.clone())]);
+            view.restart_backend(window, cx);
+            view.take_off_for_test();
+            assert_eq!(view.in_use(), [InUse::File(file.clone())], "a restart");
+            view.starting_on = None;
+            assert_eq!(view.in_use(), [resumed(false)], "known by its id alone");
+
+            view.session_file = Some(file.clone());
+            view.branch_claude(id.into(), Some("a1".into()), window, cx);
+            assert_eq!(view.in_use(), [resumed(true)], "a rewind");
+            let own = cwd.join("510e7c5e-2126-4d9a-8fcb-b6d8d490c553.jsonl");
+            view.session_file = Some(own.clone());
+            assert_eq!(view.in_use(), [InUse::File(own)], "it has its own");
+            view.branch_claude(id.into(), None, window, cx);
+            assert_eq!(view.in_use(), [], "a new, empty one");
+        });
     }
 
     /// A Claude Code backend that exits before it names the conversation

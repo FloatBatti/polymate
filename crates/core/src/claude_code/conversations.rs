@@ -308,9 +308,12 @@ pub enum Step {
     /// The copy was continued at the destination (or was there before any
     /// import): kept as it is, so nothing said there is lost.
     Keep,
-    /// The copy was deleted at the destination ([`Record::deleted`]): not
-    /// brought back, whatever the source holds by now.
+    /// The copy was deleted at the destination ([`Deleted`]): not brought
+    /// back, whatever the source holds by now.
     Deleted,
+    /// Not at the destination, and the note of what was deleted there can't
+    /// be read: new or deleted, so not brought.
+    Unsure,
 }
 
 /// One conversation of an import.
@@ -334,12 +337,6 @@ pub struct Item {
 pub struct Record {
     #[serde(default)]
     pub conversations: BTreeMap<String, Copied>,
-    /// The conversations deleted at the destination, by the same key: while
-    /// there is no copy, an import leaves them out. One restored from the
-    /// trash is there again, so it counts as any other copy. Left out of the
-    /// file while empty, and passed over by versions from before it.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub deleted: BTreeSet<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -368,22 +365,59 @@ impl Record {
 
     /// Write it to `path` (through a temporary file beside it).
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let part = path.with_extension("json.part");
-        let bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
-        fs::write(&part, bytes)?;
-        fs::rename(&part, path)
+        save_json(self, path)
+    }
+}
+
+/// Write `value` to `path` through a temporary file beside it.
+fn save_json(value: &impl Serialize, path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let part = path.with_extension("json.part");
+    let bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
+    fs::write(&part, bytes)?;
+    fs::rename(&part, path)
+}
+
+/// The conversations deleted at the destination, by their [`Item::key`]:
+/// while there is no copy, an import leaves them out. One restored from the
+/// trash is there again, so it counts as any other copy. Kept in a file of
+/// its own, apart from the [`Record`]: versions from before it save that one
+/// whole and would drop it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Deleted {
+    pub conversations: BTreeSet<String>,
+}
+
+impl Deleted {
+    /// The notes at `path`; empty when there is no such file. One that is
+    /// there and can't be read is an error, never taken as empty: saving
+    /// over it would lose what it says.
+    pub fn load(path: &Path) -> io::Result<Self> {
+        let read = match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => Err(error),
+        };
+        read.map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+    }
+
+    /// Write them to `path` (through a temporary file beside it).
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        save_json(self, path)
     }
 
     /// Whether the conversation `key` was deleted at the destination. Where
     /// folder names ignore case, so does this: the source and the
     /// destination may spell the same project folder differently.
-    fn is_deleted(&self, key: &str) -> bool {
-        self.deleted.contains(key)
+    fn holds(&self, key: &str) -> bool {
+        self.conversations.contains(key)
             || (cfg!(any(windows, target_os = "macos"))
-                && self.deleted.iter().any(|k| k.eq_ignore_ascii_case(key)))
+                && self
+                    .conversations
+                    .iter()
+                    .any(|k| k.eq_ignore_ascii_case(key)))
     }
 }
 
@@ -404,20 +438,32 @@ pub struct Stored {
 /// The conversation whose transcript is `path`, however it is spelled, when
 /// that really is one stored under `config`: a file named by its
 /// conversation id, right inside a folder of `<config>/projects`, with no
-/// link on the way from there. `None` for anything else, so nothing outside
-/// is ever taken for a conversation.
-pub fn stored(config: &Path, path: &Path) -> Option<Stored> {
+/// link on the way, `config` included (a Windows junction is one too: std
+/// takes it for a link, not a folder), and not inside any of `own`, the
+/// user's own Claude Code folders, however `config` gets there. `None` for
+/// anything else, so nothing outside is ever taken for a conversation.
+pub fn stored(config: &Path, own: &[PathBuf], path: &Path) -> Option<Stored> {
     let id = conversation_id(path)?;
     let projects = config.join("projects");
+    let is = |path: &Path, kind: fn(&fs::FileType) -> bool| {
+        fs::symlink_metadata(path).is_ok_and(|meta| kind(&meta.file_type()))
+    };
+    if !is(config, fs::FileType::is_dir) || !is(&projects, fs::FileType::is_dir) {
+        return None;
+    }
     let folder = fs::canonicalize(path.parent()?).ok()?;
     if folder.parent()? != fs::canonicalize(&projects).ok()? {
         return None;
     }
+    if own
+        .iter()
+        .filter_map(|own| fs::canonicalize(own).ok())
+        .any(|own| folder.starts_with(own))
+    {
+        return None;
+    }
     let name = folder.file_name()?;
     let project = projects.join(name);
-    let is = |path: &Path, kind: fn(&fs::FileType) -> bool| {
-        fs::symlink_metadata(path).is_ok_and(|meta| kind(&meta.file_type()))
-    };
     let transcript = project.join(path.file_name()?);
     if !is(&project, fs::FileType::is_dir) || !is(&transcript, fs::FileType::is_file) {
         return None;
@@ -433,9 +479,10 @@ pub fn stored(config: &Path, path: &Path) -> Option<Stored> {
 
 /// What importing the conversations of config folder `from` into config
 /// folder `into` would do, conversation by conversation, given what earlier
-/// imports copied. Each keeps its project folder's name, as Claude Code
-/// looks for it there. Empty when both name the same folder.
-pub fn plan(from: &Path, into: &Path, record: &Record) -> Vec<Item> {
+/// imports copied and what was `deleted` there (`None` when its notes can't
+/// be read). Each keeps its project folder's name, as Claude Code looks for
+/// it there. Empty when both name the same folder.
+pub fn plan(from: &Path, into: &Path, record: &Record, deleted: Option<&Deleted>) -> Vec<Item> {
     if same_folder(from, into) {
         return Vec::new();
     }
@@ -452,7 +499,7 @@ pub fn plan(from: &Path, into: &Path, record: &Record) -> Vec<Item> {
                 .collect::<Vec<_>>()
                 .join("/");
             let target = into.join("projects").join(relative);
-            let step = step(&source, &target, &key, record);
+            let step = step(&source, &target, &key, record, deleted);
             Some(Item {
                 id,
                 key,
@@ -477,12 +524,18 @@ fn stamp(path: &Path) -> Option<(u64, i64)> {
     Some((meta.len(), meta.modified().map(millis).unwrap_or(0)))
 }
 
-fn step(source: &Path, target: &Path, key: &str, record: &Record) -> Step {
+fn step(
+    source: &Path,
+    target: &Path,
+    key: &str,
+    record: &Record,
+    deleted: Option<&Deleted>,
+) -> Step {
     let Some(now) = stamp(target) else {
-        return if record.is_deleted(key) {
-            Step::Deleted
-        } else {
-            Step::New
+        return match deleted {
+            None => Step::Unsure,
+            Some(deleted) if deleted.holds(key) => Step::Deleted,
+            Some(_) => Step::New,
         };
     };
     let Some(source_now) = stamp(source) else {
@@ -514,8 +567,8 @@ pub enum Imported {
     /// import): left as it is, so nothing said there is lost.
     Continued,
     /// Nothing to copy: the copy already holds what the source does
-    /// (another import made it), the copy was deleted at the destination, or
-    /// the source is gone.
+    /// (another import made it), the copy was deleted at the destination (or
+    /// may have been), or the source is gone.
     Skipped,
 }
 
@@ -538,8 +591,8 @@ impl std::fmt::Display for ImportError {
 }
 
 /// Carry out one [`Item`]: copy its transcript when its step is
-/// [`Step::New`] or [`Step::Update`], and still is by the files and `record`
-/// as they are now. The copy is written beside the target first, ends at the
+/// [`Step::New`] or [`Step::Update`], and still is by the files, `record` and
+/// `deleted` (as [`plan`] takes it) as they are now. The copy is written beside the target first, ends at the
 /// last whole line (Claude Code may be writing the source), and takes the
 /// source's date, so lists sort it by when it was last used. It is noted in
 /// `record` and `save`d before it is moved into place: a copy the record
@@ -550,6 +603,7 @@ impl std::fmt::Display for ImportError {
 pub fn import(
     item: &Item,
     record: &mut Record,
+    deleted: Option<&Deleted>,
     mut save: impl FnMut(&Record) -> io::Result<()>,
 ) -> Result<Imported, ImportError> {
     let unchanged = |step: Step| match step {
@@ -562,7 +616,7 @@ pub fn import(
     // The plan may be old: the copy may have been continued, or made by
     // another import, since.
     let seen = stamp(&item.target);
-    let now = step(&item.source, &item.target, &item.key, record);
+    let now = step(&item.source, &item.target, &item.key, record, deleted);
     if !matches!(now, Step::New | Step::Update) {
         return Ok(unchanged(now));
     }

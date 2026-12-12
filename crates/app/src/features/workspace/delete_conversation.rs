@@ -5,14 +5,17 @@
 //! else shows or runs it, and a notice says so.
 
 use super::*;
+use crate::features::session::InUse;
 use crate::features::sessions::delete::{self, DeleteError, Saved};
 use gentle_core::backend::Backend;
 use gentle_core::sessions::manage::DeleteBlocker;
 
-/// How often a closed tab's agent is looked at, and how many times: about
-/// five seconds, past the three it has to stop on its own.
+/// How often a closed tab's agent is looked at, and how many times: about ten
+/// seconds, well past what it has to stop on its own before it is killed, the
+/// three seconds of one the app runs (`SessionView::shutdown_backend`) and the
+/// five of one this machine's server runs (its `STOP_GRACE`).
 const LOOK_EVERY: Duration = Duration::from_millis(100);
-const LOOKS: usize = 50;
+const LOOKS: usize = 100;
 
 /// The conversation a tab's Delete conversation deletes.
 #[derive(Clone, Debug, PartialEq)]
@@ -118,11 +121,11 @@ impl Workspace {
             })
     }
 
-    /// The conversation files the window's tabs show.
-    fn open_files(&self, cx: &App) -> Vec<PathBuf> {
+    /// The conversations the window's tabs use.
+    fn in_use(&self, cx: &App) -> Vec<InUse> {
         self.open_conversations(cx)
             .into_iter()
-            .map(|tab| tab.file)
+            .map(|tab| tab.uses)
             .collect()
     }
 
@@ -133,7 +136,8 @@ impl Workspace {
     }
 
     /// Delete the conversation of tab `id`, asking first; or say what stops
-    /// it: an agent at work, another tab that shows it, a file that is gone.
+    /// it: an agent at work, another tab that shows it or goes on from it, a
+    /// file that is gone.
     pub(super) fn ask_delete_conversation(
         &mut self,
         id: usize,
@@ -151,8 +155,9 @@ impl Workspace {
             return Self::refuse_delete(&conversation.title, why, window, cx);
         }
         // This tab shows it too, once.
-        let mut others = self.open_files(cx);
-        if let Some(own) = others.iter().position(|file| *file == conversation.file) {
+        let mut others = self.in_use(cx);
+        let own = InUse::File(conversation.file.clone());
+        if let Some(own) = others.iter().position(|used| *used == own) {
             others.swap_remove(own);
         }
         cx.spawn_in(window, async move |this, cx| {
@@ -161,8 +166,10 @@ impl Workspace {
                 .spawn(async move {
                     let found = conversation.saved().map(|saved| {
                         // Its own agent runs it: only the tabs count yet.
-                        let shown = saved.blocker(&others) == Some(DeleteBlocker::OpenInTab);
-                        (saved, shown)
+                        let blocker = saved
+                            .blocker(&others)
+                            .filter(|blocker| *blocker != DeleteBlocker::Running);
+                        (saved, blocker)
                     });
                     (conversation, found)
                 })
@@ -170,9 +177,9 @@ impl Workspace {
             let _ = this.update_in(cx, |_, window, cx| {
                 let title = conversation.title.clone();
                 let saved = match found {
-                    Some((saved, false)) => saved,
-                    Some((saved, true)) => {
-                        let error = DeleteError::Blocked(DeleteBlocker::OpenInTab);
+                    Some((saved, None)) => saved,
+                    Some((saved, Some(blocker))) => {
+                        let error = DeleteError::Blocked(blocker);
                         let text = saved.failure(&error, &title, cx);
                         window.push_notification(Notification::warning(text), cx);
                         return;
@@ -237,7 +244,7 @@ impl Workspace {
             // Let go twice in a row: one still ending may write once more.
             let mut free = 0;
             for _ in 0..LOOKS {
-                let Ok(open) = this.update(cx, |this, cx| this.open_files(cx)) else {
+                let Ok(open) = this.update(cx, |this, cx| this.in_use(cx)) else {
                     return;
                 };
                 let (look, trash) = (saved.clone(), trash.clone());
@@ -319,9 +326,9 @@ mod tests {
     use super::super::view::tests::{isolated, workspace_window};
     use super::super::{Tab, TabLayout, TabState, Workspace};
     use crate::features::claude_profile;
-    use crate::features::session::InertTestBackend;
+    use crate::features::session::{InUse, InertTestBackend};
     use crate::features::sessions::delete::TestTrash;
-    use crate::features::workspaces::{SavedPane, SavedTab};
+    use crate::features::workspaces::{ClaudeFork, SavedPane, SavedTab};
     use crate::shared::pane::{PaneKind, PaneTree, SplitAxis};
 
     const ID: &str = "4101518f-899d-4c0a-a6f8-ebf23c162a12";
@@ -502,7 +509,7 @@ mod tests {
     }
 
     /// While a process holds the conversation the closed tab's delete waits,
-    /// about five seconds, then deletes nothing and says so; the tab can be
+    /// about ten seconds, then deletes nothing and says so; the tab can be
     /// reopened. One that lets go in time is deleted.
     #[gpui::test]
     fn a_conversation_still_held_is_not_deleted(cx: &mut TestAppContext) {
@@ -518,12 +525,12 @@ mod tests {
         let cx = &mut cx;
         ask(&workspace, 7, cx);
         cx.simulate_keystrokes("enter");
-        wait(Duration::from_secs(3), cx);
+        wait(Duration::from_secs(7), cx);
         assert_eq!(tab_ids(&workspace, cx), Vec::<usize>::new());
         cx.update(|window, cx| window.clear_notifications(cx));
         wait(Duration::from_secs(1), cx);
-        assert_eq!(notices(cx), 0, "still waiting");
-        wait(Duration::from_secs(2), cx);
+        assert_eq!(notices(cx), 0, "past what the server gives its agents");
+        wait(Duration::from_secs(3), cx);
         assert_eq!(notices(cx), 1);
         assert!(file.exists() && file.with_extension("").exists());
         assert_eq!(workspace.read_with(cx, |ws, _| ws.closed.len()), 1);
@@ -566,6 +573,174 @@ mod tests {
         wait(Duration::from_secs(6), cx);
         assert!(file.exists());
         assert_eq!(tab_ids(&workspace, cx).len(), 1);
+    }
+
+    /// Show tab `at` of the first workspace: it is built, and starts as far
+    /// as a start gets before its backend is up.
+    fn start(workspace: &Entity<Workspace>, at: usize, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.activate(at, window, cx);
+                let pane = ws.focused_pane().expect("the tab is built");
+                let session = ws.panes[&pane].session.clone().unwrap();
+                session.update(cx, |session, _| {
+                    session.take_off_for_test();
+                    assert_eq!(session.session_file(), None, "not known to show it");
+                });
+            })
+        });
+        settle(cx);
+    }
+
+    /// A tab that is starting on the conversation uses it, whichever its
+    /// engine: another tab doesn't delete it, and neither does its own once
+    /// closed and reopened while its agent ended.
+    #[gpui::test]
+    fn a_tab_starting_on_a_conversation_keeps_it(cx: &mut TestAppContext) {
+        if isolated(
+            "features::workspace::delete_conversation::tests::a_tab_starting_on_a_conversation_keeps_it",
+        ) {
+            return;
+        }
+        use pi_rpc::Engine::{Claude, Gentle};
+        let (transcript, session) = (transcript(), session_file("a.jsonl"));
+        let (workspace, mut cx, _) = window(Vec::new(), cx);
+        let cx = &mut cx;
+        for (n, (engine, file)) in [(Claude, &transcript), (Gentle, &session)]
+            .into_iter()
+            .enumerate()
+        {
+            let tab = |id| unbuilt(id, PaneTree::Leaf(pane(engine, file)));
+            workspace.update(cx, |ws, _| {
+                ws.spaces[0].tabs = vec![tab(7), tab(8)];
+                ws.panes.clear();
+            });
+            start(&workspace, 1, cx);
+            let uses = workspace.read_with(cx, |ws, cx| ws.in_use(cx));
+            assert_eq!(uses, vec![InUse::File(file.clone()); 2], "{engine:?}");
+            ask(&workspace, 7, cx);
+            assert!(!asking(cx), "{engine:?}");
+            assert_eq!(notices(cx), n + 1);
+            assert!(file.exists());
+        }
+
+        cx.update(|window, cx| window.clear_notifications(cx));
+        let held = running();
+        workspace.update(cx, |ws, _| {
+            ws.spaces[0].tabs = vec![unbuilt(7, PaneTree::Leaf(pane(Claude, &transcript)))];
+            ws.panes.clear();
+        });
+        ask(&workspace, 7, cx);
+        cx.simulate_keystrokes("enter");
+        wait(Duration::from_secs(1), cx);
+        // The workspace's question, in the way of the tab that comes back.
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.reopen_closed(window, cx)));
+        let at = workspace.read_with(cx, |ws, _| ws.spaces[0].active);
+        start(&workspace, at, cx);
+        std::fs::remove_file(held).unwrap();
+        wait(Duration::from_secs(11), cx);
+        assert!(transcript.exists());
+    }
+
+    /// A Claude Code fork starts from the original's transcript until its
+    /// first turn: that one is not deleted, built or not.
+    #[gpui::test]
+    fn a_fork_that_has_not_started_keeps_the_original(cx: &mut TestAppContext) {
+        if isolated(
+            "features::workspace::delete_conversation::tests::a_fork_that_has_not_started_keeps_the_original",
+        ) {
+            return;
+        }
+        let file = transcript();
+        let fork = SavedPane {
+            claude_transcript: None,
+            claude_fork: Some(ClaudeFork {
+                session: ID.into(),
+                at: "a1".into(),
+            }),
+            ..pane(pi_rpc::Engine::Claude, &file)
+        };
+        let tabs = vec![
+            unbuilt(7, PaneTree::Leaf(pane(pi_rpc::Engine::Claude, &file))),
+            unbuilt(8, PaneTree::Leaf(fork)),
+        ];
+        let (workspace, mut cx, _) = window(tabs, cx);
+        let cx = &mut cx;
+        ask(&workspace, 7, cx);
+        assert!(!asking(cx), "not built");
+        assert_eq!(notices(cx), 1);
+        start(&workspace, 1, cx);
+        ask(&workspace, 7, cx);
+        assert!(!asking(cx), "built");
+        assert_eq!(notices(cx), 2);
+        assert_eq!(tab_ids(&workspace, cx), [7, 8]);
+
+        workspace.update(cx, |ws, _| {
+            ws.spaces[0].tabs.pop();
+            ws.panes.clear();
+        });
+        ask(&workspace, 7, cx);
+        assert!(asking(cx), "the fork is gone");
+    }
+
+    /// Deleting from a workspace's last tab asks what becomes of the
+    /// workspace, once the first question has closed: each answer is that
+    /// question's.
+    #[gpui::test]
+    fn the_last_tab_s_delete_leaves_the_workspace_s_question(cx: &mut TestAppContext) {
+        if isolated(
+            "features::workspace::delete_conversation::tests::the_last_tab_s_delete_leaves_the_workspace_s_question",
+        ) {
+            return;
+        }
+        let (workspace, mut cx, _) = window(Vec::new(), cx);
+        let cx = &mut cx;
+        let spaces = |cx: &VisualTestContext| workspace.read_with(cx, |ws, _| ws.spaces.len());
+        for (answer, left) in [("escape", 2), ("enter", 1)] {
+            let file = transcript();
+            workspace.update(cx, |ws, _| {
+                ws.spaces[0].tabs = vec![unbuilt(
+                    7,
+                    PaneTree::Leaf(pane(pi_rpc::Engine::Claude, &file)),
+                )];
+                ws.panes.clear();
+            });
+            ask(&workspace, 7, cx);
+            cx.simulate_keystrokes("enter");
+            wait(Duration::from_secs(1), cx);
+            assert!(!file.exists());
+            assert!(asking(cx), "the workspace's question stays");
+            assert_eq!(spaces(cx), 2);
+            cx.simulate_keystrokes(answer);
+            settle(cx);
+            assert!(!asking(cx), "{answer}: no question is left");
+            assert_eq!(spaces(cx), left, "{answer}");
+        }
+    }
+
+    /// Esc on the question deletes nothing and leaves the tab as it was.
+    #[gpui::test]
+    fn a_cancelled_delete_leaves_the_tab_open(cx: &mut TestAppContext) {
+        if isolated(
+            "features::workspace::delete_conversation::tests::a_cancelled_delete_leaves_the_tab_open",
+        ) {
+            return;
+        }
+        let file = transcript();
+        let tab = unbuilt(7, PaneTree::Leaf(pane(pi_rpc::Engine::Claude, &file)));
+        let (workspace, mut cx, _) = window(vec![tab], cx);
+        let cx = &mut cx;
+        ask(&workspace, 7, cx);
+        assert!(asking(cx));
+        assert!(file.exists(), "nothing goes before the answer");
+        cx.simulate_keystrokes("escape");
+        wait(Duration::from_secs(1), cx);
+        assert!(!asking(cx));
+        assert_eq!(tab_ids(&workspace, cx), [7]);
+        assert!(file.exists() && file.with_extension("").exists());
+        assert_eq!(notices(cx), 0);
     }
 
     /// A built Gentle Shell tab deletes its session file; while its agent
@@ -747,7 +922,7 @@ mod tests {
         assert_eq!(can, [1, 2]);
         // Sessions counts a Claude Code tab not built yet as showing its
         // conversation too.
-        let open = workspace.read_with(&cx, |ws, cx| ws.open_files(cx));
-        assert!(open.contains(&file) && open.contains(&session));
+        let open = workspace.read_with(&cx, |ws, cx| ws.in_use(cx));
+        assert!(open.contains(&InUse::File(file)) && open.contains(&InUse::File(session)));
     }
 }

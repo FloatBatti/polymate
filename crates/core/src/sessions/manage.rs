@@ -173,6 +173,10 @@ fn publisher(value: &Value) -> Publisher {
 pub enum DeleteBlocker {
     /// A tab of this window shows it (running or waiting to resume it).
     OpenInTab,
+    /// A tab of this window goes on from it in a conversation of its own that
+    /// isn't saved yet: a Claude Code fork (or rewind) before its first turn,
+    /// which starts from this one's transcript.
+    Forked,
     /// A Gentle Shell (or Claude Code, for its own conversations) somewhere
     /// (a terminal, another app) runs it.
     Running,

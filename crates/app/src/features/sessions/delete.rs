@@ -19,10 +19,10 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::*;
 
-use super::manage::{delete_blocker, local_pids, process_exists, publishers, trash_session};
+use super::manage::{delete_blocker, local_pids, process_exists, publishers, shown, trash_session};
 use super::summary::cached_summary;
-use super::view::same_file;
 use crate::features::claude_profile::{self, Profile, import};
+use crate::features::session::InUse;
 use crate::shared::language;
 
 /// What moves a path to the system's trash. Blocking.
@@ -90,6 +90,13 @@ fn profile_in(profiles: &Path, path: &Path) -> Option<Profile> {
     (project == profile.claude_dir().join("projects")).then_some(profile)
 }
 
+/// The conversation `path` is in `profile`, and nowhere of the user's own
+/// Claude Code. Blocking: call off the UI thread.
+fn stored(profile: &Profile, path: &Path) -> Option<conversations::Stored> {
+    let own = import::own_configs(profile);
+    conversations::stored(&profile.claude_dir(), &own, path)
+}
+
 impl Saved {
     /// The Gentle Shell session saved in `path`. Blocking: call off the UI
     /// thread.
@@ -133,30 +140,34 @@ impl Saved {
     pub(crate) fn exists(&self) -> bool {
         match self {
             Self::Gentle(session) => session.path.is_file(),
-            Self::Claude { profile, path, .. } => {
-                conversations::stored(&profile.claude_dir(), path).is_some()
-            }
+            Self::Claude { profile, path, .. } => stored(profile, path).is_some(),
         }
     }
 
     /// What stops it from being deleted now: a tab of this window that shows
-    /// it (`open`, the tabs' conversation files), or a process that runs it.
-    /// A Claude Code tab always runs on this computer, so a Claude Code
+    /// it or goes on from it (`open`, what the tabs use), or a process that
+    /// runs it. A Claude Code tab always runs on this computer, so a Claude Code
     /// process that is gone is known to be. Blocking: call off the UI thread.
-    pub(crate) fn blocker(&self, open: &[PathBuf]) -> Option<DeleteBlocker> {
+    pub(crate) fn blocker(&self, open: &[InUse]) -> Option<DeleteBlocker> {
         match self {
             Self::Gentle(session) => {
                 delete_blocker(session, open, &pi_rpc::resolve_homes().agent, local_pids())
             }
             Self::Claude { profile, path, id } => {
+                let resumed = |forked: bool| {
+                    open.iter().any(|used| {
+                        matches!(used, InUse::Claude { id: used, fork }
+                            if used == id && *fork == forked)
+                    })
+                };
+                let in_tab = shown(open, path) || resumed(false);
+                if !in_tab && resumed(true) {
+                    return Some(DeleteBlocker::Forked);
+                }
                 let running = publishers(&profile.claude_dir().join("sessions"), |text| {
                     rules::claude_publisher(text, id)
                 });
-                rules::delete_blocker(
-                    open.iter().any(|file| same_file(file, path)),
-                    &running,
-                    |pid| !process_exists(pid),
-                )
+                rules::delete_blocker(in_tab, &running, |pid| !process_exists(pid))
             }
         }
     }
@@ -165,7 +176,7 @@ impl Saved {
     /// stayed of it, if anything. Blocking: call off the UI thread.
     pub(crate) fn delete(
         &self,
-        open: &[PathBuf],
+        open: &[InUse],
         trash: &Trash,
     ) -> Result<Option<Left>, DeleteError> {
         let (profile, path) = match self {
@@ -175,8 +186,7 @@ impl Saved {
             }
             Self::Claude { profile, path, .. } => (profile, path),
         };
-        let stored =
-            || conversations::stored(&profile.claude_dir(), path).ok_or(DeleteError::Missing);
+        let stored = || stored(profile, path).ok_or(DeleteError::Missing);
         let key = stored()?.key;
         import::delete_copy(profile, &key, || {
             // Looked at again here: a running import may have held this up.
@@ -200,6 +210,7 @@ impl Saved {
             DeleteError::Blocked(blocker) => {
                 let why = match (blocker, self) {
                     (DeleteBlocker::OpenInTab, _) => "sessions.delete.open_in_tab",
+                    (DeleteBlocker::Forked, _) => "sessions.delete.forked",
                     (DeleteBlocker::Running, Self::Gentle(_)) => "sessions.delete.running",
                     (DeleteBlocker::Running, Self::Claude { .. }) => {
                         "sessions.delete.running_claude"
@@ -220,16 +231,10 @@ impl Saved {
         }
     }
 
-    /// Ask before deleting it, as `title`; `delete` runs on "Move to Trash".
-    /// `closes_tab`: it is asked from the tab that shows it, which closes.
-    pub(crate) fn confirm(
-        &self,
-        title: &str,
-        closes_tab: bool,
-        window: &mut Window,
-        cx: &mut App,
-        delete: impl Fn(&mut Window, &mut App) + 'static,
-    ) {
+    /// What is asked before deleting it, as `title`: the question, naming it,
+    /// and what becomes of it. `closes_tab`: it is asked from the tab that
+    /// shows it, which closes.
+    pub(crate) fn question(&self, title: &str, closes_tab: bool, cx: &App) -> (String, String) {
         let (heading, why) = match self {
             Self::Gentle(_) => ("sessions.delete.title_prefix", "sessions.delete.why"),
             Self::Claude { .. } => (
@@ -245,6 +250,22 @@ impl Saved {
                 language::text(cx, "sessions.delete.closes_tab")
             );
         }
+        (heading, description)
+    }
+
+    /// Ask before deleting it ([`Self::question`]); `delete` runs on "Move to
+    /// Trash", once the question has closed: it may ask something else
+    /// (closing a workspace's last tab does), and the kit closes the newest
+    /// dialog after a button's handler.
+    pub(crate) fn confirm(
+        &self,
+        title: &str,
+        closes_tab: bool,
+        window: &mut Window,
+        cx: &mut App,
+        delete: impl Fn(&mut Window, &mut App) + 'static,
+    ) {
+        let (heading, description) = self.question(title, closes_tab, cx);
         let ok = language::text(cx, "sessions.delete.ok");
         let delete = std::rc::Rc::new(delete);
         window.open_alert_dialog(cx, move |alert, _, _| {
@@ -256,7 +277,8 @@ impl Saved {
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
-                    delete(window, cx);
+                    let delete = delete.clone();
+                    window.defer(cx, move |window, cx| delete(window, cx));
                     true
                 })
         });
