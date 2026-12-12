@@ -24,7 +24,7 @@ pub struct Prompt {
 
 /// The prompts the person sent in transcript `text`, oldest first: neither
 /// tool results, nor what Claude Code added (meta, compaction summaries,
-/// a subagent's), nor the Handoff button's prompt.
+/// a subagent's, its own notes), nor the Handoff button's prompt.
 pub fn prompts(text: &str) -> Vec<Prompt> {
     text.lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -39,6 +39,7 @@ fn prompt(record: &Value) -> Option<Prompt> {
         || record["isCompactSummary"] == true
         || record["isVisibleInTranscriptOnly"] == true
         || record["isMeta"] == true
+        || super::own_note(record)
     {
         return None;
     }
@@ -212,6 +213,28 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// The tab shows neither, and a rewind finds a message by its place
+    /// among the prompts.
+    #[test]
+    fn claude_codes_own_notes_are_not_prompts() {
+        let text = transcript(&[
+            user("u1", None, json!("yes")),
+            user(
+                "n1",
+                Some("u1"),
+                json!("<local-command-stdout>Set model to `opus`</local-command-stdout>"),
+            ),
+            user(
+                "n2",
+                Some("n1"),
+                json!("<task-notification>\n<task-id>b1</task-id>\n</task-notification>"),
+            ),
+            user("u2", Some("n2"), json!("yes")),
+        ]);
+        let ids: Vec<String> = prompts(&text).into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["u1", "u2"]);
     }
 
     #[test]
