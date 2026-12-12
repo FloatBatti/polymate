@@ -12,8 +12,8 @@ use serde_json::json;
 // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
 use super::view::tests::workspace_window;
 use super::{
-    Category, PaneId, PaneKind, ReopenClosed, SavedPane, SplitAxis, TabLayout, Workspace,
-    isolate_test_homes, sidebars,
+    Category, PaneId, PaneKind, PaneTree, ReopenClosed, SavedPane, SavedTab, SplitAxis, Tab,
+    TabLayout, TabState, Workspace, isolate_test_homes, sidebars,
 };
 use crate::features::genui::artifacts;
 use crate::features::genui::store::StoreDir;
@@ -363,6 +363,75 @@ fn the_badge_opens_its_artifact_in_one_tab(cx: &mut TestAppContext) {
         (ws.space().unwrap().tabs.len(), ws.focused_pane().unwrap())
     });
     assert_eq!((count, title(&workspace, shown, cx)), (2, "One".into()));
+}
+
+/// After a restart the badge shows the restored tab on that artifact, not
+/// built yet, with its pane focused: in the shown workspace or another one.
+#[gpui::test]
+fn the_badge_finds_a_restored_tab_not_shown_yet(cx: &mut TestAppContext) {
+    let (data, workspace, mut cx) = start("badge-restored", cx);
+    let cx = &mut cx;
+    let saved = |name: &str| SavedPane {
+        kind: PaneKind::Artifacts,
+        cwd: std::env::temp_dir(),
+        path: Some(artifacts::root(&data.0).join(keep(&data.0, name))),
+        session: None,
+        title: Some(name.into()),
+        engine: None,
+        claude_transcript: None,
+        served: None,
+        claude_fork: None,
+    };
+    let id = |pane: &SavedPane| {
+        let folder = pane.path.as_ref().unwrap().file_name().unwrap();
+        folder.to_str().unwrap().to_string()
+    };
+    for space in [0, 1] {
+        let (left, right) = (
+            saved(&format!("Left {space}")),
+            saved(&format!("Right {space}")),
+        );
+        let wanted = id(&right);
+        act(&workspace, cx, |ws, window, cx| {
+            if space == 0 {
+                ws.open_artifacts(window, cx);
+            }
+            let tab = Tab {
+                id: ws.alloc_id(),
+                pinned: false,
+                parent: None,
+                state: TabState::Unbuilt(Box::new(SavedTab {
+                    layout: PaneTree::Split {
+                        axis: SplitAxis::Horizontal,
+                        ratio: 0.5,
+                        first: Box::new(PaneTree::Leaf(left)),
+                        second: Box::new(PaneTree::Leaf(right)),
+                    },
+                    pinned: false,
+                    focused: 0,
+                    stamps: Default::default(),
+                    parent: None,
+                })),
+            };
+            ws.spaces[space].tabs.push(tab);
+        });
+        let tabs = |cx: &VisualTestContext| {
+            workspace.read_with(cx, |ws, _| {
+                ws.spaces.iter().map(|s| s.tabs.len()).collect::<Vec<_>>()
+            })
+        };
+        let before = tabs(cx);
+        for _ in 0..2 {
+            act(&workspace, cx, |ws, window, cx| {
+                ws.open_artifact(&wanted, window, cx)
+            });
+            assert_eq!(tabs(cx), before, "no second tab");
+            let (current, shown) =
+                workspace.read_with(cx, |ws, _| (ws.current, ws.focused_pane().unwrap()));
+            assert_eq!(current, space);
+            assert_eq!(title(&workspace, shown, cx), format!("Right {space}"));
+        }
+    }
 }
 
 /// "Send to agent" opens an agent tab in the workspace's folder.

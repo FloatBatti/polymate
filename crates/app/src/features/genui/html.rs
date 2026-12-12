@@ -157,15 +157,34 @@ impl HtmlView {
     /// with the artifact's data, and no conversation to send to. It never
     /// saves a version: the spec's `artifact` name may be an old one.
     pub fn artifact(meta: &Meta, number: u32, spec: Value, cx: &mut Context<Self>) -> Self {
-        let snapshot = Snapshot {
+        let snapshot = Self::artifact_snapshot(meta, number, spec);
+        Self::build(&snapshot, Some(meta.id.clone()), cx)
+    }
+
+    /// `spec` is what the version this page shows ([`Self::artifact`]) holds
+    /// now: when the agent wrote it again, its new data reaches the running
+    /// page as in a panel ([`Self::set_snapshot`]).
+    pub fn refresh_artifact(
+        &mut self,
+        meta: &Meta,
+        number: u32,
+        spec: Value,
+        cx: &mut Context<Self>,
+    ) {
+        if spec != self.spec_value {
+            self.set_snapshot(&Self::artifact_snapshot(meta, number, spec), true, cx);
+        }
+    }
+
+    fn artifact_snapshot(meta: &Meta, number: u32, spec: Value) -> Snapshot {
+        Snapshot {
             id: format!("artifact-{}", meta.id),
             version: u64::from(number),
             kind: "html".into(),
             title: meta.name.clone(),
             spec,
             closed: false,
-        };
-        Self::build(&snapshot, Some(meta.id.clone()), cx)
+        }
     }
 
     /// The view, kept as nothing yet; `standalone` (an Artifacts tab)
@@ -282,13 +301,13 @@ impl HtmlView {
                     (saved, gone)
                 })
                 .await;
+            let kept = matches!(saved, Ok(Some(_)));
             let _ = this.update(cx, |view, cx| {
                 view.keeping -= 1;
                 match saved {
                     Ok(Some(saved)) => {
                         view.kept = Some(Ok(saved.meta.name.clone()));
                         view.adopt(saved.meta.id);
-                        super::artifacts::changed(cx);
                     }
                     // The page was a deleted artifact's: a view still bound
                     // to it keeps what the page saves in memory from now on.
@@ -303,6 +322,10 @@ impl HtmlView {
                 view.pump_storage(cx);
                 cx.notify();
             });
+            // The page is kept whatever became of this panel meanwhile.
+            if kept {
+                cx.update(super::artifacts::changed);
+            }
         })
         .detach();
     }
@@ -705,6 +728,12 @@ impl HtmlView {
     pub(crate) fn page_state(&self, cx: &App) -> Option<(EntityId, bool, u64)> {
         let live = self.live.as_ref()?;
         Some((live.entity_id(), live.read(cx).is_covered(), self.loads))
+    }
+
+    /// The data the page is given.
+    #[cfg(test)]
+    pub(crate) fn page_data(&self) -> Option<&Value> {
+        self.spec.as_ref().map(|spec| &spec.data)
     }
 
     /// Post a JSON-RPC message to the page (through the relay document).
@@ -1594,6 +1623,30 @@ mod tests {
         set(&view, "rent", "900", cx);
         cx.run_until_parked();
         assert_eq!(stored(&data, &id, "rent"), "900");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A panel closed while its page is being saved: the save is done, so
+    /// every view of the artifacts still hears of it.
+    #[gpui_kit::test]
+    fn a_save_is_told_even_when_its_panel_closed(cx: &mut TestAppContext) {
+        let data = data_dir(cx, "closed-panel");
+        let told = Rc::new(RefCell::new(0));
+        let count = told.clone();
+        cx.update(|cx| {
+            cx.observe_global::<artifacts::Changes>(move |_| *count.borrow_mut() += 1)
+                .detach()
+        });
+        let named = json!({"html": "<p>budget</p>", "artifact": "Budget"});
+        let first = snapshot("budget", "Budget", named);
+        let view = cx.update(|cx| cx.new(|cx| HtmlView::new(&first, cx)));
+        while artifacts::list(&data).is_empty() {
+            assert!(cx.executor().tick(), "the page was never saved");
+        }
+        assert_eq!(*told.borrow(), 0, "closed before the panel heard of it");
+        cx.update(|_| drop(view));
+        cx.run_until_parked();
+        assert_eq!(*told.borrow(), 1);
         let _ = std::fs::remove_dir_all(&data);
     }
 

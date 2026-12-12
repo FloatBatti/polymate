@@ -155,20 +155,23 @@ impl ArtifactsView {
 
     /// The artifacts changed, here, in another tab or by an agent: read again
     /// what is on screen. The open page keeps running; its name and versions
-    /// follow, and one deleted elsewhere goes back to the list.
+    /// follow, and so does its data when the agent wrote that version again;
+    /// one deleted elsewhere goes back to the list.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let (Some(dir), Some(open)) = (self.dir.clone(), &self.open) else {
             self.reload(cx);
             return;
         };
         let id = open.meta.id.clone();
+        let number = open.number;
         self._load = cx.spawn(async move |this, cx| {
-            let (id, read, gone) = cx
+            let (id, read, spec, gone) = cx
                 .background_executor()
                 .spawn(async move {
                     let read = artifacts::read(&dir, &id);
+                    let spec = artifacts::version(&dir, &id, number).ok();
                     let gone = read.is_err() && !artifacts::exists(&dir, &id);
-                    (id, read, gone)
+                    (id, read, spec, gone)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -176,6 +179,14 @@ impl ArtifactsView {
                     return;
                 };
                 if let Ok(meta) = read {
+                    // Another version may be on screen by now.
+                    if let Some(spec) = spec.filter(|_| open.number == number)
+                        && let Some(page) = &open.page
+                    {
+                        page.update(cx, |page, cx| {
+                            page.refresh_artifact(&meta, number, spec, cx)
+                        });
+                    }
                     open.meta = meta;
                     cx.emit(ArtifactsEvent::Shown);
                     cx.notify();
@@ -332,6 +343,31 @@ impl ArtifactsView {
         }
     }
 
+    /// Change the artifacts on disk with `write`, then tell every view of
+    /// them, whatever became of this one meanwhile. `done` gets the outcome
+    /// here, unless this view closed or started something else first.
+    fn change<T: Send + 'static>(
+        &mut self,
+        write: impl FnOnce() -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let (tell, told) = async_channel::bounded(1);
+        cx.spawn(async move |_, cx| {
+            let written = cx.background_executor().spawn(async move { write() }).await;
+            if written.is_ok() {
+                cx.update(artifacts::changed);
+            }
+            let _ = tell.try_send(written);
+        })
+        .detach();
+        self._work = cx.spawn(async move |this, cx| {
+            if let Ok(written) = told.recv().await {
+                let _ = this.update(cx, |this, cx| done(this, written, cx));
+            }
+        });
+    }
+
     /// Make the version on screen the latest again, and show it.
     fn restore(&mut self, cx: &mut Context<Self>) {
         let (Some(dir), Some(open)) = (self.dir.clone(), &self.open) else {
@@ -339,19 +375,20 @@ impl ArtifactsView {
         };
         let id = open.meta.id.clone();
         let number = open.number;
-        self._work = cx.spawn(async move |this, cx| {
-            let restored = cx
-                .background_executor()
-                .spawn(async move { artifacts::restore(&dir, &id, number) })
-                .await;
-            let _ = this.update(cx, |this, cx| match restored {
+        self.change(
+            move || artifacts::restore(&dir, &id, number),
+            |this, restored, cx| match restored {
                 Ok(saved) => {
-                    artifacts::changed(cx);
-                    this.open(saved.meta.id, None, cx);
+                    let id = saved.meta.id;
+                    // Not when it went back to the list meanwhile.
+                    if this.open.as_ref().is_some_and(|open| open.meta.id == id) {
+                        this.open(id, None, cx);
+                    }
                 }
                 Err(error) => this.failed("artifacts.error.restore_prefix", error, cx),
-            });
-        });
+            },
+            cx,
+        );
     }
 
     fn start_rename(&mut self, meta: &Meta, window: &mut Window, cx: &mut Context<Self>) {
@@ -386,19 +423,17 @@ impl ArtifactsView {
 
     fn rename(&mut self, id: String, name: String, cx: &mut Context<Self>) {
         let Some(dir) = self.dir.clone() else { return };
-        self._work = cx.spawn(async move |this, cx| {
-            let renamed = cx
-                .background_executor()
-                .spawn(async move { artifacts::rename(&dir, &id, &name) })
-                .await;
-            let _ = this.update(cx, |this, cx| match renamed {
+        self.change(
+            move || artifacts::rename(&dir, &id, &name),
+            |this, renamed, cx| match renamed {
                 Ok(_) => {
                     this.notice = None;
-                    artifacts::changed(cx);
+                    cx.notify();
                 }
                 Err(error) => this.failed("artifacts.error.rename_prefix", error, cx),
-            });
-        });
+            },
+            cx,
+        );
     }
 
     fn ask_delete(&mut self, id: String, cx: &mut Context<Self>) {
@@ -415,19 +450,17 @@ impl ArtifactsView {
     fn delete(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(dir) = self.dir.clone() else { return };
         self.removing = None;
-        self._work = cx.spawn(async move |this, cx| {
-            let deleted = cx
-                .background_executor()
-                .spawn(async move { artifacts::delete(&dir, &id) })
-                .await;
-            let _ = this.update(cx, |this, cx| match deleted {
+        self.change(
+            move || artifacts::delete(&dir, &id),
+            |this, deleted, cx| match deleted {
                 Ok(()) => {
                     this.notice = None;
-                    artifacts::changed(cx);
+                    cx.notify();
                 }
                 Err(error) => this.failed("artifacts.error.delete_prefix", error, cx),
-            });
-        });
+            },
+            cx,
+        );
         cx.notify();
     }
 
@@ -575,13 +608,203 @@ fn step(meta: &Meta, number: u32, newer: bool) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
-    use gentle_core::genui::artifact::{Meta, Version};
-    use serde_json::json;
+    use gentle_core::genui::artifact::{Data, Meta, Version};
+    // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
+    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+    use serde_json::{Value, json};
 
-    use super::{export_name, send_prompt, standalone_page, step, versions_newest_first};
+    use super::{
+        ArtifactsView, export_name, send_prompt, standalone_page, step, versions_newest_first,
+    };
     use crate::features::genui::artifacts;
+    use crate::features::genui::store::StoreDir;
+
+    /// A data folder of the test's own.
+    struct DataDir(PathBuf);
+
+    impl Drop for DataDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn start(name: &str, cx: &mut TestAppContext) -> DataDir {
+        let data = std::env::temp_dir().join(format!(
+            "polymate-artifacts-view-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            crate::shared::themes::init(cx);
+            crate::features::browser::init(cx);
+            cx.set_global(StoreDir(data.clone()));
+        });
+        DataDir(data)
+    }
+
+    /// Keep `spec` as the agent's update to artifact `name`; its id.
+    fn live(data: &DataDir, name: &str, spec: Value) -> String {
+        artifacts::save(&data.0, name, &spec, &Data::default(), true)
+            .unwrap()
+            .unwrap()
+            .meta
+            .id
+    }
+
+    /// A tab on artifact `id`, or on the list.
+    fn tab(id: Option<&str>, cx: &mut TestAppContext) -> Entity<ArtifactsView> {
+        let view = cx.update(|cx| cx.new(ArtifactsView::new));
+        if let Some(id) = id {
+            view.update(cx, |view, cx| view.open_artifact(id, None, cx));
+        }
+        cx.run_until_parked();
+        view
+    }
+
+    fn title(view: &Entity<ArtifactsView>, cx: &TestAppContext) -> String {
+        view.read_with(cx, |view, cx| view.title(cx).to_string())
+    }
+
+    /// The version on screen and the latest there is.
+    fn versions(view: &Entity<ArtifactsView>, cx: &TestAppContext) -> (u32, u32) {
+        view.read_with(cx, |view, _| {
+            let open = view.open.as_ref().expect("an artifact open");
+            (open.number, open.meta.latest().unwrap().number)
+        })
+    }
+
+    /// Run until the file work is `done` and no further: the view that
+    /// asked for it hasn't heard yet.
+    fn written(cx: &mut TestAppContext, done: impl Fn() -> bool) {
+        while !done() {
+            assert!(cx.executor().tick(), "never written");
+        }
+    }
+
+    /// A tab closed right after a rename, a restore or a delete: the file
+    /// work was done, so the other tabs follow it.
+    #[gpui_kit::test]
+    fn a_change_reaches_the_other_tabs_when_its_own_closed(cx: &mut TestAppContext) {
+        let data = start("closed", cx);
+        let id = live(&data, "Budget", json!({"html": "<p>1</p>"}));
+        live(&data, "Budget", json!({"html": "<p>2</p>"}));
+        let read = || artifacts::read(&data.0, &id);
+        let other = tab(Some(&id), cx);
+        assert_eq!(versions(&other, cx), (2, 2));
+
+        let closing = tab(None, cx);
+        closing.update(cx, |view, cx| {
+            view.rename(id.clone(), "Home budget".into(), cx)
+        });
+        written(cx, || read().unwrap().name == "Home budget");
+        cx.update(|_| drop(closing));
+        cx.run_until_parked();
+        assert_eq!(title(&other, cx), "Home budget");
+
+        let closing = tab(Some(&id), cx);
+        closing.update(cx, |view, cx| view.select_version(1, cx));
+        cx.run_until_parked();
+        closing.update(cx, |view, cx| view.restore(cx));
+        written(cx, || read().unwrap().versions.len() == 3);
+        cx.update(|_| drop(closing));
+        cx.run_until_parked();
+        assert_eq!(versions(&other, cx), (2, 3));
+
+        let closing = tab(None, cx);
+        closing.update(cx, |view, cx| view.delete(id.clone(), cx));
+        written(cx, || !artifacts::root(&data.0).join(&id).exists());
+        cx.update(|_| drop(closing));
+        cx.run_until_parked();
+        assert_eq!(title(&other, cx), "Artifacts");
+    }
+
+    /// A change whose tab went on to another artifact, or back to the list,
+    /// before it was done: the other tabs follow it and that tab stays where
+    /// it is. One that stays shows the version restored.
+    #[gpui_kit::test]
+    fn a_late_change_leaves_a_tab_that_moved_on_alone(cx: &mut TestAppContext) {
+        let data = start("late", cx);
+        let id = live(&data, "Budget", json!({"html": "<p>1</p>"}));
+        live(&data, "Budget", json!({"html": "<p>2</p>"}));
+        let tracker = live(&data, "Tracker", json!({"html": "<p>t</p>"}));
+        let count = || artifacts::read(&data.0, &id).unwrap().versions.len();
+        let other = tab(Some(&id), cx);
+        let acting = tab(Some(&id), cx);
+        let first = |cx: &mut TestAppContext| {
+            acting.update(cx, |view, cx| view.open(id.clone(), Some(1), cx));
+            cx.run_until_parked();
+            acting.update(cx, |view, cx| view.restore(cx));
+        };
+
+        first(cx);
+        written(cx, || count() == 3);
+        acting.update(cx, |view, cx| view.open_artifact(&tracker, None, cx));
+        cx.run_until_parked();
+        assert_eq!(versions(&other, cx), (2, 3));
+        assert_eq!(title(&acting, cx), "Tracker");
+
+        first(cx);
+        written(cx, || count() == 4);
+        acting.update(cx, |view, cx| view.back(cx));
+        cx.run_until_parked();
+        assert_eq!(versions(&other, cx), (2, 4));
+        assert_eq!(title(&acting, cx), "Artifacts");
+
+        first(cx);
+        cx.run_until_parked();
+        assert_eq!(versions(&acting, cx), (5, 5));
+    }
+
+    /// A rename that can't be made still says so in its tab.
+    #[gpui_kit::test]
+    fn a_failed_change_is_shown(cx: &mut TestAppContext) {
+        let data = start("failed", cx);
+        let id = live(&data, "Budget", json!({"html": "<p>1</p>"}));
+        live(&data, "Tracker", json!({"html": "<p>t</p>"}));
+        let view = tab(None, cx);
+        view.update(cx, |view, cx| view.rename(id, "Tracker".into(), cx));
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, _| matches!(view.notice, Some(Err(_)))));
+    }
+
+    /// The agent's new data for the page on screen reaches it without a
+    /// reload; a tab on an older version stays as it is.
+    #[gpui_kit::test]
+    fn new_data_reaches_the_page_on_screen(cx: &mut TestAppContext) {
+        let data = start("refresh", cx);
+        let page = |html: &str, n: u32| json!({"html": html, "data": {"n": n}});
+        let id = live(&data, "Chart", page("<p>1</p>", 1));
+        let shown = |view: &Entity<ArtifactsView>, cx: &TestAppContext| {
+            view.read_with(cx, |view, cx| {
+                let page = view.open.as_ref().unwrap().page.as_ref().unwrap();
+                let n = page.read(cx).page_data().unwrap()["n"].clone();
+                (n, view.page_state(cx).unwrap())
+            })
+        };
+        let older = tab(Some(&id), cx);
+        let (n, running) = shown(&older, cx);
+        assert_eq!(n, 1);
+
+        live(&data, "Chart", page("<p>1</p>", 2));
+        cx.update(artifacts::changed);
+        cx.run_until_parked();
+        assert_eq!(shown(&older, cx), (json!(2), running), "not loaded again");
+
+        live(&data, "Chart", page("<p>2</p>", 3));
+        cx.update(artifacts::changed);
+        cx.run_until_parked();
+        let latest = tab(Some(&id), cx);
+        live(&data, "Chart", page("<p>2</p>", 4));
+        cx.update(artifacts::changed);
+        cx.run_until_parked();
+        assert_eq!(shown(&latest, cx).0, 4);
+        assert_eq!(versions(&older, cx), (1, 2));
+        assert_eq!(shown(&older, cx), (json!(2), running));
+    }
 
     fn meta(numbers: &[u32]) -> Meta {
         let mut meta = Meta::new("tracker-1", "Tracker", 1);

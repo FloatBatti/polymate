@@ -1304,6 +1304,39 @@ impl Workspace {
         self.focus_pane(pane, window, cx);
     }
 
+    /// Show the first pane `wanted` picks among the tabs not built yet, in
+    /// any workspace: its tab is built and shown as any other, with that pane
+    /// focused. False when there is none.
+    pub(super) fn reveal_saved_pane(
+        &mut self,
+        wanted: impl Fn(&SavedPane) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let found = self.spaces.iter().enumerate().find_map(|(s, space)| {
+            space.tabs.iter().enumerate().find_map(|(t, tab)| {
+                let panes = tab.state.unbuilt()?.layout.leaves();
+                Some((s, t, panes.iter().position(&wanted)?))
+            })
+        });
+        let Some((space, tab, pane)) = found else {
+            return false;
+        };
+        if let TabState::Unbuilt(saved) = &mut self.spaces[space].tabs[tab].state {
+            saved.focused = pane;
+        }
+        if space != self.current {
+            self.spaces[space].active = tab;
+            self.switch_workspace(space, window, cx);
+        } else {
+            self.activate(tab, window, cx);
+        }
+        if let Some(pane) = self.focused_pane() {
+            self.focus_pane(pane, window, cx);
+        }
+        true
+    }
+
     pub(super) fn pane_location(&self, pane: PaneId) -> Option<(usize, usize)> {
         self.spaces.iter().enumerate().find_map(|(s, space)| {
             space

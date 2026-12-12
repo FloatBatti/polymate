@@ -170,8 +170,8 @@ impl Workspace {
         self.open_tab(PaneKind::Artifacts, cwd, None, None, window, cx);
     }
 
-    /// Artifact `artifact` (its id) in a tab: the one already showing it,
-    /// else a new one.
+    /// Artifact `artifact` (its id) in a tab: the one already showing it
+    /// (restored and not shown yet, too), else a new one.
     pub(super) fn open_artifact(
         &mut self,
         artifact: &str,
@@ -185,6 +185,18 @@ impl Workspace {
         };
         if let Some(open) = self.panes.keys().copied().find(shows) {
             self.reveal_pane(open, window, cx);
+            return;
+        }
+        // A restored tab not shown yet has no pane: what it was saved with
+        // says which artifact it holds.
+        let holds = |pane: &SavedPane| {
+            pane.kind == PaneKind::Artifacts
+                && pane
+                    .path
+                    .as_ref()
+                    .is_some_and(|folder| folder.ends_with(artifact))
+        };
+        if self.reveal_saved_pane(holds, window, cx) {
             return;
         }
         let cwd = self.active_cwd(cx);
