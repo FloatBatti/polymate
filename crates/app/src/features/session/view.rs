@@ -2630,13 +2630,16 @@ impl Render for SessionView {
         let narrow = self.pane_width.get() < f32::from(rems(NARROW / 16.).to_pixels(rem_size));
         // An expanded generative UI surface takes the conversation's place;
         // the composer stays, to talk about it. A web view there hides while
-        // the `/` menu or the history picker, which open over it, is up, or
-        // the tab isn't shown. The composer's popovers say it themselves
-        // (`genui::popover_over_pages`).
+        // the `/` or `@` menu, the history picker or one of the composer's
+        // popovers, which open over it, is up, or the tab isn't shown.
         let expanded = self.genui.expanded();
         let surface_open = expanded.is_some();
         if expanded.is_some() {
-            let obscured = !self.web_shown || self.live.history_picker || self.slash_menu_open(cx);
+            let obscured = !self.web_shown
+                || self.live.history_picker
+                || self.slash_menu_open(cx)
+                || self.path_menu_open(cx)
+                || crate::features::genui::popover_open(cx);
             self.genui.set_obscured(obscured, cx);
         }
         // Files over the tab: the veil while the drag is still live. GPUI has

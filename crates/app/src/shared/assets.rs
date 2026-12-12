@@ -62,6 +62,8 @@ gpui_kit::assets::icon_assets!(
         Keyboard,
         // Architecture docs and the diagram renderer.
         BookOpen,
+        // The artifacts: their tab, list and badge.
+        Bookmark,
         FileText,
         NotebookPen,
         Workflow,

@@ -78,6 +78,7 @@ fn tab_in(
 #[gpui::test]
 fn the_composer_s_popovers_hide_web_pages(cx: &mut TestAppContext) {
     use crate::features::browser::popovers_open;
+    use crate::features::genui::popover_open;
     let (view, cx) = tab(cx);
     let drawn = |cx: &mut VisualTestContext| {
         for _ in 0..2 {
@@ -88,7 +89,9 @@ fn the_composer_s_popovers_hide_web_pages(cx: &mut TestAppContext) {
             });
         }
         cx.run_until_parked();
-        cx.update(|_, cx| popovers_open(cx))
+        // The window's other pages (a browser card, Tower) are not under it.
+        assert!(cx.update(|_, cx| !popovers_open(cx)));
+        cx.update(|_, cx| popover_open(cx))
     };
     assert!(!drawn(cx));
     type Set = fn(&mut SessionView, bool, &mut Window, &mut Context<SessionView>);

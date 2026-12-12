@@ -38,15 +38,38 @@ pub(super) fn over_pages(
     menu
 }
 
-/// [`over_pages`] for a popover that is not a menu: call it where its content
-/// is drawn, and web pages hide for as long as it is.
+/// The composer's popovers drawn now ([`popover_over_pages`]).
+#[derive(Default)]
+struct OpenPopovers(HashSet<EntityId>);
+
+impl Global for OpenPopovers {}
+
+/// Call it where the content of one of the composer's popovers is drawn: for
+/// as long as it is, [`popover_open`] says so. Only the page expanded above a
+/// composer hides for it; the window's other pages (the browser's, Tower's)
+/// are not under it and stay.
 pub fn popover_over_pages(window: &mut Window, cx: &mut App) {
     window.use_keyed_state("over-pages", cx, |window, cx| {
         let id = cx.entity_id();
-        cx.defer_in(window, move |_, window, cx| set_open(id, true, window, cx));
-        cx.on_release_in(window, move |_, window, cx| set_open(id, false, window, cx))
+        let set = move |open: bool, window: &mut Window, cx: &mut App| {
+            let popovers = &mut cx.default_global::<OpenPopovers>().0;
+            if open {
+                popovers.insert(id);
+            } else {
+                popovers.remove(&id);
+            }
+            window.refresh();
+        };
+        cx.defer_in(window, move |_, window, cx| set(true, window, cx));
+        cx.on_release_in(window, move |_, window, cx| set(false, window, cx))
             .detach();
     });
+}
+
+/// A popover of a composer is open.
+pub fn popover_open(cx: &App) -> bool {
+    cx.try_global::<OpenPopovers>()
+        .is_some_and(|popovers| !popovers.0.is_empty())
 }
 
 fn set_open(menu: EntityId, open: bool, window: &mut Window, cx: &mut App) {
