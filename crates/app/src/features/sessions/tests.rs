@@ -682,19 +682,10 @@ fn a_rename_never_creates_or_corrupts_a_file() {
     assert_eq!(read_summary(&open).unwrap().name.as_deref(), Some("Named"));
 }
 
-/// A process that has exited, for a pid nothing runs.
-fn exited_pid() -> u32 {
-    let mut child = if cfg!(windows) {
-        std::process::Command::new("cmd")
-            .args(["/C", "exit"])
-            .spawn()
-    } else {
-        std::process::Command::new("true").spawn()
-    }
-    .unwrap();
-    child.wait().unwrap();
-    child.id()
-}
+/// A pid no process ever has: above what Linux and macOS hand out, and not a
+/// multiple of 4 as Windows's are. The pid of one that just exited won't do,
+/// as the system may give it to another at once.
+const NO_PROCESS: u32 = i32::MAX as u32;
 
 /// A trash nothing may reach.
 fn no_trash() -> Trash {
@@ -757,7 +748,7 @@ fn a_delete_waits_for_every_tab_and_gentle_shell_running_the_session() {
     assert_eq!(delete_blocker(&session, &[], &agent, true), None);
 
     // A crashed Gentle Shell's snapshot: gone, provably, only on this computer.
-    std::fs::write(feeds.join("abc.json"), snapshot("abc", exited_pid())).unwrap();
+    std::fs::write(feeds.join("abc.json"), snapshot("abc", NO_PROCESS)).unwrap();
     assert_eq!(delete_blocker(&session, &[], &agent, true), None);
     assert_eq!(
         delete_blocker(&session, &[], &agent, false),
@@ -1123,7 +1114,7 @@ fn a_claude_delete_waits_for_every_tab_and_process_running_it() {
     );
 
     claude_process(&config, std::process::id(), CLAUDE_B);
-    claude_process(&config, exited_pid(), CLAUDE_A);
+    claude_process(&config, NO_PROCESS, CLAUDE_A);
     assert_eq!(saved.blocker(&[]), None);
 
     // This test stands for a Claude Code that runs it: looked at again
