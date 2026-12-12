@@ -10,6 +10,7 @@ use super::diagram::DiagramEvent;
 mod canvas;
 mod diagram;
 mod links;
+mod menus;
 mod mode;
 mod panels;
 
@@ -21,6 +22,7 @@ enum Seen {
     Expand,
     Collapse,
     OpenWeb(String),
+    OpenArtifact(String),
     Pin(bool),
     Request(String),
     /// The ref as `path:line`.
@@ -37,6 +39,7 @@ impl From<&DiagramEvent> for Seen {
             DiagramEvent::Expand => Seen::Expand,
             DiagramEvent::Collapse => Seen::Collapse,
             DiagramEvent::OpenWeb(url) => Seen::OpenWeb(url.clone()),
+            DiagramEvent::OpenArtifact(id) => Seen::OpenArtifact(id.clone()),
             DiagramEvent::Pin(on) => Seen::Pin(*on),
             DiagramEvent::Request(command) => Seen::Request(command.clone()),
             DiagramEvent::OpenRef(code_ref) => Seen::OpenRef(code_ref.text()),

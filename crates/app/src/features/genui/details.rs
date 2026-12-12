@@ -114,7 +114,11 @@ impl DiagramView {
                                     .xsmall()
                                     .label(label)
                                     .dropdown_caret(true)
-                                    .dropdown_menu(move |m, _, _| menu(m)),
+                                    .dropdown_menu(
+                                        move |m, window, cx| {
+                                            menu(super::menus::over_pages(m, window, cx))
+                                        },
+                                    ),
                                 )
                         };
                     let item = {
@@ -355,7 +359,8 @@ impl DiagramView {
                             .xsmall()
                             .label(language::text(cx, style_key(current)))
                             .dropdown_caret(true)
-                            .dropdown_menu(move |mut menu, _, _| {
+                            .dropdown_menu(move |menu, window, cx| {
+                                let mut menu = super::menus::over_pages(menu, window, cx);
                                 for entry in &style_labels {
                                     let style = entry.0;
                                     let weak = weak.clone();

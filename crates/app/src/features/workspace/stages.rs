@@ -767,8 +767,9 @@ impl Workspace {
         }
     }
 
-    /// Tell agent panes whether their web views (an expanded HTML surface)
-    /// may show: only those in the shown tab, with nothing over them. Only
+    /// Tell agent and artifacts panes whether their web views (an expanded
+    /// HTML surface, an artifact's page) may show: only those in the shown
+    /// tab, with nothing over them. Only
     /// changes reach the panes, so hidden tabs aren't touched every frame.
     /// Tower panes are told apart: a hidden tab drops their page, while a
     /// screen or popover over them only conceals it, so it keeps its state.
@@ -798,19 +799,25 @@ impl Workspace {
             in_tab
                 .into_iter()
                 .filter(|id| zoomed.is_none_or(|target| target == *id))
-                .filter(|id| self.panes.get(id).is_some_and(|p| p.session.is_some()))
+                .filter(|id| {
+                    self.panes
+                        .get(id)
+                        .is_some_and(|p| p.session.is_some() || p.item.kind == PaneKind::Artifacts)
+                })
                 .collect()
         };
         if shown == self.web_shown {
             return;
         }
         for (id, pane) in &self.panes {
-            let Some(session) = &pane.session else {
-                continue;
-            };
             let on = shown.contains(id);
-            if on != self.web_shown.contains(id) {
+            if on == self.web_shown.contains(id) {
+                continue;
+            }
+            if let Some(session) = &pane.session {
                 session.update(cx, |session, cx| session.set_web_shown(on, cx));
+            } else if let Some(artifacts) = self.artifacts_view(*id) {
+                artifacts.update(cx, |artifacts, cx| artifacts.set_web_shown(on, cx));
             }
         }
         self.web_shown = shown;

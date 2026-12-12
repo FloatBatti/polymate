@@ -125,6 +125,8 @@ pub enum SessionEvent {
     /// The user asked for a page (`/web`, a web link clicked in an answer):
     /// the window shows it in a card.
     OpenWeb(String),
+    /// The panel of a page kept as an artifact asks for it (its id) in a tab.
+    OpenArtifact(String),
     /// A tool printed a local web app's URL: the window keeps it in its
     /// instance tray until the user looks.
     AgentWeb(String),

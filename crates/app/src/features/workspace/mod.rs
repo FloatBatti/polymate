@@ -52,6 +52,8 @@ use crate::shared::ui;
 use gentle_core::commands::Screen;
 
 mod actions;
+#[cfg(test)]
+mod artifacts_tests;
 mod badge;
 mod browser_pane;
 mod claude_offer;
@@ -195,7 +197,6 @@ enum Overlay {
     Usage(Entity<UsageView>),
     Memory(Entity<MemoryView>),
     Docs(Entity<DocsView>),
-    Artifacts(Entity<ArtifactsView>),
     Poly(Entity<PolyView>),
     Settings(Entity<SettingsView>),
     Profiles(Entity<ProfilesView>),
@@ -601,7 +602,7 @@ pub struct Workspace {
     next_id: usize,
     overlay: Option<(Overlay, Subscription)>,
     floating_terminal: Option<floating_terminal::FloatingTerminal>,
-    /// Agent panes last told their web views may show (see
+    /// Agent and artifacts panes last told their web views may show (see
     /// `sync_web_views`).
     web_shown: std::collections::HashSet<PaneId>,
     sidebar: Option<Entity<FileTreeView>>,

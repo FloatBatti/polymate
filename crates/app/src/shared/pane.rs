@@ -75,6 +75,9 @@ pub enum PaneKind {
     Canvas,
     /// Gentle Tower ([`crate::features::tower::TowerView`]).
     Tower,
+    /// The artifacts kept ([`crate::features::artifacts::ArtifactsView`]);
+    /// the pane's saved path is the folder of the one open.
+    Artifacts,
     /// A live browser stage; never part of a saved workspace.
     #[serde(skip)]
     Browser,
@@ -89,6 +92,7 @@ impl PaneKind {
             PaneKind::History => IconName::GitGraph,
             PaneKind::Canvas => IconName::PenTool,
             PaneKind::Tower => IconName::Building2,
+            PaneKind::Artifacts => IconName::Bookmark,
             PaneKind::Browser => IconName::Globe,
         }
     }
@@ -131,6 +135,8 @@ pub struct PaneFactories {
     pub canvas: Option<PaneFactory>,
     /// Gentle Tower for a folder.
     pub tower: Option<PaneFactory>,
+    /// The artifacts, whatever the folder.
+    pub artifacts: Option<PaneFactory>,
 }
 
 impl Global for PaneFactories {}

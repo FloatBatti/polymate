@@ -242,6 +242,34 @@ fn file_round_trip() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// An Artifacts pane is saved as `artifacts` with the folder of the artifact
+/// it had open, next to the panes older files hold. A build from before it
+/// reads that kind as unknown ([`unknown_pane_kinds_drop_only_those_panes`]).
+#[test]
+fn an_artifacts_pane_round_trips() {
+    let dir = std::env::temp_dir().join(format!("gentle-ws-artifacts-{}", std::process::id()));
+    let path = dir.join("workspaces.json");
+    let mut state = sample();
+    let mut tab = state.workspaces[0].tabs[0].clone();
+    tab.layout = PaneTree::Leaf(SavedPane {
+        claude_fork: None,
+        engine: None,
+        claude_transcript: None,
+        kind: PaneKind::Artifacts,
+        cwd: PathBuf::from("/tmp"),
+        path: Some(PathBuf::from("/data/artifacts/budget-1")),
+        session: None,
+        title: Some("Budget".into()),
+        served: None,
+    });
+    state.workspaces[0].tabs.push(tab);
+    save_to(&path, &state).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\"artifacts\""), "{text}");
+    assert_eq!(load_from(&path).unwrap().workspaces, state.workspaces);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A newer build saved a pane kind this one doesn't know (as the History
 /// pane was for older builds): the file still loads with every workspace,
 /// and only that pane goes.

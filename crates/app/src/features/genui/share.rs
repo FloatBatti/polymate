@@ -321,6 +321,7 @@ pub fn tools<V: EventEmitter<DiagramEvent>>(
                 .icon(Icon::new(IconName::Share2))
                 .tooltip(export_tip)
                 .dropdown_menu(move |menu: PopupMenu, window, cx| {
+                    let menu = super::menus::over_pages(menu, window, cx);
                     let copy_items = item.clone();
                     let save_items = item.clone();
                     let menu = menu

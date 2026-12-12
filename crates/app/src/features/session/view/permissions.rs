@@ -89,6 +89,7 @@ impl SessionView {
             .w(rems(340. / 16.))
             .appearance(false)
             .content(move |_, window, cx| {
+                crate::features::genui::popover_over_pages(window, cx);
                 // ↑/↓ from the mode in force, Enter picks it, as a click.
                 let start = picker_start(modes, default);
                 let keys = ui::PopoverKeys::new("mode-keys", start, window, cx);

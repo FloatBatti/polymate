@@ -98,7 +98,8 @@ pub fn chip<V: EventEmitter<DiagramEvent>>(
                     cx.emit(DiagramEvent::OpenRef(open.clone()));
                 }))
         })
-        .context_menu(move |menu, _, _| {
+        .context_menu(move |menu, window, cx| {
+            let menu = super::menus::over_pages(menu, window, cx);
             let code_ref = menu_ref.clone();
             let mut menu = menu.item(
                 PopupMenuItem::new("Open in the file viewer")

@@ -177,6 +177,7 @@ pub(super) fn pane_kind_name(kind: PaneKind, cx: &App) -> String {
         PaneKind::History => "workspace.pane_kind.git",
         PaneKind::Canvas => "workspace.pane_kind.canvas",
         PaneKind::Tower => "workspace.pane_kind.tower",
+        PaneKind::Artifacts => "workspace.pane_kind.artifacts",
         PaneKind::Browser => "workspace.pane_kind.browser",
     };
     language::text(cx, key)
@@ -195,6 +196,10 @@ pub(super) fn saved_title(pane: &SavedPane, cx: &App) -> SharedString {
     }
     if let Some(path) = &pane.path {
         return name(path).into();
+    }
+    // The artifacts belong to no folder.
+    if pane.kind == PaneKind::Artifacts {
+        return pane_kind_name(pane.kind, cx).into();
     }
     format!("{} · {}", pane_kind_name(pane.kind, cx), name(&pane.cwd)).into()
 }

@@ -35,6 +35,7 @@ mod html;
 mod kanban;
 mod live;
 mod look;
+mod menus;
 pub mod mode;
 mod motion;
 mod paint;
@@ -60,6 +61,7 @@ pub(crate) use extension::write_if_changed;
 pub use html::HtmlView;
 use live::SharedEnv;
 pub use live::todo_records;
+pub use menus::popover_over_pages;
 pub use panel::PanelView;
 pub use templates::{TemplatesEvent, TemplatesView};
 

@@ -8,6 +8,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
+use crate::features::artifacts::ArtifactsView;
 use crate::features::canvas::CanvasView;
 use crate::features::files::FileView;
 use crate::features::history::HistoryView;
@@ -132,6 +133,19 @@ pub fn register(cx: &mut App) {
                 unsaved: None,
             }
         });
+    let artifacts: crate::shared::pane::PaneFactory =
+        Rc::new(|_: PathBuf, _: &mut Window, cx: &mut App| {
+            let view = cx.new(ArtifactsView::new);
+            let focus = view.focus_handle(cx);
+            let title_view = view.clone();
+            PaneItem {
+                kind: PaneKind::Artifacts,
+                view: view.into(),
+                focus,
+                title: Rc::new(move |cx: &App| title_view.read(cx).title(cx)),
+                unsaved: None,
+            }
+        });
     cx.set_global(PaneFactories {
         terminal: Some(terminal),
         file: Some(file),
@@ -140,6 +154,7 @@ pub fn register(cx: &mut App) {
         history: Some(history),
         canvas: Some(canvas),
         tower: Some(tower),
+        artifacts: Some(artifacts),
     });
 }
 

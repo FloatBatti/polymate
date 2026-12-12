@@ -105,46 +105,6 @@
       "literal": "close"
     },
     {
-      "file": "crates/app/src/features/genui/html.rs",
-      "literal": "Open"
-    },
-    {
-      "file": "crates/app/src/features/genui/html.rs",
-      "literal": "Back to the conversation"
-    },
-    {
-      "file": "crates/app/src/features/genui/html.rs",
-      "literal": "The page wants to open a link"
-    },
-    {
-      "file": "crates/app/src/features/genui/html.rs",
-      "literal": "Cancel"
-    },
-    {
-      "file": "crates/app/src/features/genui/html.rs",
-      "literal": "Open in the browser card"
-    },
-    {
-      "file": "crates/app/src/features/genui/html.rs",
-      "literal": "Sending the page's message to the agent…"
-    },
-    {
-      "file": "crates/app/src/features/genui/html.rs",
-      "literal": "Sent to the agent"
-    },
-    {
-      "file": "crates/app/src/features/genui/html.rs",
-      "literal": "Discard"
-    },
-    {
-      "file": "crates/app/src/features/genui/html.rs",
-      "literal": "Retry"
-    },
-    {
-      "file": "crates/app/src/features/genui/html.rs",
-      "literal": "Runs isolated from your files and the app · messages from the page go to the agent"
-    },
-    {
       "file": "crates/app/src/features/genui/live.rs",
       "literal": "Allow this UI to run a command?"
     },

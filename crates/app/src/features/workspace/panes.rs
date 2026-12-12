@@ -419,6 +419,7 @@ impl Workspace {
                     .update(cx, |panel, cx| panel.activity(command, cx));
             }
             SessionEvent::OpenWeb(url) => self.open_web(url.clone(), Some(id), true, window, cx),
+            SessionEvent::OpenArtifact(artifact) => self.open_artifact(artifact, window, cx),
             SessionEvent::OpenFile { path, line } => {
                 self.open_file_at(path.clone(), *line, window, cx)
             }
@@ -471,6 +472,7 @@ impl Workspace {
             PaneKind::History => factories.history,
             PaneKind::Canvas => factories.canvas,
             PaneKind::Tower => factories.tower,
+            PaneKind::Artifacts => factories.artifacts,
             PaneKind::Agent | PaneKind::Browser => None,
         };
         let Some(factory) = factory else {
@@ -578,8 +580,39 @@ impl Workspace {
                 },
             ));
         }
+        if kind == PaneKind::Artifacts
+            && let Ok(artifacts) = pane.item.view.clone().downcast::<ArtifactsView>()
+        {
+            pane._subscriptions.push(cx.subscribe_in(
+                &artifacts,
+                window,
+                move |this, _, event: &ArtifactsEvent, window, cx| match event {
+                    // Its tab's title and what is saved of it follow.
+                    ArtifactsEvent::Shown => {
+                        this.refresh_titles(cx);
+                        this.schedule_save(cx);
+                    }
+                    ArtifactsEvent::Run(prompt) => {
+                        let root = this.root();
+                        let prompt = Some(prompt.clone());
+                        this.open_tab(PaneKind::Agent, root, prompt, None, window, cx);
+                    }
+                    ArtifactsEvent::OpenWeb(url) => {
+                        this.open_web(url.clone(), Some(id), true, window, cx)
+                    }
+                },
+            ));
+        }
         self.panes.insert(id, pane);
         Some(id)
+    }
+
+    /// The artifacts pane `id` shows, if it is one.
+    pub(super) fn artifacts_view(&self, id: PaneId) -> Option<Entity<ArtifactsView>> {
+        let pane = self.panes.get(&id)?;
+        (pane.item.kind == PaneKind::Artifacts)
+            .then(|| pane.item.view.clone().downcast().ok())
+            .flatten()
     }
 
     /// The canvas pane `id` shows, if it is one.
@@ -884,7 +917,8 @@ impl Workspace {
             | PaneKind::File
             | PaneKind::History
             | PaneKind::Canvas
-            | PaneKind::Tower => self.new_factory_pane(kind, target, window, cx),
+            | PaneKind::Tower
+            | PaneKind::Artifacts => self.new_factory_pane(kind, target, window, cx),
         }
     }
 
@@ -994,6 +1028,24 @@ impl Workspace {
                 PaneFactories::get(cx).tower.as_ref()?;
                 let cwd = opened_in(cx, window);
                 self.new_factory_pane_at(PaneKind::Tower, cwd, &root, window, cx)?
+            }
+            PaneKind::Artifacts => {
+                PaneFactories::get(cx).artifacts.as_ref()?;
+                let cwd = saved.cwd.clone();
+                let id = self.new_factory_pane_at(PaneKind::Artifacts, cwd, &root, window, cx)?;
+                // The artifact it had open; one deleted since opens the list.
+                if let Some(artifact) = saved.path.as_ref().and_then(|path| path.file_name())
+                    && let Some(view) = self.artifacts_view(id)
+                {
+                    let artifact = artifact.to_string_lossy();
+                    view.update(cx, |view, cx| {
+                        view.open_artifact(&artifact, saved.title.clone(), cx)
+                    });
+                }
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    pane.sync_chrome(cx);
+                }
+                return Some(id);
             }
             PaneKind::History => {
                 PaneFactories::get(cx).history.as_ref()?;
