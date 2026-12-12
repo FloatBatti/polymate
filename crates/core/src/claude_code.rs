@@ -1122,7 +1122,10 @@ fn plan_limits(info: &Value) -> Option<Value> {
                 // A model's own weekly window: named, so it never reads as
                 // the all-models one.
                 other => match other.strip_prefix("seven_day_") {
-                    Some(model) => (format!("Weekly · {model}"), 0),
+                    // The share of the week that Fable models may use: after
+                    // it they go on with usage credits, hence the name.
+                    Some("overage_included") => ("Weekly · Fable".to_string(), 0),
+                    Some(model) => (format!("Weekly · {}", model.replace('_', " ")), 0),
                     None => (other.replace('_', " "), 0),
                 },
             };
@@ -1187,6 +1190,20 @@ mod tests {
             "hi"
         );
         assert!(user_input(&json!({"type": "abort"})).is_none());
+    }
+
+    /// No window shows under the name Claude Code gives it inside.
+    #[test]
+    fn a_weekly_window_of_some_models_is_named_in_words() {
+        let window = json!({"utilization": 0.01, "resetsAt": 1796986800});
+        let event = plan_limits(&json!({"unifiedWindows": {
+            "seven_day_overage_included": window,
+            "seven_day_oauth_apps": window,
+        }}))
+        .unwrap();
+        let text = event.to_string();
+        assert!(text.contains("\"Weekly · Fable\""), "{text}");
+        assert!(text.contains("\"Weekly · oauth apps\""), "{text}");
     }
 
     /// Claude Code's `rate_limit_event`, exactly as 2.1.337 prints it,
