@@ -412,7 +412,12 @@ mod tests {
 
     #[test]
     fn terminals_and_files_do_not_fork() {
-        for kind in [PaneKind::Terminal, PaneKind::File, PaneKind::Canvas] {
+        for kind in [
+            PaneKind::Terminal,
+            PaneKind::File,
+            PaneKind::Canvas,
+            PaneKind::Artifacts,
+        ] {
             let pane = SavedPane {
                 kind,
                 session: Some(PathBuf::from("/sessions/a.jsonl")),

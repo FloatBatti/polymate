@@ -160,6 +160,55 @@ impl Workspace {
         self.open_tab(PaneKind::Canvas, cwd, None, None, window, cx);
     }
 
+    /// A new tab on the artifacts kept, beside any already open: two
+    /// artifacts can be seen side by side.
+    pub(super) fn open_artifacts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ask_for_workspace(window, cx) {
+            return;
+        }
+        let cwd = self.active_cwd(cx);
+        self.open_tab(PaneKind::Artifacts, cwd, None, None, window, cx);
+    }
+
+    /// Artifact `artifact` (its id) in a tab: the one already showing it
+    /// (restored and not shown yet, too), else a new one.
+    pub(super) fn open_artifact(
+        &mut self,
+        artifact: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shows = |id: &PaneId| {
+            self.artifacts_view(*id)
+                .and_then(|view| view.read(cx).opened())
+                .is_some_and(|(folder, _)| folder.ends_with(artifact))
+        };
+        if let Some(open) = self.panes.keys().copied().find(shows) {
+            self.reveal_pane(open, window, cx);
+            return;
+        }
+        // A restored tab not shown yet has no pane: what it was saved with
+        // says which artifact it holds.
+        let holds = |pane: &SavedPane| {
+            pane.kind == PaneKind::Artifacts
+                && pane
+                    .path
+                    .as_ref()
+                    .is_some_and(|folder| folder.ends_with(artifact))
+        };
+        if self.reveal_saved_pane(holds, window, cx) {
+            return;
+        }
+        let cwd = self.active_cwd(cx);
+        let Some(pane) = self.new_pane(PaneKind::Artifacts, cwd, None, None, window, cx) else {
+            return;
+        };
+        if let Some(view) = self.artifacts_view(pane) {
+            view.update(cx, |view, cx| view.open_artifact(artifact, None, cx));
+        }
+        self.push_pane_tab(pane, window, cx);
+    }
+
     pub(super) fn on_close_tab(
         &mut self,
         _: &CloseTab,

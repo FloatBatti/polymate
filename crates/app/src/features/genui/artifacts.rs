@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gentle_core::genui::artifact::{self, Data, Meta, StorageOp};
 use gentle_core::genui::template;
+use gpui_kit::{App, Global};
 use serde_json::{Value, json};
 
 use super::store::write_atomic;
@@ -33,7 +34,20 @@ fn lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn root(dir: &Path) -> PathBuf {
+/// How many times the app changed the artifacts: every list and tab showing
+/// them observes it and reads them again.
+#[derive(Default)]
+pub struct Changes(u64);
+
+impl Global for Changes {}
+
+/// An artifact was saved, restored, renamed or deleted.
+pub fn changed(cx: &mut App) {
+    cx.default_global::<Changes>().0 += 1;
+}
+
+/// The folder the artifacts are kept in.
+pub fn root(dir: &Path) -> PathBuf {
     dir.join("artifacts")
 }
 

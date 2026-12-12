@@ -43,7 +43,7 @@ pub enum PaletteAction {
     Usage,
     Memory,
     Docs,
-    /// The Artifacts screen: the pages the agent made, kept.
+    /// An Artifacts tab: the pages the agent made, kept.
     Artifacts,
     /// Poly, the help assistant.
     Poly,

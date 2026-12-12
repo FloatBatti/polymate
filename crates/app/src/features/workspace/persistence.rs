@@ -300,17 +300,24 @@ impl Workspace {
             None => None,
         };
         let claude = engine.is_some_and(pi_rpc::Engine::is_claude);
+        // An artifacts pane keeps the artifact it has open: its folder, and
+        // its name for the tab until it is read again.
+        let (artifact, artifact_name) = self
+            .artifacts_view(id)
+            .and_then(|view| view.read(cx).opened())
+            .unzip();
         Some(SavedPane {
             engine,
             claude_transcript: conversation.clone().filter(|_| claude),
             kind: pane.item.kind,
             cwd: self.pane_cwd(pane, cx),
-            path: pane.path.clone(),
+            path: pane.path.clone().or(artifact),
             session: conversation.filter(|_| !claude),
             title: pane
                 .session
                 .as_ref()
-                .and_then(|session| session.read(cx).named_title()),
+                .and_then(|session| session.read(cx).named_title())
+                .or(artifact_name),
             served: pane
                 .session
                 .as_ref()

@@ -18,6 +18,7 @@ pub mod conversations;
 mod helpers;
 pub mod rules;
 pub mod skills;
+mod task_list;
 
 /// The provider name the app shows for Claude Code's models.
 pub const PROVIDER: &str = "anthropic";
@@ -120,6 +121,7 @@ pub fn tool_name(name: &str) -> &str {
         "Edit" => "edit",
         "Grep" => "grep",
         "Glob" => "find",
+        "TaskCreate" | "TaskUpdate" | "TaskList" | "TodoWrite" => "todo",
         _ => name,
     }
 }
@@ -134,7 +136,10 @@ pub fn tool_call(name: &str, input: &Value) -> (String, Value) {
         "Read" | "Edit" => json!({"path": path()}),
         "Write" => json!({"path": path(), "content": input["content"]}),
         "Grep" | "Glob" => json!({"pattern": input["pattern"], "path": input["path"]}),
-        _ => input.clone(),
+        _ => match task_list::action(name, input) {
+            Some(action) => json!({"action": action}),
+            None => input.clone(),
+        },
     };
     (tool_name(name).to_string(), args)
 }
@@ -470,9 +475,23 @@ pub struct Translator {
     /// (as its hooks run, as it starts, every 30 seconds), and the
     /// conversation says it once.
     compacting: bool,
+    /// The conversation's task list, for the Tasks list.
+    tasks: task_list::TaskList,
+    /// The conversation `tasks` came from ([`Self::resume`]), until the
+    /// first init names the one it is.
+    resumed: Option<String>,
 }
 
 impl Translator {
+    /// Go on from the saved conversation `text`: its task list is the one
+    /// the next task calls change. `conversation` is its id when it is the
+    /// one that goes on, `None` for a fork of it, which gets an id of its
+    /// own. Call it before the first record.
+    pub fn resume(&mut self, text: &str, conversation: Option<&str>) {
+        self.tasks.read(text);
+        self.resumed = conversation.map(str::to_string);
+    }
+
     /// Whether a turn is running.
     pub fn running(&self) -> bool {
         self.running
@@ -493,6 +512,7 @@ impl Translator {
     /// transport's business and give none.
     pub fn record(&mut self, record: &Value) -> Vec<Value> {
         let mut out = Vec::new();
+        let lists = self.tasks.record(record);
         match record["type"].as_str() {
             Some("rate_limit_event") => out.extend(plan_limits(&record["rate_limit_info"])),
             Some("system") => self.system(record, &mut out),
@@ -502,11 +522,17 @@ impl Translator {
             Some("assistant") if record["parent_tool_use_id"].is_null() => {
                 self.assistant(&record["message"], &mut out)
             }
-            Some("user") if record["parent_tool_use_id"].is_null() => self.user(record, &mut out),
+            Some("user") if record["parent_tool_use_id"].is_null() => {
+                self.user(record, &lists, &mut out)
+            }
             // A subagent's own messages show in its thread, not the transcript.
             Some("assistant" | "user") => {
                 if let Some(parent) = record["parent_tool_use_id"].as_str() {
                     self.helpers.child(parent, record);
+                }
+                // The task list is the session's, though.
+                if let Some((_, details)) = lists.last() {
+                    out.push(json!({"type": TASKS_EVENT, "details": details}));
                 }
             }
             Some("result") => {
@@ -561,8 +587,15 @@ impl Translator {
     fn system(&mut self, record: &Value, out: &mut Vec<Value>) {
         match record["subtype"].as_str() {
             Some("init") => {
+                let id = record["session_id"].as_str().map(str::to_string);
+                // Another conversation than the one named before, or resumed
+                // (`/clear`), starts with no tasks.
+                let before = self.session.id.take().or(self.resumed.take());
+                if id.is_some() && before.is_some() && before != id && self.tasks.clear() {
+                    out.push(json!({"type": TASKS_EVENT, "details": self.tasks.details()}));
+                }
                 let session = &mut self.session;
-                session.id = record["session_id"].as_str().map(str::to_string);
+                session.id = id;
                 session.model = record["model"].as_str().map(str::to_string);
                 session.permission_mode = record["permissionMode"].as_str().map(str::to_string);
                 if session.commands.is_empty() {
@@ -806,7 +839,9 @@ impl Translator {
         }
     }
 
-    fn user(&mut self, record: &Value, out: &mut Vec<Value>) {
+    /// `lists` holds what each task call `record` ends left
+    /// ([`task_list::TaskList::record`]).
+    fn user(&mut self, record: &Value, lists: &[(String, Value)], out: &mut Vec<Value>) {
         let content = &record["message"]["content"];
         let results: Vec<&Value> = content
             .as_array()
@@ -861,7 +896,7 @@ impl Translator {
                     }
                     served_details(&record["tool_use_result"])
                 }
-                _ => Value::Null,
+                _ => list_of(lists, call_id),
             };
             let name = self.calls.get(call_id).map(|(name, _)| tool_name(name));
             out.push(json!({
@@ -879,6 +914,14 @@ fn update(event: Value) -> Value {
     json!({"type": "message_update", "assistantMessageEvent": event})
 }
 
+/// The task list in `lists` that call `id` left, as its result's details.
+fn list_of(lists: &[(String, Value)], id: &str) -> Value {
+    lists
+        .iter()
+        .find(|(call, _)| call == id)
+        .map_or(Value::Null, |(_, details)| details.clone())
+}
+
 /// A saved Claude Code conversation (`<config>/projects/<folder>/<id>.jsonl`,
 /// one record a line) as the Pi messages `get_messages` answers, so a tab
 /// that resumes it shows what was said: the user's prompts as typed, the
@@ -892,10 +935,12 @@ pub fn transcript_messages(text: &str) -> Vec<Value> {
     let mut calls: HashMap<String, (String, Value)> = HashMap::new();
     // The assistant message the last records added to, by its id.
     let mut open: Option<String> = None;
+    let mut tasks = task_list::TaskList::default();
     for line in text.lines() {
         let Ok(record) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        let lists = tasks.record(&record);
         if record["isSidechain"] == true
             || !record["parent_tool_use_id"].is_null()
             || record["isCompactSummary"] == true
@@ -967,7 +1012,7 @@ pub fn transcript_messages(text: &str) -> Vec<Value> {
                                 saved
                             }
                         }
-                        _ => Value::Null,
+                        _ => list_of(&lists, call_id),
                     };
                     let tool_name =
                         call.map_or_else(String::new, |(name, input)| tool_call(name, input).0);
@@ -1017,6 +1062,11 @@ fn transcript_blocks(content: &Value, calls: &mut HashMap<String, (String, Value
         })
         .collect()
 }
+
+/// The event a Claude Code tab gets when its task list changed outside the
+/// calls it shows (a subagent's call, `/clear`): `details` holds the list as
+/// a task call's result does ([`crate::tools::todo_tasks`]).
+pub const TASKS_EVENT: &str = "claude_tasks";
 
 /// The event a Claude Code tab gets with its subscription's windows: `usage`
 /// is one provider entry of Desktop RPC's subscription usage.
@@ -1805,6 +1855,198 @@ mod tests {
         assert_eq!(events[0]["message"]["content"], "Interrupted");
         assert_eq!(events[1]["message"]["stopReason"], "aborted");
         assert_eq!(events[2]["type"], "agent_settled");
+    }
+
+    /// The records of one finished task call.
+    fn task_call(id: &str, tool: &str, input: Value, result: Value) -> [Value; 2] {
+        [
+            json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": format!("m-{id}"), "content": [
+                {"type": "tool_use", "id": id, "name": tool, "input": input}]}}),
+            json!({"type": "user", "parent_tool_use_id": null, "tool_use_result": result, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": id, "content": "ok"}]}}),
+        ]
+    }
+
+    /// A conversation that created two tasks and started the first.
+    fn two_tasks() -> Vec<Value> {
+        [
+            task_call(
+                "c1",
+                "TaskCreate",
+                json!({"subject": "Build", "description": "d", "activeForm": "Building"}),
+                json!({"task": {"id": "1", "subject": "Build"}}),
+            ),
+            task_call(
+                "c2",
+                "TaskCreate",
+                json!({"subject": "Test", "description": "d"}),
+                json!({"task": {"id": "2", "subject": "Test"}}),
+            ),
+            task_call(
+                "u1",
+                "TaskUpdate",
+                json!({"taskId": "1", "status": "in_progress"}),
+                json!({"success": true, "taskId": "1", "updatedFields": ["status"],
+                    "statusChange": {"from": "pending", "to": "in_progress"}}),
+            ),
+        ]
+        .concat()
+    }
+
+    fn finish(id: &str, task: &str) -> [Value; 2] {
+        task_call(
+            id,
+            "TaskUpdate",
+            json!({"taskId": task, "status": "completed"}),
+            json!({"success": true, "taskId": task, "updatedFields": ["status"]}),
+        )
+    }
+
+    /// `title:status` of the list a result's (or event's) details carry.
+    fn listed(details: &Value) -> Option<Vec<String>> {
+        let tasks = crate::tools::todo_tasks(details)?;
+        Some(
+            tasks
+                .iter()
+                .map(|task| format!("{}:{}", task.title, task.status))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_task_call_ends_with_the_list_live_and_saved() {
+        let events = feed(&mut Translator::default(), &two_tasks());
+        let ends: Vec<&Value> = events
+            .iter()
+            .filter(|event| event["type"] == "tool_execution_end")
+            .collect();
+        let lists: Vec<_> = ends
+            .iter()
+            .map(|end| listed(&end["result"]["details"]).unwrap())
+            .collect();
+        assert_eq!(
+            lists,
+            [
+                vec!["Build:pending"],
+                vec!["Build:pending", "Test:pending"],
+                vec!["Build:in_progress", "Test:pending"],
+            ]
+        );
+        assert_eq!(
+            crate::tools::todo_tasks(&ends[2]["result"]["details"]).unwrap()[0].note,
+            Some("Building".into())
+        );
+
+        // The saved records name the result `toolUseResult`.
+        let mut records = two_tasks();
+        for record in &mut records {
+            let result = record["tool_use_result"].take();
+            record["toolUseResult"] = result;
+        }
+        let messages = transcript_messages(&saved(&records));
+        let last = messages.last().unwrap();
+        assert_eq!(last["role"], "toolResult");
+        assert_eq!(listed(&last["details"]).unwrap(), lists[2]);
+    }
+
+    #[test]
+    fn a_failed_task_call_carries_no_list() {
+        let mut records = two_tasks();
+        records[5]["tool_use_result"] = json!("Error: no");
+        records[5]["message"]["content"][0]["is_error"] = json!(true);
+        let events = feed(&mut Translator::default(), &records);
+        let end = events.last().unwrap();
+        assert_eq!(end["isError"], true);
+        assert!(end["result"]["details"].is_null());
+        let messages = transcript_messages(&saved(&records));
+        assert!(messages.last().unwrap()["details"].is_null());
+    }
+
+    #[test]
+    fn a_resumed_conversation_goes_on_with_its_list() {
+        let mut t = Translator::default();
+        t.resume(&saved(&two_tasks()), Some("s1"));
+        // Naming the conversation keeps it.
+        let init = |id: &str| json!({"type": "system", "subtype": "init", "session_id": id});
+        assert!(t.record(&init("s1")).is_empty());
+        assert!(t.record(&init("s1")).is_empty(), "each turn says it again");
+        let events = feed(&mut t, &finish("u2", "1"));
+        assert_eq!(
+            listed(&events.last().unwrap()["result"]["details"]).unwrap(),
+            ["Build:done", "Test:pending"]
+        );
+        // `/clear` goes on in another conversation, whose list is empty.
+        let events = t.record(&init("s2"));
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["type"], TASKS_EVENT);
+        assert_eq!(listed(&events[0]["details"]), Some(Vec::new()));
+        assert!(t.record(&init("s3")).is_empty(), "nothing left to clear");
+
+        // `/clear` as the first message: no turn named the conversation.
+        let mut t = Translator::default();
+        t.resume(&saved(&two_tasks()), Some("s1"));
+        let events = t.record(&init("s2"));
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["type"], TASKS_EVENT);
+        assert_eq!(listed(&events[0]["details"]), Some(Vec::new()));
+
+        // A fork's copy always has a name of its own: it keeps the list.
+        let mut t = Translator::default();
+        t.resume(&saved(&two_tasks()), None);
+        assert!(t.record(&init("s2")).is_empty());
+        assert_eq!(t.record(&init("s3")).len(), 1, "`/clear` in the fork");
+    }
+
+    #[test]
+    fn a_subagents_task_calls_change_the_list_without_showing() {
+        let mut t = Translator::default();
+        feed(&mut t, &two_tasks());
+        let [call, mut result] = finish("h1", "1");
+        let mut call = call;
+        call["parent_tool_use_id"] = json!("agent");
+        result["parent_tool_use_id"] = json!("agent");
+        assert!(t.record(&call).is_empty());
+        let events = t.record(&result);
+        assert_eq!(events.len(), 1, "no card for its call");
+        assert_eq!(events[0]["type"], TASKS_EVENT);
+        assert_eq!(
+            listed(&events[0]["details"]).unwrap(),
+            ["Build:done", "Test:pending"]
+        );
+    }
+
+    #[test]
+    fn task_calls_read_as_gentle_shells_todo() {
+        let card = |tool: &str, input: Value| {
+            let (name, args) = tool_call(tool, &input);
+            let summary = crate::tools::summarize(&name, &args, &Value::Null);
+            format!("{} {}", summary.title, summary.subject)
+        };
+        assert_eq!(
+            card(
+                "TaskCreate",
+                json!({"subject": "Write the tests", "description": "d"})
+            ),
+            "Todo create · Write the tests"
+        );
+        assert_eq!(
+            card(
+                "TaskUpdate",
+                json!({"taskId": "3", "status": "in_progress"})
+            ),
+            "Todo #3 · in progress"
+        );
+        assert_eq!(
+            card("TaskUpdate", json!({"taskId": "3", "addBlockedBy": ["1"]})),
+            "Todo #3"
+        );
+        assert_eq!(card("TaskList", json!({})), "Todo list");
+        assert_eq!(card("TodoWrite", json!({"todos": []})), "Todo write");
+        // Background tasks are something else.
+        assert_eq!(
+            tool_call("TaskStop", &json!({"task_id": "b1"})).0,
+            "TaskStop"
+        );
     }
 
     fn saved(records: &[Value]) -> String {

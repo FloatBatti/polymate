@@ -227,7 +227,8 @@ impl SessionView {
             })
             .w(rems(380. / 16.))
             .appearance(false)
-            .content(move |_, _, cx| {
+            .content(move |_, window, cx| {
+                crate::features::genui::popover_over_pages(window, cx);
                 let weak = content_weak.clone();
                 // With Claude Code it opens the Claude profiles page.
                 let sign_in_label = language::text(

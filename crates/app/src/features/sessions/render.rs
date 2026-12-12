@@ -1,6 +1,7 @@
 //! Rendering: the sessions screen (toolbar, scope toggle, footer) and the
 //! capped, filtered list of session rows, from the files or Gentle Shell,
-//! each with its rename field or its rename and delete buttons.
+//! each with its rename field or its rename and delete buttons, and the menu
+//! of a right click.
 
 use crate::shared::button::ActionButton;
 use std::rc::Rc;
@@ -9,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gentle_core::sessions::{listed_title, project_name, relative_time};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Escape, Input};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -18,7 +20,7 @@ use crate::shared::ui::ScrollArea as _;
 use crate::shared::{language, ui};
 
 use super::claude::ImportState;
-use super::view::Row;
+use super::view::{Row, Target};
 use super::{Listing, Scope, SessionsEvent, SessionsView};
 use crate::features::claude_profile::import;
 
@@ -170,12 +172,12 @@ impl SessionsView {
         let title = SharedString::from(text.title);
         let renaming = self.renaming_input(row);
         let renaming_row = renaming.is_some();
-        // Claude Code's conversations are renamed in Claude Code itself.
-        let managed = !matches!(row, Row::Claude(_));
         // One owned copy for every handler: they outlive the list.
         let target = Rc::new(row.target());
+        let renames = target.renames();
         let (rename_target, delete_target) = (target.clone(), target.clone());
         let (rename_title, delete_title) = (title.clone(), title.clone());
+        let (menu_target, menu_title) = (target.clone(), title.clone());
         let row = h_flex()
             .id(("session-row", ix))
             .debug_selector(move || format!("session-row-{ix}"))
@@ -317,10 +319,10 @@ impl SessionsView {
                     .flex_none()
                     .gap_0p5()
                     .invisible()
-                    .when(!renaming_row && managed, |d| {
+                    .when(!renaming_row, |d| {
                         d.group_hover("session-row", |s| s.visible())
                     })
-                    .when(managed, |d| {
+                    .when(renames, |d| {
                         d.child(
                             ActionButton::new(("session-rename", ix))
                                 .ghost()
@@ -337,25 +339,77 @@ impl SessionsView {
                                     );
                                 })),
                         )
-                        .child(
-                            ActionButton::new(("session-delete", ix))
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(IconName::Trash))
-                                .tooltip(tooltips[1].clone())
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.ask_delete(
-                                        &delete_target,
-                                        delete_title.to_string(),
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        )
-                    }),
+                    })
+                    .child(
+                        ActionButton::new(("session-delete", ix))
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Trash))
+                            .tooltip(tooltips[1].clone())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.ask_delete(
+                                    &delete_target,
+                                    delete_title.to_string(),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    ),
             );
-        ui::appear(("session-row-in", ix), div().child(row))
+        let row = div().child(if renaming_row {
+            // Its name field has a menu of its own.
+            row.into_any_element()
+        } else {
+            let weak = cx.entity().downgrade();
+            row.context_menu(move |menu, _, cx| {
+                Self::row_menu(menu, &weak, &menu_target, &menu_title, cx)
+            })
+            .into_any_element()
+        });
+        ui::appear(("session-row-in", ix), row)
+    }
+
+    /// A row's right-click menu: open it, rename it (not a Claude Code
+    /// conversation) and delete it, each as the row itself does.
+    fn row_menu(
+        menu: PopupMenu,
+        view: &WeakEntity<Self>,
+        target: &Rc<Target>,
+        title: &SharedString,
+        cx: &App,
+    ) -> PopupMenu {
+        let item =
+            |key: &'static str,
+             icon: IconName,
+             act: fn(&mut Self, &Target, String, &mut Window, &mut Context<Self>)| {
+                let (view, target, title) = (view.clone(), target.clone(), title.clone());
+                PopupMenuItem::new(language::text(cx, key))
+                    .icon(Icon::new(icon))
+                    .on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            act(this, &target, title.to_string(), window, cx)
+                        });
+                    })
+            };
+        menu.item(item(
+            "sessions.menu.open",
+            IconName::FolderOpen,
+            |this, target, _, _, cx| this.open_target(target, cx),
+        ))
+        .when(target.renames(), |menu| {
+            menu.item(item(
+                "sessions.rename.tooltip",
+                IconName::Pencil,
+                Self::start_rename,
+            ))
+        })
+        .separator()
+        .item(item(
+            "sessions.menu.delete",
+            IconName::Trash,
+            Self::ask_delete,
+        ))
     }
 
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -507,7 +561,9 @@ impl SessionsView {
                     .replacen("{}", &total.to_string(), 1),
                 None,
             ),
-            ImportState::Done(outcome) => (false, import::describe(outcome, cx), None),
+            ImportState::Done(outcome) | ImportState::Stuck(outcome) => {
+                (false, import::describe(outcome, cx), None)
+            }
         };
         Some(
             h_flex()

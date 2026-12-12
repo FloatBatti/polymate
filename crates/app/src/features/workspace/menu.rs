@@ -233,7 +233,8 @@ impl Workspace {
                 let mut menu = menu.min_w(rems(160. / 16.).to_pixels(window.rem_size()));
                 // What the tab strip's new-tab menu offers, in its order: an
                 // agent on Gentle Shell, one on Claude Code (the user's own
-                // Claude subscription), a terminal, a canvas, and Gentle Tower.
+                // Claude subscription), a terminal, a canvas, the artifacts, and
+                // Gentle Tower.
                 // Each agent asks where it works.
                 for (key, engine) in [
                     ("workspace.menu.new_agent", pi_rpc::Engine::Gentle),
@@ -254,6 +255,7 @@ impl Workspace {
                 for (kind, key) in [
                     (PaneKind::Terminal, "workspace.menu.new_terminal"),
                     (PaneKind::Canvas, "workspace.menu.new_canvas"),
+                    (PaneKind::Artifacts, "workspace.menu.artifacts"),
                 ] {
                     let weak = weak.clone();
                     let name = name.clone();
@@ -351,6 +353,7 @@ impl Workspace {
         let agent = weak.clone();
         let terminal = weak.clone();
         let canvas = weak.clone();
+        let artifacts = weak.clone();
         let tower = weak.clone();
         let new_space = weak.clone();
         let delete = weak;
@@ -444,6 +447,15 @@ impl Workspace {
                                 return;
                             };
                             this.open_tab(PaneKind::Canvas, root, None, None, window, cx);
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(language::text(cx, "workspace.menu.new_artifacts_tab"))
+                    .icon(Icon::new(PaneKind::Artifacts.icon()))
+                    .on_click(move |_, window, cx| {
+                        let _ = artifacts.update(cx, |this, cx| {
+                            this.open_workspace_tab(index, PaneKind::Artifacts, window, cx)
                         });
                     }),
             );

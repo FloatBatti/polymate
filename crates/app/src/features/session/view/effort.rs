@@ -86,6 +86,7 @@ impl SessionView {
             .w(rems(EFFORT_W / 16.))
             .appearance(false)
             .content(move |_, window, cx| {
+                crate::features::genui::popover_over_pages(window, cx);
                 let keys = ui::PopoverKeys::new("effort-keys", 0, window, cx);
                 let step = {
                     let (levels, current, weak) = (levels.clone(), current.clone(), weak.clone());

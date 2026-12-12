@@ -73,6 +73,44 @@ fn tab_in(
     })
 }
 
+/// A page the agent drew is above everything the app draws: it hides while a
+/// popover of the composer is open over it, and only then.
+#[gpui::test]
+fn the_composer_s_popovers_hide_web_pages(cx: &mut TestAppContext) {
+    use crate::features::browser::popovers_open;
+    use crate::features::genui::popover_open;
+    let (view, cx) = tab(cx);
+    let drawn = |cx: &mut VisualTestContext| {
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                let _ = window.draw(cx);
+            });
+        }
+        cx.run_until_parked();
+        // The window's other pages (a browser card, Tower) are not under it.
+        assert!(cx.update(|_, cx| !popovers_open(cx)));
+        cx.update(|_, cx| popover_open(cx))
+    };
+    assert!(!drawn(cx));
+    type Set = fn(&mut SessionView, bool, &mut Window, &mut Context<SessionView>);
+    let pickers: [(&str, Set); 2] = [
+        ("model", |view, open, window, cx| {
+            view.set_model_picker(open, window, cx)
+        }),
+        ("context", |view, open, _, _| {
+            view.usage.context_details_open = open
+        }),
+    ];
+    for (name, set) in pickers {
+        view.update_in(cx, |view, window, cx| set(view, true, window, cx));
+        assert!(drawn(cx), "{name} open");
+        view.update_in(cx, |view, window, cx| set(view, false, window, cx));
+        assert!(!drawn(cx), "{name} closed");
+    }
+}
+
 /// The same tab in a window with the app's root, so a warning it raises is
 /// shown (and can be counted): [`warnings`].
 fn rooted_tab(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext) {
@@ -912,11 +950,19 @@ fn the_session_feed_drives_the_todo_list_and_the_command_menu(cx: &mut TestAppCo
         view.sync_sections(cx);
     });
     cx.run_until_parked();
-    view.update(cx, |view, cx| {
+    view.update(cx, |view, _| {
         let titles: Vec<&str> = view.todo.tasks.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(titles, ["Wire the feed"]);
         assert_eq!(view.usage.context_percent, Some(61.0));
-
+    });
+    // While the feed reports the list, a `todo` result never replaces it.
+    view.update_in(cx, |view, window, cx| {
+        let result = json!({"type": "tool_execution_end", "toolCallId": "t1", "toolName": "todo", "isError": false,
+            "result": {"content": [], "details": {"gentleTodo": {"tasks": [{"title": "Older", "status": "pending"}]}}}});
+        view.handle_event(&result, window, cx);
+        assert_eq!(view.todo.tasks[0].title, "Wire the feed");
+    });
+    view.update(cx, |view, cx| {
         let commands = view.commands();
         let compact = commands.iter().find(|c| c.name == "compact").unwrap();
         assert!(!compact.terminal, "the app's own /compact wins");
@@ -6526,6 +6572,119 @@ fn an_answer_other_than_the_session_file_drops_what_the_file_seeded(cx: &mut Tes
         assert!(view.todo.tasks.is_empty());
         assert_eq!(view.prompt_history.older(""), Some("from the backend"));
         assert_eq!(view.prompt_history.older("from the backend"), None);
+    });
+}
+
+/// On a Claude Code tab the task tools fill the Tasks list: live, from a
+/// change outside the calls shown (a subagent's, `/clear`), and from the
+/// saved conversation. A failed call leaves it as it was.
+#[gpui::test]
+fn a_claude_tab_s_task_calls_fill_the_tasks_list(cx: &mut TestAppContext) {
+    use gentle_core::claude_code::{Translator, transcript_messages};
+    let (view, cx) = tab(cx);
+    let call = |id: &str, parent: serde_json::Value, tool: &str, input, result| {
+        [
+            json!({"type": "assistant", "parent_tool_use_id": parent, "message": {"id": id, "content": [
+                {"type": "tool_use", "id": id, "name": tool, "input": input}]}}),
+            json!({"type": "user", "parent_tool_use_id": parent, "tool_use_result": result,
+                "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": id, "content": "ok"}]}}),
+        ]
+    };
+    let created = [
+        call(
+            "c1",
+            json!(null),
+            "TaskCreate",
+            json!({"subject": "Build", "description": "d", "activeForm": "Building"}),
+            json!({"task": {"id": "1", "subject": "Build"}}),
+        ),
+        call(
+            "u1",
+            json!(null),
+            "TaskUpdate",
+            json!({"taskId": "1", "status": "in_progress"}),
+            json!({"success": true, "taskId": "1", "updatedFields": ["status"]}),
+        ),
+    ]
+    .concat();
+    let mut translator = Translator::default();
+    let mut show = |records: &[serde_json::Value], cx: &mut VisualTestContext| {
+        for event in records.iter().flat_map(|record| translator.record(record)) {
+            view.update_in(cx, |view, window, cx| view.handle_event(&event, window, cx));
+        }
+        view.read_with(cx, |view, _| {
+            view.todo
+                .tasks
+                .iter()
+                .map(|task| (task.title.clone(), task.status.clone(), task.note.clone()))
+                .collect::<Vec<_>>()
+        })
+    };
+    let building = vec![(
+        "Build".to_string(),
+        "in_progress".to_string(),
+        Some("Building".to_string()),
+    )];
+    assert_eq!(show(&created, cx), building);
+
+    let mut failed = call(
+        "u2",
+        json!(null),
+        "TaskUpdate",
+        json!({"taskId": "1", "status": "deleted"}),
+        json!("Error: no"),
+    );
+    failed[1]["message"]["content"][0]["is_error"] = json!(true);
+    assert_eq!(show(&failed, cx), building);
+
+    let done = call(
+        "u3",
+        json!("agent"),
+        "TaskUpdate",
+        json!({"taskId": "1", "status": "completed"}),
+        json!({"success": true, "taskId": "1", "updatedFields": ["status"]}),
+    );
+    assert_eq!(
+        show(&done, cx),
+        [("Build".to_string(), "done".to_string(), None)]
+    );
+    let init = |id: &str| json!({"type": "system", "subtype": "init", "session_id": id});
+    assert_eq!(show(&[init("s1")], cx).len(), 1);
+    assert!(show(&[init("s2")], cx).is_empty(), "/clear");
+
+    let saved: Vec<String> = created.iter().map(|record| record.to_string()).collect();
+    view.update(cx, |view, _| {
+        view.apply_messages(&transcript_messages(&saved.join("\n")));
+        assert_eq!(view.todo.tasks.len(), 1);
+        assert_eq!(view.todo.tasks[0].status, "in_progress");
+    });
+}
+
+/// A Gentle Shell `todo` result fills the list (its session feed's wins
+/// once it reports one: see the feed's test).
+#[gpui::test]
+fn a_gentle_shell_todo_result_fills_the_tasks_list(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let result = |title: &str| {
+        json!({"type": "tool_execution_end", "toolCallId": "t1", "toolName": "todo", "isError": false,
+            "result": {"content": [], "details": {"gentleTodo": {"tasks": [{"title": title, "status": "pending"}]}}}})
+    };
+    let titles = |view: &SessionView| {
+        view.todo
+            .tasks
+            .iter()
+            .map(|task| task.title.clone())
+            .collect::<Vec<_>>()
+    };
+    view.update_in(cx, |view, window, cx| {
+        view.handle_event(&result("From the tool"), window, cx);
+        assert_eq!(titles(view), ["From the tool"]);
+        // Another tool's result carries no list and changes nothing.
+        let other = json!({"type": "tool_execution_end", "toolCallId": "t2", "toolName": "bash",
+            "isError": false, "result": {"content": [], "details": {}}});
+        view.handle_event(&other, window, cx);
+        assert_eq!(titles(view), ["From the tool"]);
     });
 }
 

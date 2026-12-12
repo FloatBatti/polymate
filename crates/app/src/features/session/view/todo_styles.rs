@@ -488,6 +488,21 @@ impl SessionView {
         })
     }
 
+    /// The task list `details` carry, if they do: an older Gentle Shell's
+    /// `todo` result or Claude Code's task calls. The session feed's todo
+    /// section, when it reports one, is the list's source instead.
+    pub(crate) fn apply_todo_details(
+        &mut self,
+        details: &serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        if self.desktop.sections().todo().is_none()
+            && let Some(tasks) = gentle_core::tools::todo_tasks(details)
+        {
+            self.apply_todo(tasks, cx);
+        }
+    }
+
     /// A new list from the agent: show it, draw in what just finished and,
     /// with Task notices on, announce what finished or blocked.
     pub(crate) fn apply_todo(&mut self, tasks: Vec<TodoTask>, cx: &mut Context<Self>) {

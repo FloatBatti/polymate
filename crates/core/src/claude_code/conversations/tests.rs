@@ -4,14 +4,19 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::json;
 
-use super::{Imported, Record, Step, list, plan, read};
+use super::{Deleted, Imported, Record, Step, Stored, list, read, stored};
 
 /// [`super::import`] with nowhere to save the record: whether it copied.
 fn import(item: &super::Item, record: &mut Record) -> std::io::Result<bool> {
-    match super::import(item, record, |_| Ok(())) {
+    match super::import(item, record, Some(&Deleted::default()), |_| Ok(())) {
         Ok(done) => Ok(done == Imported::Copied),
         Err(error) => Err(std::io::Error::other(error.to_string())),
     }
+}
+
+/// [`super::plan`] with nothing deleted at the destination.
+fn plan(from: &Path, into: &Path, record: &Record) -> Vec<super::Item> {
+    super::plan(from, into, record, Some(&Deleted::default()))
 }
 
 /// A folder under the system's temp folder, removed when dropped.
@@ -286,7 +291,13 @@ fn a_copy_continued_here_after_the_plan_is_kept() {
     fs::write(&items[0].target, &text).unwrap();
 
     assert_eq!(
-        super::import(&items[0], &mut record, |_| Ok(())).unwrap(),
+        super::import(
+            &items[0],
+            &mut record,
+            Some(&Deleted::default()),
+            |_| Ok(())
+        )
+        .unwrap(),
         Imported::Continued
     );
     assert_eq!(fs::read_to_string(&items[0].target).unwrap(), text);
@@ -526,13 +537,18 @@ fn a_copy_continued_while_the_record_is_saved_is_kept() {
     let mut text = fs::read_to_string(&target).unwrap();
     text.push_str(&lines(&[answer("Said in Polymate")]));
     let mut saved = Vec::new();
-    let done = super::import(&items[0], &mut record, |record| {
-        if saved.is_empty() {
-            fs::write(&target, &text).unwrap();
-        }
-        saved.push(record.clone());
-        Ok(())
-    })
+    let done = super::import(
+        &items[0],
+        &mut record,
+        Some(&Deleted::default()),
+        |record| {
+            if saved.is_empty() {
+                fs::write(&target, &text).unwrap();
+            }
+            saved.push(record.clone());
+            Ok(())
+        },
+    )
     .unwrap();
     assert_eq!(done, Imported::Continued);
     assert_eq!(fs::read_to_string(&target).unwrap(), text);
@@ -552,12 +568,17 @@ fn a_copy_that_cannot_be_moved_into_place_leaves_the_record_as_it_was() {
     let old = fs::read_to_string(&target).unwrap();
     let part = target.with_extension("jsonl.importing");
     let mut saved = Vec::new();
-    let result = super::import(&items[0], &mut record, |record| {
-        // Gone before the move: the rename fails.
-        let _ = fs::remove_file(&part);
-        saved.push(record.clone());
-        Ok(())
-    });
+    let result = super::import(
+        &items[0],
+        &mut record,
+        Some(&Deleted::default()),
+        |record| {
+            // Gone before the move: the rename fails.
+            let _ = fs::remove_file(&part);
+            saved.push(record.clone());
+            Ok(())
+        },
+    );
     assert!(matches!(result, Err(super::ImportError::Copy(_))));
     assert_eq!(fs::read_to_string(&target).unwrap(), old);
     assert_eq!(record, before);
@@ -586,4 +607,226 @@ fn a_copy_an_import_stopped_replacing_is_refreshed_again() {
         .unwrap()
         .replaced = None;
     assert_eq!(plan(&from, &into, &record)[0].step, Step::Keep);
+}
+
+/// A copy deleted at the destination is neither offered nor brought back,
+/// not even when the source grows; nor is one that may have been, while the
+/// notes can't be read. Restored from the trash, it is treated as it was
+/// before.
+#[test]
+fn a_deleted_copy_is_not_brought_back_until_it_is_restored() {
+    let dir = TempDir::new("deleted");
+    let (mut record, items) = grown(&dir);
+    let (item, key) = (&items[0], items[0].key.clone());
+    let copy = fs::read(&item.target).unwrap();
+    let modified = fs::metadata(&item.target).unwrap().modified().unwrap();
+    let (from, into) = (dir.0.join("home-claude"), dir.0.join("profile-claude"));
+    assert_eq!(item.step, Step::Update);
+
+    fs::remove_file(&item.target).unwrap();
+    let deleted = Deleted {
+        conversations: [key].into(),
+    };
+    for (deleted, step) in [(Some(&deleted), Step::Deleted), (None, Step::Unsure)] {
+        let planned = super::plan(&from, &into, &record, deleted);
+        assert_eq!(planned[0].step, step);
+        // Neither does an import planned before the delete bring it back.
+        for item in [item, &planned[0]] {
+            assert_eq!(
+                super::import(item, &mut record, deleted, |_| Ok(())).unwrap(),
+                Imported::Skipped
+            );
+            assert!(!item.target.exists());
+        }
+    }
+
+    fs::write(&item.target, copy).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&item.target)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let planned = super::plan(&from, &into, &record, Some(&deleted));
+    assert_eq!(planned[0].step, Step::Update);
+}
+
+/// The notes of what was deleted are read back as saved; none is no notes,
+/// and a file that can't be read or isn't one is an error, not empty.
+#[test]
+fn the_notes_of_deleted_copies_are_never_taken_as_empty() {
+    let dir = TempDir::new("deleted-notes");
+    let path = dir.0.join("claude-deleted.json");
+    assert_eq!(Deleted::load(&path).unwrap(), Deleted::default());
+    let deleted = Deleted {
+        conversations: [format!("C--work/{ID_B}.jsonl")].into(),
+    };
+    deleted.save(&path).unwrap();
+    assert_eq!(Deleted::load(&path).unwrap(), deleted);
+
+    for text in ["", "{half", "{}", "[]"] {
+        fs::write(&path, text).unwrap();
+        let error = Deleted::load(&path).unwrap_err().to_string();
+        assert!(error.contains("claude-deleted.json"), "{text:?}: {error}");
+    }
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(Deleted::load(&path).is_err());
+}
+
+/// What a delete may take: a transcript right inside a project folder of
+/// this config, named by its conversation id, and the real folder beside it.
+#[test]
+fn only_a_transcript_of_the_config_is_stored_there() {
+    let dir = TempDir::new("stored");
+    let config = dir.0.join("claude");
+    let text = lines(&[prompt("C:\\work", "Hello")]);
+    let path = write(&config, "C--work", ID_A, &text, Duration::ZERO);
+    let project = path.parent().unwrap().to_path_buf();
+    let found = Stored {
+        id: ID_A.into(),
+        key: format!("C--work/{ID_A}.jsonl"),
+        transcript: path.clone(),
+        folder: None,
+    };
+    assert_eq!(stored(&config, &[], &path), Some(found.clone()));
+    // Another spelling of the same file names the same one.
+    let spelled = project
+        .join("..")
+        .join("C--work")
+        .join(format!("{ID_A}.jsonl"));
+    assert_eq!(stored(&config, &[], &spelled), Some(found.clone()));
+    // What sits beside it goes with it only when it is a folder.
+    fs::write(project.join(ID_A), "a file").unwrap();
+    assert_eq!(stored(&config, &[], &path), Some(found.clone()));
+    fs::remove_file(project.join(ID_A)).unwrap();
+    fs::create_dir_all(project.join(ID_A).join("subagents")).unwrap();
+    assert_eq!(
+        stored(&config, &[], &path),
+        Some(Stored {
+            folder: Some(project.join(ID_A)),
+            ..found
+        })
+    );
+
+    let other = write(&dir.0.join("other"), "C--work", ID_A, &text, Duration::ZERO);
+    assert_eq!(stored(&config, &[], &other), None, "another config's");
+    let helper = write(&config, "C--work", "agent-a0", &text, Duration::ZERO);
+    assert_eq!(stored(&config, &[], &helper), None, "a helper's");
+    let deeper = write(&config, "C--work/sub", ID_B, &text, Duration::ZERO);
+    assert_eq!(
+        stored(&config, &[], &deeper),
+        None,
+        "not right inside a project"
+    );
+    let loose = config.join("projects").join(format!("{ID_B}.jsonl"));
+    fs::write(&loose, &text).unwrap();
+    assert_eq!(stored(&config, &[], &loose), None, "in no project folder");
+    assert_eq!(
+        stored(&config, &[], &project.join(format!("{ID_B}.jsonl"))),
+        None,
+        "gone"
+    );
+    let folder = project.join("6ca95ea6-d1ba-47f2-9222-ae9b240d6243.jsonl");
+    fs::create_dir_all(&folder).unwrap();
+    assert_eq!(stored(&config, &[], &folder), None, "not a file");
+}
+
+/// A link to the folder `to`, at `at`: a junction on Windows, which needs no
+/// rights.
+fn link_folder(to: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .args([at, to])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+    assert!(fs::read_dir(at).is_ok(), "the link leads to its folder");
+}
+
+/// A profile whose `projects`, project folder or whole config folder is a
+/// link holds nothing to delete: what is there is someone else's.
+#[test]
+fn nothing_is_stored_behind_a_linked_folder() {
+    let dir = TempDir::new("stored-linked");
+    let text = lines(&[prompt("/work", "Mine")]);
+    let own = dir.0.join("home").join(".claude");
+    let mine = write(&own, "-work", ID_A, &text, Duration::ZERO);
+    let seen = |config: &Path| {
+        let path = config
+            .join("projects")
+            .join("-work")
+            .join(mine.file_name().unwrap());
+        assert!(path.is_file(), "reached through the link");
+        stored(config, &[], &path)
+    };
+
+    let projects = dir.0.join("projects").join("claude");
+    fs::create_dir_all(&projects).unwrap();
+    link_folder(&own.join("projects"), &projects.join("projects"));
+    assert_eq!(seen(&projects), None, "projects");
+
+    let project = dir.0.join("project").join("claude");
+    fs::create_dir_all(project.join("projects")).unwrap();
+    link_folder(
+        mine.parent().unwrap(),
+        &project.join("projects").join("-work"),
+    );
+    assert_eq!(seen(&project), None, "a project folder");
+
+    let config = dir.0.join("config");
+    link_folder(&own, &config);
+    assert_eq!(seen(&config), None, "the config folder");
+}
+
+/// Nor is anything inside the user's own Claude folder, whatever leads
+/// there: here, a link above the config folder.
+#[test]
+fn nothing_of_the_user_s_own_claude_folder_is_stored() {
+    let dir = TempDir::new("stored-own");
+    let text = lines(&[prompt("/work", "Mine")]);
+    let own = dir.0.join("home").join(".claude");
+    let mine = write(&own.join("claude"), "-work", ID_A, &text, Duration::ZERO);
+    let profile = dir.0.join("profile");
+    link_folder(&own, &profile);
+    let config = profile.join("claude");
+    let path = config
+        .join("projects")
+        .join("-work")
+        .join(mine.file_name().unwrap());
+    assert!(stored(&config, &[], &path).is_some());
+    let gone = dir.0.join("gone");
+    assert!(stored(&config, std::slice::from_ref(&gone), &path).is_some());
+    assert_eq!(stored(&config, &[gone, own], &path), None);
+}
+
+/// Links are never followed into a delete: not a linked transcript, project
+/// folder or sibling folder.
+#[cfg(unix)]
+#[test]
+fn a_link_is_not_stored_in_the_config() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new("stored-links");
+    let config = dir.0.join("claude");
+    let text = lines(&[prompt("/work", "Hello")]);
+    let real = write(&config, "-work", ID_A, &text, Duration::ZERO);
+    let outside = write(&dir.0.join("out"), "-out", ID_B, &text, Duration::ZERO);
+    let project = real.parent().unwrap();
+
+    let linked = project.join(format!("{ID_B}.jsonl"));
+    symlink(&outside, &linked).unwrap();
+    assert_eq!(stored(&config, &[], &linked), None);
+    let folder = config.join("projects").join("-linked");
+    symlink(outside.parent().unwrap(), &folder).unwrap();
+    assert_eq!(
+        stored(&config, &[], &folder.join(format!("{ID_B}.jsonl"))),
+        None
+    );
+    symlink(outside.parent().unwrap(), project.join(ID_A)).unwrap();
+    assert_eq!(stored(&config, &[], &real).unwrap().folder, None);
 }

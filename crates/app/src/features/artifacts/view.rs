@@ -1,19 +1,20 @@
 //! Render: the list (each artifact a row: open on click, rename in place,
 //! delete after asking in the row, export, send to an agent), or one
-//! artifact at full size with its version picker over the page.
+//! artifact at full size with its version picker over the page. Either fills
+//! the tab's pane, which may be a narrow one beside another artifact.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gentle_core::genui::artifact::Meta;
 use gentle_core::sessions::relative_time;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Escape, Input};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{ArtifactsEvent, ArtifactsView, step, versions_newest_first};
+use super::{ArtifactsView, step, versions_newest_first};
 use crate::shared::button::ActionButton;
 use crate::shared::language;
 use crate::shared::ui;
@@ -23,14 +24,6 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
-
-fn close_button(cx: &mut Context<ArtifactsView>) -> ActionButton {
-    ActionButton::new("artifacts-close")
-        .ghost()
-        .xsmall()
-        .icon(Icon::new(IconName::X))
-        .on_click(cx.listener(|_, _, _, cx| cx.emit(ArtifactsEvent::Close)))
 }
 
 fn title(text: impl Into<SharedString>) -> Div {
@@ -90,35 +83,39 @@ impl ArtifactsView {
             .filter(|(id, ..)| *id == meta.id)
             .map(|(_, input, _)| input.clone());
         let asked = self.removing.as_deref() == Some(meta.id.as_str());
-        let name: AnyElement = match renaming {
-            Some(input) => ui::field()
-                .flex_1()
-                .min_w_0()
-                .h(rems(28. / 16.))
-                .border_color(ui::accent().opacity(0.6))
-                .child(Input::new(&input).appearance(false).xsmall())
-                .into_any_element(),
-            None => v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_0p5()
-                .child(
-                    div()
-                        .truncate()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(ui::fg())
-                        .child(meta.name.clone()),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_xs()
-                        .text_color(ui::muted())
-                        .child(Self::row_line(meta, now, cx)),
-                )
-                .into_any_element(),
-        };
+        let name: AnyElement =
+            match renaming {
+                Some(input) => ui::field()
+                    .flex_1()
+                    .min_w_0()
+                    .h(rems(28. / 16.))
+                    .border_color(ui::accent().opacity(0.6))
+                    .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                        this.finish_rename(false, window, cx)
+                    }))
+                    .child(Input::new(&input).appearance(false).xsmall())
+                    .into_any_element(),
+                None => v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ui::fg())
+                            .child(meta.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(ui::muted())
+                            .child(Self::row_line(meta, now, cx)),
+                    )
+                    .into_any_element(),
+            };
         let controls: AnyElement = if asked {
             let id = meta.id.clone();
             h_flex()
@@ -231,6 +228,43 @@ impl ArtifactsView {
             .child(controls)
     }
 
+    /// Where the artifacts are kept, and the way there.
+    fn render_folder(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let folder = self.folder()?.display().to_string();
+        Some(
+            h_flex()
+                .gap_2()
+                .px_1()
+                .min_w_0()
+                .text_xs()
+                .text_color(ui::muted())
+                .child(
+                    div()
+                        .flex_none()
+                        .child(language::text(cx, "artifacts.folder.label")),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "artifacts-folder".into())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(ui::mono())
+                        .text_size(ui::code_rems(11.))
+                        .child(folder),
+                )
+                .child(
+                    ActionButton::new("artifacts-open-folder")
+                        .debug_selector(|| "artifacts-open-folder".into())
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::FolderOpen))
+                        .label(language::text(cx, "artifacts.folder.open"))
+                        .on_click(cx.listener(|this, _, _, cx| this.open_folder(cx))),
+                ),
+        )
+    }
+
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let header = ui::screen_header()
             .child(
@@ -247,8 +281,7 @@ impl ArtifactsView {
                     .text_xs()
                     .text_color(ui::muted())
                     .child(language::text(cx, "artifacts.header.subtitle")),
-            )
-            .child(close_button(cx));
+            );
         let body: AnyElement = match &self.list {
             None => h_flex()
                 .px_1()
@@ -286,28 +319,34 @@ impl ArtifactsView {
                     .into_any_element()
             }
         };
-        let (backdrop, panel) = ui::workspace_screen(Some(760.));
-        backdrop
-            .occlude()
-            .child(ui::pop_in(
-                "artifacts-screen",
-                panel.w_full().max_w(rems(760. / 16.)).child(header).child(
-                    div()
-                        .id("artifacts-body")
-                        .flex_1()
-                        .min_h_0()
-                        .scroll_y()
-                        .child(
-                            v_flex()
-                                .gap_3()
-                                .px_6()
-                                .py_5()
-                                .child(body)
-                                .children(self.render_notice()),
-                        ),
-                ),
-            ))
+        self.render_root()
+            .debug_selector(|| "artifacts-list".into())
+            .child(header)
+            .child(
+                div()
+                    .id("artifacts-body")
+                    .flex_1()
+                    .min_h_0()
+                    .scroll_y()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .max_w(rems(760. / 16.))
+                            .mx_auto()
+                            .gap_3()
+                            .px_5()
+                            .py_4()
+                            .children(self.render_notice())
+                            .child(body)
+                            .children(self.render_folder(cx)),
+                    ),
+            )
             .into_any_element()
+    }
+
+    /// The pane, filled.
+    fn render_root(&self) -> Div {
+        v_flex().track_focus(&self.focus).size_full().min_h_0()
     }
 
     fn render_open(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -360,9 +399,14 @@ impl ArtifactsView {
             );
         let export = meta.clone();
         let send = meta.id.clone();
-        let header = ui::screen_header()
+        let shown = h_flex()
+            .flex_1()
+            // Below this the actions go on a line of their own.
+            .min_w(rems(220. / 16.))
+            .gap_3()
             .child(
                 ActionButton::new("artifacts-back")
+                    .debug_selector(|| "artifacts-back".into())
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::ArrowLeft))
@@ -379,14 +423,18 @@ impl ArtifactsView {
                     .text_color(ui::fg())
                     .child(meta.name.clone()),
             )
-            .child(picker)
-            .when(number == latest, |d| {
-                d.child(ui::chip(
-                    language::text(cx, "artifacts.version.latest"),
-                    ui::info(),
-                ))
-            })
-            .child(div().flex_1())
+            // Nothing to pick from until it is read.
+            .when(!meta.versions.is_empty(), |d| {
+                d.child(picker).when(number == latest, |d| {
+                    d.child(
+                        ui::chip(language::text(cx, "artifacts.version.latest"), ui::info())
+                            .flex_none(),
+                    )
+                })
+            });
+        let actions = h_flex()
+            .flex_none()
+            .gap_2()
             .when(number != latest, |d| {
                 d.child(
                     ActionButton::new("artifacts-restore")
@@ -409,13 +457,18 @@ impl ArtifactsView {
             )
             .child(
                 ActionButton::new("artifacts-open-send")
+                    .debug_selector(|| "artifacts-open-send".into())
                     .secondary()
                     .small()
                     .icon(Icon::new(IconName::Send))
                     .label(language::text(cx, "artifacts.action.send"))
                     .on_click(cx.listener(move |this, _, _, cx| this.send(send.clone(), cx))),
-            )
-            .child(close_button(cx));
+            );
+        let header = ui::screen_header()
+            .flex_wrap()
+            .gap_y_1()
+            .child(shown)
+            .child(actions);
         let page: AnyElement = match &open.page {
             Some(page) => page.clone().into_any_element(),
             None => h_flex()
@@ -428,19 +481,14 @@ impl ArtifactsView {
                 .child(language::text(cx, "artifacts.open.loading"))
                 .into_any_element(),
         };
-        let (backdrop, panel) = ui::workspace_screen(None);
-        backdrop
-            .occlude()
-            .child(ui::pop_in(
-                "artifacts-open-screen",
-                panel
-                    .child(header)
-                    .children(
-                        self.render_notice()
-                            .map(|notice| div().px_5().pt_2().child(notice)),
-                    )
-                    .child(div().flex_1().min_h_0().p_2().child(page)),
-            ))
+        self.render_root()
+            .debug_selector(|| "artifacts-page".into())
+            .child(header)
+            .children(
+                self.render_notice()
+                    .map(|notice| div().px_5().pt_2().child(notice)),
+            )
+            .child(div().flex_1().min_h_0().p_2().child(page))
             .into_any_element()
     }
 }

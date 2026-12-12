@@ -1242,6 +1242,7 @@ pub(super) fn chip_popover(
             })
         })
         .content(move |_, window, cx| {
+            crate::features::genui::popover_over_pages(window, cx);
             // The card never outgrows the window: the list yields first,
             // the header and footer stay.
             let card_max = window.viewport_size().height * 0.6;

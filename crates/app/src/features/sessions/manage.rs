@@ -3,7 +3,9 @@
 //! a rename appends Pi's `session_info` entry to the file, or goes through
 //! `set_session_name` when a tab here runs that session; a delete moves the
 //! file to the system's trash once no tab shows it and no Gentle Shell runs
-//! it. The file work runs off the UI thread.
+//! it. A Claude Code conversation is only deleted here (Claude Code names
+//! its own); [`super::delete`] holds what both deletes share. The file work
+//! runs off the UI thread.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead as _, BufReader, Read as _, Seek as _, SeekFrom, Write as _};
@@ -12,14 +14,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gentle_core::sessions::SessionSummary;
 use gentle_core::sessions::manage::{self, DeleteBlocker, Publisher};
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
+use super::delete::{self, DeleteError, Saved, Trash};
 use super::discovery::find_session;
 use super::view::{Row, Target, same_file};
-use super::{Renaming, RowKey, SessionsEvent, SessionsView, Source};
+use super::{Listing, Renaming, RowKey, SessionsEvent, SessionsView};
+use crate::features::claude_profile::Profile;
+use crate::features::session::InUse;
 use crate::shared::language;
 
 /// Why a name could not be written.
@@ -36,13 +39,6 @@ impl From<io::Error> for RenameError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
-}
-
-/// Why a session was not deleted.
-#[derive(Debug)]
-pub(super) enum DeleteError {
-    Blocked(DeleteBlocker),
-    Trash(String),
 }
 
 /// An entry id like Pi's (`randomUUID().slice(0, 8)`): 8 hex characters.
@@ -103,7 +99,7 @@ pub(super) fn append_name(path: &Path, name: &str) -> Result<(), RenameError> {
 }
 
 /// Whether `pid` is a process of this computer that still runs.
-fn process_exists(pid: u32) -> bool {
+pub(super) fn process_exists(pid: u32) -> bool {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
     let pid = Pid::from_u32(pid);
@@ -112,13 +108,17 @@ fn process_exists(pid: u32) -> bool {
     system.process(pid).is_some()
 }
 
-/// The publishers of the live Gentle Shell desktop snapshots for session
-/// `id` under the agent home: one per Gentle Shell that runs it, in a
-/// terminal or in an app (`<agent>/desktop/sessions/*.json`).
-fn publishers(agent: &Path, id: &str) -> Vec<Publisher> {
+/// Who says in the files of `dir` (one `*.json` per process) that it runs a
+/// session, as `publisher` reads one file: the live Gentle Shells' desktop
+/// snapshots (`<agent>/desktop/sessions`), one per Gentle Shell in a terminal
+/// or in an app, or Claude Code's processes (`<config>/sessions`).
+pub(super) fn publishers(
+    dir: &Path,
+    publisher: impl Fn(&str) -> Option<Publisher>,
+) -> Vec<Publisher> {
     /// Gentle Shell's own bound for a snapshot it would sweep.
     const MAX_SNAPSHOT_BYTES: u64 = 2 * 1024 * 1024;
-    let Ok(entries) = std::fs::read_dir(agent.join("desktop").join("sessions")) else {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     entries
@@ -129,39 +129,49 @@ fn publishers(agent: &Path, id: &str) -> Vec<Publisher> {
             std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX_SNAPSHOT_BYTES)
         })
         .filter_map(|path| std::fs::read_to_string(path).ok())
-        .filter_map(|text| manage::feed_publisher(&text, id))
+        .filter_map(|text| publisher(&text))
         .collect()
 }
 
+/// Whether one of `open` is the conversation file `path`.
+pub(super) fn shown(open: &[InUse], path: &Path) -> bool {
+    open.iter()
+        .any(|used| matches!(used, InUse::File(file) if same_file(file, path)))
+}
+
 /// What stops `session` from being deleted now: a tab of this window that
-/// shows it (`open`, the tabs' conversation files), or a Gentle Shell that
+/// shows it (`open`, what the tabs use), or a Gentle Shell that
 /// runs it. A snapshot's pid proves its Gentle Shell gone only when agents
 /// run on this computer (`local_pids`): a WSL distro's or a VM's pids are
 /// not this computer's. Blocking: call off the UI thread.
 pub(super) fn delete_blocker(
     session: &SessionSummary,
-    open: &[PathBuf],
+    open: &[InUse],
     agent: &Path,
     local_pids: bool,
 ) -> Option<DeleteBlocker> {
-    let open_in_tab = open.iter().any(|file| same_file(file, &session.path));
-    manage::delete_blocker(open_in_tab, &publishers(agent, &session.id), |pid| {
+    let open_in_tab = shown(open, &session.path);
+    let running = publishers(&agent.join("desktop").join("sessions"), |text| {
+        manage::feed_publisher(text, &session.id)
+    });
+    manage::delete_blocker(open_in_tab, &running, |pid| {
         local_pids && !process_exists(pid)
     })
 }
 
-/// Move `session`'s file to the trash, checking the guard again right
+/// Move `session`'s file to `trash`, checking the guard again right
 /// before. Blocking: call off the UI thread.
 pub(super) fn trash_session(
     session: &SessionSummary,
-    open: &[PathBuf],
+    open: &[InUse],
     agent: &Path,
     local_pids: bool,
+    trash: &Trash,
 ) -> Result<(), DeleteError> {
     if let Some(blocker) = delete_blocker(session, open, agent, local_pids) {
         return Err(DeleteError::Blocked(blocker));
     }
-    crate::platform::trash::move_to_trash(&session.path).map_err(DeleteError::Trash)
+    trash(&session.path).map_err(DeleteError::Trash)
 }
 
 /// The listed session's file: its own for a file row, found by id for one
@@ -170,14 +180,25 @@ fn locate(target: Target, agent: &Path) -> Option<SessionSummary> {
     match target {
         Target::File(session) => Some(*session),
         Target::Shell(entry) => find_session(agent, &entry.id),
-        // Claude Code's conversations are not renamed or deleted here.
+        // Claude Code's conversations are not renamed here.
         Target::Claude(_) => None,
     }
 }
 
+/// What deleting the listed `target` deletes; `None` when its file is gone.
+/// A Claude Code conversation is the listed `profile`'s. Blocking: call off
+/// the UI thread.
+fn saved(target: Target, agent: &Path, profile: Option<Profile>) -> Option<Saved> {
+    let saved = match target {
+        Target::Claude(conversation) => Saved::claude_in(profile?, &conversation.path)?,
+        target => return locate(target, agent).map(|session| Saved::Gentle(Box::new(session))),
+    };
+    saved.exists().then_some(saved)
+}
+
 /// Whether agents run on this computer, where a snapshot's pid can be
 /// looked up.
-fn local_pids() -> bool {
+pub(super) fn local_pids() -> bool {
     crate::features::backend::saved() == gentle_core::backend::Backend::Local
 }
 
@@ -194,8 +215,9 @@ impl SessionsView {
         true
     }
 
-    fn open_files(&self) -> Vec<PathBuf> {
-        self.open_tabs.iter().map(|tab| tab.file.clone()).collect()
+    /// What the tabs of the window use.
+    fn in_use(&self) -> Vec<InUse> {
+        self.open_tabs.iter().map(|tab| tab.uses.clone()).collect()
     }
 
     /// The name field of `row`, when its name is being edited.
@@ -290,7 +312,7 @@ impl SessionsView {
     fn rename(&mut self, target: Target, name: String, cx: &mut Context<Self>) {
         let key = target.key();
         let agent = pi_rpc::resolve_homes().agent;
-        let open = self.open_files();
+        let open = self.in_use();
         self._manage = cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
@@ -298,6 +320,10 @@ impl SessionsView {
                     let session = locate(target, &agent)?;
                     let shown: Vec<PathBuf> = open
                         .into_iter()
+                        .filter_map(|used| match used {
+                            InUse::File(file) => Some(file),
+                            InUse::Claude { .. } => None,
+                        })
                         .filter(|file| same_file(file, &session.path))
                         .collect();
                     Some((session.path, shown))
@@ -384,21 +410,25 @@ impl SessionsView {
         self.error = None;
         let target = target.clone();
         let agent = pi_rpc::resolve_homes().agent;
-        let open = self.open_files();
+        let profile = self.claude.profile.clone();
+        let open = self.in_use();
         self._manage = cx.spawn_in(window, async move |this, cx| {
             let checked = cx
                 .background_executor()
                 .spawn(async move {
-                    let session = locate(target, &agent)?;
-                    let blocker = delete_blocker(&session, &open, &agent, local_pids());
-                    Some((session, blocker))
+                    let saved = saved(target, &agent, profile)?;
+                    let blocker = saved.blocker(&open);
+                    Some((saved, blocker))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match checked {
                     None => this.error = Some(language::text(cx, "sessions.error.missing")),
-                    Some((_, Some(blocker))) => this.error = Some(blocked(blocker, &title, cx)),
-                    Some((session, None)) => this.confirm_delete(session, title, window, cx),
+                    Some((saved, Some(blocker))) => {
+                        let error = DeleteError::Blocked(blocker);
+                        this.error = Some(saved.failure(&error, &title, cx))
+                    }
+                    Some((saved, None)) => this.confirm_delete(saved, title, window, cx),
                 }
                 cx.notify();
             });
@@ -407,81 +437,61 @@ impl SessionsView {
 
     fn confirm_delete(
         &mut self,
-        session: SessionSummary,
+        saved: Saved,
         title: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let heading = format!(
-            "{} \u{201c}{title}\u{201d}?",
-            language::text(cx, "sessions.delete.title_prefix")
-        );
-        let description = language::text(cx, "sessions.delete.why");
-        let ok = language::text(cx, "sessions.delete.ok");
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (this, session, title) = (this.clone(), session.clone(), title.clone());
-            alert
-                .title(heading.clone())
-                .description(description.clone())
-                .ok_text(ok.clone())
-                .ok_variant(ButtonVariant::Danger)
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    let (session, title) = (session.clone(), title.clone());
-                    let _ = this.update(cx, |this, cx| this.delete(session, title, cx));
-                    true
-                })
+        let (asked, name) = (saved.clone(), title.clone());
+        asked.confirm(&name, false, window, cx, move |_, cx| {
+            let (saved, title) = (saved.clone(), title.clone());
+            let _ = this.update(cx, |this, cx| this.delete(saved, title, cx));
         });
     }
 
-    fn delete(&mut self, session: SessionSummary, title: String, cx: &mut Context<Self>) {
-        let agent = pi_rpc::resolve_homes().agent;
-        let open = self.open_files();
+    fn delete(&mut self, saved: Saved, title: String, cx: &mut Context<Self>) {
+        let open = self.in_use();
+        let trash = delete::trash(cx);
         self._manage = cx.spawn(async move |this, cx| {
-            let path = session.path.clone();
-            let id = session.id.clone();
-            let result = cx
+            let (saved, result) = cx
                 .background_executor()
-                .spawn(async move { trash_session(&session, &open, &agent, local_pids()) })
+                .spawn(async move {
+                    let result = saved.delete(&open, &trash);
+                    (saved, result)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(()) => this.deleted(&path, &id),
-                    Err(DeleteError::Blocked(blocker)) => {
-                        this.error = Some(blocked(blocker, &title, cx))
+                    Ok(left) => {
+                        this.deleted(&saved, cx);
+                        if let Some(left) = left {
+                            this.error = Some(delete::left_text(&left, &title, cx));
+                        }
                     }
-                    Err(DeleteError::Trash(error)) => {
-                        this.error = Some(format!(
-                            "{} \u{201c}{title}\u{201d} {}: {error}",
-                            language::text(cx, "sessions.delete.failed_prefix"),
-                            language::text(cx, "sessions.delete.failed_suffix")
-                        ))
-                    }
+                    Err(error) => this.error = Some(saved.failure(&error, &title, cx)),
                 }
                 cx.notify();
             });
         });
     }
 
-    /// Drop the deleted session's row, from either source.
-    fn deleted(&mut self, path: &Path, id: &str) {
-        match self.source {
-            Source::Shell => self.entries.retain(|entry| entry.id != id),
-            Source::Undecided | Source::Files | Source::Unserved => {
-                self.sessions.retain(|session| session.path != path)
+    /// Drop the deleted conversation's row, from whichever source listed it.
+    fn deleted(&mut self, saved: &Saved, cx: &mut Context<Self>) {
+        match saved {
+            Saved::Gentle(_) => {
+                self.entries.retain(|entry| entry.id != saved.id());
+                self.sessions.retain(|session| session.path != saved.path());
+            }
+            Saved::Claude { path, .. } => {
+                self.claude.conversations.retain(|c| &c.path != path);
+                // What an import would bring may have counted it.
+                if self.listing == Listing::Claude {
+                    self.reload_claude(cx);
+                }
             }
         }
     }
-}
-
-/// What a blocked delete says.
-fn blocked(blocker: DeleteBlocker, title: &str, cx: &App) -> String {
-    let suffix = match blocker {
-        DeleteBlocker::OpenInTab => "sessions.delete.open_in_tab",
-        DeleteBlocker::Running => "sessions.delete.running",
-    };
-    format!("\u{201c}{title}\u{201d} {}", language::text(cx, suffix))
 }
 
 fn rename_error(error: &RenameError, cx: &App) -> String {
