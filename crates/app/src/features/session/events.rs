@@ -812,6 +812,7 @@ impl SessionView {
                 cx.notify();
             }
             DiagramEvent::OpenWeb(url) => cx.emit(SessionEvent::OpenWeb(url.clone())),
+            DiagramEvent::OpenArtifact(id) => cx.emit(SessionEvent::OpenArtifact(id.clone())),
             DiagramEvent::Pin(on) => {
                 let (id, session) = (surface.id(cx), self.session_file());
                 self.genui.pin(&id, *on, session.as_deref(), cx);

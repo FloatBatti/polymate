@@ -131,6 +131,7 @@ pub(super) fn review_chip(
             on_open(*open, window, cx);
         })
         .content(move |_, window, cx| {
+            crate::features::genui::popover_over_pages(window, cx);
             // ↑/↓ move between the rows, Enter presses the highlighted
             // row's button, as a click.
             let keys = ui::PopoverKeys::new("review-mode-keys", 0, window, cx);

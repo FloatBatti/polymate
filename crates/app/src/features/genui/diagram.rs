@@ -39,6 +39,8 @@ pub enum DiagramEvent {
     Collapse,
     /// Open this http(s) URL in the in-app browser (the user confirmed).
     OpenWeb(String),
+    /// Open this artifact (its id) in a tab of its own.
+    OpenArtifact(String),
     /// Pin the surface to the conversation's side panel (`false`: unpin).
     Pin(bool),
     /// Run this `/gentle-ui:event …` request (not an edit: no `sent` or

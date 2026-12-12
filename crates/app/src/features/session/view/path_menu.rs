@@ -532,6 +532,16 @@ impl SessionView {
         true
     }
 
+    /// Whether the `@` menu is up (it opens over what is above the composer).
+    pub(in crate::features::session) fn path_menu_open(&self, cx: &App) -> bool {
+        let state = self.composer.read(cx);
+        let text = state.value().to_string();
+        mention_at(&text, state.cursor()).is_some_and(|mention| {
+            self.path_menu.dismissed.as_deref() != Some(text.as_str())
+                && !self.path_rows(&mention.query).is_empty()
+        })
+    }
+
     /// The `@` menu: the files the reference under the caret matches, drawn
     /// over the composer.
     pub(super) fn render_path_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

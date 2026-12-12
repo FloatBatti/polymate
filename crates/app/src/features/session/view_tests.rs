@@ -73,6 +73,44 @@ fn tab_in(
     })
 }
 
+/// A page the agent drew is above everything the app draws: it hides while a
+/// popover of the composer is open over it, and only then.
+#[gpui::test]
+fn the_composer_s_popovers_hide_web_pages(cx: &mut TestAppContext) {
+    use crate::features::browser::popovers_open;
+    use crate::features::genui::popover_open;
+    let (view, cx) = tab(cx);
+    let drawn = |cx: &mut VisualTestContext| {
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                let _ = window.draw(cx);
+            });
+        }
+        cx.run_until_parked();
+        // The window's other pages (a browser card, Tower) are not under it.
+        assert!(cx.update(|_, cx| !popovers_open(cx)));
+        cx.update(|_, cx| popover_open(cx))
+    };
+    assert!(!drawn(cx));
+    type Set = fn(&mut SessionView, bool, &mut Window, &mut Context<SessionView>);
+    let pickers: [(&str, Set); 2] = [
+        ("model", |view, open, window, cx| {
+            view.set_model_picker(open, window, cx)
+        }),
+        ("context", |view, open, _, _| {
+            view.usage.context_details_open = open
+        }),
+    ];
+    for (name, set) in pickers {
+        view.update_in(cx, |view, window, cx| set(view, true, window, cx));
+        assert!(drawn(cx), "{name} open");
+        view.update_in(cx, |view, window, cx| set(view, false, window, cx));
+        assert!(!drawn(cx), "{name} closed");
+    }
+}
+
 /// The same tab in a window with the app's root, so a warning it raises is
 /// shown (and can be counted): [`warnings`].
 fn rooted_tab(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext) {

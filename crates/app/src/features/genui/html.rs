@@ -126,7 +126,7 @@ pub struct HtmlView {
     storage_busy: bool,
     /// Saves as an artifact running (storage calls wait for them).
     keeping: u32,
-    /// Shown by the Artifacts screen: no conversation behind the page.
+    /// Shown by an Artifacts tab: no conversation behind the page.
     standalone: bool,
     /// The last save as an artifact: its name, or why it failed.
     kept: Option<Result<String, String>>,
@@ -153,22 +153,41 @@ impl HtmlView {
         view
     }
 
-    /// Version `number` of an artifact, for the Artifacts screen: the page
+    /// Version `number` of an artifact, for an Artifacts tab: the page
     /// with the artifact's data, and no conversation to send to. It never
     /// saves a version: the spec's `artifact` name may be an old one.
     pub fn artifact(meta: &Meta, number: u32, spec: Value, cx: &mut Context<Self>) -> Self {
-        let snapshot = Snapshot {
+        let snapshot = Self::artifact_snapshot(meta, number, spec);
+        Self::build(&snapshot, Some(meta.id.clone()), cx)
+    }
+
+    /// `spec` is what the version this page shows ([`Self::artifact`]) holds
+    /// now: when the agent wrote it again, its new data reaches the running
+    /// page as in a panel ([`Self::set_snapshot`]).
+    pub fn refresh_artifact(
+        &mut self,
+        meta: &Meta,
+        number: u32,
+        spec: Value,
+        cx: &mut Context<Self>,
+    ) {
+        if spec != self.spec_value {
+            self.set_snapshot(&Self::artifact_snapshot(meta, number, spec), true, cx);
+        }
+    }
+
+    fn artifact_snapshot(meta: &Meta, number: u32, spec: Value) -> Snapshot {
+        Snapshot {
             id: format!("artifact-{}", meta.id),
             version: u64::from(number),
             kind: "html".into(),
             title: meta.name.clone(),
             spec,
             closed: false,
-        };
-        Self::build(&snapshot, Some(meta.id.clone()), cx)
+        }
     }
 
-    /// The view, kept as nothing yet; `standalone` (the Artifacts screen)
+    /// The view, kept as nothing yet; `standalone` (an Artifacts tab)
     /// shows that artifact's page.
     fn build(snapshot: &Snapshot, standalone: Option<String>, cx: &mut Context<Self>) -> Self {
         let (ipc, inbox) = async_channel::unbounded::<String>();
@@ -282,6 +301,7 @@ impl HtmlView {
                     (saved, gone)
                 })
                 .await;
+            let kept = matches!(saved, Ok(Some(_)));
             let _ = this.update(cx, |view, cx| {
                 view.keeping -= 1;
                 match saved {
@@ -302,6 +322,10 @@ impl HtmlView {
                 view.pump_storage(cx);
                 cx.notify();
             });
+            // The page is kept whatever became of this panel meanwhile.
+            if kept {
+                cx.update(super::artifacts::changed);
+            }
         })
         .detach();
     }
@@ -388,7 +412,7 @@ impl HtmlView {
     }
 
     /// The page hears its storage call failed, and so does the user: in
-    /// the Artifacts screen's notice, or the header's chip.
+    /// the Artifacts tab's notice, or the header's chip.
     fn storage_failed(&mut self, id: &Value, why: &str, cx: &mut Context<Self>) {
         self.post(&apps::error(id, apps::DENIED, why), cx);
         if self.standalone {
@@ -698,6 +722,20 @@ impl HtmlView {
         }
     }
 
+    /// The live page: which web view runs it, whether it is hidden, and how
+    /// many times it was loaded.
+    #[cfg(test)]
+    pub(crate) fn page_state(&self, cx: &App) -> Option<(EntityId, bool, u64)> {
+        let live = self.live.as_ref()?;
+        Some((live.entity_id(), live.read(cx).is_covered(), self.loads))
+    }
+
+    /// The data the page is given.
+    #[cfg(test)]
+    pub(crate) fn page_data(&self) -> Option<&Value> {
+        self.spec.as_ref().map(|spec| &spec.data)
+    }
+
     /// Post a JSON-RPC message to the page (through the relay document).
     fn post(&self, message: &Value, cx: &App) {
         if let Some(live) = &self.live {
@@ -970,9 +1008,13 @@ impl HtmlView {
     }
 
     /// "12 KiB · isolated" or the origins the page may reach.
-    fn reach(&self) -> (IconName, Hsla, String) {
+    fn reach(&self, cx: &App) -> (IconName, Hsla, String) {
         let Some(spec) = &self.spec else {
-            return (IconName::CircleAlert, ui::danger(), "can't be shown".into());
+            return (
+                IconName::CircleAlert,
+                ui::danger(),
+                language::text(cx, "genui.html.unshowable"),
+            );
         };
         let mut origins: Vec<&str> = spec
             .csp
@@ -988,13 +1030,17 @@ impl HtmlView {
             (
                 IconName::ShieldCheck,
                 ui::success(),
-                "isolated · no network".into(),
+                language::text(cx, "genui.html.isolated"),
             )
         } else {
             (
                 IconName::Globe,
                 ui::warning(),
-                format!("may reach {}", origins.join(", ")),
+                format!(
+                    "{} {}",
+                    language::text(cx, "genui.html.may_reach"),
+                    origins.join(", ")
+                ),
             )
         }
     }
@@ -1060,8 +1106,8 @@ impl Render for HtmlView {
 }
 
 impl HtmlView {
-    fn title_row(&self) -> Div {
-        let (icon, color, reach) = self.reach();
+    fn title_row(&self, cx: &App) -> Div {
+        let (icon, color, reach) = self.reach(cx);
         h_flex()
             .gap_2()
             .min_w_0()
@@ -1092,14 +1138,16 @@ impl HtmlView {
     /// The card in the conversation: what the page is and a way in.
     fn render_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let note = match (&self.error, &self.send) {
-            (Some(error), _) => (ui::danger(), error.lines().next().unwrap_or_default().to_string()),
-            (None, SendState::Sent) => (ui::success(), "Your message from the page reached the agent".into()),
-            (None, SendState::Failed(error)) => (ui::danger(), error.clone()),
-            _ => (
-                ui::faint(),
-                "An interactive page from the agent. Open it to use it; what you do there can reach the agent."
-                    .into(),
+            (Some(error), _) => (
+                ui::danger(),
+                error.lines().next().unwrap_or_default().to_string(),
             ),
+            (None, SendState::Sent) => (
+                ui::success(),
+                language::text(cx, "genui.html.message_reached"),
+            ),
+            (None, SendState::Failed(error)) => (ui::danger(), error.clone()),
+            _ => (ui::faint(), language::text(cx, "genui.html.card_note")),
         };
         v_flex()
             .id("genui-html-card")
@@ -1118,7 +1166,7 @@ impl HtmlView {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(self.title_row().flex_1())
+                    .child(self.title_row(cx).flex_1())
                     .child(
                         div()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1130,7 +1178,7 @@ impl HtmlView {
                                 .primary()
                                 .xsmall()
                                 .icon(Icon::new(IconName::Maximize2))
-                                .label("Open")
+                                .label(language::text(cx, "genui.html.open"))
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     cx.stop_propagation();
                                     cx.emit(DiagramEvent::Expand);
@@ -1154,7 +1202,7 @@ impl HtmlView {
             .py_1p5()
             .gap_2()
             .min_w_0()
-            .child(self.title_row().flex_1())
+            .child(self.title_row(cx).flex_1())
             .child(self.render_kept(cx))
             .child(super::share::tools(&self.env, "html", Self::source, cx))
             .child(
@@ -1163,7 +1211,7 @@ impl HtmlView {
                     .xsmall()
                     .text_color(ui::muted())
                     .icon(Icon::new(IconName::Minimize2))
-                    .tooltip("Back to the conversation")
+                    .tooltip(language::text(cx, "genui.panel.back_to_conversation"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DiagramEvent::Collapse))),
             )
     }
@@ -1239,7 +1287,9 @@ impl HtmlView {
             .into_any_element();
         }
         match (&self.artifact, &self.kept) {
-            (Some(_), kept) => {
+            (Some(id), kept) => {
+                let id = id.clone();
+                let tip = language::text(cx, "genui.artifact.open_tab");
                 let name = match kept {
                     Some(Ok(name)) => name.clone(),
                     _ => self.display_title().to_string(),
@@ -1247,6 +1297,16 @@ impl HtmlView {
                 ui::chip(
                     format!("{} · {name}", language::text(cx, "genui.artifact.chip")),
                     ui::success(),
+                )
+                .id("genui-html-artifact")
+                .debug_selector(|| "genui-html-artifact".into())
+                .cursor_pointer()
+                .hover(|d| d.opacity(0.8))
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+                .on_click(
+                    cx.listener(move |_, _, _, cx| cx.emit(DiagramEvent::OpenArtifact(id.clone()))),
                 )
                 .into_any_element()
             }
@@ -1277,7 +1337,7 @@ impl HtmlView {
                 div()
                     .text_size(rems(13. / 16.))
                     .text_color(ui::fg())
-                    .child("The page wants to open a link"),
+                    .child(language::text(cx, "genui.html.link_asked")),
             )
             .child(
                 div()
@@ -1299,7 +1359,7 @@ impl HtmlView {
                         ActionButton::new("genui-html-link-cancel")
                             .secondary()
                             .small()
-                            .label("Cancel")
+                            .label(language::text(cx, "genui.html.link_cancel"))
                             .on_click(cx.listener(|this, _, _, cx| this.answer_link(false, cx))),
                     )
                     .child(
@@ -1307,7 +1367,7 @@ impl HtmlView {
                             .primary()
                             .small()
                             .icon(Icon::new(IconName::Globe))
-                            .label("Open in the browser card")
+                            .label(language::text(cx, "genui.html.link_open"))
                             .on_click(cx.listener(|this, _, _, cx| this.answer_link(true, cx))),
                     ),
             )
@@ -1324,11 +1384,11 @@ impl HtmlView {
             SendState::Sending { .. } => footer
                 .text_color(ui::muted())
                 .child(ui::spinner(Size::XSmall, ui::info()))
-                .child("Sending the page's message to the agent…"),
+                .child(language::text(cx, "genui.html.sending")),
             SendState::Sent => footer
                 .text_color(ui::success())
                 .child(Icon::new(IconName::CircleCheck).xsmall())
-                .child("Sent to the agent"),
+                .child(language::text(cx, "genui.panel.sent")),
             SendState::Failed(error) => footer
                 .text_color(ui::danger())
                 .child(Icon::new(IconName::CircleAlert).xsmall())
@@ -1339,7 +1399,7 @@ impl HtmlView {
                             ActionButton::new("genui-html-discard")
                                 .secondary()
                                 .xsmall()
-                                .label("Discard")
+                                .label(language::text(cx, "genui.panel.discard"))
                                 .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
                         )
                         .child(
@@ -1347,7 +1407,7 @@ impl HtmlView {
                                 .primary()
                                 .xsmall()
                                 .icon(Icon::new(IconName::RefreshCw))
-                                .label("Retry")
+                                .label(language::text(cx, "genui.panel.retry"))
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                         )
                 }),
@@ -1356,7 +1416,7 @@ impl HtmlView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child("Runs isolated from your files and the app · messages from the page go to the agent"),
+                    .child(language::text(cx, "genui.html.footer")),
             ),
         }
     }
@@ -1423,7 +1483,7 @@ mod tests {
             .clone()
     }
 
-    /// The Artifacts screen opens an artifact whose page still names it by
+    /// An Artifacts tab opens an artifact whose page still names it by
     /// a name it no longer has: no other artifact is made, and the page's
     /// data goes to the one opened.
     #[gpui_kit::test]
@@ -1472,7 +1532,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
-    /// A storage call on a deleted artifact fails, the Artifacts screen
+    /// A storage call on a deleted artifact fails, the Artifacts tab
     /// hears it, and the artifact isn't made again.
     #[gpui_kit::test]
     fn a_failed_write_reaches_the_artifacts_screen(cx: &mut TestAppContext) {
@@ -1563,6 +1623,30 @@ mod tests {
         set(&view, "rent", "900", cx);
         cx.run_until_parked();
         assert_eq!(stored(&data, &id, "rent"), "900");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A panel closed while its page is being saved: the save is done, so
+    /// every view of the artifacts still hears of it.
+    #[gpui_kit::test]
+    fn a_save_is_told_even_when_its_panel_closed(cx: &mut TestAppContext) {
+        let data = data_dir(cx, "closed-panel");
+        let told = Rc::new(RefCell::new(0));
+        let count = told.clone();
+        cx.update(|cx| {
+            cx.observe_global::<artifacts::Changes>(move |_| *count.borrow_mut() += 1)
+                .detach()
+        });
+        let named = json!({"html": "<p>budget</p>", "artifact": "Budget"});
+        let first = snapshot("budget", "Budget", named);
+        let view = cx.update(|cx| cx.new(|cx| HtmlView::new(&first, cx)));
+        while artifacts::list(&data).is_empty() {
+            assert!(cx.executor().tick(), "the page was never saved");
+        }
+        assert_eq!(*told.borrow(), 0, "closed before the panel heard of it");
+        cx.update(|_| drop(view));
+        cx.run_until_parked();
+        assert_eq!(*told.borrow(), 1);
         let _ = std::fs::remove_dir_all(&data);
     }
 

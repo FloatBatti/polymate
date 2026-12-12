@@ -434,6 +434,7 @@ impl Workspace {
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .child(
                         title_button("new-tab", IconName::Plus)
+                            .debug_selector(|| "new-tab".into())
                             .tooltip(ui::with_action_keys(
                                 &language::text(cx, "workspace.tabs.new"),
                                 &NewTab,
@@ -1114,7 +1115,7 @@ pub(super) fn title_button(id: &'static str, icon: IconName) -> ActionButton {
 }
 
 /// The new-tab menu (Agent on Gentle Shell, Agent on Claude Code, Terminal,
-/// Canvas, Tower), shared by the title bar's + and the vertical navigator's.
+/// Canvas, Artifacts, Tower), shared by the title bar's + and the vertical navigator's.
 pub(super) fn new_tab_menu(
     menu: PopupMenu,
     weak: WeakEntity<Workspace>,
@@ -1126,8 +1127,14 @@ pub(super) fn new_tab_menu(
             menu_row(icon, label.clone(), detail.clone(), keys.clone())
         })
     };
-    let (agent, claude, terminal, canvas, tower) =
-        (weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak);
+    let (agent, claude, terminal, canvas, artifacts, tower) = (
+        weak.clone(),
+        weak.clone(),
+        weak.clone(),
+        weak.clone(),
+        weak.clone(),
+        weak,
+    );
     row_menu(menu, 260., window)
         .item(
             item(
@@ -1180,6 +1187,17 @@ pub(super) fn new_tab_menu(
                 let _ = canvas.update(cx, |this, cx| {
                     this.on_new_canvas_tab(&NewCanvasTab, window, cx)
                 });
+            }),
+        )
+        .item(
+            item(
+                PaneKind::Artifacts.icon(),
+                language::text(cx, "workspace.new_tab.artifacts"),
+                language::text(cx, "workspace.new_tab.artifacts_why"),
+                None,
+            )
+            .on_click(move |_, window, cx| {
+                let _ = artifacts.update(cx, |this, cx| this.open_artifacts(window, cx));
             }),
         )
         .item(
