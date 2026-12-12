@@ -3632,6 +3632,7 @@
   "sessions.delete.title_prefix": "¿Eliminar la sesión",
   "sessions.delete.why": "Se mueve a la papelera, donde aún puedes recuperarla. Gentle Shell deja de listarla, aquí y en /resume de la terminal.",
   "sessions.delete.ok": "Mover a la papelera",
+  "sessions.delete.cancel": "Cancelar",
   "sessions.delete.open_in_tab": "está abierta en una pestaña. Cierra esa pestaña para eliminarla.",
   "sessions.delete.forked": "tiene una pestaña bifurcada de ella que aún no comenzó su propia conversación. Envía un mensaje en esa pestaña, o ciérrala, para eliminar esta.",
   "sessions.delete.running": "se está ejecutando en otro Gentle Shell (una terminal u otra app). Ciérrala allí para eliminarla.",

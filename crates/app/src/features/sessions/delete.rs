@@ -267,6 +267,7 @@ impl Saved {
     ) {
         let (heading, description) = self.question(title, closes_tab, cx);
         let ok = language::text(cx, "sessions.delete.ok");
+        let cancel = language::text(cx, "sessions.delete.cancel");
         let delete = std::rc::Rc::new(delete);
         window.open_alert_dialog(cx, move |alert, _, _| {
             let delete = delete.clone();
@@ -274,6 +275,7 @@ impl Saved {
                 .title(heading.clone())
                 .description(description.clone())
                 .ok_text(ok.clone())
+                .cancel_text(cancel.clone())
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
