@@ -1,5 +1,8 @@
 //! Gentle Shell versions: strict stable `X.Y.Z` parsing, numeric comparison
-//! and the "newer release" offer the launcher's startup check makes.
+//! and the "newer release" offer the launcher's startup check makes; and
+//! Polymate's own, which have prereleases (`X.Y.Z-beta.N`) too.
+
+use std::cmp::Ordering;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateOffer {
@@ -26,6 +29,71 @@ pub fn is_newer(latest: [&str; 3], current: [&str; 3]) -> bool {
         }
     }
     false
+}
+
+/// `X.Y.Z` or `X.Y.Z-<pre>`: the stable parts and the prerelease's
+/// dot-separated identifiers (ASCII letters, digits and `-`).
+pub fn parts(version: &str) -> Option<([&str; 3], Option<Vec<&str>>)> {
+    let (core, pre) = match version.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (version, None),
+    };
+    let core = stable_parts(core)?;
+    let pre = match pre {
+        None => None,
+        Some(pre) => {
+            let ids: Vec<&str> = pre.split('.').collect();
+            // Semantic versioning: no empty identifier, and no leading zero
+            // in a numeric one (`beta.02`), which would sort out of order.
+            let valid = |id: &&str| {
+                let numeric = id.bytes().all(|b| b.is_ascii_digit());
+                !id.is_empty()
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    && !(numeric && id.len() > 1 && id.starts_with('0'))
+            };
+            if !ids.iter().all(valid) {
+                return None;
+            }
+            Some(ids)
+        }
+    };
+    Some((core, pre))
+}
+
+/// Semantic-version precedence: `1.0.0-beta.2 < 1.0.0-beta.10 < 1.0.0-rc.1 < 1.0.0`;
+/// `None` when either can't be read.
+pub fn compare(a: &str, b: &str) -> Option<Ordering> {
+    let (a_core, a_pre) = parts(a)?;
+    let (b_core, b_pre) = parts(b)?;
+    if a_core != b_core {
+        return Some(if is_newer(a_core, b_core) {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        });
+    }
+    Some(match (a_pre, b_pre) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(a), Some(b)) => {
+            fn numeric(id: &str) -> Option<&str> {
+                id.bytes().all(|b| b.is_ascii_digit()).then_some(id)
+            }
+            for (x, y) in a.iter().zip(&b) {
+                let order = match (numeric(x), numeric(y)) {
+                    (Some(x), Some(y)) => (x.len(), x).cmp(&(y.len(), y)),
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => x.cmp(y),
+                };
+                if order != Ordering::Equal {
+                    return Some(order);
+                }
+            }
+            a.len().cmp(&b.len())
+        }
+    })
 }
 
 pub fn offer_for(current: &str, latest: &str, skipped: Option<&str>) -> Option<UpdateOffer> {
@@ -96,6 +164,28 @@ mod tests {
             offer_for("4.6.0", "4.7.0", None).unwrap().notes_url,
             "https://github.com/Gentleman-Programming/gentle-shell/releases/tag/v4.7.0"
         );
+    }
+
+    #[test]
+    fn prereleases_sort_before_their_release_and_by_number() {
+        let order = [
+            "0.2.9",
+            "0.3.0-beta.2",
+            "0.3.0-beta.10",
+            "0.3.0-rc.1",
+            "0.3.0",
+            "0.10.0-beta.1",
+        ];
+        for pair in order.windows(2) {
+            assert_eq!(compare(pair[0], pair[1]), Some(Ordering::Less), "{pair:?}");
+            assert_eq!(compare(pair[1], pair[0]), Some(Ordering::Greater));
+        }
+        assert_eq!(
+            compare("0.3.0-beta.2", "0.3.0-beta.2"),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(compare("dev", "0.3.0"), None);
+        assert_eq!(compare("0.3.0", "0.3.0-beta.03"), None);
     }
 
     #[test]

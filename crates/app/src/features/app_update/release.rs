@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 use serde::{Deserialize, Serialize};
 
 use super::{BINARY, Problem, Words};
-use gentle_core::version::{is_newer, stable_parts};
+use gentle_core::version::{compare, parts};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,35 +33,6 @@ impl Release {
     }
 }
 
-/// `X.Y.Z` or `X.Y.Z-<pre>`: the stable parts and the prerelease's
-/// dot-separated identifiers (ASCII letters, digits and `-`).
-fn parts(version: &str) -> Option<([&str; 3], Option<Vec<&str>>)> {
-    let (core, pre) = match version.split_once('-') {
-        Some((core, pre)) => (core, Some(pre)),
-        None => (version, None),
-    };
-    let core = stable_parts(core)?;
-    let pre = match pre {
-        None => None,
-        Some(pre) => {
-            let ids: Vec<&str> = pre.split('.').collect();
-            // Semantic versioning: no empty identifier, and no leading zero
-            // in a numeric one (`beta.02`), which would sort out of order.
-            let valid = |id: &&str| {
-                let numeric = id.bytes().all(|b| b.is_ascii_digit());
-                !id.is_empty()
-                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                    && !(numeric && id.len() > 1 && id.starts_with('0'))
-            };
-            if !ids.iter().all(valid) {
-                return None;
-            }
-            Some(ids)
-        }
-    };
-    Some((core, pre))
-}
-
 /// A `-dev` prerelease is a local build, not a published one.
 fn is_dev_tag(pre: &[&str]) -> bool {
     pre.first() == Some(&"dev")
@@ -82,41 +53,6 @@ pub fn is_dev(version: &str) -> bool {
 /// prereleases too, not only the stable releases.
 pub fn is_prerelease(version: &str) -> bool {
     matches!(parts(version), Some((_, Some(pre))) if !is_dev_tag(&pre))
-}
-
-/// Semantic-version precedence: `1.0.0-beta.2 < 1.0.0-beta.10 < 1.0.0-rc.1 < 1.0.0`.
-fn compare(a: &str, b: &str) -> Option<Ordering> {
-    let (a_core, a_pre) = parts(a)?;
-    let (b_core, b_pre) = parts(b)?;
-    if a_core != b_core {
-        return Some(if is_newer(a_core, b_core) {
-            Ordering::Greater
-        } else {
-            Ordering::Less
-        });
-    }
-    Some(match (a_pre, b_pre) {
-        (None, None) => Ordering::Equal,
-        (None, Some(_)) => Ordering::Greater,
-        (Some(_), None) => Ordering::Less,
-        (Some(a), Some(b)) => {
-            fn numeric(id: &str) -> Option<&str> {
-                id.bytes().all(|b| b.is_ascii_digit()).then_some(id)
-            }
-            for (x, y) in a.iter().zip(&b) {
-                let order = match (numeric(x), numeric(y)) {
-                    (Some(x), Some(y)) => (x.len(), x).cmp(&(y.len(), y)),
-                    (Some(_), None) => Ordering::Less,
-                    (None, Some(_)) => Ordering::Greater,
-                    (None, None) => x.cmp(y),
-                };
-                if order != Ordering::Equal {
-                    return Some(order);
-                }
-            }
-            a.len().cmp(&b.len())
-        }
-    })
 }
 
 /// Whether `latest` should replace `current`. A stable or development build

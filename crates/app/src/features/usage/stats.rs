@@ -306,22 +306,43 @@ fn cached_offset(
 }
 
 /// Asks the system for the local UTC offset; `None` when it cannot tell.
+#[cfg(not(windows))]
 fn probe_offset_secs() -> Option<i64> {
-    #[cfg(not(windows))]
-    {
-        let output = pi_rpc::command("date").arg("+%z").output();
-        if let Ok(output) = output {
-            let text = String::from_utf8_lossy(&output.stdout);
-            let t = text.trim().as_bytes();
-            if t.len() == 5 && matches!(t[0], b'+' | b'-') && t[1..].iter().all(u8::is_ascii_digit)
-            {
-                let n = |i: usize| (t[i] - b'0') as i64;
-                let secs = ((n(1) * 10 + n(2)) * 60 + n(3) * 10 + n(4)) * 60;
-                return Some(if t[0] == b'-' { -secs } else { secs });
-            }
+    let output = pi_rpc::command("date").arg("+%z").output();
+    if let Ok(output) = output {
+        let text = String::from_utf8_lossy(&output.stdout);
+        let t = text.trim().as_bytes();
+        if t.len() == 5 && matches!(t[0], b'+' | b'-') && t[1..].iter().all(u8::is_ascii_digit) {
+            let n = |i: usize| (t[i] - b'0') as i64;
+            let secs = ((n(1) * 10 + n(2)) * 60 + n(3) * 10 + n(4)) * 60;
+            return Some(if t[0] == b'-' { -secs } else { secs });
         }
     }
     None
+}
+
+/// Asks the system for the local UTC offset; `None` when it cannot tell.
+#[cfg(windows)]
+fn probe_offset_secs() -> Option<i64> {
+    use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    let mut zone = TIME_ZONE_INFORMATION::default();
+    // SAFETY: it only fills the struct it is given.
+    let season = unsafe { GetTimeZoneInformation(&mut zone) };
+    windows_offset_secs(season, zone.Bias, zone.StandardBias, zone.DaylightBias)
+}
+
+/// The UTC offset in what `GetTimeZoneInformation` answered: `season` (0 no
+/// daylight saving, 1 standard time, 2 daylight time, anything else failed)
+/// and the minutes to add to local time to get UTC.
+#[cfg(windows)]
+fn windows_offset_secs(season: u32, bias: i32, standard: i32, daylight: i32) -> Option<i64> {
+    let minutes = match season {
+        0 => bias,
+        1 => bias + standard,
+        2 => bias + daylight,
+        _ => return None,
+    };
+    Some(-i64::from(minutes) * 60)
 }
 
 #[cfg(test)]
@@ -329,6 +350,23 @@ mod tests {
     use super::{MAX_SESSION_BYTES, OFFSET_REFRESH, cached_offset, load_sessions};
     use std::cell::Cell;
     use std::time::{Duration, Instant};
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_gives_the_offset_of_the_season_it_is_in() {
+        use super::windows_offset_secs as offset;
+        // Buenos Aires has no daylight saving; Madrid, winter and summer.
+        assert_eq!(offset(0, 180, 0, -60), Some(-3 * 3600));
+        assert_eq!(offset(1, -60, 0, -60), Some(3600));
+        assert_eq!(offset(2, -60, 0, -60), Some(2 * 3600));
+        assert_eq!(offset(u32::MAX, 180, 0, 0), None);
+    }
+
+    /// What the app shows must be the clock's own zone, not a UTC fallback.
+    #[test]
+    fn the_system_tells_its_offset() {
+        assert!(super::probe_offset_secs().is_some());
+    }
 
     #[test]
     fn the_local_offset_is_probed_at_most_once_a_minute() {

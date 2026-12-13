@@ -895,6 +895,95 @@ mod tests {
         })
     }
 
+    /// This computer's Engram at `port`, answering as [`projects_machine`]
+    /// for the folder's project.
+    fn serve_engram(port: u16) {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut lines = BufReader::new(stream.try_clone().unwrap())
+                    .lines()
+                    .map_while(Result::ok)
+                    .take_while(|line| !line.is_empty());
+                let first = lines.next().unwrap_or_default();
+                lines.for_each(drop);
+                let body = if first.contains("/project/current") {
+                    r#"{"project":"shop"}"#
+                } else if first.contains("/projects") {
+                    r#"{"projects":[{"name":"shop","observation_count":3}]}"#
+                } else if first.contains("/observations/recent") {
+                    r#"[{"id":1,"title":"one","type":"decision"}]"#
+                } else {
+                    "{}"
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+    }
+
+    /// A port nothing listens on.
+    fn free_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    /// An agent starts this computer's Engram, seconds after the app opened
+    /// and asked: the memories and the project list show once it is up,
+    /// with nothing pressed.
+    #[gpui_kit::test]
+    fn memories_show_once_engram_starts(cx: &mut TestAppContext) {
+        init(cx);
+        let (memory, cx) = open(cx, true, 300.);
+        let port = free_port();
+        memory.update(cx, |view, cx| {
+            view.items.clear();
+            view.engram = format!("http://127.0.0.1:{port}");
+            view.refresh(cx);
+        });
+        draw(cx);
+        memory.read_with(cx, |view, _| {
+            assert!(view.loading, "it keeps waiting for Engram");
+            assert_eq!(view.error, None);
+        });
+
+        serve_engram(port);
+        cx.executor().advance_clock(super::super::START_RETRY);
+        until(cx, &memory, |view| {
+            !view.items.is_empty() && !view.projects.is_empty()
+        });
+        memory.read_with(cx, |view, cx| assert_eq!(view.header(cx), "Engram · shop"));
+    }
+
+    /// An Engram that never starts ends the wait, saying so instead of
+    /// "nothing remembered yet".
+    #[gpui_kit::test]
+    fn an_engram_that_never_starts_says_so(cx: &mut TestAppContext) {
+        init(cx);
+        let (memory, cx) = open(cx, true, 300.);
+        memory.update(cx, |view, cx| {
+            view.engram = format!("http://127.0.0.1:{}", free_port());
+            view.refresh(cx);
+        });
+        for _ in 0..super::super::START_TRIES {
+            draw(cx);
+            assert!(memory.read_with(cx, |view, _| view.loading));
+            cx.executor().advance_clock(super::super::START_RETRY);
+        }
+        draw(cx);
+        memory.read_with(cx, |view, cx| {
+            assert!(!view.loading);
+            let why = crate::shared::language::text(cx, "memory.error.not_running");
+            assert_eq!(view.error, Some(why));
+        });
+    }
+
     /// The project picker lists the machine's Engram projects, most
     /// memories first; choosing one shows that project's memories, and the
     /// header names it.
