@@ -968,7 +968,7 @@ mod tests {
         init(cx);
         let (memory, cx) = open(cx, true, 300.);
         memory.update(cx, |view, cx| {
-            view.engram = "http://127.0.0.1:not-a-port".into();
+            view.engram = format!("http://127.0.0.1:{}", free_port());
             view.refresh(cx);
         });
         for _ in 0..super::super::START_TRIES {
