@@ -54,20 +54,11 @@ pub fn connect(
     Err(last.unwrap_or_else(|| anyhow!("the server did not start again")))
 }
 
-/// Whether version `running` comes before `ours` (dotted numbers; one that
-/// isn't is never older, so two apps don't replace each other's server).
+/// Whether version `running` comes before `ours`, betas included (one that
+/// can't be read is never older, so two apps don't replace each other's
+/// server).
 fn older(running: &str, ours: &str) -> bool {
-    let parse = |version: &str| -> Option<Vec<u64>> {
-        version
-            .split(['.', '-', '+'])
-            .take(3)
-            .map(|part| part.parse().ok())
-            .collect()
-    };
-    match (parse(running), parse(ours)) {
-        (Some(running), Some(ours)) => running < ours,
-        _ => false,
-    }
+    gentle_core::version::compare(running, ours) == Some(std::cmp::Ordering::Less)
 }
 
 /// Run `program stdio`: the connection past `hello` and the server's
@@ -138,7 +129,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_an_older_dotted_version_is_replaced() {
+    fn only_an_older_version_is_replaced() {
         assert!(older("0.1.29", "0.1.30"));
         assert!(older("0.1.30", "0.2.0"));
         assert!(!older("0.1.30", "0.1.30"));
@@ -147,5 +138,17 @@ mod tests {
         assert!(!older("", "0.1.30"));
         assert!(!older("dev", "0.1.30"));
         assert!(older("0.1.30-rc.1", "0.1.31"));
+    }
+
+    /// Two betas share their first three numbers: the server of the one
+    /// before still has to go, or the update's fixes never run.
+    #[test]
+    fn a_newer_beta_replaces_the_server_of_the_one_before() {
+        assert!(older("0.3.0-beta.8", "0.3.0-beta.10"));
+        assert!(older("0.3.0-beta.10", "0.3.0-rc.1"));
+        assert!(older("0.3.0-rc.1", "0.3.0"));
+        assert!(!older("0.3.0-beta.10", "0.3.0-beta.10"));
+        assert!(!older("0.3.0-beta.10", "0.3.0-beta.8"));
+        assert!(!older("0.3.0", "0.3.0-beta.10"));
     }
 }
