@@ -11,12 +11,19 @@
 mod client;
 mod view;
 
+use std::time::Duration;
+
 use gentle_core::engram::{MemoryTarget, Observation, ProjectSummary, RECENT_PAGE};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
 use crate::features::backend::Folder;
 use crate::shared::language;
+
+/// How often, and how many times, a load asks again while this computer's
+/// Engram isn't up: an agent starts it, seconds after the app opens.
+const START_RETRY: Duration = Duration::from_secs(1);
+const START_TRIES: usize = if cfg!(test) { 2 } else { 20 };
 
 pub enum MemoryEvent {
     Close,
@@ -83,6 +90,8 @@ pub struct MemoryView {
     /// follows another machine's session whose server doesn't read its
     /// Engram): this computer's Engram isn't that machine's.
     unavailable: Option<String>,
+    /// Where this computer's Engram is asked.
+    engram: String,
     loading: bool,
     _load: Task<()>,
     _projects: Task<()>,
@@ -135,6 +144,7 @@ impl MemoryView {
             detail_scroll: ScrollHandle::new(),
             error: None,
             unavailable: None,
+            engram: client::base_url(),
             loading: false,
             _load: Task::ready(()),
             _projects: Task::ready(()),
@@ -264,10 +274,11 @@ impl MemoryView {
         }
     }
 
-    /// The words a read's errors are made of. The reads run off the UI
+    /// Where a read asks, and the words its errors are made of. The reads run off the UI
     /// thread, where the interface language can't be read.
-    fn words(cx: &App) -> client::Words {
-        client::Words {
+    fn reader(&self, cx: &App) -> client::Reader {
+        client::Reader {
+            at: self.engram.clone(),
             not_running: language::text(cx, "memory.error.not_running"),
             answered: language::text(cx, "memory.error.answered_prefix"),
             without_json: language::text(cx, "memory.error.without_json"),
@@ -284,11 +295,11 @@ impl MemoryView {
     /// (Engram or its server doesn't list them) hides it.
     fn load_projects(&mut self, cx: &mut Context<Self>) {
         let folder = self.folder.clone();
-        let words = Self::words(cx);
+        let reader = self.reader(cx);
         self._projects = cx.spawn(async move |this, cx| {
             let projects = cx
                 .background_executor()
-                .spawn(async move { client::projects(&folder, &words) })
+                .spawn(async move { client::projects(&folder, &reader) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.projects = projects.unwrap_or_default();
@@ -334,9 +345,22 @@ impl MemoryView {
         let query = self.listed.clone();
         let shown = self.shown;
         let focus = self.focus.take();
-        let words = Self::words(cx);
+        let reader = self.reader(cx);
         self.loading = true;
         self._load = cx.spawn(async move |this, cx| {
+            let mut tries = 0;
+            let up = loop {
+                let (folder, reader) = (folder.clone(), reader.clone());
+                let up = cx
+                    .background_executor()
+                    .spawn(async move { client::running(&folder, &reader) })
+                    .await;
+                if up || tries == START_TRIES {
+                    break up;
+                }
+                tries += 1;
+                cx.background_executor().timer(START_RETRY).await;
+            };
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -344,22 +368,22 @@ impl MemoryView {
                     // only it fails when Engram can't say which it is.
                     let (project, page) = match scope {
                         MemoryScope::AllProjects => {
-                            (known, client::load(&folder, None, &query, shown, &words))
+                            (known, client::load(&folder, None, &query, shown, &reader))
                         }
                         MemoryScope::Project(picked) => {
-                            let page = client::load(&folder, Some(&picked), &query, shown, &words);
+                            let page = client::load(&folder, Some(&picked), &query, shown, &reader);
                             (known, page)
                         }
                         MemoryScope::ThisProject => {
                             let project = match known {
                                 Some(known) => Ok(Some(known)),
-                                None => client::current_project(&folder, &words),
+                                None => client::current_project(&folder, &reader),
                             };
-                            // This computer's Engram not answering leaves
-                            // "This project" empty, as ever; another
-                            // machine's says why, naming it.
+                            // This computer's Engram failing to name the
+                            // project leaves "This project" empty; not
+                            // running, or another machine's, says why.
                             match project {
-                                Err(error) if folder.is_remote() => (None, Err(error)),
+                                Err(error) if folder.is_remote() || !up => (None, Err(error)),
                                 project => {
                                     let project = project.ok().flatten();
                                     let page = match project.as_deref() {
@@ -368,7 +392,7 @@ impl MemoryView {
                                             Some(project),
                                             &query,
                                             shown,
-                                            &words,
+                                            &reader,
                                         ),
                                         // Engram has no project for this
                                         // folder, so it has no memories of
@@ -390,7 +414,7 @@ impl MemoryView {
                             Some(observation) => missing(observation.id).then_some(observation),
                             None => focus
                                 .filter(|id| missing(*id))
-                                .and_then(|id| client::observation(&folder, id, &words)),
+                                .and_then(|id| client::observation(&folder, id, &reader)),
                         };
                         let extra_id = extra.as_ref().map(|o| o.id);
                         if let Some(observation) = extra {
@@ -404,6 +428,10 @@ impl MemoryView {
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 this.project = result.0;
+                // The picker's list was asked for before Engram was up.
+                if up && tries > 0 {
+                    this.load_projects(cx);
+                }
                 match result.1 {
                     Ok((items, more, extra)) => {
                         this.error = None;
