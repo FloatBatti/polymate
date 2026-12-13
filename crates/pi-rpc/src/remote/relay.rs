@@ -405,34 +405,37 @@ impl ClaudeLaunch {
         })
     }
 
-    /// A Claude launch as sent; why not, otherwise. Ids are Claude Code's
-    /// own (letters, digits and `-`), so none reads as another option.
+    /// Whether a launch can hold `id` as its session, entry, mode or
+    /// effort: Claude Code's own are letters, digits and `-`, so none reads
+    /// as another option.
+    pub fn holds_id(id: &str) -> bool {
+        !id.is_empty()
+            && id.len() <= 128
+            && !id.starts_with('-')
+            && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    }
+
+    /// Whether a launch can hold `model`: `opus[1m]`, or a provider's own
+    /// name with dots, colons or slashes.
+    pub fn holds_model(model: &str) -> bool {
+        !model.is_empty()
+            && model.len() <= 256
+            && !model.starts_with('-')
+            && model
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-._:/@[]".contains(c))
+    }
+
+    /// A Claude launch as sent; why not, otherwise.
     fn parse(value: &Value) -> Result<Self, String> {
         let id = |field: &str| match value.get(field).filter(|v| !v.is_null()) {
             None => Ok(None),
-            Some(Value::String(id))
-                if !id.is_empty()
-                    && id.len() <= 128
-                    && !id.starts_with('-')
-                    && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') =>
-            {
-                Ok(Some(id.clone()))
-            }
+            Some(Value::String(id)) if Self::holds_id(id) => Ok(Some(id.clone())),
             Some(_) => Err(format!("a Claude launch's {field} must be an id")),
         };
-        // `opus[1m]`, or a provider's own name with dots, colons or slashes.
         let model = || match value.get("model").filter(|v| !v.is_null()) {
             None => Ok(None),
-            Some(Value::String(model))
-                if !model.is_empty()
-                    && model.len() <= 256
-                    && !model.starts_with('-')
-                    && model
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "-._:/@[]".contains(c)) =>
-            {
-                Ok(Some(model.clone()))
-            }
+            Some(Value::String(model)) if Self::holds_model(model) => Ok(Some(model.clone())),
             Some(_) => Err("a Claude launch's model must be a model's name".to_string()),
         };
         let file = |value: Option<&Value>, what: &str| match value.filter(|v| !v.is_null()) {

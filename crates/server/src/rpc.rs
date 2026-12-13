@@ -3,7 +3,8 @@
 //! and stdout, for a terminal or a script, over SSH too
 //! (`ssh HOST polymate-server rpc <session>`). It is one more
 //! attachment of the session, like a Desktop tab: it never starts an agent
-//! and never opens the session's file.
+//! of its own, though attaching wakes a session that rests (the server
+//! starts its agent again), and it never opens the session's file.
 //!
 //! - In: each line is a Pi command, sent as the relay's `request`; its
 //!   response comes back with the command's own `id` (none when it had

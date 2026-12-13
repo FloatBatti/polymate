@@ -952,7 +952,9 @@ impl Engine {
                         .map(|mode| picker_mode(mode).to_ascii_lowercase()),
                     "model": session.model,
                     "effort": session.effort,
-                    "worksOn": translator.works_on(),
+                    // Panel text waiting for the next prompt is only here.
+                    "worksOn": translator.works_on()
+                        || !self.deferred.lock().unwrap().is_empty(),
                 },
                 "mcpServers": session.mcp_servers.iter()
                     .map(|(name, status)| json!({"name": name, "status": status}))
@@ -1063,13 +1065,16 @@ impl Engine {
     }
 }
 
-/// The `gentle:mode` status for Claude Code's permission `mode`.
+/// The status that says an agent's permission mode, Gentle Shell's own too.
+pub const MODE_STATUS: &str = "gentle:mode";
+
+/// The [`MODE_STATUS`] for Claude Code's permission `mode`.
 fn mode_record(mode: &str) -> Incoming {
     Incoming::Ui(UiRequest {
         id: "cc-mode".into(),
         timeout: None,
         method: UiMethod::SetStatus {
-            key: "gentle:mode".into(),
+            key: MODE_STATUS.into(),
             text: Some(format!("Permissions: {}", picker_mode(mode))),
         },
     })
@@ -3000,9 +3005,16 @@ mod tests {
                 "messages": [{"content": "The user inserted a board", "details": null, "trigger": false, "steer": false}]}),
             |_| panic!("nothing is written now"),
         );
+        // Only this process holds it: its server may not stop it meanwhile.
+        let works_on = || match engine.plan(&json!({"type": "get_state"})) {
+            Plan::Reply(state) => state["claude"]["worksOn"] == true,
+            _ => panic!("a reply"),
+        };
+        assert!(works_on());
         let Plan::Write(line) = engine.plan(&json!({"type": "prompt", "message": "go on"})) else {
             panic!();
         };
+        assert!(!works_on());
         assert_eq!(
             line["message"]["content"],
             "The user inserted a board

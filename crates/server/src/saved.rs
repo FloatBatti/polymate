@@ -22,6 +22,9 @@ pub struct Saved {
     pub session_file: Option<String>,
     /// How its agent was started, when a client on this machine chose.
     pub launch: Option<Launch>,
+    /// The permission mode a Gentle Shell session was left in while it
+    /// rests: it comes back resting, to wake in it.
+    pub mode: Option<String>,
 }
 
 impl Saved {
@@ -32,6 +35,7 @@ impl Saved {
             "cwd": self.cwd,
             "sessionFile": self.session_file,
             "launch": self.launch.as_ref().map(Launch::to_json),
+            "mode": self.mode,
         })
     }
 
@@ -48,6 +52,7 @@ impl Saved {
             cwd: text("cwd")?,
             session_file: text("sessionFile"),
             launch,
+            mode: text("mode"),
         })
     }
 }
@@ -78,6 +83,22 @@ pub fn write(path: &Path, list: &[Saved]) -> Result<()> {
         path,
         &Value::Array(list.iter().map(Saved::to_json).collect()).to_string(),
     )
+}
+
+/// Bring the saved entries of the sessions in `list` up to date, every
+/// other entry left as it is: a session the list lacks stays saved, and one
+/// not saved is not added.
+pub fn update(path: &Path, list: &[Saved]) -> Result<()> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("could not read {}", path.display()))?;
+    let mut entries: Vec<Value> = serde_json::from_str(&text)
+        .with_context(|| format!("{} is not a list of sessions", path.display()))?;
+    for entry in &mut entries {
+        if let Some(saved) = list.iter().find(|saved| entry["id"] == saved.id.as_str()) {
+            *entry = saved.to_json();
+        }
+    }
+    write_private(path, &Value::Array(entries).to_string())
 }
 
 /// Replace the file at `path` (a `.json`) with `text`: written beside it
@@ -144,6 +165,7 @@ mod tests {
                     path: vec!["/app/toolchain/bin".into()],
                     claude: None,
                 }),
+                mode: None,
             },
             Saved {
                 id: "b2".into(),
@@ -151,6 +173,7 @@ mod tests {
                 cwd: "/home/me/api".into(),
                 session_file: None,
                 launch: None,
+                mode: Some("normal".into()),
             },
         ];
         write(&path, &list).unwrap();
@@ -161,6 +184,41 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A server that stops brings up to date only the sessions it still has:
+    /// one whose agent exited meanwhile stays saved, as does an entry this
+    /// version can't read, and one closed before is not back.
+    #[test]
+    fn an_update_changes_its_own_entries_and_drops_none() {
+        let dir = scratch("update");
+        let path = dir.join("sessions.json");
+        let entry = |id: &str, title: &str| Saved {
+            id: id.into(),
+            title: title.into(),
+            cwd: "/x".into(),
+            session_file: None,
+            launch: None,
+            mode: None,
+        };
+        let unreadable = json!({"id": "c3", "later": true});
+        let before = json!([
+            entry("a1", "old").to_json(),
+            entry("b2", "gone").to_json(),
+            unreadable
+        ]);
+        std::fs::write(&path, before.to_string()).unwrap();
+        update(&path, &[entry("a1", "new"), entry("d4", "closed")]).unwrap();
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            after,
+            json!([
+                entry("a1", "new").to_json(),
+                entry("b2", "gone").to_json(),
+                unreadable
+            ])
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
