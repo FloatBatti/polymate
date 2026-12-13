@@ -558,6 +558,70 @@ fn a_session_slow_to_wake_holds_up_no_other() {
     assert_eq!(next(&app, "response")["id"], "early");
 }
 
+/// What a client sent a waking session is done though it left meanwhile, as
+/// an app that is quit right after a prompt: nothing sends it again.
+#[test]
+fn what_a_client_sent_a_waking_session_is_done_after_it_leaves() {
+    let scratch = Scratch::new("left", "1");
+    let app = scratch.client();
+    let session = scratch.open(&app);
+    drop(app);
+    assert!(scratch.ends_within(RESTS));
+
+    scratch.tell("hold-set");
+    let app = scratch.client();
+    app.send(&relay::attach(&session)).unwrap();
+    app.send(&relay::request(&session, "last", json!({"type": "save"})))
+        .unwrap();
+    app.send(&relay::close(&session)).unwrap();
+    // Answered after them: the server has all three.
+    list(&app);
+    drop(app);
+    std::thread::sleep(Duration::from_millis(500));
+    let project = scratch.dir.join("project");
+    std::fs::remove_file(project.join("hold-set")).unwrap();
+    assert!(
+        within(RESTS, || project.join("conversation.jsonl").exists()),
+        "its request was lost"
+    );
+    let app = scratch.client();
+    assert!(
+        within(RESTS, || list(&app) == json!([])),
+        "its close was lost"
+    );
+}
+
+/// A restart waits for the new agent to take its mode back: meanwhile the
+/// same client's other sessions go on.
+#[test]
+fn a_slow_restart_holds_up_no_other_session() {
+    let scratch = Scratch::new("restart", "1");
+    let other = scratch.dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let app = scratch.client();
+    let slow = scratch.open(&app);
+    let quick = open(&app, &relay::open("o", other.to_str().unwrap()));
+    drop(app);
+    assert!(within(RESTS, || scratch.lines("ends").len() == 2));
+
+    scratch.tell("hold-set");
+    let app = scratch.client();
+    let project = scratch.dir.join("project");
+    app.send(&relay::restart(
+        &slow,
+        project.to_str().unwrap(),
+        None,
+        None,
+    ))
+    .unwrap();
+    app.send(&relay::attach(&slow)).unwrap();
+    app.send(&relay::attach(&quick)).unwrap();
+    assert_eq!(next(&app, "snapshot")["session"], quick);
+    std::fs::remove_file(project.join("hold-set")).unwrap();
+    assert_eq!(next(&app, "snapshot")["session"], slow);
+    assert_eq!(scratch.lines("starts").len(), 4, "one agent each");
+}
+
 /// A Claude Code session's mode, model and effort are saved as they change,
 /// with no run after, and as the server stops: it starts again in them.
 #[test]

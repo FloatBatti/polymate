@@ -715,8 +715,8 @@ struct Client {
     number: u64,
     connection: Arc<Connection>,
     attached: Vec<Attachment>,
-    /// For each session it opened that is still waking, what it sent that
-    /// session since, in order ([`Server::answer_waking`]).
+    /// For each session it opened or restarted whose agent is still
+    /// starting, what it sent that session since, in order ([`Server::answer_waking`]).
     waking: HashMap<String, VecDeque<Value>>,
     /// Only one that came in through the local endpoint may choose how an
     /// agent starts; a paired device may not touch the machine list.
@@ -1442,6 +1442,11 @@ impl Server {
                 break;
             }
         }
+        // What it sent a waking session is still done, as anything it sent
+        // before it left: nothing sends it again.
+        while self.waits(number) {
+            std::thread::sleep(WAIT_STEP);
+        }
         #[cfg(unix)]
         if let Some(terminals) = &self.terminals {
             terminals.detach(number);
@@ -1760,15 +1765,26 @@ impl Server {
         }
     }
 
+    /// Whether something client `number` sent a waking session is not done.
+    fn waits(&self, number: u64) -> bool {
+        let mut state = self.state.lock().unwrap();
+        state
+            .client(number)
+            .is_some_and(|client| !client.waking.is_empty())
+    }
+
     /// [`Self::answer`] one message from client `number`, or leave it to
-    /// [`Self::answer_waking`] when it opens a resting session or comes
-    /// while that one wakes. `false` once the client is gone, or too much of
-    /// it waits.
+    /// [`Self::answer_waking`] when it opens a resting session, restarts
+    /// one, or comes while that goes on. `false` once the client is gone, or
+    /// too much of it waits.
     fn handle(self: &Arc<Self>, number: u64, message: &Value) -> bool {
         if let Some(session) = message["session"].as_str() {
             let mut state = self.state.lock().unwrap();
-            let wakes = message["type"] == "attach"
-                && state.session(session).is_some_and(|found| found.resting);
+            let wakes = match message["type"].as_str() {
+                Some("attach") => state.session(session).is_some_and(|found| found.resting),
+                Some("restart") => true,
+                _ => false,
+            };
             let Some(client) = state.client(number) else {
                 return false;
             };
@@ -1787,8 +1803,8 @@ impl Server {
         self.answer(number, message)
     }
 
-    /// Answer what client `number` sends `session`, its attach first, on a
-    /// thread of its own until nothing waits: an agent may take as long to
+    /// Answer what client `number` sends `session`, its attach or restart
+    /// first, on a thread of its own until nothing waits: an agent may take as long to
     /// wake as to start, and the client's other sessions share its
     /// connection.
     fn answer_waking(self: &Arc<Self>, number: u64, session: &str) {
