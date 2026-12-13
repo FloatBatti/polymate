@@ -168,6 +168,10 @@ const HELLO_DEADLINE: Duration = Duration::from_secs(10);
 /// How long an agent has to exit after it is asked to.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
+/// How long a session stays idle with nobody following it before its agent
+/// rests: long enough for the app to restart or update onto a running one.
+const REST_AFTER: Duration = Duration::from_secs(60);
+
 const NOT_ATTACHED: &str = "this client is not attached to that session";
 const NO_SESSION: &str = "there is no such session";
 const NOT_OWNER_EXEC: &str = "only this machine's owner may run commands on it";
@@ -247,6 +251,7 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         #[cfg(unix)]
         terminals,
         logins: Arc::default(),
+        resting: Mutex::default(),
         web: Mutex::new(Web {
             switch: web_switch,
             local: options.web_local,
@@ -256,6 +261,9 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         }),
     });
     server.restore();
+    if let Some(after) = rest_after(std::env::var("POLYMATE_SERVER_REST_SECS").ok().as_deref()) {
+        server.rest_quiet_later(after);
+    }
     server.apply_hosting(None);
     // Its own endpoint listens: the hub reaches this machine there.
     server.apply_web(None, None);
@@ -386,6 +394,9 @@ struct Server {
     terminals: Option<crate::terminal::Terminals>,
     /// Sign-in helpers ([`crate::login`]), for the same clients.
     logins: Arc<crate::login::Logins>,
+    /// Held while a session's agent rests or wakes: one at a time. Taken
+    /// before `state`, never while holding it.
+    resting: Mutex<()>,
 }
 
 /// Phone access: how it is switched, and while it serves, where.
@@ -504,9 +515,31 @@ struct Session {
     session_file: Option<String>,
     /// Brought back after a restart, and no run since.
     restored: bool,
+    /// Its agent was stopped because nobody used it ([`Server::rest`]): it
+    /// stays listed, and an attach starts it again.
+    resting: bool,
+    /// Since when it is idle and nobody follows it, as last looked.
+    quiet: Option<Instant>,
+    /// Its agent had a run since it started.
+    ran: bool,
 }
 
 impl Session {
+    /// Whether its agent runs with nothing to do and nothing pending.
+    fn idle(&self) -> bool {
+        self.current() == Activity::Idle && !self.resting && !self.closing && self.closed.is_none()
+    }
+
+    /// Whether starting its agent again gives the same conversation: from
+    /// its file, or there is none yet.
+    fn resumes(&self) -> bool {
+        !self.ran
+            || self
+                .session_file
+                .as_ref()
+                .is_some_and(|file| std::path::Path::new(file).is_file())
+    }
+
     /// What it is doing now: a failure, then a question, then a run or
     /// work it left running in the background.
     fn current(&self) -> Activity {
@@ -552,6 +585,54 @@ fn note_background(background: &mut std::collections::BTreeSet<String>, details:
     } else {
         background.remove(&key)
     }
+}
+
+/// Keep in `claude` the mode, model and effort Claude Code last said it is
+/// on (`get_state`'s `claude`); whether one changed. An engine that doesn't
+/// say leaves them.
+fn keep_picks(claude: &mut pi_rpc::remote::relay::ClaudeLaunch, said: &Value) -> bool {
+    let mut changed = false;
+    for (kept, field) in [
+        (&mut claude.mode, "mode"),
+        (&mut claude.model, "model"),
+        (&mut claude.effort, "effort"),
+    ] {
+        if let Some(value) = said[field].as_str()
+            && kept.as_deref() != Some(value)
+        {
+            *kept = Some(value.to_string());
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Whether an agent that answered `get_state` with `data` has work that
+/// stopping it would lose, though no run is going.
+fn works_on(data: &Value) -> bool {
+    data["claude"]["worksOn"] == true
+        || data["isStreaming"] == true
+        || data["isCompacting"] == true
+        || data["pendingMessageCount"].as_u64().unwrap_or(0) > 0
+}
+
+/// Wait for an agent asked to stop, for as long as it is given.
+fn wait_for_exit(process: &PiProcess) {
+    for _ in 0..(STOP_GRACE.as_millis() / 50 + 20) {
+        if process.ended() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// How long a session stays idle and unfollowed before its agent rests:
+/// `POLYMATE_SERVER_REST_SECS`, else [`REST_AFTER`]; `None` (0) for never.
+fn rest_after(set: Option<&str>) -> Option<Duration> {
+    let after = set
+        .and_then(|secs| secs.trim().parse().ok())
+        .map_or(REST_AFTER, Duration::from_secs);
+    (!after.is_zero()).then_some(after)
 }
 
 fn now_ms() -> u64 {
@@ -650,6 +731,14 @@ impl State {
 
     fn session(&mut self, id: &str) -> Option<&mut Session> {
         self.sessions.iter_mut().find(|session| session.id == id)
+    }
+
+    /// The sessions some client is attached to.
+    fn followed(&self) -> std::collections::HashSet<String> {
+        self.clients
+            .iter()
+            .flat_map(|client| client.attached.iter().map(|a| a.session.clone()))
+            .collect()
     }
 
     fn sessions(&self) -> Value {
@@ -787,29 +876,156 @@ impl Server {
             });
     }
 
-    /// [`Self::remember_file_later`], waiting for the answer here.
-    fn remember_file(&self, id: &str) {
-        let process = {
+    /// [`Self::remember_file_later`], waiting for the answer here; a Claude
+    /// Code session's mode, model and effort too, so it starts again as it
+    /// was left. The state the agent answered, if it did.
+    fn remember_file(&self, id: &str) -> Option<Value> {
+        let (process, generation) = {
             let mut state = self.state.lock().unwrap();
-            let Some(session) = state.session(id) else {
-                return;
-            };
-            session.process.clone()
+            let session = state.session(id).filter(|session| !session.resting)?;
+            (session.process.clone(), session.generation)
         };
-        let file = match process.request_blocking(json!({"type": "get_state"}), FILE_DEADLINE) {
-            Ok(response) => response.data["sessionFile"].as_str().map(str::to_string),
+        let data = match process.request_blocking(json!({"type": "get_state"}), FILE_DEADLINE) {
+            Ok(response) => response.data,
             Err(error) => {
                 eprintln!("session {id}: could not read its conversation file: {error:#}");
-                return;
+                return None;
             }
         };
         let mut state = self.state.lock().unwrap();
-        let Some(session) = state.session(id) else {
-            return;
-        };
+        let session = state.live(id, generation)?;
+        let mut changed = false;
+        let file = data["sessionFile"].as_str().map(str::to_string);
         if file.is_some() && session.session_file != file {
             session.session_file = file;
+            changed = true;
+        }
+        if let Some(launch) = &mut session.launch
+            && let Some(claude) = &mut launch.claude
+        {
+            changed |= keep_picks(claude, &data["claude"]);
+        }
+        if changed {
             state.persist(&self.saved_path());
+        }
+        Some(data)
+    }
+
+    /// Rest the sessions that stay idle with no client following them for
+    /// `after`, until the server goes: their agents (and the programs those
+    /// run) stop, and the next attach starts them again ([`Self::wake`]).
+    fn rest_quiet_later(self: &Arc<Self>, after: Duration) {
+        let server = Arc::downgrade(self);
+        let step = (after / 4).clamp(Duration::from_millis(50), Duration::from_secs(10));
+        let _ = std::thread::Builder::new()
+            .name("rest".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(step);
+                    let Some(server) = server.upgrade().filter(|server| !server.stopping()) else {
+                        return;
+                    };
+                    for id in server.quiet_for(after) {
+                        server.rest(&id);
+                    }
+                }
+            });
+    }
+
+    /// The sessions quiet for `after`. Each starts over, so one that can't
+    /// rest is asked again only after as long.
+    fn quiet_for(&self, after: Duration) -> Vec<String> {
+        let mut state = self.state.lock().unwrap();
+        let followed = state.followed();
+        let mut quiet = Vec::new();
+        for session in &mut state.sessions {
+            if !session.idle() || followed.contains(&session.id) {
+                session.quiet = None;
+            } else if session.quiet.get_or_insert_with(Instant::now).elapsed() >= after {
+                session.quiet = None;
+                quiet.push(session.id.clone());
+            }
+        }
+        quiet
+    }
+
+    /// Stop session `id`'s agent while nobody follows it, keeping it listed.
+    /// Not when it has work of its own, or a conversation it could not be
+    /// started on again.
+    fn rest(&self, id: &str) {
+        let _turn = self.resting.lock().unwrap();
+        let Some(data) = self.remember_file(id) else {
+            return;
+        };
+        if works_on(&data) {
+            return;
+        }
+        let process = {
+            let mut state = self.state.lock().unwrap();
+            let followed = state.followed().contains(id);
+            let Some(session) = state
+                .session(id)
+                .filter(|session| session.idle() && !followed && session.resumes())
+            else {
+                return;
+            };
+            session.resting = true;
+            // Its follower leaves the session alone as the agent exits.
+            session.generation += 1;
+            session.process.clone()
+        };
+        eprintln!("session {id}: resting");
+        process.shutdown(STOP_GRACE);
+    }
+
+    /// Start the agent of session `id` again if it rests. One that can't
+    /// start leaves the session listed as `error`, with why.
+    fn wake(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        // One at a time: the app and a phone may open it together.
+        let _turn = self.resting.lock().unwrap();
+        let (cwd, launch, resume, generation, old) = {
+            let mut state = self.state.lock().unwrap();
+            let Some(session) = state.session(id).filter(|session| session.resting) else {
+                return Ok(());
+            };
+            (
+                session.cwd.clone(),
+                session.launch.clone(),
+                session.session_file.clone(),
+                session.generation,
+                session.process.clone(),
+            )
+        };
+        // The conversation file is written by one agent at a time.
+        wait_for_exit(&old);
+        let resume = resume.filter(|file| std::path::Path::new(file).is_file());
+        let spawned = Self::spawn_agent(&cwd, launch.as_ref(), resume.as_deref());
+        let mut state = self.state.lock().unwrap();
+        let Some(session) = state.live(id, generation).filter(|session| session.resting) else {
+            // Closed or restarted meanwhile.
+            if let Ok((process, _)) = spawned {
+                process.shutdown(STOP_GRACE);
+            }
+            return Ok(());
+        };
+        session.resting = false;
+        match spawned {
+            Ok((process, incoming)) => {
+                session.process = process;
+                session.ran = false;
+                drop(state);
+                eprintln!("session {id}: awake");
+                self.follow_later(id, generation, incoming)?;
+                self.remember_file_later(id);
+                Ok(())
+            }
+            Err(why) => {
+                let why = format!("could not start the agent again: {why}");
+                session.ended = Some(why.clone());
+                state.refresh(id);
+                state.announce();
+                Err(why)
+            }
         }
     }
 
@@ -1338,12 +1554,7 @@ impl Server {
         // Wait for them, so a service manager stopping the server next
         // finds nothing left to kill.
         for session in &sessions {
-            for _ in 0..(STOP_GRACE.as_millis() / 50 + 20) {
-                if session.process.ended() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
+            wait_for_exit(&session.process);
         }
         // `finish` only queues what the clients were told: it goes out on
         // each connection's writer thread, which ends with this process.
@@ -1501,7 +1712,7 @@ impl Server {
                     client.number != number && client.attached.iter().any(|a| a.session == session)
                 });
                 let found = state.session(&session).ok_or(NO_SESSION)?;
-                if found.ended.is_some() {
+                if found.ended.is_some() || (found.resting && undo.is_none()) {
                     // Its agent is gone already: closing only unlists it.
                     state.sessions.retain(|s| s.id != session);
                     state.persist(&self.saved_path());
@@ -1881,6 +2092,10 @@ impl Server {
         if let Some(at) = &at {
             spec.args.extend(pi_rpc::claude::branch_args(at));
         }
+        spec.args.extend(pi_rpc::claude::pick_args(
+            claude.model.as_deref(),
+            claude.effort.as_deref(),
+        ));
         spec.env.extend(
             launch
                 .env
@@ -1926,6 +2141,9 @@ impl Server {
                 since: now_ms(),
                 session_file: start.resume,
                 restored: start.restored,
+                resting: false,
+                quiet: None,
+                ran: false,
             });
             state.persist(&self.saved_path());
             state.announce();
@@ -1990,12 +2208,7 @@ impl Server {
         };
         // The conversation file is written by one agent at a time.
         old.shutdown(STOP_GRACE);
-        for _ in 0..(STOP_GRACE.as_millis() / 50 + 20) {
-            if old.ended() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        wait_for_exit(&old);
         let spawned = Self::spawn_agent(&cwd, launch.as_ref(), resume.as_deref());
         let mut state = self.state.lock().unwrap();
         let Some(session) = state.session(id) else {
@@ -2009,6 +2222,8 @@ impl Server {
         session.questions.clear();
         session.running = false;
         session.restored = false;
+        session.resting = false;
+        session.ran = false;
         session.cwd = cwd;
         session.launch = launch;
         let generation = session.generation;
@@ -2074,6 +2289,7 @@ impl Server {
                         match event["type"].as_str() {
                             Some("agent_start") => {
                                 session.running = true;
+                                session.ran = true;
                                 // It runs again: no longer just restored.
                                 // The list goes out below, as it starts
                                 // working.
@@ -2177,8 +2393,8 @@ impl Server {
                 return;
             };
             eprintln!("session {id}: closed");
-            if session.ended.is_some() {
-                // Its agent stopped on its own meanwhile.
+            if session.ended.is_some() || session.resting {
+                // Its agent stopped on its own meanwhile, or rested.
                 state.sessions.retain(|s| s.id != id);
                 state.announce();
             } else {
@@ -2213,13 +2429,22 @@ impl Server {
     /// Attach client `number` to `session`: a tap on its agent, and the
     /// requests whose answers make the snapshot, before any record goes.
     fn attach(self: &Arc<Self>, number: u64, session: String) -> Result<(), String> {
-        let mut state = self.state.lock().unwrap();
-        let process = match state.session(&session) {
-            None => return Err(NO_SESSION.into()),
-            Some(found) => match &found.ended {
-                Some(why) => return Err(format!("that session's agent stopped: {why}")),
-                None => found.process.clone(),
-            },
+        // Awake, and still so once the state is held: it may rest between.
+        let (mut state, process) = loop {
+            let mut state = self.state.lock().unwrap();
+            match state.session(&session) {
+                None => return Err(NO_SESSION.into()),
+                Some(found) => match &found.ended {
+                    Some(why) => return Err(format!("that session's agent stopped: {why}")),
+                    None if !found.resting => {
+                        let process = found.process.clone();
+                        break (state, process);
+                    }
+                    None => {}
+                },
+            }
+            drop(state);
+            self.wake(&session)?;
         };
         let client = state.client(number).ok_or(NOT_ATTACHED)?;
         if client.attached.iter().any(|a| a.session == session) {
@@ -2578,6 +2803,44 @@ mod tests {
         );
     }
 
+    /// A Claude Code session starts again in the mode, on the model and with
+    /// the effort it was left with, not the ones it first started with.
+    #[test]
+    fn a_claude_session_keeps_what_it_was_last_on() {
+        use pi_rpc::remote::relay::ClaudeLaunch;
+        let mut launch = ClaudeLaunch {
+            mode: Some("super-yolo".into()),
+            ..Default::default()
+        };
+        let said = json!({"mode": "plan", "model": "opus[1m]", "effort": null, "worksOn": false});
+        assert!(super::keep_picks(&mut launch, &said));
+        assert_eq!(launch.mode.as_deref(), Some("plan"));
+        assert_eq!(launch.model.as_deref(), Some("opus[1m]"));
+        assert_eq!(launch.effort, None);
+        assert!(!super::keep_picks(&mut launch, &said), "nothing new");
+        assert!(!super::keep_picks(&mut launch, &Value::Null));
+        assert_eq!(launch.mode.as_deref(), Some("plan"));
+    }
+
+    #[test]
+    fn an_agent_with_work_of_its_own_may_not_rest() {
+        assert!(!super::works_on(
+            &json!({"isStreaming": false, "claude": {"worksOn": false}})
+        ));
+        assert!(super::works_on(&json!({"claude": {"worksOn": true}})));
+        assert!(super::works_on(&json!({"isCompacting": true})));
+        assert!(super::works_on(&json!({"pendingMessageCount": 1})));
+    }
+
+    #[test]
+    fn the_rest_wait_is_a_minute_unless_set_and_zero_is_never() {
+        let secs = |set| super::rest_after(set).map(|after| after.as_secs());
+        assert_eq!(secs(None), Some(60));
+        assert_eq!(secs(Some("5")), Some(5));
+        assert_eq!(secs(Some("0")), None);
+        assert_eq!(secs(Some("soon")), Some(60));
+    }
+
     /// A Claude Code session resumes the transcript it saved last; without
     /// one, the launch's conversation, from its entry when it names one.
     #[test]
@@ -2662,6 +2925,7 @@ mod tests {
             hub: Mutex::default(),
             terminals,
             logins: Arc::default(),
+            resting: Mutex::default(),
             web: Mutex::new(Web {
                 switch: tailnet::Switch::read(&paths.dir.join("web.json"), web::DEFAULT_PORT),
                 local: false,
