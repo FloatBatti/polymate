@@ -368,6 +368,9 @@ impl PiProcess {
         if let Some(at) = claude::branch_of(&spec.args) {
             engine.branching(at);
         }
+        if let Some(model) = claude::model_of(&spec.args) {
+            engine.starting_on(model);
+        }
         engine.set_folder(spec.cwd.clone());
         // Where Claude Code saves its conversations: the folder the launch
         // names, else the one it inherits from the app, else its default.

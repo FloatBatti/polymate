@@ -379,6 +379,10 @@ pub struct ClaudeLaunch {
     pub at: Option<String>,
     /// The permission mode it starts in (`--permission-mode`).
     pub mode: Option<String>,
+    /// The model and the effort it starts on (`--model`, `--effort`): what
+    /// the server last saw the session on, for when it starts it again.
+    pub model: Option<String>,
+    pub effort: Option<String>,
     /// The app's instructions for Claude Code tabs, a file.
     pub host_prompt: Option<String>,
     /// Agent UI's MCP server and the extension it runs, files the app
@@ -392,6 +396,8 @@ impl ClaudeLaunch {
             "session": self.session,
             "at": self.at,
             "mode": self.mode,
+            "model": self.model,
+            "effort": self.effort,
             "hostPrompt": self.host_prompt,
             "panels": self.panels.as_ref().map(|(adapter, extension)| {
                 json!({"adapter": adapter, "extension": extension})
@@ -413,6 +419,21 @@ impl ClaudeLaunch {
                 Ok(Some(id.clone()))
             }
             Some(_) => Err(format!("a Claude launch's {field} must be an id")),
+        };
+        // `opus[1m]`, or a provider's own name with dots, colons or slashes.
+        let model = || match value.get("model").filter(|v| !v.is_null()) {
+            None => Ok(None),
+            Some(Value::String(model))
+                if !model.is_empty()
+                    && model.len() <= 256
+                    && !model.starts_with('-')
+                    && model
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "-._:/@[]".contains(c)) =>
+            {
+                Ok(Some(model.clone()))
+            }
+            Some(_) => Err("a Claude launch's model must be a model's name".to_string()),
         };
         let file = |value: Option<&Value>, what: &str| match value.filter(|v| !v.is_null()) {
             None => Ok(None),
@@ -440,6 +461,8 @@ impl ClaudeLaunch {
             session: id("session")?,
             at: id("at")?,
             mode: id("mode")?,
+            model: model()?,
+            effort: id("effort")?,
             host_prompt,
             panels,
         };
@@ -3497,6 +3520,8 @@ mod tests {
                 session: Some("0557f077-5c99".into()),
                 at: Some("c4571a60-0acd".into()),
                 mode: Some("acceptEdits".into()),
+                model: Some("us.anthropic.claude-opus-5-5-v1:0[1m]".into()),
+                effort: Some("high".into()),
                 host_prompt: Some("/data/claude-instructions.md".into()),
                 panels: Some((
                     "/data/extensions/gentle-ui-mcp.mjs".into(),
@@ -3506,6 +3531,12 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(Launch::parse(&launch.to_json()), Ok(launch.clone()));
+        // Neither reads as another option of `claude`.
+        for (field, value) in [("model", "--settings"), ("model", "a b"), ("effort", "-x")] {
+            let mut wrong = launch.to_json();
+            wrong["claude"][field] = json!(value);
+            assert!(Launch::parse(&wrong).is_err(), "{field}: {value}");
+        }
         let plain = json!({"env": [["CLAUDE_CONFIG_DIR", "/x"]]});
         assert!(
             Launch::parse(&plain).is_err(),

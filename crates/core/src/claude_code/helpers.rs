@@ -327,6 +327,11 @@ impl Helpers {
         }
     }
 
+    /// Whether one still works.
+    pub(super) fn active(&self) -> bool {
+        self.tasks.iter().any(|task| is_active_status(&task.status))
+    }
+
     /// The activity document when something changed since the last one.
     pub(super) fn take(&mut self) -> Option<String> {
         if !std::mem::take(&mut self.changed) {
