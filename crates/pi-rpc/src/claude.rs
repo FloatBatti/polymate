@@ -160,6 +160,12 @@ pub(crate) fn branch_of(args: &[String]) -> Option<String> {
     args.get(at + 1).cloned()
 }
 
+/// The model a launch with these `args` starts on ([`pick_args`]).
+pub(crate) fn model_of(args: &[String]) -> Option<String> {
+    let at = args.iter().position(|arg| arg == "--model")?;
+    args.get(at + 1).cloned()
+}
+
 /// The run of `claude` that puts the files conversation `id` edited, in
 /// `cwd`, back as they were when the person sent `prompt` (its entry), and
 /// exits: an error on stderr and a failing exit when it cannot (no copies
@@ -258,6 +264,19 @@ fn mode_args_with(mode: Option<&str>, allowed: bool) -> Vec<String> {
         Some(mode) => vec!["--permission-mode".into(), mode.into()],
         None => Vec::new(),
     }
+}
+
+/// The arguments that start Claude Code on the `model` and `effort` a
+/// conversation was left with; none for its default.
+pub fn pick_args(model: Option<&str>, effort: Option<&str>) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(model) = model.filter(|model| *model != "default") {
+        args.extend(["--model".into(), model.into()]);
+    }
+    if let Some(effort) = effort {
+        args.extend(["--effort".into(), effort.into()]);
+    }
+    args
 }
 
 /// The launch of `claude` for a tab working in `cwd`: on the conversation
@@ -926,6 +945,17 @@ impl Engine {
                 "sessionFile": transcript,
                 "sessionId": session.id,
                 "autoCompactionEnabled": !self.compaction_off.load(Ordering::Relaxed),
+                // What its server starts it again with, and whether it may
+                // stop it at all (`host.rs`).
+                "claude": {
+                    "mode": session.permission_mode.as_deref()
+                        .map(|mode| picker_mode(mode).to_ascii_lowercase()),
+                    "model": session.model,
+                    "effort": session.effort,
+                    // Panel text waiting for the next prompt is only here.
+                    "worksOn": translator.works_on()
+                        || !self.deferred.lock().unwrap().is_empty(),
+                },
                 "mcpServers": session.mcp_servers.iter()
                     .map(|(name, status)| json!({"name": name, "status": status}))
                     .collect::<Vec<_>>(),
@@ -1035,13 +1065,16 @@ impl Engine {
     }
 }
 
-/// The `gentle:mode` status for Claude Code's permission `mode`.
+/// The status that says an agent's permission mode, Gentle Shell's own too.
+pub const MODE_STATUS: &str = "gentle:mode";
+
+/// The [`MODE_STATUS`] for Claude Code's permission `mode`.
 fn mode_record(mode: &str) -> Incoming {
     Incoming::Ui(UiRequest {
         id: "cc-mode".into(),
         timeout: None,
         method: UiMethod::SetStatus {
-            key: "gentle:mode".into(),
+            key: MODE_STATUS.into(),
             text: Some(format!("Permissions: {}", picker_mode(mode))),
         },
     })
@@ -1076,6 +1109,11 @@ impl Engine {
     /// Whether this process compacts by itself, as it was started.
     pub(crate) fn set_auto_compaction(&self, enabled: bool) {
         self.compaction_off.store(!enabled, Ordering::Relaxed);
+    }
+
+    /// The model it was launched on, until Claude Code names its own.
+    pub(crate) fn starting_on(&self, model: String) {
+        self.translator.lock().unwrap().session.model = Some(model);
     }
 
     /// The folder the tab works in.
@@ -2416,6 +2454,41 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap().data["models"], json!([]));
     }
 
+    /// Its server starts it again in the mode, on the model and with the
+    /// effort `get_state` says, by the picker's own names.
+    #[test]
+    fn the_state_says_what_to_start_it_again_with() {
+        let engine = Engine::default();
+        engine.line(
+            &json!({"type": "system", "subtype": "init", "session_id": "s1",
+            "model": "claude-opus-5-5", "permissionMode": "bypassPermissions"}),
+        );
+        let Plan::Reply(state) = engine.plan(&json!({"type": "get_state"})) else {
+            panic!("a reply");
+        };
+        assert_eq!(
+            state["claude"],
+            json!({"mode": "super-yolo", "model": "claude-opus-5-5", "effort": null, "worksOn": false})
+        );
+        assert_eq!(super::claude_mode("super-yolo"), Some("bypassPermissions"));
+        assert_eq!(
+            super::pick_args(Some("claude-opus-5-5"), Some("high")),
+            ["--model", "claude-opus-5-5", "--effort", "high"]
+        );
+        assert!(super::pick_args(Some("default"), None).is_empty());
+
+        // Claude Code names its model with the first turn: until then it is
+        // the one it was started on.
+        let engine = Engine::default();
+        let model = super::model_of(&super::pick_args(Some("sonnet"), None)).unwrap();
+        engine.starting_on(model);
+        let Plan::Reply(state) = engine.plan(&json!({"type": "get_state"})) else {
+            panic!("a reply");
+        };
+        assert_eq!(state["claude"]["model"], "sonnet");
+        assert_eq!(state["model"]["id"], "sonnet");
+    }
+
     /// Claude Code answers its startup requests in any order: held reads
     /// wait for both, then get the models and the effort applied.
     #[test]
@@ -2932,9 +3005,16 @@ mod tests {
                 "messages": [{"content": "The user inserted a board", "details": null, "trigger": false, "steer": false}]}),
             |_| panic!("nothing is written now"),
         );
+        // Only this process holds it: its server may not stop it meanwhile.
+        let works_on = || match engine.plan(&json!({"type": "get_state"})) {
+            Plan::Reply(state) => state["claude"]["worksOn"] == true,
+            _ => panic!("a reply"),
+        };
+        assert!(works_on());
         let Plan::Write(line) = engine.plan(&json!({"type": "prompt", "message": "go on"})) else {
             panic!();
         };
+        assert!(!works_on());
         assert_eq!(
             line["message"]["content"],
             "The user inserted a board

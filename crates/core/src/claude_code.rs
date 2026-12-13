@@ -491,6 +491,9 @@ pub struct Translator {
     /// Where each background command writes its output, by task id, as the
     /// `Bash` call's result says (`backgroundTaskId`, `outputPath`).
     shell_output: HashMap<String, String>,
+    /// It asked to be woken later (a `/loop`, a schedule): only its own
+    /// process remembers that.
+    scheduled: bool,
     /// A compaction runs: Claude Code says `compacting` again while it does
     /// (as its hooks run, as it starts, every 30 seconds), and the
     /// conversation says it once.
@@ -502,19 +505,48 @@ pub struct Translator {
     resumed: Option<String>,
 }
 
+/// The tools that ask Claude Code to wake the conversation later.
+const SCHEDULES: [&str; 2] = ["ScheduleWakeup", "CronCreate"];
+
+/// Whether the saved conversation `text` called one of [`SCHEDULES`].
+fn scheduled_in(text: &str) -> bool {
+    text.lines()
+        // Most lines are about something else: they are not parsed.
+        .filter(|line| SCHEDULES.iter().any(|tool| line.contains(tool)))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|record| {
+            let blocks = record["message"]["content"].as_array();
+            blocks.into_iter().flatten().any(|block| {
+                block["type"] == "tool_use"
+                    && block["name"]
+                        .as_str()
+                        .is_some_and(|name| SCHEDULES.contains(&name))
+            })
+        })
+}
+
 impl Translator {
     /// Go on from the saved conversation `text`: its task list is the one
     /// the next task calls change. `conversation` is its id when it is the
     /// one that goes on, `None` for a fork of it, which gets an id of its
-    /// own. Call it before the first record.
+    /// own. What it scheduled counts as scheduled here too: Claude Code
+    /// takes it up again as it resumes. Call it before the first record.
     pub fn resume(&mut self, text: &str, conversation: Option<&str>) {
         self.tasks.read(text);
+        self.scheduled |= scheduled_in(text);
         self.resumed = conversation.map(str::to_string);
     }
 
     /// Whether a turn is running.
     pub fn running(&self) -> bool {
         self.running
+    }
+
+    /// Whether its process has work of its own with no turn running, which
+    /// stopping it would lose: a subagent, a background command, a
+    /// compaction, or a wake-up it scheduled.
+    pub fn works_on(&self) -> bool {
+        self.helpers.active() || !self.shell_tasks.is_empty() || self.compacting || self.scheduled
     }
 
     /// The gentle_ui call still waiting for its result, if any.
@@ -845,6 +877,7 @@ impl Translator {
             if name == GENUI_TOOL {
                 self.open_genui = Some(call_id.to_string());
             }
+            self.scheduled |= SCHEDULES.contains(&name);
             let (pi_name, args) = tool_call(name, &block["input"]);
             self.calls.insert(
                 call_id.to_string(),
@@ -1756,6 +1789,64 @@ mod tests {
             ] => assert_eq!(text, "There are 2 files."),
             other => panic!("tool then answer: {other:?}"),
         }
+    }
+
+    /// Stopping its process would lose a background command, a subagent or a
+    /// wake-up it scheduled; with none, nothing.
+    #[test]
+    fn background_work_and_schedules_count_as_work() {
+        let task = |subtype: &str, agent: bool| {
+            let mut record = json!({"type": "system", "subtype": subtype, "task_id": "b1",
+                "tool_use_id": "t1", "status": "completed", "description": "npm run dev",
+                "task_type": if agent { "local_agent" } else { "local_bash" }});
+            if agent {
+                record["subagent_type"] = "worker".into();
+            }
+            record
+        };
+        for agent in [false, true] {
+            let mut t = Translator::default();
+            assert!(!t.works_on());
+            t.record(&task("task_started", agent));
+            assert!(t.works_on(), "agent: {agent}");
+            t.record(&task("task_notification", agent));
+            assert!(!t.works_on(), "agent: {agent}");
+        }
+        for tool in ["ScheduleWakeup", "CronCreate"] {
+            let mut t = Translator::default();
+            t.record(
+                &json!({"type": "assistant", "message": {"id": "m1", "role": "assistant",
+                "content": [{"type": "tool_use", "id": "t1", "name": tool, "input": {}}]}}),
+            );
+            assert!(t.works_on(), "{tool}");
+        }
+    }
+
+    /// Claude Code takes up the schedules of a conversation it resumes, with
+    /// no call made again: the saved conversation says it has them.
+    #[test]
+    fn a_resumed_conversation_that_scheduled_counts_as_work() {
+        let call = |tool: &str| {
+            json!({"type": "assistant", "message": {"role": "assistant",
+                "content": [{"type": "tool_use", "id": "t1", "name": tool, "input": {}}]}})
+            .to_string()
+        };
+        let resumed = |text: &str| {
+            let mut t = Translator::default();
+            t.resume(text, Some("s1"));
+            t.works_on()
+        };
+        assert!(resumed(&format!(
+            "{}\n{}",
+            call("Bash"),
+            call("CronCreate")
+        )));
+        assert!(resumed(&call("ScheduleWakeup")));
+        assert!(!resumed(&call("Bash")));
+        // Talking about one is not scheduling.
+        let said =
+            json!({"type": "user", "message": {"role": "user", "content": "what is CronCreate?"}});
+        assert!(!resumed(&said.to_string()));
     }
 
     /// A background shell command is a job: running from its start, then

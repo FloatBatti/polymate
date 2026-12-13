@@ -1284,6 +1284,9 @@ fn claude_launch(
             at: session.as_ref().and(at),
             session,
             mode: mode.map(str::to_string),
+            // The server fills them in for when it starts the session again.
+            model: None,
+            effort: None,
             host_prompt: crate::features::devices::claude_instructions().map(|file| text(&file)),
             panels: pi_rpc::genui::scripts()
                 .map(|(adapter, extension)| (text(&adapter), text(&extension))),

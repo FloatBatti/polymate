@@ -133,6 +133,7 @@ impl Taps {
     /// Put `record` in the place [`Self::reserve`] held for `id`, then give
     /// the taps whatever no earlier answer still holds back.
     fn answer(&mut self, id: &str, record: Value) {
+        self.relayed.remove(id);
         if let Some(slot) = self
             .deferred
             .iter_mut()
@@ -367,6 +368,9 @@ impl PiProcess {
         }
         if let Some(at) = claude::branch_of(&spec.args) {
             engine.branching(at);
+        }
+        if let Some(model) = claude::model_of(&spec.args) {
+            engine.starting_on(model);
         }
         engine.set_folder(spec.cwd.clone());
         // Where Claude Code saves its conversations: the folder the launch
@@ -751,21 +755,29 @@ impl PiProcess {
     /// Returns that `id`.
     pub fn relay(&self, mut command: Value) -> Result<String> {
         let id = self.stamp(&mut command)?;
-        if let Some(engine) = &self.claude {
-            return self.relay_claude(engine, &command, id);
-        }
         self.taps.lock().unwrap().relayed.insert(id.clone());
-        if let Err(error) = self.write(&command) {
+        let sent = match &self.claude {
+            Some(engine) => self.relay_claude(engine, &command, id.clone()),
+            None => self.write(&command),
+        };
+        if let Err(error) = sent {
             self.taps.lock().unwrap().relayed.remove(&id);
             return Err(error);
         }
         Ok(id)
     }
 
+    /// Whether a [`Self::relay`] command has no response yet, whoever sent
+    /// it still there or not: a `!command` (`bash`) runs until its response.
+    pub fn answering(&self) -> bool {
+        !self.taps.lock().unwrap().relayed.is_empty()
+    }
+
     /// [`Self::relay`] on Claude Code: its engine answers `command`, and the
     /// answer goes to the taps as the `response` Pi would have written.
-    fn relay_claude(&self, engine: &claude::Engine, command: &Value, id: String) -> Result<String> {
+    fn relay_claude(&self, engine: &claude::Engine, command: &Value, ours: String) -> Result<()> {
         let kind = command["type"].as_str().unwrap_or_default().to_string();
+        let id = ours.clone();
         let record = move |response: Response| {
             let mut record = json!({
                 "type": "response",
@@ -785,13 +797,12 @@ impl PiProcess {
         // after that answer, so a client attaching takes the conversation,
         // then every record after it, and nobody waits for the read.
         if claude::SAVED_READS.contains(&command["type"].as_str().unwrap_or_default()) {
-            let ours = command["id"].as_str().unwrap_or_default().to_string();
             self.taps.lock().unwrap().reserve(&ours);
             // Whatever happens to the read, its place is filled: a failure
             // when it never answers (its thread didn't start, or panicked).
             let slot = Slot {
                 taps: self.taps.clone(),
-                id: ours.clone(),
+                id: ours,
                 failed: Some(record(Response {
                     id: None,
                     command: String::new(),
@@ -819,10 +830,9 @@ impl PiProcess {
                         error,
                     }));
                 })?;
-            return Ok(ours);
+            return Ok(());
         }
         let answer = self.send_claude(engine, command)?;
-        let ours = command["id"].as_str().unwrap_or_default().to_string();
         // The state goes with the permission mode as it stands: Claude Code
         // reports it only when it changes, so a client attaching later would
         // not learn it.
@@ -833,8 +843,13 @@ impl PiProcess {
                 Incoming::Ui(request) => Some(request.to_record()),
                 _ => None,
             });
-        let publish = move |taps: &Mutex<Taps>, response: Response| {
+        // `None` when its engine let go of it: no answer comes any more.
+        let publish = move |taps: &Mutex<Taps>, response: Option<Response>| {
             let mut taps = taps.lock().unwrap();
+            taps.relayed.remove(&ours);
+            let Some(response) = response else {
+                return;
+            };
             taps.publish(&record(response));
             if let Some(mode) = &mode {
                 taps.publish(mode);
@@ -842,18 +857,14 @@ impl PiProcess {
         };
         // One answered at once reaches the taps now, in the order asked.
         if let Ok(response) = answer.try_recv() {
-            publish(&self.taps, response);
-            return Ok(ours);
+            publish(&self.taps, Some(response));
+            return Ok(());
         }
         let taps = self.taps.clone();
         std::thread::Builder::new()
             .name("claude-relay".into())
-            .spawn(move || {
-                if let Ok(response) = answer.recv_blocking() {
-                    publish(&taps, response);
-                }
-            })?;
-        Ok(ours)
+            .spawn(move || publish(&taps, answer.recv_blocking().ok()))?;
+        Ok(())
     }
 
     /// Copy to `sink`, in the order the backend wrote them, the dialogs
@@ -1407,6 +1418,10 @@ mod tests {
         assert_eq!(answer["command"], "get_messages");
         assert_eq!(answer["success"], true);
         assert_eq!(answer["data"]["messages"], json!([]));
+        assert!(!process.answering());
+        // This one waits for Claude Code, which says nothing here.
+        process.relay(json!({"type": "get_state"})).unwrap();
+        assert!(process.answering());
         process.shutdown(Duration::ZERO);
     }
 
