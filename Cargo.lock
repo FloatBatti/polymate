@@ -6202,6 +6202,7 @@ dependencies = [
  "async-channel",
  "base64 0.22.1",
  "dunce",
+ "gentle-core",
  "httparse",
  "libc",
  "pi-rpc",
@@ -6209,6 +6210,7 @@ dependencies = [
  "serde_json",
  "subtle",
  "ureq",
+ "windows 0.62.2",
 ]
 
 [[package]]

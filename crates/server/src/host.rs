@@ -73,6 +73,9 @@ pub struct Options {
     pub web: Option<u16>,
     /// Serve the phone requests without `Tailscale-User-Login` too.
     pub web_local: bool,
+    /// Stop once nobody uses it ([`Server::unused`]): the app starts this
+    /// machine's server so, and starts it again when it opens.
+    pub stop_when_idle: bool,
 }
 
 impl Options {
@@ -89,6 +92,7 @@ impl Options {
                 "--tailnet-allow-identified" => options.allow_identified = true,
                 "--web" => options.web = Some(web::DEFAULT_PORT),
                 "--web-local" => options.web_local = true,
+                "--stop-when-idle" => options.stop_when_idle = true,
                 other => {
                     if let Some(given) = other.strip_prefix("--tailnet=") {
                         options.tailnet = Some(port(other, given)?);
@@ -120,6 +124,9 @@ impl Options {
         }
         if self.web_local {
             args.push("--web-local".into());
+        }
+        if self.stop_when_idle {
+            args.push("--stop-when-idle".into());
         }
         args
     }
@@ -172,7 +179,9 @@ const HELLO_DEADLINE: Duration = Duration::from_secs(10);
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// How long a session stays idle with nobody following it before its agent
-/// rests: long enough for the app to restart or update onto a running one.
+/// rests, and a server with nothing left to run stops
+/// ([`Options::stop_when_idle`]): long enough for the app to restart or
+/// update onto a running one.
 const REST_AFTER: Duration = Duration::from_secs(60);
 
 const NOT_ATTACHED: &str = "this client is not attached to that session";
@@ -273,7 +282,7 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
     });
     server.restore();
     if let Some(after) = rest_after(std::env::var("POLYMATE_SERVER_REST_SECS").ok().as_deref()) {
-        server.rest_quiet_later(after);
+        server.rest_quiet_later(after, options.stop_when_idle);
     }
     server.apply_hosting(None);
     // Its own endpoint listens: the hub reaches this machine there.
@@ -291,13 +300,19 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         }
         None => {}
     }
+    #[cfg(windows)]
+    let tray = crate::tray::wanted().then(|| crate::tray::Tray::show(server.clone()));
     let token: Option<Arc<str>> = listener.token().map(Arc::from);
     loop {
         let socket = listener.accept();
-        if server.stopping() {
+        // Counted before anything else, or the server is stopping: one that
+        // comes as it stops finds it gone and starts the next (`bridge.rs`).
+        let Some(visit) = server.visit() else {
+            #[cfg(windows)]
+            drop(tray);
             server.stop();
             break;
-        }
+        };
         let Ok(socket) = socket else {
             continue;
         };
@@ -305,6 +320,7 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         let spawned = std::thread::Builder::new()
             .name("client".into())
             .spawn(move || {
+                let _visit = visit;
                 let Ok(connection) = Connection::plain(local::relay_stream(socket), "local".into())
                 else {
                     return;
@@ -484,7 +500,33 @@ impl Via {
 struct State {
     sessions: Vec<Session>,
     clients: Vec<Client>,
+    /// Connections open at the local endpoint, its clients' and those not
+    /// past `hello` yet, and when the last one ended ([`Visit`]).
+    visits: usize,
+    left: Option<Instant>,
+    /// The interface language of the app that came last ([`wire::app`]),
+    /// for the icon.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    language: Option<String>,
+    /// Someone asked for a server that stays (`start`), and this one runs:
+    /// it never stops by itself.
+    stays: bool,
+    /// It stops by itself: a session that failed is saved with why, to come
+    /// back as it was. Any other stop starts its agent again, as ever.
+    keeps_failed: bool,
     stopping: bool,
+}
+
+/// A connection at the local endpoint, from when it is accepted until it
+/// ends.
+struct Visit(Arc<Server>);
+
+impl Drop for Visit {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap();
+        state.visits -= 1;
+        state.left = Some(Instant::now());
+    }
 }
 
 struct Session {
@@ -721,6 +763,8 @@ struct Client {
     /// Only one that came in through the local endpoint may choose how an
     /// agent starts; a paired device may not touch the machine list.
     via: Via,
+    /// It said it is the app ([`wire::app`]).
+    app: bool,
     /// Held by an exec's, an Engram read's or a file read's answer from
     /// waiting for the client to catch up
     /// until it is sent, so answers go one at a time: however many end
@@ -736,8 +780,11 @@ struct Start {
     launch: Option<Launch>,
     resume: Option<String>,
     restored: bool,
-    /// The permission mode it rested in ([`Session::mode`]): it is listed
-    /// resting, and an attach starts its agent.
+    /// It rested: it is listed, and an attach starts its agent.
+    resting: bool,
+    /// It had failed, and why: it is listed so, without an agent.
+    error: Option<String>,
+    /// The permission mode it rested in ([`Session::mode`]).
     mode: Option<String>,
 }
 
@@ -807,6 +854,19 @@ impl State {
 
     fn session(&mut self, id: &str) -> Option<&mut Session> {
         self.sessions.iter_mut().find(|session| session.id == id)
+    }
+
+    /// Whether nothing runs and nobody is here, nor was for `after`: every
+    /// session rests, or failed.
+    fn unused(&self, after: Duration) -> bool {
+        !self.stays
+            && self.visits == 0
+            && self.clients.is_empty()
+            && self.left.is_some_and(|left| left.elapsed() >= after)
+            && self
+                .sessions
+                .iter()
+                .all(|s| s.closed.is_none() && (s.resting || s.ended.is_some()))
     }
 
     /// The sessions some client is attached to.
@@ -882,6 +942,8 @@ impl State {
                 session_file: s.session_file.clone(),
                 launch: s.launch.clone(),
                 mode: s.mode.clone(),
+                resting: s.resting,
+                error: s.ended.clone().filter(|_| self.keeps_failed),
             })
             .collect();
         let written = if self.stopping {
@@ -892,6 +954,33 @@ impl State {
         if let Err(error) = written {
             eprintln!("could not save the sessions: {error:#}");
         }
+    }
+}
+
+#[cfg(windows)]
+impl crate::tray::Host for Arc<Server> {
+    fn running(&self) -> crate::tray::Running {
+        let reachable = self.reachable();
+        let state = self.state.lock().unwrap();
+        let doing = |activity: Activity| {
+            let listed = state.sessions.iter().filter(|s| s.closed.is_none());
+            listed.filter(|s| s.current() == activity).count()
+        };
+        crate::tray::Running {
+            working: doing(Activity::Working),
+            waiting: doing(Activity::Waiting),
+            others: state
+                .clients
+                .iter()
+                .filter(|client| !client.app && matches!(client.via, Via::Local))
+                .count(),
+            reachable,
+            language: state.language.clone(),
+        }
+    }
+
+    fn quit(&self) {
+        Server::quit(self);
     }
 }
 
@@ -906,9 +995,10 @@ impl Server {
     }
 
     /// Start again the sessions saved by a previous run, with their ids and
-    /// conversations; one that rested in a permission mode of its own stays
-    /// resting, and wakes in it. One whose folder is gone, or whose agent
-    /// can't start, is dropped, and the log says why.
+    /// conversations; one that rested stays resting, until an attach, and
+    /// one that had failed when the server stopped by itself is listed so.
+    /// Any other whose folder is gone, or whose agent can't start, is
+    /// dropped, and the log says why.
     fn restore(self: &Arc<Self>) {
         let saved = match saved::read(&self.saved_path()) {
             Ok(saved) => saved,
@@ -919,11 +1009,15 @@ impl Server {
         };
         for entry in saved {
             let cwd = PathBuf::from(&entry.cwd);
+            // No agent starts now for these: their folder and conversation
+            // are looked at when one does (a drive may be out for now).
+            let resting = entry.resting || entry.mode.is_some();
+            let waits = resting || entry.error.is_some();
             // A conversation file that is gone starts the agent afresh.
             let resume = entry
                 .session_file
-                .filter(|file| std::path::Path::new(file).is_file());
-            let started = if cwd.is_dir() {
+                .filter(|file| waits || std::path::Path::new(file).is_file());
+            let started = if waits || cwd.is_dir() {
                 self.start(Start {
                     id: entry.id.clone(),
                     title: entry.title,
@@ -931,6 +1025,8 @@ impl Server {
                     launch: entry.launch,
                     resume,
                     restored: true,
+                    resting: resting && entry.error.is_none(),
+                    error: entry.error,
                     mode: entry.mode,
                 })
             } else {
@@ -1001,17 +1097,24 @@ impl Server {
     /// Rest the sessions that stay idle with no client following them for
     /// `after`, until the server goes: their agents (and the programs those
     /// run) stop, and the next attach starts them again ([`Self::wake`]).
-    fn rest_quiet_later(self: &Arc<Self>, after: Duration) {
+    /// With `stop`, the server stops too once nobody uses it for as long.
+    fn rest_quiet_later(self: &Arc<Self>, after: Duration, stop: bool) {
         let server = Arc::downgrade(self);
         let step = (after / 4).clamp(Duration::from_millis(50), Duration::from_secs(10));
         let _ = std::thread::Builder::new()
             .name("rest".into())
             .spawn(move || {
+                // One the person registered to start with the machine stays,
+                // whoever started this run.
+                let stop = stop && !crate::service::keeps_running();
                 loop {
                     std::thread::sleep(step);
                     let Some(server) = server.upgrade().filter(|server| !server.stopping()) else {
                         return;
                     };
+                    if stop && server.stop_unused(after) {
+                        return;
+                    }
                     for (id, quiet) in server.quiet_for(after) {
                         // Each on its own: one slow to answer holds up no
                         // other.
@@ -1022,6 +1125,58 @@ impl Server {
                     }
                 }
             });
+    }
+
+    /// Stop the server when it is unused: nothing runs, nobody was here for
+    /// `after`, and no other device may come (phone access, paired devices
+    /// and the tailnet are switched off). Whether it stops.
+    fn stop_unused(&self, after: Duration) -> bool {
+        #[cfg(unix)]
+        if self.terminals.as_ref().is_some_and(|t| t.any()) {
+            return false;
+        }
+        if self.reachable() {
+            return false;
+        }
+        {
+            // Only a client switches those on, and none is here.
+            let mut state = self.state.lock().unwrap();
+            if !state.unused(after) {
+                return false;
+            }
+            if state.sessions.iter().any(|s| s.ended.is_some()) {
+                state.keeps_failed = true;
+                state.persist(&self.saved_path());
+            }
+            state.stopping = true;
+        }
+        eprintln!("nobody uses this server");
+        self.wake_accept_loop();
+        true
+    }
+
+    /// Whether other devices may reach this server: phone access, paired
+    /// devices or the tailnet is switched on, serving or not.
+    fn reachable(&self) -> bool {
+        self.web.lock().unwrap().switch.enabled
+            || self.tailnet.lock().unwrap().switch.enabled
+            || self.pairing.lock().unwrap().status().setting.enabled
+    }
+
+    /// The accept loop is blocked: one more connection wakes it, and it
+    /// stops the server, which must be `stopping`.
+    fn wake_accept_loop(&self) {
+        let _ = local::connect(&self.paths);
+    }
+
+    /// Count a connection at the local endpoint; `None` while stopping.
+    fn visit(self: &Arc<Self>) -> Option<Visit> {
+        let mut state = self.state.lock().unwrap();
+        if state.stopping {
+            return None;
+        }
+        state.visits += 1;
+        Some(Visit(self.clone()))
     }
 
     /// The sessions quiet for `after`, each with the new start of its wait:
@@ -1426,6 +1581,7 @@ impl Server {
             connection: Arc::new(connection),
             attached: Vec::new(),
             via,
+            app: false,
             exec_turn: Arc::default(),
             waking: HashMap::new(),
         });
@@ -1433,10 +1589,20 @@ impl Server {
             // Only this machine's own programs stop the server.
             if message["type"] == "stop_server" && local {
                 self.state.lock().unwrap().stopping = true;
-                // The accept loop is blocked: one more connection wakes it,
-                // and it stops the server.
-                let _ = local::connect(&self.paths);
+                self.wake_accept_loop();
                 break;
+            }
+            if message["type"] == wire::STAY && local {
+                self.state.lock().unwrap().stays = true;
+                continue;
+            }
+            if message["type"] == "app" && local {
+                let mut state = self.state.lock().unwrap();
+                state.language = message["language"].as_str().map(str::to_string);
+                if let Some(client) = state.client(number) {
+                    client.app = true;
+                }
+                continue;
             }
             if !self.handle(number, &message) {
                 break;
@@ -1458,6 +1624,30 @@ impl Server {
             .unwrap()
             .clients
             .retain(|client| client.number != number);
+    }
+
+    /// Quit the app, which stops this server (`stop_server`) as it goes:
+    /// it may ask first about what else it would lose, and a "no" there
+    /// leaves both as they are. Without the app, stop now.
+    #[cfg(any(windows, test))]
+    fn quit(&self) {
+        {
+            let mut state = self.state.lock().unwrap();
+            let apps = state.clients.iter().filter(|client| client.app);
+            let told = apps
+                .filter(|app| {
+                    app.connection
+                        .send(&json!({"type": wire::QUIT_APP}))
+                        .is_ok()
+                })
+                .count();
+            eprintln!("asked to quit; the app: {}", told > 0);
+            if told > 0 {
+                return;
+            }
+            state.stopping = true;
+        }
+        self.wake_accept_loop();
     }
 
     /// Listen for paired devices as `setting` says (saved), or as the saved
@@ -2309,6 +2499,8 @@ impl Server {
             launch,
             resume,
             restored: false,
+            resting: false,
+            error: None,
             mode: None,
         })?;
         Ok(id)
@@ -2384,10 +2576,10 @@ impl Server {
     }
 
     /// Start a session's agent as `start` says, then list and save it and
-    /// follow its agent; one that rests is only listed and saved.
+    /// follow its agent; one that rests or failed is only listed and saved.
     fn start(self: &Arc<Self>, start: Start) -> Result<(), String> {
-        let resting = start.mode.is_some();
-        let (process, incoming) = if resting {
+        let resting = start.resting;
+        let (process, incoming) = if resting || start.error.is_some() {
             (None, None)
         } else {
             let resume = start.resume.as_deref();
@@ -2414,7 +2606,7 @@ impl Server {
                 questions: Vec::new(),
                 running: false,
                 background: Default::default(),
-                ended: None,
+                ended: start.error,
                 closing: false,
                 closed: None,
                 activity: Activity::Idle,
@@ -2428,6 +2620,7 @@ impl Server {
                 told: 0,
                 ran: false,
             });
+            state.refresh(&id);
             state.persist(&self.saved_path());
             state.announce();
         }
@@ -3241,14 +3434,20 @@ mod tests {
     }
 
     /// A server for tests in `gss-<name>-<pid>`, with `terminals`.
-    #[cfg(unix)]
-    fn test_server(name: &str, terminals: Option<crate::terminal::Terminals>) -> Arc<Server> {
+    fn test_server(
+        name: &str,
+        #[cfg(unix)] terminals: Option<crate::terminal::Terminals>,
+    ) -> Arc<Server> {
+        #[cfg(unix)]
+        let has_terminals = terminals.is_some();
+        #[cfg(not(unix))]
+        let has_terminals = false;
         let paths =
             Paths::in_dir(&std::env::temp_dir().join(format!("gss-{name}-{}", std::process::id())));
         Arc::new(Server {
             state: Mutex::default(),
             counter: AtomicU64::default(),
-            pairing: Mutex::new(Pairing::load(&paths.dir, hello(terminals.is_some()))),
+            pairing: Mutex::new(Pairing::load(&paths.dir, hello(has_terminals))),
             tailnet: Mutex::new(Tailnet {
                 switch: tailnet::Switch::load(&paths.dir),
                 allow_identified: true,
@@ -3258,6 +3457,7 @@ mod tests {
             role: Mutex::new(Role::load(&paths.dir)),
             instance: "test".into(),
             hub: Mutex::default(),
+            #[cfg(unix)]
             terminals,
             logins: Arc::default(),
             web: Mutex::new(Web {
@@ -3269,6 +3469,58 @@ mod tests {
             }),
             paths,
         })
+    }
+
+    /// A client of `server` on this machine, over loopback, the app when
+    /// `app`.
+    fn local_client(server: &Arc<Server>, app: bool) -> (Connection, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let accepted = Stream::Tcp(listener.accept().unwrap().0);
+        let client = Connection::plain(Stream::Tcp(peer), "test".into()).unwrap();
+        let accepted = Connection::plain(accepted, "test".into()).unwrap();
+        let server = server.clone();
+        let task = std::thread::spawn(move || server.admit(accepted, Via::Local, None));
+        plain::greet(&client, HELLO_DEADLINE).unwrap().unwrap();
+        if app {
+            client.send(&wire::app("es")).unwrap();
+        }
+        // Answered once what came before it is done.
+        client.send(&json!({"type": "list"})).unwrap();
+        let listed = plain::first_message(&client, HELLO_DEADLINE).unwrap();
+        assert_eq!(listed["type"], "sessions");
+        (client, task)
+    }
+
+    /// Quitting from the icon asks the app, which stops the server as it
+    /// goes. An app that answered "no" may go later, or lose its connection:
+    /// the server stays, with its agents. Without an app it stops at once.
+    #[test]
+    fn quitting_leaves_it_to_the_app_and_stops_without_one() {
+        #[cfg(unix)]
+        let server = |name| test_server(name, None);
+        #[cfg(not(unix))]
+        let server = test_server;
+
+        let waits = server("quit-app");
+        let (app, serving) = local_client(&waits, true);
+        waits.quit();
+        let asked = plain::first_message(&app, HELLO_DEADLINE).unwrap();
+        assert_eq!(asked["type"], wire::QUIT_APP);
+        drop(app);
+        serving.join().unwrap();
+        assert!(!waits.stopping(), "the app didn't say to stop");
+
+        let (app, serving) = local_client(&waits, true);
+        waits.quit();
+        app.send(&json!({"type": "stop_server"})).unwrap();
+        serving.join().unwrap();
+        assert!(waits.stopping());
+        assert!(waits.visit().is_none(), "nobody comes in any more");
+
+        let alone = server("quit-alone");
+        alone.quit();
+        assert!(alone.stopping());
     }
 
     /// A client admitted to `server` as `via`: its connection, the `hello`
@@ -3466,6 +3718,9 @@ mod tests {
     #[test]
     fn tailnet_options_parse_and_give_back_the_same_arguments() {
         let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        let idle = Options::parse(&args(&["--stop-when-idle"])).unwrap();
+        assert!(idle.stop_when_idle && !Options::default().stop_when_idle);
+        assert_eq!(idle.args(), ["--stop-when-idle"]);
         assert_eq!(Options::parse(&[]).unwrap(), Options::default());
         let default = Options::parse(&args(&["--tailnet"])).unwrap();
         assert_eq!(default.tailnet, Some(pi_rpc::remote::tailnet::DEFAULT_PORT));

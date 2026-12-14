@@ -33,7 +33,7 @@ use pi_rpc::remote::relay::{self as wire, HostSetting, Hosting};
 use pi_rpc::remote::{Device, PairingRequest};
 use serde_json::Value;
 
-use crate::shared::{data_dir, qr::Qr, themes};
+use crate::shared::{data_dir, language, qr::Qr, themes};
 
 mod login;
 mod machines;
@@ -60,9 +60,9 @@ pub(crate) use machines::{
     shell_wrote, terminal_ended, terminal_machine, terminal_target,
 };
 #[cfg(test)]
-pub(crate) use machines::{reconnect, serve_machine};
+pub(crate) use machines::{reconnect, serve_machine, serve_this_machine, tell_this_machine};
 #[cfg(all(test, unix))]
-pub(crate) use machines::{run_over, serve_this_machine, set_this_machine};
+pub(crate) use machines::{run_over, set_this_machine};
 pub use runner::Runner;
 #[cfg(test)]
 pub(crate) use terminals::TestTerminalConnections;
@@ -80,6 +80,13 @@ pub struct SessionRef {
     pub session: String,
     pub title: String,
 }
+
+/// Quit with this machine's server, which asks it as it is quit from its
+/// icon (`workspace::quit`). Not one a key can be bound to: quitting the
+/// app alone leaves the server.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = remote, no_json)]
+pub struct QuitAll;
 
 /// Open `SessionRef` as a tab of the shown workspace.
 #[derive(Clone, Debug, PartialEq, Action)]
@@ -334,6 +341,11 @@ pub fn init(cx: &mut App) {
         true,
         cx,
     );
+    // Its icon speaks the app's language.
+    cx.observe_global::<language::InterfaceLanguage>(|cx| {
+        let _ = machines::tell_this_machine(&wire::app(&language::code(cx)), cx);
+    })
+    .detach();
 }
 
 /// [`init`] with the settings file and this computer's identity folder
@@ -628,12 +640,35 @@ pub(crate) fn this_machine_connected(connection: &pi_rpc::remote::Connection, cx
     let Some(remote) = get(cx) else {
         return;
     };
+    let _ = connection.send(&wire::app(&language::code(cx)));
     let _ = connection.send(&wire::host(Some(&remote.host_setting())));
     let _ = connection.send(&serde_json::json!({"type": "devices"}));
     let _ = connection.send(&wire::notify());
     if remote.phone_wanted && connection.send(&wire::phone_setup(None)).is_ok() {
         cx.global_mut::<Remote>().phone_asking = true;
     }
+}
+
+/// How long this machine's server has to take that it stops.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Stop this machine's server, its agents with it. Done once it let this app
+/// go, or after [`STOP_WAIT`]: what was sent must reach it before the app
+/// quits.
+pub(crate) fn stop_this_machine(cx: &mut App) -> Task<()> {
+    let sent = machines::tell_this_machine(&serde_json::json!({"type": "stop_server"}), cx);
+    cx.spawn(async move |cx| {
+        if sent.is_err() {
+            return;
+        }
+        let step = std::time::Duration::from_millis(50);
+        for _ in 0..STOP_WAIT.as_millis() / step.as_millis() {
+            cx.background_executor().timer(step).await;
+            if !cx.update(|cx| machines::this_machine_connected(cx)) {
+                return;
+            }
+        }
+    })
 }
 
 /// This machine's server went: nothing listens that the app can tell.
@@ -662,6 +697,10 @@ pub(crate) fn this_machine_lost(cx: &mut App) {
 pub(crate) fn heard_from_this_machine(message: &Value, cx: &mut App) -> bool {
     if !cx.has_global::<Remote>() {
         return false;
+    }
+    if message["type"] == wire::QUIT_APP {
+        cx.dispatch_action(&QuitAll);
+        return true;
     }
     let remote = cx.global_mut::<Remote>();
     let id = message["id"].as_str();

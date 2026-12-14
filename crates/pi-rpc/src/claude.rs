@@ -132,6 +132,57 @@ pub fn config_dir(env: &[(String, String)]) -> PathBuf {
         .unwrap_or_else(|| crate::home::home_dir().join(".claude"))
 }
 
+/// What keeps the user's own `~/.claude` rules out of a tab whose Claude
+/// Code folder is `config`, a profile's: none when that is `~/.claude`.
+///
+/// Claude Code reads `CLAUDE.md` and the rules of every `.claude` folder
+/// above the project, and `~/.claude` is one for a project in the home
+/// folder. So a tab would follow two sets of global rules, the second one
+/// naming agents and skills the profile doesn't have: those it reads only
+/// from the profile and the project.
+pub(crate) fn profile_rules_args(config: &Path) -> Vec<String> {
+    let homes = ["HOME", "USERPROFILE"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from);
+    profile_rules_args_in(config, homes)
+}
+
+fn profile_rules_args_in(config: &Path, homes: impl Iterator<Item = PathBuf>) -> Vec<String> {
+    let real = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let config = real(config);
+    let mut excluded: Vec<String> = Vec::new();
+    for home in homes.filter(|home| home.is_absolute()) {
+        let own = home.join(".claude");
+        if real(&own) == config {
+            return Vec::new();
+        }
+        // A pattern: what it would read as more than a character stands for
+        // any one, as Windows takes no escapes.
+        let own: String = own
+            .to_string_lossy()
+            .chars()
+            .map(|c| match c {
+                '\\' if cfg!(windows) => '/',
+                '*' | '?' | '[' | ']' | '{' | '}' | '(' | ')' | '!' | '+' | '@' | '|' | '\\' => '?',
+                c => c,
+            })
+            .collect();
+        for file in ["CLAUDE.md", "rules/**"] {
+            let pattern = format!("{own}/{file}");
+            if !excluded.contains(&pattern) {
+                excluded.push(pattern);
+            }
+        }
+    }
+    if excluded.is_empty() {
+        return Vec::new();
+    }
+    // Added to the ones the profile's settings exclude.
+    let settings = json!({"claudeMdExcludes": excluded});
+    vec!["--settings".into(), settings.to_string()]
+}
+
 /// The conversation a launch with these `args` resumes.
 pub(crate) fn resume_of(args: &[String]) -> Option<String> {
     let at = args.iter().position(|arg| arg == "--resume")?;
@@ -2116,6 +2167,26 @@ mod tests {
             rewind_files(&spec("exit 3"), &[]),
             Err(RewindFailure::Refused(said)) if said.contains('3')
         ));
+    }
+
+    #[test]
+    fn a_profile_s_tab_leaves_out_the_user_s_own_global_rules() {
+        let home = std::env::temp_dir().join("Ana (Work)");
+        let homes = || [home.clone(), home.clone(), PathBuf::from("relative")].into_iter();
+        let args = profile_rules_args_in(&home.join("polymate").join("claude"), homes());
+        assert_eq!(args[0], "--settings");
+        let settings: Value = serde_json::from_str(&args[1]).unwrap();
+        let excluded = settings["claudeMdExcludes"].as_array().unwrap();
+        assert_eq!(excluded.len(), 2, "each once: {excluded:?}");
+        let rules = excluded[0].as_str().unwrap();
+        assert!(rules.ends_with("/Ana ?Work?/.claude/CLAUDE.md"), "{rules}");
+        assert!(!rules.contains('\\'), "{rules}");
+        let more = excluded[1].as_str().unwrap();
+        assert!(more.ends_with("/.claude/rules/**"), "{more}");
+
+        // On the user's own folder those are the rules to follow.
+        let own = home.join(".claude");
+        assert!(profile_rules_args_in(&own, homes()).is_empty());
     }
 
     #[test]

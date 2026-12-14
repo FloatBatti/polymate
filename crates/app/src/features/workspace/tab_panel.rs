@@ -1643,38 +1643,108 @@ pub(super) mod tests {
         );
     }
 
+    /// A file with edits not saved.
+    fn unsaved_pane(cx: &mut Context<Workspace>) -> Pane {
+        Pane {
+            item: PaneItem {
+                kind: PaneKind::File,
+                view: cx.new(|_| Invisible).into(),
+                focus: cx.focus_handle(),
+                title: Rc::new(|_| "notes.md".into()),
+                unsaved: Some(Rc::new(|_| true)),
+            },
+            session: None,
+            cwd: std::env::temp_dir(),
+            path: None,
+            session_file: None,
+            conversation: 0,
+            title: "notes.md".into(),
+            running: false,
+            needs_you: false,
+            todo: None,
+            _subscriptions: Vec::new(),
+        }
+    }
+
     /// Quitting closes at once with nothing to lose, and asks otherwise.
     #[gpui::test]
     fn quitting_asks_only_when_something_would_be_lost(cx: &mut TestAppContext) {
         with_workspace(cx, vec![space_with("A", &[])], 0, |ws, window, cx| {
             assert!(ws.may_close(window, cx));
             assert!(!window.has_active_dialog(cx));
-            let item = PaneItem {
-                kind: PaneKind::File,
-                view: cx.new(|_| Invisible).into(),
-                focus: cx.focus_handle(),
-                title: Rc::new(|_| "notes.md".into()),
-                unsaved: Some(Rc::new(|_| true)),
-            };
-            ws.panes.insert(
-                1,
-                Pane {
-                    item,
-                    session: None,
-                    cwd: std::env::temp_dir(),
-                    path: None,
-                    session_file: None,
-                    conversation: 0,
-                    title: "notes.md".into(),
-                    running: false,
-                    needs_you: false,
-                    todo: None,
-                    _subscriptions: Vec::new(),
-                },
-            );
+            ws.panes.insert(1, unsaved_pane(cx));
             assert!(!ws.may_close(window, cx));
             assert!(window.has_active_dialog(cx));
         });
+    }
+
+    /// Quit from the server's icon with something to lose: a "no" leaves the
+    /// server alone, so it never stops behind the person's back later, and
+    /// a "yes" stops it.
+    #[gpui::test]
+    fn quitting_from_the_icon_stops_the_server_only_after_a_yes(cx: &mut TestAppContext) {
+        use std::io::BufRead as _;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let ours = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut server = std::io::BufReader::new(listener.accept().unwrap().0);
+        let shown = Rc::new(RefCell::new(None));
+        let kept = shown.clone();
+        with_workspace(cx, vec![space_with("A", &[])], 0, move |ws, _, cx| {
+            let stream = pi_rpc::remote::Stream::Tcp(ours);
+            let connection = pi_rpc::remote::Connection::plain(stream, "here".into()).unwrap();
+            crate::features::remote::load(None, None, true, cx);
+            crate::features::remote::serve_this_machine(connection, Vec::new(), cx);
+            ws.panes.insert(1, unsaved_pane(cx));
+            *kept.borrow_mut() = Some(cx.entity());
+        });
+        let workspace = shown.take().unwrap();
+        // What the server has heard by the time it hears `mark`.
+        let mut heard = |mark: &str, cx: &mut TestAppContext| {
+            let mark = serde_json::json!({"type": mark});
+            cx.update(|cx| crate::features::remote::tell_this_machine(&mark, cx).unwrap());
+            let mut heard = Vec::new();
+            loop {
+                let mut line = String::new();
+                server.read_line(&mut line).unwrap();
+                let message: serde_json::Value = serde_json::from_str(&line).unwrap();
+                if message == mark {
+                    return heard;
+                }
+                heard.push(message["type"].as_str().unwrap().to_string());
+            }
+        };
+        heard("begin", cx);
+        let window = cx.windows()[0];
+        // With the app's own quit question up first (`true`), it becomes
+        // this one; an app's question after a "no" is its own again.
+        for (first, icon, answer, stops) in [
+            (false, true, "escape", false),
+            (true, true, "escape", false),
+            (true, false, "enter", false),
+            (true, true, "enter", true),
+        ] {
+            let mut visual = gpui_kit::VisualTestContext::from_window(window, cx);
+            visual.update(|window, cx| {
+                workspace.update(cx, |ws, cx| {
+                    if first {
+                        assert!(!ws.may_close(window, cx));
+                    }
+                    if icon {
+                        ws.request_quit_all(window, cx);
+                    }
+                });
+                assert!(window.has_active_dialog(cx), "{answer}");
+            });
+            visual.run_until_parked();
+            visual.simulate_keystrokes(answer);
+            visual.update(|window, cx| assert!(!window.has_active_dialog(cx), "{answer}"));
+            let heard = heard(answer, cx);
+            assert_eq!(
+                heard.contains(&"stop_server".to_string()),
+                stops,
+                "{first} {icon} {answer}: {heard:?}"
+            );
+        }
     }
 
     /// Removing a worktree first closes the tabs working in it, in every

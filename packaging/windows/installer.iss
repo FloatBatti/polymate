@@ -39,9 +39,9 @@ SolidCompression=yes
 ; Close a running polymate before replacing it, and start it again after.
 CloseApplications=yes
 RestartApplications=yes
-; Not the server: it has no window, so the Restart Manager can't close it
-; and setup would stop on it. StopServer does, once the app is closed and
-; can no longer start it again.
+; Not the server: its agents must stop before it does, which the Restart
+; Manager doesn't wait for. StopServer does, once the app is closed and can
+; no longer start it again.
 CloseApplicationsFilter=polymate.exe,float-ai-ui.exe,batrix-ai.exe,*.dll,*.chm
 ; `gsd` goes on the user PATH: tell running programs the environment changed.
 ChangesEnvironment=yes

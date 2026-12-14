@@ -15,7 +15,7 @@ const SERVER: &str = env!("CARGO_BIN_EXE_polymate-server");
 /// A stand-in for `gentle-shell --mode rpc`. It adds a line to `starts` as
 /// it starts, with the conversation it resumes, and one to `ends` as it is
 /// asked to stop. `run` and `settle` start and end a run, `job` and `done` a
-/// background job, and `save` writes its conversation file; `new` goes on in
+/// background job, `fail` ends it failing, and `save` writes its conversation file; `new` goes on in
 /// a conversation with no file, `bash` is answered once `bash-done` exists,
 /// and `mode` picks its permission mode, which starts as `yolo`. Its Desktop
 /// channel reads and sets that mode, each one set added to `sets`. Files in
@@ -69,6 +69,7 @@ lines.on("line", (line) => {
 	if (command.type === "job") job("running");
 	if (command.type === "done") job("exited");
 	if (command.type === "new") sessionFile = undefined;
+	if (command.type === "fail") process.exit(3);
 	if (command.type === "mode") mode = command.mode;
 	if (command.type === "bash") return once(() => told("bash-done"), done);
 	const request = (command.message ?? "").split("/gentle:desktop ")[1];
@@ -88,7 +89,7 @@ process.on("SIGTERM", end);
 
 /// A stand-in for Claude Code, as its server runs it: it answers its control
 /// requests, saves its conversation as it takes a prompt, and adds the mode
-/// it starts in to `claude-starts`.
+/// it starts in to `claude-starts` and its settings to `claude-settings`.
 const CLAUDE: &str = r#"
 const fs = require("node:fs");
 const path = require("node:path");
@@ -99,6 +100,7 @@ const option = (name) => {
 let mode = option("--permission-mode") ?? "default";
 const id = option("--resume") ?? "c1";
 fs.appendFileSync(path.join(__dirname, "claude-starts"), mode + "\n");
+fs.writeFileSync(path.join(__dirname, "claude-settings"), option("--settings") ?? "");
 const say = (record) => process.stdout.write(JSON.stringify(record) + "\n");
 const lines = require("node:readline").createInterface({ input: process.stdin });
 lines.on("line", (line) => {
@@ -166,8 +168,18 @@ impl Scratch {
 
     /// A client through `stdio`, past `hello`.
     fn client(&self) -> Connection {
+        self.client_with(&[])
+    }
+
+    /// A client as the app joins this machine's server.
+    fn app(&self) -> Connection {
+        self.client_with(&["--stop-when-idle"])
+    }
+
+    fn client_with(&self, options: &[&str]) -> Connection {
         let child = self
             .command("stdio")
+            .args(options)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -203,6 +215,19 @@ impl Scratch {
     /// Whether the agent ends within `wait`.
     fn ends_within(&self, wait: Duration) -> bool {
         within(wait, || !self.lines("ends").is_empty())
+    }
+
+    /// Whether a server serves here: its endpoint goes with it. Joining it
+    /// to ask would be one more visit.
+    fn serves(&self) -> bool {
+        ["server.sock", "server.port"]
+            .iter()
+            .any(|name| self.dir.join("state").join(name).exists())
+    }
+
+    /// Whether the server stops within `wait`.
+    fn stops_within(&self, wait: Duration) -> bool {
+        within(wait, || !self.serves())
     }
 
     /// What `sessions.json` holds; null when it is being replaced.
@@ -669,4 +694,155 @@ fn a_claude_session_keeps_the_mode_it_changed_to_while_idle() {
     next(&app, "snapshot");
     let starts = std::fs::read_to_string(scratch.dir.join("home/.local/bin/claude-starts"));
     assert_eq!(starts.unwrap(), "acceptEdits\ndefault\n");
+
+    // In a profile, the user's own global rules stay out, whole through the
+    // Windows command file.
+    let settings = std::fs::read_to_string(scratch.dir.join("home/.local/bin/claude-settings"));
+    let settings: Value = serde_json::from_str(&settings.unwrap()).unwrap();
+    let excluded = settings["claudeMdExcludes"].as_array().unwrap();
+    for rules in ["/home/.claude/CLAUDE.md", "/home/.claude/rules/**"] {
+        let found = excluded
+            .iter()
+            .any(|e| e.as_str().unwrap().ends_with(rules));
+        assert!(found, "{rules} in {excluded:?}");
+    }
+}
+
+/// The server the app starts goes once nobody uses it, and the next one has
+/// its sessions as they were: resting, on their conversation.
+#[test]
+fn the_server_the_app_starts_stops_when_nobody_uses_it_and_its_sessions_come_back() {
+    let scratch = Scratch::new("stop", "1");
+    let app = scratch.app();
+    let session = scratch.open(&app);
+    for command in ["run", "save"] {
+        ask(&app, &session, command);
+    }
+    drop(app);
+    assert!(!scratch.stops_within(STAYS), "its agent works");
+
+    let app = scratch.app();
+    app.send(&relay::attach(&session)).unwrap();
+    next(&app, "snapshot");
+    ask(&app, &session, "settle");
+    assert!(!scratch.stops_within(STAYS), "a client is here");
+
+    drop(app);
+    assert!(scratch.stops_within(RESTS), "nobody uses it");
+    assert_eq!(scratch.lines("ends").len(), 1);
+
+    let app = scratch.app();
+    let listed = list(&app);
+    assert_eq!(listed[0]["id"], session, "{listed}");
+    assert_eq!(listed[0]["state"], "idle", "{listed}");
+    assert_eq!(scratch.lines("starts"), ["new"], "it came back resting");
+    app.send(&relay::attach(&session)).unwrap();
+    let snapshot = next(&app, "snapshot");
+    assert_eq!(snapshot["messages"][0]["content"], "conversation.jsonl");
+    assert_eq!(scratch.lines("starts"), ["new", "conversation.jsonl"]);
+    assert_eq!(scratch.lines("sets"), ["yolo persist=false"]);
+}
+
+/// One with nothing to run stops too, and one that was started any other
+/// way, or that other devices may reach, never by itself.
+#[test]
+fn only_a_server_the_app_started_for_itself_stops_by_itself() {
+    let empty = Scratch::new("stop-empty", "1");
+    drop(empty.app());
+    assert!(empty.stops_within(RESTS));
+
+    // `start` after the app's: the person asked for one that stays.
+    let made_to_stay = Scratch::new("stop-stay", "1");
+    let app = made_to_stay.app();
+    let started = made_to_stay.command("start").output().unwrap();
+    assert!(String::from_utf8_lossy(&started.stdout).contains("already running"));
+    drop(app);
+    let over_ssh = Scratch::new("stop-ssh", "1");
+    drop(over_ssh.client());
+    let by_hand = Scratch::new("stop-start", "1");
+    assert!(by_hand.command("start").output().unwrap().status.success());
+    drop(by_hand.app());
+    let never_rests = Scratch::new("stop-never", "0");
+    drop(never_rests.app());
+    let for_phones = Scratch::new("stop-web", "1");
+    let state = for_phones.dir.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("web.json"), r#"{"enabled":true,"port":47999}"#).unwrap();
+    drop(for_phones.app());
+    std::thread::sleep(STAYS);
+    for server in [
+        &made_to_stay,
+        &over_ssh,
+        &by_hand,
+        &never_rests,
+        &for_phones,
+    ] {
+        assert!(server.serves(), "{}", server.dir.display());
+    }
+}
+
+/// A server that stops by itself loses no session: one whose agent failed
+/// comes back listed so, and one whose folder is out of reach for now comes
+/// back too, to wake on its conversation once the folder is there.
+#[test]
+fn a_server_stopping_by_itself_brings_back_failed_sessions_and_missing_folders() {
+    let scratch = Scratch::new("stop-failed", "1");
+    let app = scratch.app();
+    let failed = scratch.open(&app);
+    let resting = scratch.open(&app);
+    for command in ["run", "save", "settle"] {
+        ask(&app, &resting, command);
+    }
+    app.send(&relay::request(&failed, "f", json!({"type": "fail"})))
+        .unwrap();
+    let state = |client: &Connection, id: &str| {
+        let listed = list(client);
+        let found = listed.as_array().unwrap().iter().find(|s| s["id"] == id);
+        found.map(|s| (s["state"].clone(), s["error"].clone()))
+    };
+    assert!(within(RESTS, || {
+        state(&app, &failed).is_some_and(|(state, _)| state == "error")
+    }));
+    let before = state(&app, &failed).unwrap();
+    drop(app);
+    assert!(scratch.stops_within(RESTS));
+    let starts = scratch.lines("starts").len();
+
+    // As a drive that is out.
+    let (project, away) = (scratch.dir.join("project"), scratch.dir.join("away"));
+    std::fs::rename(&project, &away).unwrap();
+    let app = scratch.app();
+    assert_eq!(state(&app, &failed).unwrap(), before);
+    assert_eq!(state(&app, &resting).unwrap().0, "idle");
+    assert_eq!(scratch.lines("starts").len(), starts, "no agent started");
+
+    std::fs::rename(&away, &project).unwrap();
+    app.send(&relay::attach(&resting)).unwrap();
+    let snapshot = next(&app, "snapshot");
+    assert_eq!(snapshot["messages"][0]["content"], "conversation.jsonl");
+}
+
+/// A client that comes as the server stops gets the next server, not a
+/// closed door.
+#[test]
+fn a_client_that_comes_as_the_server_stops_reaches_the_next_one() {
+    for start in [false, true] {
+        let scratch = Scratch::new(&format!("stop-race-{start}"), "1");
+        // The server waits for it, its door still open and nobody answering.
+        scratch.tell("slow-end");
+        let app = scratch.client();
+        let session = scratch.open(&app);
+        app.send(&json!({"type": "stop_server"})).unwrap();
+        assert!(scratch.ends_within(RESTS));
+        assert!(scratch.serves(), "it is still stopping");
+        if start {
+            let started = scratch.command("start").output().unwrap();
+            assert!(started.status.success(), "{started:?}");
+            let said = String::from_utf8_lossy(&started.stdout);
+            assert!(!said.contains("already running"), "{said}");
+        }
+        // `client` fails without a `hello`.
+        let next_app = scratch.client();
+        assert_eq!(list(&next_app)[0]["id"], session);
+    }
 }

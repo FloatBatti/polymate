@@ -23,8 +23,13 @@ pub struct Saved {
     /// How its agent was started, when a client on this machine chose.
     pub launch: Option<Launch>,
     /// The permission mode a Gentle Shell session was left in while it
-    /// rests: it comes back resting, to wake in it.
+    /// rests, to wake in it.
     pub mode: Option<String>,
+    /// Its agent was stopped because nobody used it: it comes back so.
+    pub resting: bool,
+    /// Why its agent had failed, when the server stopped by itself: it
+    /// comes back so.
+    pub error: Option<String>,
 }
 
 impl Saved {
@@ -36,6 +41,8 @@ impl Saved {
             "sessionFile": self.session_file,
             "launch": self.launch.as_ref().map(Launch::to_json),
             "mode": self.mode,
+            "resting": self.resting,
+            "error": self.error,
         })
     }
 
@@ -53,6 +60,8 @@ impl Saved {
             session_file: text("sessionFile"),
             launch,
             mode: text("mode"),
+            resting: value["resting"] == true,
+            error: text("error"),
         })
     }
 }
@@ -166,6 +175,8 @@ mod tests {
                     claude: None,
                 }),
                 mode: None,
+                resting: false,
+                error: Some("exit code 1".into()),
             },
             Saved {
                 id: "b2".into(),
@@ -174,6 +185,8 @@ mod tests {
                 session_file: None,
                 launch: None,
                 mode: Some("normal".into()),
+                resting: true,
+                error: None,
             },
         ];
         write(&path, &list).unwrap();
@@ -201,6 +214,8 @@ mod tests {
             session_file: None,
             launch: None,
             mode: None,
+            resting: false,
+            error: None,
         };
         let unreadable = json!({"id": "c3", "later": true});
         let before = json!([

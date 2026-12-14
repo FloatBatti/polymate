@@ -4,6 +4,10 @@
 //! terminals, unsaved files. An agent at work or waiting in this machine's
 //! server keeps running without the app: the question says so, and where
 //! to stop it. Otherwise the app quits at once, as before.
+//!
+//! Quitting from the server's icon (`remote::QuitAll`) stops the server too:
+//! the icon already said which agents stop, so the app asks only about the
+//! rest. A "no" leaves both as they are.
 
 use crate::features::terminal::TerminalView;
 use gentle_core::quit::Running;
@@ -11,8 +15,21 @@ use gentle_core::quit::Running;
 use super::*;
 use crate::shared::language;
 
-/// The question is up: another ⌘Q doesn't stack a second one.
-struct Asking(bool);
+/// The question, while it is `up`: another ⌘Q doesn't stack a second one,
+/// and Quit from the icon changes the one there.
+struct Asking {
+    up: bool,
+    question: Question,
+}
+
+#[derive(Clone)]
+struct Question {
+    description: String,
+    ok: &'static str,
+    variant: ButtonVariant,
+    /// A yes stops this machine's server too.
+    all: bool,
+}
 
 impl Global for Asking {}
 
@@ -74,12 +91,39 @@ impl Workspace {
         }
     }
 
+    /// Quit with this machine's server (`remote::QuitAll`). A question comes
+    /// forward: the person was in the taskbar.
+    pub fn request_quit_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let running = Running {
+            continuing: 0,
+            ..self.running_work(cx)
+        };
+        if self.may_lose(running, true, window, cx) {
+            quit_all(cx);
+        } else {
+            window.activate_window();
+            cx.activate(true);
+        }
+    }
+
     /// The window's close button: whether it may close now (and the app
     /// quit). When work would stop it asks instead, and quits on
     /// "Quit anyway"; when only agents in the server go on, it says so and
     /// quits on "Quit".
     pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let running = self.running_work(cx);
+        self.may_lose(running, false, window, cx)
+    }
+
+    /// Whether the app may quit with `running` at stake, or it asks; with
+    /// `all`, a yes there stops this machine's server too.
+    fn may_lose(
+        &mut self,
+        running: Running,
+        all: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(description) = running.warning() else {
             return true;
         };
@@ -88,26 +132,52 @@ impl Workspace {
         } else {
             ("workspace.quit.ok_continuing", ButtonVariant::Primary)
         };
-        let asking = cx.try_global::<Asking>().is_some_and(|asking| asking.0);
-        // A question closed by something other than its buttons left the
-        // flag set: no dialog up means it isn't asking any more.
-        if asking && window.has_active_dialog(cx) {
+        let question = Question {
+            description,
+            ok,
+            variant,
+            all,
+        };
+        // A question closed by something other than its buttons left it
+        // `up`: no dialog up means it isn't asking any more.
+        let asking = cx.try_global::<Asking>().is_some_and(|asking| asking.up)
+            && window.has_active_dialog(cx);
+        if asking && !all {
             return false;
         }
-        cx.set_global(Asking(true));
+        cx.set_global(Asking { up: true, question });
+        if asking {
+            window.refresh();
+            return false;
+        }
         window.open_alert_dialog(cx, move |alert, _, cx| {
+            let question = cx.global::<Asking>().question.clone();
             alert
                 .title(language::text(cx, "workspace.quit.title"))
-                .description(description.clone())
-                .ok_text(language::text(cx, ok))
-                .ok_variant(variant)
+                .description(question.description)
+                .ok_text(language::text(cx, question.ok))
+                .ok_variant(question.variant)
                 .show_cancel(true)
                 .on_ok(|_, _, cx| {
-                    cx.quit();
+                    if cx.global::<Asking>().question.all {
+                        quit_all(cx)
+                    } else {
+                        cx.quit()
+                    }
                     true
                 })
-                .on_close(|_, _, cx| cx.set_global(Asking(false)))
+                .on_close(|_, _, cx| cx.global_mut::<Asking>().up = false)
         });
         false
     }
+}
+
+/// Stop this machine's server, then quit.
+fn quit_all(cx: &mut App) {
+    let stopped = crate::features::remote::stop_this_machine(cx);
+    cx.spawn(async move |cx| {
+        stopped.await;
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
 }

@@ -890,6 +890,9 @@ mod host_role {
         // Back, it is asked again by itself, since the card asked before.
         let (back, from_back) = recorded();
         cx.update(|cx| this_machine_connected(&back, cx));
+        // Its icon needs to know the app and its language.
+        let said = sent(&from_back, "app").unwrap();
+        assert_eq!(said["language"], "en", "{said}");
         assert!(sent(&from_back, "phone_setup").is_some());
         assert!(asking(cx));
         cx.update(this_machine_lost);

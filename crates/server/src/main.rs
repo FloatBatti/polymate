@@ -47,6 +47,8 @@ mod service;
 mod tailnet;
 #[cfg(unix)]
 mod terminal;
+#[cfg(windows)]
+mod tray;
 mod web;
 
 use std::process::ExitCode;
@@ -79,7 +81,7 @@ Commands:
   uninstall  Undo install
   version    Print the version
 
-Options (run, start, install):
+Options (run, start, install, and stdio for the server it starts):
   --tailnet[=PORT]            Also listen on this machine's Tailscale addresses
                               (port 47471 by default); only the Tailscale user
                               who owns this machine gets in
@@ -92,6 +94,11 @@ Options (run, start, install):
                               machine's owner in Tailscale gets in
   --web-local                 Also serve requests that don't come through
                               tailscale serve (testing on this machine)
+  --stop-when-idle            Not for install. Stop a minute after the last
+                              client leaves, once no agent works or waits, no
+                              terminal is open and no other device may reach
+                              it; the sessions come back with the next server.
+                              polymate starts this machine's server so
 
 Without --tailnet, the server listens on the tailnet when polymate
 on this machine switched it on (Configuration > Remote access > Reachable from
@@ -145,7 +152,7 @@ fn run(command: &str) -> anyhow::Result<()> {
         "stop" => service::stop(&paths),
         "status" => service::status(&paths),
         "phone-url" => service::phone_url(&paths),
-        "stdio" => bridge::stdio(&paths),
+        "stdio" => bridge::stdio(&paths, &options()?),
         "list" => match arguments().as_slice() {
             [] => service::list(&paths, false),
             [json] if json == "--json" => service::list(&paths, true),
@@ -155,7 +162,14 @@ fn run(command: &str) -> anyhow::Result<()> {
             [session] if !session.starts_with('-') => rpc::rpc(&paths, session),
             _ => anyhow::bail!("usage: polymate-server rpc <session id>"),
         },
-        "install" => service::install(&paths, &options()?),
+        "install" => {
+            let options = options()?;
+            anyhow::ensure!(
+                !options.stop_when_idle,
+                "--stop-when-idle is not for install, whose server always runs"
+            );
+            service::install(&paths, &options)
+        }
         "uninstall" => service::uninstall(&paths),
         other => anyhow::bail!("unknown command {other:?}; see polymate-server help"),
     }

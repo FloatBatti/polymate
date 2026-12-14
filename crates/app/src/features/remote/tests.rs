@@ -71,6 +71,23 @@ fn hear(message: serde_json::Value, cx: &mut TestAppContext) -> bool {
     cx.update(|cx| heard_from_this_machine(&message, cx))
 }
 
+/// This machine's server being quit from its icon quits the app too, its
+/// agents in the server out of the question.
+#[gpui_kit::test]
+fn the_server_being_quit_quits_the_app(cx: &mut TestAppContext) {
+    use super::QuitAll;
+    let scratch = Scratch::new("quit-all");
+    scratch.start(cx);
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = asked.clone();
+    cx.update(|cx| {
+        cx.on_action(move |_: &QuitAll, _| count.set(count.get() + 1));
+    });
+    assert!(hear(json!({"type": wire::QUIT_APP}), cx));
+    cx.run_until_parked();
+    assert_eq!(asked.get(), 1);
+}
+
 /// The server says it listens as `setting` asks, or why not.
 fn hosting(setting: &RemoteHost, error: Option<&str>) -> serde_json::Value {
     wire::hosting(&listening_as(setting, error))

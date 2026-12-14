@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 
 const LOCALES = "crates/core/locales";
 const DEFAULT = "en";
-const SOURCE_ROOTS = ["crates/app/src", "crates/core/src"];
+const SOURCE_ROOTS = ["crates/app/src", "crates/core/src", "crates/server/src"];
 export const ALLOW_FILE = "scripts/locale-literals.allow.json";
 
 /** Every `.json` in the locales folder, keyed by its language code. */
@@ -86,13 +86,16 @@ function sourceFiles(root) {
   return out;
 }
 
-/** The literal keys the code asks `language::text` for. */
+/** The literal keys the code asks for: `language::text` in the app, and any `"tray.…"` in the server, whose icon picks some from a table. */
 function literalKeys(root, paths) {
   const asked = new Map();
   for (const path of paths) {
     const source = readFileSync(join(root, path), "utf8");
     for (const match of source.matchAll(/language::text\(\s*[^,]+,\s*"([^"]+)"/g)) {
       asked.set(match[1], path);
+    }
+    if (path.startsWith("crates/server/")) {
+      for (const match of source.matchAll(/"(tray\.[^"\s]+)"/g)) asked.set(match[1], path);
     }
   }
   return asked;
