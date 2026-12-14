@@ -86,7 +86,7 @@ function sourceFiles(root) {
   return out;
 }
 
-/** The literal keys the code asks for: `language::text` in the app, and the server's icon's `.text("a.key")`. */
+/** The literal keys the code asks for: `language::text` in the app, and any `"tray.…"` in the server, whose icon picks some from a table. */
 function literalKeys(root, paths) {
   const asked = new Map();
   for (const path of paths) {
@@ -95,7 +95,7 @@ function literalKeys(root, paths) {
       asked.set(match[1], path);
     }
     if (path.startsWith("crates/server/")) {
-      for (const match of source.matchAll(/\.text\(\s*"([^"]+)"/g)) asked.set(match[1], path);
+      for (const match of source.matchAll(/"(tray\.[^"\s]+)"/g)) asked.set(match[1], path);
     }
   }
   return asked;

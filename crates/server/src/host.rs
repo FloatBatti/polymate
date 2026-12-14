@@ -969,7 +969,11 @@ impl crate::tray::Host for Arc<Server> {
         crate::tray::Running {
             working: doing(Activity::Working),
             waiting: doing(Activity::Waiting),
-            others: state.clients.iter().filter(|client| !client.app).count(),
+            others: state
+                .clients
+                .iter()
+                .filter(|client| !client.app && matches!(client.via, Via::Local))
+                .count(),
             reachable,
             language: state.language.clone(),
         }

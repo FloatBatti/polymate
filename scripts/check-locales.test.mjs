@@ -47,10 +47,11 @@ test("a new hardcoded .label(\"Save all\") fails with file, line, literal and a 
 });
 
 test("a key the server's icon asks for must exist", () => {
-  const tray = (key) => ({ "crates/server/src/tray.rs": `fn v() { texts.text("${key}"); }\n` });
-  const { code, err } = check(project(tray("tray.nobody_wrote")));
-  assert.equal(code, 1);
-  assert.match(err, /tray\.rs asks for `tray\.nobody_wrote`/);
+  for (const asks of ['texts.text("tray.nobody_wrote")', '(count, "tray.nobody_wrote", other)']) {
+    const { code, err } = check(project({ "crates/server/src/tray.rs": `fn v() { ${asks}; }\n` }));
+    assert.equal(code, 1, asks);
+    assert.match(err, /tray\.rs asks for `tray\.nobody_wrote`/);
+  }
 });
 
 test("every text sink is caught, including a literal inside format!", () => {

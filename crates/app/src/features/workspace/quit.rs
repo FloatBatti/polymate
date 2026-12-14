@@ -15,8 +15,21 @@ use gentle_core::quit::Running;
 use super::*;
 use crate::shared::language;
 
-/// The question is up: another ⌘Q doesn't stack a second one.
-struct Asking(bool);
+/// The question, while it is `up`: another ⌘Q doesn't stack a second one,
+/// and Quit from the icon changes the one there.
+struct Asking {
+    up: bool,
+    question: Question,
+}
+
+#[derive(Clone)]
+struct Question {
+    description: String,
+    ok: &'static str,
+    variant: ButtonVariant,
+    /// A yes stops this machine's server too.
+    all: bool,
+}
 
 impl Global for Asking {}
 
@@ -119,29 +132,41 @@ impl Workspace {
         } else {
             ("workspace.quit.ok_continuing", ButtonVariant::Primary)
         };
-        let asking = cx.try_global::<Asking>().is_some_and(|asking| asking.0);
-        // A question closed by something other than its buttons left the
-        // flag set: no dialog up means it isn't asking any more.
-        if asking && window.has_active_dialog(cx) {
+        let question = Question {
+            description,
+            ok,
+            variant,
+            all,
+        };
+        // A question closed by something other than its buttons left it
+        // `up`: no dialog up means it isn't asking any more.
+        let asking = cx.try_global::<Asking>().is_some_and(|asking| asking.up)
+            && window.has_active_dialog(cx);
+        if asking && !all {
             return false;
         }
-        cx.set_global(Asking(true));
+        cx.set_global(Asking { up: true, question });
+        if asking {
+            window.refresh();
+            return false;
+        }
         window.open_alert_dialog(cx, move |alert, _, cx| {
+            let question = cx.global::<Asking>().question.clone();
             alert
                 .title(language::text(cx, "workspace.quit.title"))
-                .description(description.clone())
-                .ok_text(language::text(cx, ok))
-                .ok_variant(variant)
+                .description(question.description)
+                .ok_text(language::text(cx, question.ok))
+                .ok_variant(question.variant)
                 .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    if all {
+                .on_ok(|_, _, cx| {
+                    if cx.global::<Asking>().question.all {
                         quit_all(cx)
                     } else {
                         cx.quit()
                     }
                     true
                 })
-                .on_close(|_, _, cx| cx.set_global(Asking(false)))
+                .on_close(|_, _, cx| cx.global_mut::<Asking>().up = false)
         });
         false
     }

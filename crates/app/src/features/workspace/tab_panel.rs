@@ -1715,10 +1715,24 @@ pub(super) mod tests {
         };
         heard("begin", cx);
         let window = cx.windows()[0];
-        for (answer, stops) in [("escape", false), ("enter", true)] {
+        // With the app's own quit question up first (`true`), it becomes
+        // this one; an app's question after a "no" is its own again.
+        for (first, icon, answer, stops) in [
+            (false, true, "escape", false),
+            (true, true, "escape", false),
+            (true, false, "enter", false),
+            (true, true, "enter", true),
+        ] {
             let mut visual = gpui_kit::VisualTestContext::from_window(window, cx);
             visual.update(|window, cx| {
-                workspace.update(cx, |ws, cx| ws.request_quit_all(window, cx));
+                workspace.update(cx, |ws, cx| {
+                    if first {
+                        assert!(!ws.may_close(window, cx));
+                    }
+                    if icon {
+                        ws.request_quit_all(window, cx);
+                    }
+                });
                 assert!(window.has_active_dialog(cx), "{answer}");
             });
             visual.run_until_parked();
@@ -1728,7 +1742,7 @@ pub(super) mod tests {
             assert_eq!(
                 heard.contains(&"stop_server".to_string()),
                 stops,
-                "{heard:?}"
+                "{first} {icon} {answer}: {heard:?}"
             );
         }
     }

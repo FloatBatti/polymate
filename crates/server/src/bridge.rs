@@ -51,7 +51,7 @@ pub fn stdio(paths: &Paths, options: &Options) -> Result<()> {
             _ => {
                 attempt += 1;
                 from_server = reach(paths, options)?;
-                to_server.lock().unwrap().again(from_server.try_clone()?)?;
+                to_server.lock().unwrap().again(from_server.try_clone()?);
             }
         }
     };
@@ -74,13 +74,14 @@ struct ToServer {
 
 impl ToServer {
     /// Go on with the server at `socket`, which hears it all from the start.
-    fn again(&mut self, mut socket: LocalStream) -> std::io::Result<()> {
-        socket.write_all(self.unanswered.as_deref().unwrap_or_default())?;
-        if self.ended {
-            socket.shutdown(Shutdown::Write)?;
-        }
+    /// One that goes as well fails the next read, which tries the next.
+    fn again(&mut self, socket: LocalStream) {
         self.socket = socket;
-        Ok(())
+        let unanswered = self.unanswered.as_deref().unwrap_or_default();
+        let _ = self.socket.write_all(unanswered);
+        if self.ended {
+            let _ = self.socket.shutdown(Shutdown::Write);
+        }
     }
 }
 
