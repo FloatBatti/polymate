@@ -8033,9 +8033,10 @@ fn a_claude_tab_reads_its_mcp_servers_and_connects_one_again(cx: &mut TestAppCon
         assert_eq!(status(view), "pending");
         view.reconnect_mcp_server("Unity", cx);
     });
-    let read = backend.settle(&view, cx, |read| asked(read, "get_mcp_servers") == 2);
+    backend.settle(&view, cx, |read| asked(read, "get_mcp_servers") == 2);
+    // All it read: what `settle` returns ends at the first marker.
     assert_eq!(
-        asked(&read, "reconnect_mcp_server"),
+        asked(&backend.read(), "reconnect_mcp_server"),
         1,
         "once while it connects"
     );
