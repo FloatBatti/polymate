@@ -375,15 +375,15 @@ impl PiProcess {
         engine.set_folder(spec.cwd.clone());
         // Where Claude Code saves its conversations: the folder the launch
         // names, else the one it inherits from the app, else its default.
-        engine.set_config(
-            spec.env
-                .iter()
-                .find(|(key, _)| key == claude::CONFIG_ENV)
-                .map(|(_, dir)| dir.clone())
-                .or_else(|| std::env::var_os(claude::CONFIG_ENV))
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| home::home_dir().join(".claude")),
-        );
+        let config = spec
+            .env
+            .iter()
+            .find(|(key, _)| key == claude::CONFIG_ENV)
+            .map(|(_, dir)| dir.clone())
+            .or_else(|| std::env::var_os(claude::CONFIG_ENV))
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| home::home_dir().join(".claude"));
+        engine.set_config(config.clone());
         // Auto-compaction as Claude Code reads it: the launch's variable,
         // else the one it inherits from the app.
         let compaction = spec
@@ -417,6 +417,7 @@ impl PiProcess {
             Some((channel, extra))
         });
         let mut launch = spec.clone();
+        launch.args.extend(claude::profile_rules_args(&config));
         // Gentle AI's hooks and review rules in the profile call `gentle-ai`
         // by name: the one Gentle Shell's package carries goes first on the
         // tab's PATH.

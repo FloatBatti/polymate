@@ -88,7 +88,7 @@ process.on("SIGTERM", end);
 
 /// A stand-in for Claude Code, as its server runs it: it answers its control
 /// requests, saves its conversation as it takes a prompt, and adds the mode
-/// it starts in to `claude-starts`.
+/// it starts in to `claude-starts` and its settings to `claude-settings`.
 const CLAUDE: &str = r#"
 const fs = require("node:fs");
 const path = require("node:path");
@@ -99,6 +99,7 @@ const option = (name) => {
 let mode = option("--permission-mode") ?? "default";
 const id = option("--resume") ?? "c1";
 fs.appendFileSync(path.join(__dirname, "claude-starts"), mode + "\n");
+fs.writeFileSync(path.join(__dirname, "claude-settings"), option("--settings") ?? "");
 const say = (record) => process.stdout.write(JSON.stringify(record) + "\n");
 const lines = require("node:readline").createInterface({ input: process.stdin });
 lines.on("line", (line) => {
@@ -692,6 +693,18 @@ fn a_claude_session_keeps_the_mode_it_changed_to_while_idle() {
     next(&app, "snapshot");
     let starts = std::fs::read_to_string(scratch.dir.join("home/.local/bin/claude-starts"));
     assert_eq!(starts.unwrap(), "acceptEdits\ndefault\n");
+
+    // In a profile, the user's own global rules stay out, whole through the
+    // Windows command file.
+    let settings = std::fs::read_to_string(scratch.dir.join("home/.local/bin/claude-settings"));
+    let settings: Value = serde_json::from_str(&settings.unwrap()).unwrap();
+    let excluded = settings["claudeMdExcludes"].as_array().unwrap();
+    for rules in ["/home/.claude/CLAUDE.md", "/home/.claude/rules/**"] {
+        let found = excluded
+            .iter()
+            .any(|e| e.as_str().unwrap().ends_with(rules));
+        assert!(found, "{rules} in {excluded:?}");
+    }
 }
 
 /// The server the app starts goes once nobody uses it, and the next one has
