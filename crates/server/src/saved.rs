@@ -27,6 +27,9 @@ pub struct Saved {
     pub mode: Option<String>,
     /// Its agent was stopped because nobody used it: it comes back so.
     pub resting: bool,
+    /// Why its agent had failed, when the server stopped by itself: it
+    /// comes back so.
+    pub error: Option<String>,
 }
 
 impl Saved {
@@ -39,6 +42,7 @@ impl Saved {
             "launch": self.launch.as_ref().map(Launch::to_json),
             "mode": self.mode,
             "resting": self.resting,
+            "error": self.error,
         })
     }
 
@@ -57,6 +61,7 @@ impl Saved {
             launch,
             mode: text("mode"),
             resting: value["resting"] == true,
+            error: text("error"),
         })
     }
 }
@@ -171,6 +176,7 @@ mod tests {
                 }),
                 mode: None,
                 resting: false,
+                error: Some("exit code 1".into()),
             },
             Saved {
                 id: "b2".into(),
@@ -180,6 +186,7 @@ mod tests {
                 launch: None,
                 mode: Some("normal".into()),
                 resting: true,
+                error: None,
             },
         ];
         write(&path, &list).unwrap();
@@ -208,6 +215,7 @@ mod tests {
             launch: None,
             mode: None,
             resting: false,
+            error: None,
         };
         let unreadable = json!({"id": "c3", "later": true});
         let before = json!([

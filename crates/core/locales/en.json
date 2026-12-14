@@ -2090,6 +2090,7 @@
   "tray.open": "Open Polymate",
   "tray.quit": "Quit Polymate",
   "tray.quit.agents": "This stops: {}. Their conversations stay saved.",
+  "tray.quit.others": "Something else is connected to this computer: Polymate on another machine, or an older version still open here. It loses the connection, and may start the server again.",
   "tray.quit.reachable": "Your phone and your other machines can't reach this computer until Polymate opens again.",
   "tray.waiting.one": "{} agent waiting for you",
   "tray.waiting.other": "{} agents waiting for you",

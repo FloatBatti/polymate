@@ -1443,7 +1443,7 @@ fn lost(fingerprint: &str, cx: &mut App) {
 
 /// Send `message` to this machine's server; why not when it isn't
 /// connected.
-pub(super) fn tell_this_machine(message: &Value, cx: &App) -> Result<(), String> {
+pub(crate) fn tell_this_machine(message: &Value, cx: &App) -> Result<(), String> {
     cx.try_global::<Remote>()
         .and_then(|remote| {
             remote
@@ -1456,6 +1456,14 @@ pub(super) fn tell_this_machine(message: &Value, cx: &App) -> Result<(), String>
         .ok_or("this machine's polymate-server isn't connected")?
         .send(message)
         .map_err(|err| format!("{err:#}"))
+}
+
+/// Whether this machine's server is connected.
+pub(super) fn this_machine_connected(cx: &App) -> bool {
+    cx.try_global::<Remote>().is_some_and(|remote| {
+        let mut machines = remote.machines.list.iter();
+        machines.any(|machine| machine.saved.is_this_machine() && machine.connection.is_some())
+    })
 }
 
 /// How this machine's server stands; `None` when the app doesn't reach it
@@ -1487,7 +1495,7 @@ pub fn this_machine_runs_claude(cx: &App) -> bool {
 
 /// Put this machine first in the list as `state`, never reached: what local
 /// tabs do with its server in that state, without starting one.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) fn set_this_machine(state: State, cx: &mut App) {
     let list = &mut cx.global_mut::<Remote>().machines.list;
     list.retain(|machine| !machine.saved.is_this_machine());
@@ -1715,7 +1723,7 @@ pub fn serves(served: Option<&str>, cx: &App) -> bool {
 /// Put this machine first in the list, connected over `connection` to the
 /// server the app ships and having listed `sessions`: what a local tab asks
 /// its server goes there.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) fn serve_this_machine(connection: Connection, sessions: Vec<SessionInfo>, cx: &mut App) {
     set_this_machine(State::Connected, cx);
     let machine = &mut cx.global_mut::<Remote>().machines.list[0];

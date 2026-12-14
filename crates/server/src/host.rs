@@ -175,10 +175,6 @@ const TAILNET_RETRY_SLOW: Duration = Duration::from_secs(60);
 /// How long a client has to say `hello`.
 const HELLO_DEADLINE: Duration = Duration::from_secs(10);
 
-/// How long the app has to quit after [`Server::quit`], its questions
-/// answered: one that goes later went on its own, and the server stays.
-const QUIT_WAIT: Duration = Duration::from_secs(120);
-
 /// How long an agent has to exit after it is asked to.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
@@ -309,16 +305,17 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
     let token: Option<Arc<str>> = listener.token().map(Arc::from);
     loop {
         let socket = listener.accept();
-        if server.stopping() {
+        // Counted before anything else, or the server is stopping: one that
+        // comes as it stops finds it gone and starts the next (`bridge.rs`).
+        let Some(visit) = server.visit() else {
             #[cfg(windows)]
             drop(tray);
             server.stop();
             break;
-        }
+        };
         let Ok(socket) = socket else {
             continue;
         };
-        let visit = server.visit();
         let (server, token) = (server.clone(), token.clone());
         let spawned = std::thread::Builder::new()
             .name("client".into())
@@ -511,8 +508,12 @@ struct State {
     /// for the icon.
     #[cfg_attr(not(windows), allow(dead_code))]
     language: Option<String>,
-    /// Since when it waits for the app to quit, to stop ([`Server::quit`]).
-    quitting: Option<Instant>,
+    /// Someone asked for a server that stays (`start`), and this one runs:
+    /// it never stops by itself.
+    stays: bool,
+    /// It stops by itself: a session that failed is saved with why, to come
+    /// back as it was. Any other stop starts its agent again, as ever.
+    keeps_failed: bool,
     stopping: bool,
 }
 
@@ -781,6 +782,8 @@ struct Start {
     restored: bool,
     /// It rested: it is listed, and an attach starts its agent.
     resting: bool,
+    /// It had failed, and why: it is listed so, without an agent.
+    error: Option<String>,
     /// The permission mode it rested in ([`Session::mode`]).
     mode: Option<String>,
 }
@@ -853,21 +856,11 @@ impl State {
         self.sessions.iter_mut().find(|session| session.id == id)
     }
 
-    /// Whether the server, asked to quit, stops now: the app is gone. It is
-    /// `stopping` then.
-    fn quits(&mut self) -> bool {
-        let asked = self.quitting.is_some_and(|at| at.elapsed() < QUIT_WAIT);
-        if !asked || self.stopping || self.clients.iter().any(|client| client.app) {
-            return false;
-        }
-        self.stopping = true;
-        true
-    }
-
     /// Whether nothing runs and nobody is here, nor was for `after`: every
     /// session rests, or failed.
     fn unused(&self, after: Duration) -> bool {
-        self.visits == 0
+        !self.stays
+            && self.visits == 0
             && self.clients.is_empty()
             && self.left.is_some_and(|left| left.elapsed() >= after)
             && self
@@ -950,6 +943,7 @@ impl State {
                 launch: s.launch.clone(),
                 mode: s.mode.clone(),
                 resting: s.resting,
+                error: s.ended.clone().filter(|_| self.keeps_failed),
             })
             .collect();
         let written = if self.stopping {
@@ -975,6 +969,7 @@ impl crate::tray::Host for Arc<Server> {
         crate::tray::Running {
             working: doing(Activity::Working),
             waiting: doing(Activity::Waiting),
+            others: state.clients.iter().filter(|client| !client.app).count(),
             reachable,
             language: state.language.clone(),
         }
@@ -996,8 +991,10 @@ impl Server {
     }
 
     /// Start again the sessions saved by a previous run, with their ids and
-    /// conversations; one that rested stays resting, until an attach. One whose folder is gone, or whose agent
-    /// can't start, is dropped, and the log says why.
+    /// conversations; one that rested stays resting, until an attach, and
+    /// one that had failed when the server stopped by itself is listed so.
+    /// Any other whose folder is gone, or whose agent can't start, is
+    /// dropped, and the log says why.
     fn restore(self: &Arc<Self>) {
         let saved = match saved::read(&self.saved_path()) {
             Ok(saved) => saved,
@@ -1008,11 +1005,15 @@ impl Server {
         };
         for entry in saved {
             let cwd = PathBuf::from(&entry.cwd);
+            // No agent starts now for these: their folder and conversation
+            // are looked at when one does (a drive may be out for now).
+            let resting = entry.resting || entry.mode.is_some();
+            let waits = resting || entry.error.is_some();
             // A conversation file that is gone starts the agent afresh.
             let resume = entry
                 .session_file
-                .filter(|file| std::path::Path::new(file).is_file());
-            let started = if cwd.is_dir() {
+                .filter(|file| waits || std::path::Path::new(file).is_file());
+            let started = if waits || cwd.is_dir() {
                 self.start(Start {
                     id: entry.id.clone(),
                     title: entry.title,
@@ -1020,7 +1021,8 @@ impl Server {
                     launch: entry.launch,
                     resume,
                     restored: true,
-                    resting: entry.resting || entry.mode.is_some(),
+                    resting: resting && entry.error.is_none(),
+                    error: entry.error,
                     mode: entry.mode,
                 })
             } else {
@@ -1138,6 +1140,10 @@ impl Server {
             if !state.unused(after) {
                 return false;
             }
+            if state.sessions.iter().any(|s| s.ended.is_some()) {
+                state.keeps_failed = true;
+                state.persist(&self.saved_path());
+            }
             state.stopping = true;
         }
         eprintln!("nobody uses this server");
@@ -1159,10 +1165,14 @@ impl Server {
         let _ = local::connect(&self.paths);
     }
 
-    /// Count a connection at the local endpoint.
-    fn visit(self: &Arc<Self>) -> Visit {
-        self.state.lock().unwrap().visits += 1;
-        Visit(self.clone())
+    /// Count a connection at the local endpoint; `None` while stopping.
+    fn visit(self: &Arc<Self>) -> Option<Visit> {
+        let mut state = self.state.lock().unwrap();
+        if state.stopping {
+            return None;
+        }
+        state.visits += 1;
+        Some(Visit(self.clone()))
     }
 
     /// The sessions quiet for `after`, each with the new start of its wait:
@@ -1578,6 +1588,10 @@ impl Server {
                 self.wake_accept_loop();
                 break;
             }
+            if message["type"] == wire::STAY && local {
+                self.state.lock().unwrap().stays = true;
+                continue;
+            }
             if message["type"] == "app" && local {
                 let mut state = self.state.lock().unwrap();
                 state.language = message["language"].as_str().map(str::to_string);
@@ -1601,32 +1615,35 @@ impl Server {
         }
         // Its sign-in helpers stop with it.
         self.logins.detach(number);
-        let quits = {
-            let mut state = self.state.lock().unwrap();
-            state.clients.retain(|client| client.number != number);
-            state.quits()
-        };
-        if quits {
-            self.wake_accept_loop();
-        }
+        self.state
+            .lock()
+            .unwrap()
+            .clients
+            .retain(|client| client.number != number);
     }
 
-    /// Quit the app, then stop: its agents stop with it. The app may ask
-    /// about what else it would lose; while it stays, so does the server.
+    /// Quit the app, which stops this server (`stop_server`) as it goes:
+    /// it may ask first about what else it would lose, and a "no" there
+    /// leaves both as they are. Without the app, stop now.
     #[cfg(any(windows, test))]
     fn quit(&self) {
-        let stops = {
+        {
             let mut state = self.state.lock().unwrap();
-            state.quitting = Some(Instant::now());
-            eprintln!("asked to quit, with the app");
-            for client in state.clients.iter().filter(|client| client.app) {
-                let _ = client.connection.send(&json!({"type": wire::QUIT_APP}));
+            let apps = state.clients.iter().filter(|client| client.app);
+            let told = apps
+                .filter(|app| {
+                    app.connection
+                        .send(&json!({"type": wire::QUIT_APP}))
+                        .is_ok()
+                })
+                .count();
+            eprintln!("asked to quit; the app: {}", told > 0);
+            if told > 0 {
+                return;
             }
-            state.quits()
-        };
-        if stops {
-            self.wake_accept_loop();
+            state.stopping = true;
         }
+        self.wake_accept_loop();
     }
 
     /// Listen for paired devices as `setting` says (saved), or as the saved
@@ -2479,6 +2496,7 @@ impl Server {
             resume,
             restored: false,
             resting: false,
+            error: None,
             mode: None,
         })?;
         Ok(id)
@@ -2554,10 +2572,10 @@ impl Server {
     }
 
     /// Start a session's agent as `start` says, then list and save it and
-    /// follow its agent; one that rests is only listed and saved.
+    /// follow its agent; one that rests or failed is only listed and saved.
     fn start(self: &Arc<Self>, start: Start) -> Result<(), String> {
         let resting = start.resting;
-        let (process, incoming) = if resting {
+        let (process, incoming) = if resting || start.error.is_some() {
             (None, None)
         } else {
             let resume = start.resume.as_deref();
@@ -2584,7 +2602,7 @@ impl Server {
                 questions: Vec::new(),
                 running: false,
                 background: Default::default(),
-                ended: None,
+                ended: start.error,
                 closing: false,
                 closed: None,
                 activity: Activity::Idle,
@@ -2598,6 +2616,7 @@ impl Server {
                 told: 0,
                 ran: false,
             });
+            state.refresh(&id);
             state.persist(&self.saved_path());
             state.announce();
         }
@@ -3469,11 +3488,11 @@ mod tests {
         (client, task)
     }
 
-    /// Quitting from the icon asks the app to quit, and the server stops
-    /// once it is gone: not while it asks about unsaved work, and not for
-    /// another client.
+    /// Quitting from the icon asks the app, which stops the server as it
+    /// goes. An app that answered "no" may go later, or lose its connection:
+    /// the server stays, with its agents. Without an app it stops at once.
     #[test]
-    fn quitting_waits_for_the_app_and_stops_without_one() {
+    fn quitting_leaves_it_to_the_app_and_stops_without_one() {
         #[cfg(unix)]
         let server = |name| test_server(name, None);
         #[cfg(not(unix))]
@@ -3481,26 +3500,23 @@ mod tests {
 
         let waits = server("quit-app");
         let (app, serving) = local_client(&waits, true);
-        let (other, other_serving) = local_client(&waits, false);
         waits.quit();
         let asked = plain::first_message(&app, HELLO_DEADLINE).unwrap();
         assert_eq!(asked["type"], wire::QUIT_APP);
-        assert!(!waits.stopping(), "the app is still here");
         drop(app);
         serving.join().unwrap();
+        assert!(!waits.stopping(), "the app didn't say to stop");
+
+        let (app, serving) = local_client(&waits, true);
+        waits.quit();
+        app.send(&json!({"type": "stop_server"})).unwrap();
+        serving.join().unwrap();
         assert!(waits.stopping());
-        drop(other);
-        other_serving.join().unwrap();
+        assert!(waits.visit().is_none(), "nobody comes in any more");
 
         let alone = server("quit-alone");
         alone.quit();
         assert!(alone.stopping());
-
-        let stays = server("quit-none");
-        let (app, serving) = local_client(&stays, true);
-        drop(app);
-        serving.join().unwrap();
-        assert!(!stays.stopping(), "it quit on its own");
     }
 
     /// A client admitted to `server` as `via`: its connection, the `hello`

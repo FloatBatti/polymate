@@ -29,7 +29,6 @@ use serde_json::{Value, json};
 
 use crate::bridge;
 use crate::paths::Paths;
-use crate::service;
 
 /// What the bridge acts on, in order.
 enum Input {
@@ -47,7 +46,7 @@ enum Input {
 }
 
 pub fn rpc(paths: &Paths, session: &str) -> Result<()> {
-    let connection = service::join(bridge::reach(paths, &crate::host::Options::default())?)?;
+    let connection = bridge::join(paths, &crate::host::Options::default())?;
     connection.send(&relay::attach(session))?;
     let incoming = connection.incoming();
     let questions = loop {

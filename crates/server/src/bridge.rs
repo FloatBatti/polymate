@@ -2,13 +2,17 @@
 //! joins the account's server ([`local::connect`]), starting the server in
 //! the background when none answers, and passes bytes both ways until
 //! either side closes. It never reads the relay itself: the Desktop and the
-//! server talk through it as if it weren't there.
+//! server talk through it as if it weren't there. A server that goes before
+//! it said anything (it was stopping as this came) is followed by the next
+//! one, which hears what was sent so far.
 
 use std::io::{Read, Write};
 use std::net::Shutdown;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
+use pi_rpc::remote::Connection;
 
 use crate::host::Options;
 use crate::local::{self, LocalStream};
@@ -18,19 +22,97 @@ use crate::service;
 /// How long a server started here may take to listen.
 const START_DEADLINE: Duration = Duration::from_secs(10);
 
+/// How many servers may go without a word before this gives up.
+pub const ATTEMPTS: usize = 3;
+
 pub fn stdio(paths: &Paths, options: &Options) -> Result<()> {
-    let socket = reach(paths, options)?;
-    let mut to_server = socket.try_clone()?;
+    let mut from_server = reach(paths, options)?;
+    let to_server = Arc::new(Mutex::new(ToServer {
+        socket: from_server.try_clone()?,
+        unanswered: Some(Vec::new()),
+        ended: false,
+    }));
+    let sending = to_server.clone();
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
-        let _ = copy(&mut stdin, &mut to_server);
+        let _ = copy(&mut stdin, &mut Sending(&sending));
         // The Desktop (or ssh) closed: the server sees it and lets go.
-        let _ = to_server.shutdown(Shutdown::Write);
+        let mut to_server = sending.lock().unwrap();
+        to_server.ended = true;
+        let _ = to_server.socket.shutdown(Shutdown::Write);
     });
-    let mut from_server = socket;
+    let mut first = [0u8; 4096];
+    let mut attempt = 1;
+    let read = loop {
+        match from_server.read(&mut first) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Ok(read) if read > 0 => break read,
+            _ if attempt == ATTEMPTS || to_server.lock().unwrap().ended => return Ok(()),
+            _ => {
+                attempt += 1;
+                from_server = reach(paths, options)?;
+                to_server.lock().unwrap().again(from_server.try_clone()?)?;
+            }
+        }
+    };
+    to_server.lock().unwrap().unanswered = None;
     let mut stdout = std::io::stdout().lock();
+    stdout.write_all(&first[..read])?;
+    stdout.flush()?;
     let _ = copy(&mut from_server, &mut stdout);
     Ok(())
+}
+
+/// The way to the server.
+struct ToServer {
+    socket: LocalStream,
+    /// What it was sent, until it says something.
+    unanswered: Option<Vec<u8>>,
+    /// Nothing more is coming.
+    ended: bool,
+}
+
+impl ToServer {
+    /// Go on with the server at `socket`, which hears it all from the start.
+    fn again(&mut self, mut socket: LocalStream) -> std::io::Result<()> {
+        socket.write_all(self.unanswered.as_deref().unwrap_or_default())?;
+        if self.ended {
+            socket.shutdown(Shutdown::Write)?;
+        }
+        self.socket = socket;
+        Ok(())
+    }
+}
+
+/// Writes to whichever server it is now.
+struct Sending<'a>(&'a Mutex<ToServer>);
+
+impl Write for Sending<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut to_server = self.0.lock().unwrap();
+        let written = to_server.socket.write_all(bytes);
+        match &mut to_server.unanswered {
+            // One that went hears nothing: the next one will.
+            Some(unanswered) => unanswered.extend_from_slice(bytes),
+            None => written?,
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A client connection to the account's server, past `hello` ([`reach`]).
+pub fn join(paths: &Paths, options: &Options) -> Result<Connection> {
+    let mut attempt = 1;
+    loop {
+        match service::join(reach(paths, options)?) {
+            Err(_) if attempt < ATTEMPTS => attempt += 1,
+            joined => return joined,
+        }
+    }
 }
 
 /// Join the account's server, starting it in the background with `options`

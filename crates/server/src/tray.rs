@@ -33,6 +33,9 @@ use windows::core::{HSTRING, PCWSTR, w};
 pub struct Running {
     pub working: usize,
     pub waiting: usize,
+    /// Clients that aren't the app: another machine's over SSH, or an app
+    /// from before this icon, which doesn't quit with the server.
+    pub others: usize,
     /// Other devices may reach it: a phone, paired ones, the tailnet's.
     pub reachable: bool,
     /// The interface language of the app that came last.
@@ -392,6 +395,8 @@ impl Texts<'_> {
         }
         if running.reachable {
             says.push(self.text("tray.quit.reachable").to_string());
+        } else if running.others > 0 {
+            says.push(self.text("tray.quit.others").to_string());
         }
         (!says.is_empty()).then(|| says.join("\n\n"))
     }
@@ -471,6 +476,7 @@ mod tests {
         Running {
             working,
             waiting,
+            others: 0,
             reachable,
             language: None,
         }
@@ -496,6 +502,11 @@ mod tests {
         assert!(both.contains("phone"), "{both}");
         let phone = en.question(&running(0, 0, true)).unwrap();
         assert!(!phone.contains("agent"), "{phone}");
+        let others = Running {
+            others: 1,
+            ..Running::default()
+        };
+        assert!(en.question(&others).unwrap().contains("connected"));
 
         let es = texts("es");
         assert_eq!(

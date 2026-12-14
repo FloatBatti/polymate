@@ -40,12 +40,22 @@ const FORMER_RUN_VALUE: &str = "batrix-ai Server";
 const ANSWER_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Start a server with `options` in the background unless one answers at
-/// the endpoint (whatever its options). `true` when this started one; it
-/// listens once this returns.
+/// the endpoint (whatever its options; one that would stop by itself stays
+/// from now on, unless `options` ask for such a one too). `true` when this
+/// started one; it listens once this returns.
 pub fn start(paths: &Paths, options: &Options) -> Result<bool> {
     paths.create()?;
-    if local::connect(paths).is_ok() {
-        return Ok(false);
+    let mut attempt = 1;
+    while let Ok(socket) = local::connect(paths) {
+        if options.stop_when_idle {
+            return Ok(false);
+        }
+        match stay(socket) {
+            Ok(()) => return Ok(false),
+            // It was stopping as this came: the next one is started here.
+            Err(_) if attempt < bridge::ATTEMPTS => attempt += 1,
+            Err(error) => return Err(error),
+        }
     }
     let log = std::fs::OpenOptions::new()
         .create(true)
@@ -75,6 +85,17 @@ pub fn start(paths: &Paths, options: &Options) -> Result<bool> {
         std::thread::sleep(Duration::from_millis(50));
     }
     bridge::wait_for(paths, Duration::ZERO).map(|_| true)
+}
+
+/// Tell the server at `socket` to stay; it has once this returns.
+fn stay(socket: local::LocalStream) -> Result<()> {
+    let connection = join(socket)?;
+    connection.send(&json!({"type": relay::STAY}))?;
+    // Answered after what came before it.
+    connection.send(&json!({"type": "list"}))?;
+    plain::first_message(&connection, ANSWER_DEADLINE)
+        .ok_or_else(|| anyhow!("the server that runs here did not answer"))?;
+    Ok(())
 }
 
 /// Open the app at `program`, which outlives this server.
@@ -481,7 +502,7 @@ fn registered() -> Result<bool> {
     } else if cfg!(target_os = "macos") {
         Ok(launch_agent()?.exists())
     } else if cfg!(windows) {
-        let status = Command::new("reg")
+        let status = pi_rpc::command("reg")
             .args(["query", RUN_KEY, "/v", RUN_VALUE])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -530,7 +551,7 @@ fn find_former() -> Result<Option<Former>> {
             options: former_options(args),
         }))
     } else if cfg!(windows) {
-        let output = Command::new("reg")
+        let output = pi_rpc::command("reg")
             .args(["query", RUN_KEY, "/v", FORMER_RUN_VALUE])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -888,7 +909,7 @@ fn run_line(exe: &Path, args: &[String]) -> String {
 
 /// Run `program` with `args`; its stderr is the error when it fails.
 fn run(program: &str, args: &[&str]) -> Result<()> {
-    let output = Command::new(program)
+    let output = pi_rpc::command(program)
         .args(args)
         .stdin(Stdio::null())
         .output()

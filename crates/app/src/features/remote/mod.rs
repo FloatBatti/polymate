@@ -60,9 +60,9 @@ pub(crate) use machines::{
     shell_wrote, terminal_ended, terminal_machine, terminal_target,
 };
 #[cfg(test)]
-pub(crate) use machines::{reconnect, serve_machine};
+pub(crate) use machines::{reconnect, serve_machine, serve_this_machine, tell_this_machine};
 #[cfg(all(test, unix))]
-pub(crate) use machines::{run_over, serve_this_machine, set_this_machine};
+pub(crate) use machines::{run_over, set_this_machine};
 pub use runner::Runner;
 #[cfg(test)]
 pub(crate) use terminals::TestTerminalConnections;
@@ -647,6 +647,28 @@ pub(crate) fn this_machine_connected(connection: &pi_rpc::remote::Connection, cx
     if remote.phone_wanted && connection.send(&wire::phone_setup(None)).is_ok() {
         cx.global_mut::<Remote>().phone_asking = true;
     }
+}
+
+/// How long this machine's server has to take that it stops.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Stop this machine's server, its agents with it. Done once it let this app
+/// go, or after [`STOP_WAIT`]: what was sent must reach it before the app
+/// quits.
+pub(crate) fn stop_this_machine(cx: &mut App) -> Task<()> {
+    let sent = machines::tell_this_machine(&serde_json::json!({"type": "stop_server"}), cx);
+    cx.spawn(async move |cx| {
+        if sent.is_err() {
+            return;
+        }
+        let step = std::time::Duration::from_millis(50);
+        for _ in 0..STOP_WAIT.as_millis() / step.as_millis() {
+            cx.background_executor().timer(step).await;
+            if !cx.update(|cx| machines::this_machine_connected(cx)) {
+                return;
+            }
+        }
+    })
 }
 
 /// This machine's server went: nothing listens that the app can tell.

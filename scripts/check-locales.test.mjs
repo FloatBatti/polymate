@@ -46,6 +46,13 @@ test("a new hardcoded .label(\"Save all\") fails with file, line, literal and a 
   assert.match(err, /locale-literals\.allow\.json/);
 });
 
+test("a key the server's icon asks for must exist", () => {
+  const tray = (key) => ({ "crates/server/src/tray.rs": `fn v() { texts.text("${key}"); }\n` });
+  const { code, err } = check(project(tray("tray.nobody_wrote")));
+  assert.equal(code, 1);
+  assert.match(err, /tray\.rs asks for `tray\.nobody_wrote`/);
+});
+
 test("every text sink is caught, including a literal inside format!", () => {
   const sinks = [
     'x.child("Hello there")',
