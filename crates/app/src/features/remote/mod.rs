@@ -33,7 +33,7 @@ use pi_rpc::remote::relay::{self as wire, HostSetting, Hosting};
 use pi_rpc::remote::{Device, PairingRequest};
 use serde_json::Value;
 
-use crate::shared::{data_dir, qr::Qr, themes};
+use crate::shared::{data_dir, language, qr::Qr, themes};
 
 mod login;
 mod machines;
@@ -80,6 +80,13 @@ pub struct SessionRef {
     pub session: String,
     pub title: String,
 }
+
+/// Quit with this machine's server, which asks it as it is quit from its
+/// icon (`workspace::quit`). Not one a key can be bound to: quitting the
+/// app alone leaves the server.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = remote, no_json)]
+pub struct QuitAll;
 
 /// Open `SessionRef` as a tab of the shown workspace.
 #[derive(Clone, Debug, PartialEq, Action)]
@@ -334,6 +341,11 @@ pub fn init(cx: &mut App) {
         true,
         cx,
     );
+    // Its icon speaks the app's language.
+    cx.observe_global::<language::InterfaceLanguage>(|cx| {
+        let _ = machines::tell_this_machine(&wire::app(&language::code(cx)), cx);
+    })
+    .detach();
 }
 
 /// [`init`] with the settings file and this computer's identity folder
@@ -628,6 +640,7 @@ pub(crate) fn this_machine_connected(connection: &pi_rpc::remote::Connection, cx
     let Some(remote) = get(cx) else {
         return;
     };
+    let _ = connection.send(&wire::app(&language::code(cx)));
     let _ = connection.send(&wire::host(Some(&remote.host_setting())));
     let _ = connection.send(&serde_json::json!({"type": "devices"}));
     let _ = connection.send(&wire::notify());
@@ -662,6 +675,10 @@ pub(crate) fn this_machine_lost(cx: &mut App) {
 pub(crate) fn heard_from_this_machine(message: &Value, cx: &mut App) -> bool {
     if !cx.has_global::<Remote>() {
         return false;
+    }
+    if message["type"] == wire::QUIT_APP {
+        cx.dispatch_action(&QuitAll);
+        return true;
     }
     let remote = cx.global_mut::<Remote>();
     let id = message["id"].as_str();

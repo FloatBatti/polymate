@@ -4,6 +4,9 @@
 //! terminals, unsaved files. An agent at work or waiting in this machine's
 //! server keeps running without the app: the question says so, and where
 //! to stop it. Otherwise the app quits at once, as before.
+//!
+//! Quitting from the server's icon (`remote::QuitAll`) stops the server too: the
+//! icon already said which agents stop, so the app asks only about the rest.
 
 use crate::features::terminal::TerminalView;
 use gentle_core::quit::Running;
@@ -74,12 +77,32 @@ impl Workspace {
         }
     }
 
+    /// Quit with this machine's server (`remote::QuitAll`). A question comes
+    /// forward: the person was in the taskbar.
+    pub fn request_quit_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let running = Running {
+            continuing: 0,
+            ..self.running_work(cx)
+        };
+        if self.may_lose(running, window, cx) {
+            cx.quit();
+        } else {
+            window.activate_window();
+            cx.activate(true);
+        }
+    }
+
     /// The window's close button: whether it may close now (and the app
     /// quit). When work would stop it asks instead, and quits on
     /// "Quit anyway"; when only agents in the server go on, it says so and
     /// quits on "Quit".
     pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let running = self.running_work(cx);
+        self.may_lose(running, window, cx)
+    }
+
+    /// Whether the app may quit with `running` at stake, or it asks.
+    fn may_lose(&mut self, running: Running, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(description) = running.warning() else {
             return true;
         };

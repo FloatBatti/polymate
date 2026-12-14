@@ -47,6 +47,8 @@ mod service;
 mod tailnet;
 #[cfg(unix)]
 mod terminal;
+#[cfg(windows)]
+mod tray;
 mod web;
 
 use std::process::ExitCode;

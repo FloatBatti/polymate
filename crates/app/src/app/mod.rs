@@ -234,6 +234,18 @@ pub fn run(
                 }
             });
         });
+        let quitting = workspace.downgrade();
+        cx.on_action(move |_: &crate::features::remote::QuitAll, cx| {
+            let quitting = quitting.clone();
+            cx.defer(move |cx| {
+                let asked = handle.update(cx, |_, window, cx| {
+                    quitting.update(cx, |w, cx| w.request_quit_all(window, cx))
+                });
+                if !matches!(asked, Ok(Ok(()))) {
+                    cx.quit();
+                }
+            });
+        });
         // Requests from later launches: bring this window forward and act on them.
         // Weak, so quitting releases the workspace (and stops its tabs' backends).
         let workspace = workspace.downgrade();

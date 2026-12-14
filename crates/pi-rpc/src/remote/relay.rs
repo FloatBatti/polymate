@@ -2385,6 +2385,17 @@ pub fn phone_setup(run: Option<PhoneRun>) -> Value {
     }
 }
 
+/// `app`, to this machine's server: the client is the app, its interface in
+/// `language`. It takes [`QUIT_APP`].
+pub fn app(language: &str) -> Value {
+    json!({"type": "app", "language": language})
+}
+
+/// What a server being quit sends the app (`{"type":"quit_app"}`): quit too,
+/// its agents in the server stopping with it. The server stops once the app
+/// is gone.
+pub const QUIT_APP: &str = "quit_app";
+
 /// `notify`, to a server: how its notification channels stand.
 pub fn notify() -> Value {
     json!({"type": "notify"})

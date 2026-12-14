@@ -175,6 +175,10 @@ const TAILNET_RETRY_SLOW: Duration = Duration::from_secs(60);
 /// How long a client has to say `hello`.
 const HELLO_DEADLINE: Duration = Duration::from_secs(10);
 
+/// How long the app has to quit after [`Server::quit`], its questions
+/// answered: one that goes later went on its own, and the server stays.
+const QUIT_WAIT: Duration = Duration::from_secs(120);
+
 /// How long an agent has to exit after it is asked to.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
@@ -300,10 +304,14 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         }
         None => {}
     }
+    #[cfg(windows)]
+    let tray = crate::tray::wanted().then(|| crate::tray::Tray::show(server.clone()));
     let token: Option<Arc<str>> = listener.token().map(Arc::from);
     loop {
         let socket = listener.accept();
         if server.stopping() {
+            #[cfg(windows)]
+            drop(tray);
             server.stop();
             break;
         }
@@ -499,6 +507,12 @@ struct State {
     /// past `hello` yet, and when the last one ended ([`Visit`]).
     visits: usize,
     left: Option<Instant>,
+    /// The interface language of the app that came last ([`wire::app`]),
+    /// for the icon.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    language: Option<String>,
+    /// Since when it waits for the app to quit, to stop ([`Server::quit`]).
+    quitting: Option<Instant>,
     stopping: bool,
 }
 
@@ -748,6 +762,8 @@ struct Client {
     /// Only one that came in through the local endpoint may choose how an
     /// agent starts; a paired device may not touch the machine list.
     via: Via,
+    /// It said it is the app ([`wire::app`]).
+    app: bool,
     /// Held by an exec's, an Engram read's or a file read's answer from
     /// waiting for the client to catch up
     /// until it is sent, so answers go one at a time: however many end
@@ -835,6 +851,17 @@ impl State {
 
     fn session(&mut self, id: &str) -> Option<&mut Session> {
         self.sessions.iter_mut().find(|session| session.id == id)
+    }
+
+    /// Whether the server, asked to quit, stops now: the app is gone. It is
+    /// `stopping` then.
+    fn quits(&mut self) -> bool {
+        let asked = self.quitting.is_some_and(|at| at.elapsed() < QUIT_WAIT);
+        if !asked || self.stopping || self.clients.iter().any(|client| client.app) {
+            return false;
+        }
+        self.stopping = true;
+        true
     }
 
     /// Whether nothing runs and nobody is here, nor was for `after`: every
@@ -933,6 +960,28 @@ impl State {
         if let Err(error) = written {
             eprintln!("could not save the sessions: {error:#}");
         }
+    }
+}
+
+#[cfg(windows)]
+impl crate::tray::Host for Arc<Server> {
+    fn running(&self) -> crate::tray::Running {
+        let reachable = self.reachable();
+        let state = self.state.lock().unwrap();
+        let doing = |activity: Activity| {
+            let listed = state.sessions.iter().filter(|s| s.closed.is_none());
+            listed.filter(|s| s.current() == activity).count()
+        };
+        crate::tray::Running {
+            working: doing(Activity::Working),
+            waiting: doing(Activity::Waiting),
+            reachable,
+            language: state.language.clone(),
+        }
+    }
+
+    fn quit(&self) {
+        Server::quit(self);
     }
 }
 
@@ -1518,6 +1567,7 @@ impl Server {
             connection: Arc::new(connection),
             attached: Vec::new(),
             via,
+            app: false,
             exec_turn: Arc::default(),
             waking: HashMap::new(),
         });
@@ -1527,6 +1577,14 @@ impl Server {
                 self.state.lock().unwrap().stopping = true;
                 self.wake_accept_loop();
                 break;
+            }
+            if message["type"] == "app" && local {
+                let mut state = self.state.lock().unwrap();
+                state.language = message["language"].as_str().map(str::to_string);
+                if let Some(client) = state.client(number) {
+                    client.app = true;
+                }
+                continue;
             }
             if !self.handle(number, &message) {
                 break;
@@ -1543,11 +1601,32 @@ impl Server {
         }
         // Its sign-in helpers stop with it.
         self.logins.detach(number);
-        self.state
-            .lock()
-            .unwrap()
-            .clients
-            .retain(|client| client.number != number);
+        let quits = {
+            let mut state = self.state.lock().unwrap();
+            state.clients.retain(|client| client.number != number);
+            state.quits()
+        };
+        if quits {
+            self.wake_accept_loop();
+        }
+    }
+
+    /// Quit the app, then stop: its agents stop with it. The app may ask
+    /// about what else it would lose; while it stays, so does the server.
+    #[cfg(any(windows, test))]
+    fn quit(&self) {
+        let stops = {
+            let mut state = self.state.lock().unwrap();
+            state.quitting = Some(Instant::now());
+            eprintln!("asked to quit, with the app");
+            for client in state.clients.iter().filter(|client| client.app) {
+                let _ = client.connection.send(&json!({"type": wire::QUIT_APP}));
+            }
+            state.quits()
+        };
+        if stops {
+            self.wake_accept_loop();
+        }
     }
 
     /// Listen for paired devices as `setting` says (saved), or as the saved
@@ -3332,14 +3411,20 @@ mod tests {
     }
 
     /// A server for tests in `gss-<name>-<pid>`, with `terminals`.
-    #[cfg(unix)]
-    fn test_server(name: &str, terminals: Option<crate::terminal::Terminals>) -> Arc<Server> {
+    fn test_server(
+        name: &str,
+        #[cfg(unix)] terminals: Option<crate::terminal::Terminals>,
+    ) -> Arc<Server> {
+        #[cfg(unix)]
+        let has_terminals = terminals.is_some();
+        #[cfg(not(unix))]
+        let has_terminals = false;
         let paths =
             Paths::in_dir(&std::env::temp_dir().join(format!("gss-{name}-{}", std::process::id())));
         Arc::new(Server {
             state: Mutex::default(),
             counter: AtomicU64::default(),
-            pairing: Mutex::new(Pairing::load(&paths.dir, hello(terminals.is_some()))),
+            pairing: Mutex::new(Pairing::load(&paths.dir, hello(has_terminals))),
             tailnet: Mutex::new(Tailnet {
                 switch: tailnet::Switch::load(&paths.dir),
                 allow_identified: true,
@@ -3349,6 +3434,7 @@ mod tests {
             role: Mutex::new(Role::load(&paths.dir)),
             instance: "test".into(),
             hub: Mutex::default(),
+            #[cfg(unix)]
             terminals,
             logins: Arc::default(),
             web: Mutex::new(Web {
@@ -3360,6 +3446,61 @@ mod tests {
             }),
             paths,
         })
+    }
+
+    /// A client of `server` on this machine, over loopback, the app when
+    /// `app`.
+    fn local_client(server: &Arc<Server>, app: bool) -> (Connection, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let accepted = Stream::Tcp(listener.accept().unwrap().0);
+        let client = Connection::plain(Stream::Tcp(peer), "test".into()).unwrap();
+        let accepted = Connection::plain(accepted, "test".into()).unwrap();
+        let server = server.clone();
+        let task = std::thread::spawn(move || server.admit(accepted, Via::Local, None));
+        plain::greet(&client, HELLO_DEADLINE).unwrap().unwrap();
+        if app {
+            client.send(&wire::app("es")).unwrap();
+        }
+        // Answered once what came before it is done.
+        client.send(&json!({"type": "list"})).unwrap();
+        let listed = plain::first_message(&client, HELLO_DEADLINE).unwrap();
+        assert_eq!(listed["type"], "sessions");
+        (client, task)
+    }
+
+    /// Quitting from the icon asks the app to quit, and the server stops
+    /// once it is gone: not while it asks about unsaved work, and not for
+    /// another client.
+    #[test]
+    fn quitting_waits_for_the_app_and_stops_without_one() {
+        #[cfg(unix)]
+        let server = |name| test_server(name, None);
+        #[cfg(not(unix))]
+        let server = test_server;
+
+        let waits = server("quit-app");
+        let (app, serving) = local_client(&waits, true);
+        let (other, other_serving) = local_client(&waits, false);
+        waits.quit();
+        let asked = plain::first_message(&app, HELLO_DEADLINE).unwrap();
+        assert_eq!(asked["type"], wire::QUIT_APP);
+        assert!(!waits.stopping(), "the app is still here");
+        drop(app);
+        serving.join().unwrap();
+        assert!(waits.stopping());
+        drop(other);
+        other_serving.join().unwrap();
+
+        let alone = server("quit-alone");
+        alone.quit();
+        assert!(alone.stopping());
+
+        let stays = server("quit-none");
+        let (app, serving) = local_client(&stays, true);
+        drop(app);
+        serving.join().unwrap();
+        assert!(!stays.stopping(), "it quit on its own");
     }
 
     /// A client admitted to `server` as `via`: its connection, the `hello`

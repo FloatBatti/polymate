@@ -77,6 +77,20 @@ pub fn start(paths: &Paths, options: &Options) -> Result<bool> {
     bridge::wait_for(paths, Duration::ZERO).map(|_| true)
 }
 
+/// Open the app at `program`, which outlives this server.
+#[cfg(windows)]
+pub fn open_app(program: &Path) -> std::io::Result<()> {
+    let mut command = Command::new(program);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(home) = paths::home() {
+        command.current_dir(home);
+    }
+    spawn_detached(&mut command).map(drop)
+}
+
 /// Start `command` so that it outlives what started it: an SSH session or a
 /// terminal ending doesn't take it along.
 fn spawn_detached(command: &mut Command) -> std::io::Result<std::process::Child> {
