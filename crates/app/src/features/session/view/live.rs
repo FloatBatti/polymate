@@ -63,6 +63,8 @@ pub(in crate::features::session) struct Live {
     pub(super) stamp: Option<LabelStamp>,
     /// A click on the rail (or the jump-down button) gliding the list.
     pub(super) glide: Option<super::rail::Glide>,
+    /// The wheel's click scrolling the list.
+    pub(super) autoscroll: Option<super::autoscroll::Autoscroll>,
     /// The rail's last `(offset, thumb top)`, so the thumb only moves the
     /// way the pane did.
     pub(super) rail_thumb: Option<(f32, f32)>,

@@ -5997,7 +5997,7 @@ const FAKE_BACKEND: &str = r#"while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
   case "$line" in
     *'"type":"get_messages"'*) data='{"messages":[{"role":"user","content":"hello"}]}' ;;
-    *'"type":"get_state"'*) data='{"mcpServers":[{"name":"Unity","status":"connected"}]}' ;;
+    *'"type":"get_mcp_servers"'*) data='{"mcpServers":[{"name":"Unity","status":"connected"}]}' ;;
     *'"type":"clear_queue"'*) data=$(cat "${1%/*}/queue.json" 2>/dev/null) || data='{}' ;;
     *'"type":"abort"'*) if [ -e "${1%/*}/abort-fails" ]; then
         printf '{"type":"response","id":"%s","success":false,"error":"abort failed"}\n' "$id"
@@ -8013,24 +8013,34 @@ fn a_permission_prompt_offers_to_allow_from_now_on(cx: &mut TestAppContext) {
     });
 }
 
-/// Claude Code names its MCP servers only once the first message starts its
-/// session, after the state the tab asked for on starting: Configuration's
-/// MCP page asks a Claude Code tab again and shows the list it answers.
+/// Configuration's MCP page asks a Claude Code tab for its servers as they
+/// are now, connects one again and shows how that went.
 #[cfg(unix)]
 #[gpui::test]
-fn a_claude_tab_reads_its_mcp_servers_again_when_asked(cx: &mut TestAppContext) {
+fn a_claude_tab_reads_its_mcp_servers_and_connects_one_again(cx: &mut TestAppContext) {
     let (view, cx) = tab(cx);
     view.update(cx, |view, _| view.engine = pi_rpc::Engine::Claude);
     let backend = Backend::start(&view, cx);
     view.read_with(cx, |view, _| assert!(view.mcp_servers().is_empty()));
     view.update(cx, |view, cx| view.refresh_mcp_servers(cx));
-    backend.settle(&view, cx, |read| read.iter().any(|c| c == "get_state"));
-    view.read_with(cx, |view, _| {
-        assert_eq!(
-            view.mcp_servers(),
-            [("Unity".to_string(), "connected".to_string())]
-        );
+    let asked = |read: &[String], what: &str| read.iter().filter(|c| *c == what).count();
+    backend.settle(&view, cx, |read| asked(read, "get_mcp_servers") == 1);
+    let status = |view: &SessionView| view.mcp_servers()[0].status.clone();
+    view.read_with(cx, |view, _| assert_eq!(status(view), "connected"));
+
+    view.update(cx, |view, cx| {
+        view.reconnect_mcp_server("Unity", cx);
+        assert_eq!(status(view), "pending");
+        view.reconnect_mcp_server("Unity", cx);
     });
+    backend.settle(&view, cx, |read| asked(read, "get_mcp_servers") == 2);
+    // All it read: what `settle` returns ends at the first marker.
+    assert_eq!(
+        asked(&backend.read(), "reconnect_mcp_server"),
+        1,
+        "once while it connects"
+    );
+    view.read_with(cx, |view, _| assert_eq!(status(view), "connected"));
     backend.stop(&view, cx);
 }
 
@@ -8042,26 +8052,83 @@ fn a_gentle_shell_tab_is_not_asked_for_mcp_servers(cx: &mut TestAppContext) {
     let backend = Backend::start(&view, cx);
     view.update(cx, |view, cx| view.refresh_mcp_servers(cx));
     let read = backend.settle(&view, cx, |_| true);
-    assert!(!read.iter().any(|c| c == "get_state"), "it read {read:?}");
+    let asked = |c: &String| c == "get_state" || c == "get_mcp_servers";
+    assert!(!read.iter().any(asked), "it read {read:?}");
     view.read_with(cx, |view, _| assert!(view.mcp_servers().is_empty()));
     backend.stop(&view, cx);
 }
 
-/// The servers a `get_state` answer names, with a missing status read as
-/// unknown and a nameless entry left out.
-#[test]
-fn mcp_servers_are_read_from_the_state() {
-    let state = json!({"mcpServers": [
-        {"name": "Unity", "status": "failed"},
-        {"name": "engram"},
-        {"status": "connected"}
-    ]});
-    assert_eq!(
-        super::rpc::mcp_servers_of(&state),
-        [
-            ("Unity".to_string(), "failed".to_string()),
-            ("engram".to_string(), "unknown".to_string())
-        ]
-    );
-    assert!(super::rpc::mcp_servers_of(&json!({})).is_empty());
+/// The wheel's click scrolls the conversation toward the mouse: dragged, it
+/// ends with the button; clicked, with the next click or key, which does
+/// nothing else.
+#[gpui::test]
+fn the_middle_button_scrolls_the_conversation(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let middle = MouseButton::Middle;
+    let none = Modifiers::none();
+    // The row at the top and how far into it: the heights above are guesses.
+    let top = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| {
+            let top = view.list.state().logical_scroll_top();
+            (top.item_ix, f32::from(top.offset_in_item))
+        })
+    };
+    let on = |cx: &mut VisualTestContext| drawn(cx, "autoscroll");
+    // Some frames, as the window asks for them.
+    let play = |cx: &mut VisualTestContext| {
+        for _ in 0..6 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+    };
+
+    view.update(cx, |view, cx| view.note("short".into(), cx));
+    cx.run_until_parked();
+    let at = cx.update(|window, _| window.viewport_size());
+    let from = point(at.width / 2., at.height / 3.);
+    cx.simulate_mouse_down(from, middle, none);
+    assert!(!on(cx), "it all fits");
+    cx.simulate_mouse_up(from, middle, none);
+
+    view.update(cx, |view, cx| {
+        for n in 0..200 {
+            view.note(format!("note {n}"), cx);
+        }
+    });
+    cx.run_until_parked();
+    let bottom = top(cx);
+    assert!(bottom.0 > 100, "{bottom:?}");
+
+    // Held and moved up.
+    cx.simulate_mouse_down(from, middle, none);
+    assert!(on(cx));
+    play(cx);
+    assert_eq!(top(cx), bottom, "the mouse hasn't moved");
+    let above = from - point(px(0.), px(120.));
+    cx.simulate_mouse_move(above, middle, none);
+    play(cx);
+    let up = top(cx);
+    assert!(up < bottom, "{up:?} {bottom:?}");
+    cx.simulate_mouse_up(above, middle, none);
+    assert!(!on(cx), "it ends with the button");
+    play(cx);
+    assert_eq!(top(cx), up);
+
+    // Clicked: it stays on, and a click ends it.
+    cx.simulate_mouse_down(from, middle, none);
+    cx.simulate_mouse_up(from, middle, none);
+    let below = from + point(px(0.), px(60.));
+    cx.simulate_mouse_move(below, None, none);
+    play(cx);
+    assert!(top(cx) > up);
+    cx.simulate_click(below, none);
+    assert!(!on(cx));
+
+    // So does Esc.
+    cx.simulate_mouse_down(from, middle, none);
+    cx.simulate_mouse_up(from, middle, none);
+    assert!(on(cx));
+    cx.simulate_keystrokes("escape");
+    assert!(!on(cx));
 }

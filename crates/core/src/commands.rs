@@ -30,6 +30,8 @@ pub enum Screen {
     Changelog,
     /// Prepare a local bug report in Configuration.
     Bug,
+    /// The MCP servers, in Configuration.
+    Mcp,
     /// Usage, Subscription tab.
     Usage,
     /// Usage, Local stats tab.
@@ -81,6 +83,7 @@ pub fn route(text: &str) -> Option<Screen> {
         "hotkeys" if args.is_empty() => Screen::Hotkeys,
         "changelog" if args.is_empty() => Screen::Changelog,
         "bug" => Screen::Bug,
+        "mcp" if args.is_empty() => Screen::Mcp,
         "gentle:usage" => Screen::Usage,
         "gentle:stats" => Screen::Stats,
         "gentle:agents" => Screen::Agents,
