@@ -73,6 +73,9 @@ pub struct Options {
     pub web: Option<u16>,
     /// Serve the phone requests without `Tailscale-User-Login` too.
     pub web_local: bool,
+    /// Stop once nobody uses it ([`Server::unused`]): the app starts this
+    /// machine's server so, and starts it again when it opens.
+    pub stop_when_idle: bool,
 }
 
 impl Options {
@@ -89,6 +92,7 @@ impl Options {
                 "--tailnet-allow-identified" => options.allow_identified = true,
                 "--web" => options.web = Some(web::DEFAULT_PORT),
                 "--web-local" => options.web_local = true,
+                "--stop-when-idle" => options.stop_when_idle = true,
                 other => {
                     if let Some(given) = other.strip_prefix("--tailnet=") {
                         options.tailnet = Some(port(other, given)?);
@@ -120,6 +124,9 @@ impl Options {
         }
         if self.web_local {
             args.push("--web-local".into());
+        }
+        if self.stop_when_idle {
+            args.push("--stop-when-idle".into());
         }
         args
     }
@@ -172,7 +179,9 @@ const HELLO_DEADLINE: Duration = Duration::from_secs(10);
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// How long a session stays idle with nobody following it before its agent
-/// rests: long enough for the app to restart or update onto a running one.
+/// rests, and a server with nothing left to run stops
+/// ([`Options::stop_when_idle`]): long enough for the app to restart or
+/// update onto a running one.
 const REST_AFTER: Duration = Duration::from_secs(60);
 
 const NOT_ATTACHED: &str = "this client is not attached to that session";
@@ -273,7 +282,7 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
     });
     server.restore();
     if let Some(after) = rest_after(std::env::var("POLYMATE_SERVER_REST_SECS").ok().as_deref()) {
-        server.rest_quiet_later(after);
+        server.rest_quiet_later(after, options.stop_when_idle);
     }
     server.apply_hosting(None);
     // Its own endpoint listens: the hub reaches this machine there.
@@ -301,10 +310,12 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         let Ok(socket) = socket else {
             continue;
         };
+        let visit = server.visit();
         let (server, token) = (server.clone(), token.clone());
         let spawned = std::thread::Builder::new()
             .name("client".into())
             .spawn(move || {
+                let _visit = visit;
                 let Ok(connection) = Connection::plain(local::relay_stream(socket), "local".into())
                 else {
                     return;
@@ -484,7 +495,23 @@ impl Via {
 struct State {
     sessions: Vec<Session>,
     clients: Vec<Client>,
+    /// Connections open at the local endpoint, its clients' and those not
+    /// past `hello` yet, and when the last one ended ([`Visit`]).
+    visits: usize,
+    left: Option<Instant>,
     stopping: bool,
+}
+
+/// A connection at the local endpoint, from when it is accepted until it
+/// ends.
+struct Visit(Arc<Server>);
+
+impl Drop for Visit {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap();
+        state.visits -= 1;
+        state.left = Some(Instant::now());
+    }
 }
 
 struct Session {
@@ -736,8 +763,9 @@ struct Start {
     launch: Option<Launch>,
     resume: Option<String>,
     restored: bool,
-    /// The permission mode it rested in ([`Session::mode`]): it is listed
-    /// resting, and an attach starts its agent.
+    /// It rested: it is listed, and an attach starts its agent.
+    resting: bool,
+    /// The permission mode it rested in ([`Session::mode`]).
     mode: Option<String>,
 }
 
@@ -807,6 +835,18 @@ impl State {
 
     fn session(&mut self, id: &str) -> Option<&mut Session> {
         self.sessions.iter_mut().find(|session| session.id == id)
+    }
+
+    /// Whether nothing runs and nobody is here, nor was for `after`: every
+    /// session rests, or failed.
+    fn unused(&self, after: Duration) -> bool {
+        self.visits == 0
+            && self.clients.is_empty()
+            && self.left.is_some_and(|left| left.elapsed() >= after)
+            && self
+                .sessions
+                .iter()
+                .all(|s| s.closed.is_none() && (s.resting || s.ended.is_some()))
     }
 
     /// The sessions some client is attached to.
@@ -882,6 +922,7 @@ impl State {
                 session_file: s.session_file.clone(),
                 launch: s.launch.clone(),
                 mode: s.mode.clone(),
+                resting: s.resting,
             })
             .collect();
         let written = if self.stopping {
@@ -906,8 +947,7 @@ impl Server {
     }
 
     /// Start again the sessions saved by a previous run, with their ids and
-    /// conversations; one that rested in a permission mode of its own stays
-    /// resting, and wakes in it. One whose folder is gone, or whose agent
+    /// conversations; one that rested stays resting, until an attach. One whose folder is gone, or whose agent
     /// can't start, is dropped, and the log says why.
     fn restore(self: &Arc<Self>) {
         let saved = match saved::read(&self.saved_path()) {
@@ -931,6 +971,7 @@ impl Server {
                     launch: entry.launch,
                     resume,
                     restored: true,
+                    resting: entry.resting || entry.mode.is_some(),
                     mode: entry.mode,
                 })
             } else {
@@ -1001,17 +1042,24 @@ impl Server {
     /// Rest the sessions that stay idle with no client following them for
     /// `after`, until the server goes: their agents (and the programs those
     /// run) stop, and the next attach starts them again ([`Self::wake`]).
-    fn rest_quiet_later(self: &Arc<Self>, after: Duration) {
+    /// With `stop`, the server stops too once nobody uses it for as long.
+    fn rest_quiet_later(self: &Arc<Self>, after: Duration, stop: bool) {
         let server = Arc::downgrade(self);
         let step = (after / 4).clamp(Duration::from_millis(50), Duration::from_secs(10));
         let _ = std::thread::Builder::new()
             .name("rest".into())
             .spawn(move || {
+                // One the person registered to start with the machine stays,
+                // whoever started this run.
+                let stop = stop && !crate::service::keeps_running();
                 loop {
                     std::thread::sleep(step);
                     let Some(server) = server.upgrade().filter(|server| !server.stopping()) else {
                         return;
                     };
+                    if stop && server.stop_unused(after) {
+                        return;
+                    }
                     for (id, quiet) in server.quiet_for(after) {
                         // Each on its own: one slow to answer holds up no
                         // other.
@@ -1022,6 +1070,50 @@ impl Server {
                     }
                 }
             });
+    }
+
+    /// Stop the server when it is unused: nothing runs, nobody was here for
+    /// `after`, and no other device may come (phone access, paired devices
+    /// and the tailnet are switched off). Whether it stops.
+    fn stop_unused(&self, after: Duration) -> bool {
+        #[cfg(unix)]
+        if self.terminals.as_ref().is_some_and(|t| t.any()) {
+            return false;
+        }
+        if self.reachable() {
+            return false;
+        }
+        {
+            // Only a client switches those on, and none is here.
+            let mut state = self.state.lock().unwrap();
+            if !state.unused(after) {
+                return false;
+            }
+            state.stopping = true;
+        }
+        eprintln!("nobody uses this server");
+        self.wake_accept_loop();
+        true
+    }
+
+    /// Whether other devices may reach this server: phone access, paired
+    /// devices or the tailnet is switched on, serving or not.
+    fn reachable(&self) -> bool {
+        self.web.lock().unwrap().switch.enabled
+            || self.tailnet.lock().unwrap().switch.enabled
+            || self.pairing.lock().unwrap().status().setting.enabled
+    }
+
+    /// The accept loop is blocked: one more connection wakes it, and it
+    /// stops the server, which must be `stopping`.
+    fn wake_accept_loop(&self) {
+        let _ = local::connect(&self.paths);
+    }
+
+    /// Count a connection at the local endpoint.
+    fn visit(self: &Arc<Self>) -> Visit {
+        self.state.lock().unwrap().visits += 1;
+        Visit(self.clone())
     }
 
     /// The sessions quiet for `after`, each with the new start of its wait:
@@ -1433,9 +1525,7 @@ impl Server {
             // Only this machine's own programs stop the server.
             if message["type"] == "stop_server" && local {
                 self.state.lock().unwrap().stopping = true;
-                // The accept loop is blocked: one more connection wakes it,
-                // and it stops the server.
-                let _ = local::connect(&self.paths);
+                self.wake_accept_loop();
                 break;
             }
             if !self.handle(number, &message) {
@@ -2309,6 +2399,7 @@ impl Server {
             launch,
             resume,
             restored: false,
+            resting: false,
             mode: None,
         })?;
         Ok(id)
@@ -2386,7 +2477,7 @@ impl Server {
     /// Start a session's agent as `start` says, then list and save it and
     /// follow its agent; one that rests is only listed and saved.
     fn start(self: &Arc<Self>, start: Start) -> Result<(), String> {
-        let resting = start.mode.is_some();
+        let resting = start.resting;
         let (process, incoming) = if resting {
             (None, None)
         } else {
@@ -3466,6 +3557,9 @@ mod tests {
     #[test]
     fn tailnet_options_parse_and_give_back_the_same_arguments() {
         let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        let idle = Options::parse(&args(&["--stop-when-idle"])).unwrap();
+        assert!(idle.stop_when_idle && !Options::default().stop_when_idle);
+        assert_eq!(idle.args(), ["--stop-when-idle"]);
         assert_eq!(Options::parse(&[]).unwrap(), Options::default());
         let default = Options::parse(&args(&["--tailnet"])).unwrap();
         assert_eq!(default.tailnet, Some(pi_rpc::remote::tailnet::DEFAULT_PORT));

@@ -166,8 +166,18 @@ impl Scratch {
 
     /// A client through `stdio`, past `hello`.
     fn client(&self) -> Connection {
+        self.client_with(&[])
+    }
+
+    /// A client as the app joins this machine's server.
+    fn app(&self) -> Connection {
+        self.client_with(&["--stop-when-idle"])
+    }
+
+    fn client_with(&self, options: &[&str]) -> Connection {
         let child = self
             .command("stdio")
+            .args(options)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -203,6 +213,19 @@ impl Scratch {
     /// Whether the agent ends within `wait`.
     fn ends_within(&self, wait: Duration) -> bool {
         within(wait, || !self.lines("ends").is_empty())
+    }
+
+    /// Whether a server serves here: its endpoint goes with it. Joining it
+    /// to ask would be one more visit.
+    fn serves(&self) -> bool {
+        ["server.sock", "server.port"]
+            .iter()
+            .any(|name| self.dir.join("state").join(name).exists())
+    }
+
+    /// Whether the server stops within `wait`.
+    fn stops_within(&self, wait: Duration) -> bool {
+        within(wait, || !self.serves())
     }
 
     /// What `sessions.json` holds; null when it is being replaced.
@@ -669,4 +692,65 @@ fn a_claude_session_keeps_the_mode_it_changed_to_while_idle() {
     next(&app, "snapshot");
     let starts = std::fs::read_to_string(scratch.dir.join("home/.local/bin/claude-starts"));
     assert_eq!(starts.unwrap(), "acceptEdits\ndefault\n");
+}
+
+/// The server the app starts goes once nobody uses it, and the next one has
+/// its sessions as they were: resting, on their conversation.
+#[test]
+fn the_server_the_app_starts_stops_when_nobody_uses_it_and_its_sessions_come_back() {
+    let scratch = Scratch::new("stop", "1");
+    let app = scratch.app();
+    let session = scratch.open(&app);
+    for command in ["run", "save"] {
+        ask(&app, &session, command);
+    }
+    drop(app);
+    assert!(!scratch.stops_within(STAYS), "its agent works");
+
+    let app = scratch.app();
+    app.send(&relay::attach(&session)).unwrap();
+    next(&app, "snapshot");
+    ask(&app, &session, "settle");
+    assert!(!scratch.stops_within(STAYS), "a client is here");
+
+    drop(app);
+    assert!(scratch.stops_within(RESTS), "nobody uses it");
+    assert_eq!(scratch.lines("ends").len(), 1);
+
+    let app = scratch.app();
+    let listed = list(&app);
+    assert_eq!(listed[0]["id"], session, "{listed}");
+    assert_eq!(listed[0]["state"], "idle", "{listed}");
+    assert_eq!(scratch.lines("starts"), ["new"], "it came back resting");
+    app.send(&relay::attach(&session)).unwrap();
+    let snapshot = next(&app, "snapshot");
+    assert_eq!(snapshot["messages"][0]["content"], "conversation.jsonl");
+    assert_eq!(scratch.lines("starts"), ["new", "conversation.jsonl"]);
+    assert_eq!(scratch.lines("sets"), ["yolo persist=false"]);
+}
+
+/// One with nothing to run stops too, and one that was started any other
+/// way, or that other devices may reach, never by itself.
+#[test]
+fn only_a_server_the_app_started_for_itself_stops_by_itself() {
+    let empty = Scratch::new("stop-empty", "1");
+    drop(empty.app());
+    assert!(empty.stops_within(RESTS));
+
+    let over_ssh = Scratch::new("stop-ssh", "1");
+    drop(over_ssh.client());
+    let by_hand = Scratch::new("stop-start", "1");
+    assert!(by_hand.command("start").output().unwrap().status.success());
+    drop(by_hand.app());
+    let never_rests = Scratch::new("stop-never", "0");
+    drop(never_rests.app());
+    let for_phones = Scratch::new("stop-web", "1");
+    let state = for_phones.dir.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("web.json"), r#"{"enabled":true,"port":47999}"#).unwrap();
+    drop(for_phones.app());
+    std::thread::sleep(STAYS);
+    for server in [&over_ssh, &by_hand, &never_rests, &for_phones] {
+        assert!(server.serves(), "{}", server.dir.display());
+    }
 }

@@ -434,6 +434,19 @@ fn adoption(registered: bool, former: bool) -> Adoption {
     }
 }
 
+/// Whether the person set the server up to always run (`install`): one
+/// registered, unless this is a second copy with its own state folder, which
+/// is none of the account's. Not knowing counts as yes.
+pub fn keeps_running() -> bool {
+    if std::env::var_os("POLYMATE_SERVER_DIR").is_some_and(|dir| !dir.is_empty()) {
+        return false;
+    }
+    registered().unwrap_or_else(|error| {
+        eprintln!("could not tell whether this server is installed: {error:#}");
+        true
+    })
+}
+
 /// Whether this server is registered to start with the machine or the
 /// session: what `install` writes, where `uninstall` looks for it.
 fn registered() -> Result<bool> {

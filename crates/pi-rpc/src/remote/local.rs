@@ -66,7 +66,8 @@ fn older(running: &str, ours: &str) -> bool {
 fn attempt(program: &Path, env: &[(String, OsString)]) -> Result<(Connection, Value)> {
     let mut command = crate::command(program);
     command
-        .arg("stdio")
+        // The server goes when nobody uses it: the app starts it again.
+        .args(["stdio", "--stop-when-idle"])
         .envs(env.iter().map(|(key, value)| (key, value)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

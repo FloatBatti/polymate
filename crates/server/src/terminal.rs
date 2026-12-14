@@ -161,6 +161,12 @@ impl Terminals {
         }
     }
 
+    /// Whether any terminal is open.
+    pub fn any(&self) -> bool {
+        let sessions = self.sessions.lock().unwrap();
+        sessions.as_ref().is_some_and(|open| !open.is_empty())
+    }
+
     pub fn detach(&self, number: u64) {
         if let Some(sessions) = self.sessions.lock().unwrap().as_mut() {
             for terminal in sessions {
