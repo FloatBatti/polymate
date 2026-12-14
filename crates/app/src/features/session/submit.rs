@@ -111,6 +111,7 @@ impl SessionView {
                     | "fork"
                     | "hotkeys"
                     | "changelog"
+                    | "mcp"
                     | "bug"
                     | "gentle:customize"
                     | "history"

@@ -41,6 +41,7 @@ pub(super) const BUILTINS: &[(&str, &str)] = &[
     ("copy", "session.builtins.copy"),
     ("export", "session.builtins.export"),
     ("reload", "session.builtins.reload"),
+    ("mcp", "session.builtins.mcp"),
     ("web", "session.builtins.web"),
     ("ui-template", "session.builtins.ui_template"),
 ];

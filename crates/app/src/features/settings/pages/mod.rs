@@ -76,7 +76,8 @@ impl SettingsView {
                 let claude = self.claude_mcp_servers(cx);
                 let rules = self.claude_rules(cx);
                 let servers = self.mcp_servers_page(cx);
-                Some(page_.child(integrations::mcp(servers, claude, rules, cx)))
+                let signs_in = self.signs_in_to_claude_mcp(cx);
+                Some(page_.child(integrations::mcp(servers, claude, signs_in, rules, cx)))
             }
             SettingsPage::IntegrationsMaestro => Some(integrations::maestro(self, cx)),
             SettingsPage::IntegrationsMusic => Some(page_.child(self.music_section(cx))),

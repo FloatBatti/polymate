@@ -831,6 +831,12 @@ impl Workspace {
                     view.update(cx, |view, cx| view.show_changelog(cx));
                 }
             }
+            Screen::Mcp => {
+                self.open_settings(window, cx);
+                if let Some((Overlay::Settings(view), _)) = &self.overlay {
+                    view.update(cx, |view, cx| view.show_mcp(cx));
+                }
+            }
             Screen::Bug => self.open_bug_report("", window, cx),
             Screen::Music => self.open_music("", window, cx),
             Screen::Usage => self.open_usage(window, cx),

@@ -28,6 +28,7 @@ mod events;
 mod fork;
 pub mod input_style;
 mod lifecycle;
+pub(crate) mod mcp;
 
 // A UI test can keep a real session view without launching an RPC process.
 #[cfg(test)]
@@ -308,9 +309,8 @@ pub struct SessionView {
     /// `skill:…`, Claude Code's have no prefix.
     skill_sources: HashMap<String, SkillSource>,
     session_name: Option<String>,
-    /// `(name, status)` of each MCP server and claude.ai connector a Claude
-    /// Code tab's session started with (`get_state`'s `mcpServers`).
-    mcp_servers: Vec<(String, String)>,
+    /// A Claude Code tab's MCP servers and claude.ai connectors.
+    mcp: mcp::McpServers,
     session_file: Option<PathBuf>,
     /// The saved conversation the last start resumes, until its backend is
     /// up and holds it (`session_file` then); kept when that start fails.
@@ -639,7 +639,7 @@ impl SessionView {
             skill_dirs: Vec::new(),
             skill_sources: HashMap::new(),
             session_name: None,
-            mcp_servers: Vec::new(),
+            mcp: Default::default(),
             session_file: None,
             starting_on: None,
             fork_pending: false,
@@ -894,13 +894,6 @@ impl SessionView {
     }
 
     /// Whether Claude Code runs this tab.
-    /// The MCP servers and claude.ai connectors of a Claude Code tab's
-    /// session, with Claude Code's status for each; empty until its first
-    /// turn starts, and on a Gentle Shell tab.
-    pub(crate) fn mcp_servers(&self) -> &[(String, String)] {
-        &self.mcp_servers
-    }
-
     pub(crate) fn claude(&self) -> bool {
         self.engine.is_claude()
     }

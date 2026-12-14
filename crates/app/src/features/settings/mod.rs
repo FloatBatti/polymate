@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
+use crate::features::session::mcp::McpServer;
 use crate::{
     features::app_update,
     features::workspaces::{LayoutProfiles, TabLayout},
@@ -479,9 +480,28 @@ impl SettingsView {
 
     /// The MCP servers and claude.ai connectors of the Claude Code tab
     /// Configuration was opened from; `None` from any other tab.
-    pub(super) fn claude_mcp_servers(&self, cx: &App) -> Option<Vec<(String, String)>> {
+    pub(super) fn claude_mcp_servers(&self, cx: &App) -> Option<Vec<McpServer>> {
         let session = self.session.as_ref()?.read(cx);
-        session.claude().then(|| session.mcp_servers().to_vec())
+        session.claude().then(|| session.mcp_servers())
+    }
+
+    /// Connect MCP server `name` of that tab again, or sign in to it.
+    pub(super) fn connect_claude_mcp(&self, name: &str, sign_in: bool, cx: &mut Context<Self>) {
+        if let Some(session) = &self.session {
+            session.update(cx, |session, cx| {
+                if sign_in {
+                    session.sign_in_mcp_server(name, cx)
+                } else {
+                    session.reconnect_mcp_server(name, cx)
+                }
+            });
+        }
+    }
+
+    /// Whether that tab's MCP servers can be signed in to from here.
+    pub(super) fn signs_in_to_claude_mcp(&self, cx: &App) -> bool {
+        let session = self.session.as_ref();
+        session.is_some_and(|session| session.read(cx).signs_in_to_mcp())
     }
 
     /// The settings files a Claude Code tab's Claude Code reads its
@@ -523,6 +543,11 @@ impl SettingsView {
     /// profiles page: each profile signs in on its own.
     pub fn show_profiles(&mut self, cx: &mut Context<Self>) {
         self.navigate_to(SettingsPage::AgentsProfiles, cx);
+    }
+
+    /// `/mcp` opens Integrations' MCP servers page.
+    pub(crate) fn show_mcp(&mut self, cx: &mut Context<Self>) {
+        self.navigate_to(SettingsPage::IntegrationsMcp, cx);
     }
 
     /// `/gentle:persona` opens Agents' Gentle AI page, where the persona is.

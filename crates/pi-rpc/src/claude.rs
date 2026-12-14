@@ -342,9 +342,29 @@ pub fn launch_spec(cwd: &Path, resume: Option<&str>, mode: Option<&str>) -> Resu
         program,
         args,
         cwd: cwd.to_path_buf(),
-        env: vec![(CHECKPOINTS_ENV.into(), "1".into())],
+        env: tab_env(std::env::var_os(MCP_TIMEOUT_ENV).is_some()),
         bundled: None,
     })
+}
+
+/// How long Claude Code gives each MCP server to connect, in milliseconds.
+const MCP_TIMEOUT_ENV: &str = "MCP_TIMEOUT";
+
+/// What a tab gives them: Claude Code's own 30 s is short for one that `npx`
+/// downloads or looks up first while others start too, and it gives up on
+/// that one for the whole conversation. The first message doesn't wait for
+/// them. The person's own value stays: theirs in the environment
+/// (`mcp_timeout`), and the profile's `settings.json`, which Claude Code
+/// puts over this one.
+const MCP_TIMEOUT_MS: &str = "120000";
+
+/// The variables every tab's launch adds.
+fn tab_env(mcp_timeout: bool) -> Vec<(String, std::ffi::OsString)> {
+    let mut env = vec![(CHECKPOINTS_ENV.into(), "1".into())];
+    if !mcp_timeout {
+        env.push((MCP_TIMEOUT_ENV.into(), MCP_TIMEOUT_MS.into()));
+    }
+    env
 }
 
 /// Why [`rewind_files`] did not put the files back.
@@ -981,6 +1001,21 @@ impl Engine {
                 }
                 None => Plan::Fail(format!("unknown permission mode {}", command["mode"])),
             },
+            // The session's MCP servers as they are now (`get_state` has the
+            // ones it started with), and connecting one again or signing in
+            // to it without a restart.
+            "get_mcp_servers" => Plan::Control(json!({"subtype": "mcp_status"})),
+            "reconnect_mcp_server" | "sign_in_mcp_server" => match command["name"].as_str() {
+                Some(name) => {
+                    let subtype = if kind == "reconnect_mcp_server" {
+                        "mcp_reconnect"
+                    } else {
+                        "mcp_authenticate"
+                    };
+                    Plan::Control(json!({"subtype": subtype, "serverName": name}))
+                }
+                None => Plan::Fail(format!("{kind} needs the server's name")),
+            },
             "set_model" => Plan::Control(json!({
                 "subtype": "set_model",
                 "model": command["modelId"].as_str().or(command["model"].as_str()),
@@ -1114,6 +1149,21 @@ impl Engine {
     pub(crate) fn current_mode(&self) -> Option<Incoming> {
         self.permission_mode().map(|mode| mode_record(&mode))
     }
+}
+
+/// What `get_mcp_servers` answers of Claude Code's `mcp_status`: each
+/// server's name, its status and why it failed. Never its `config`, which
+/// carries its variables and headers, secrets among them.
+fn mcp_servers(status: &Value) -> Value {
+    let servers = status["mcpServers"].as_array().into_iter().flatten();
+    let servers = servers.filter(|server| server["name"].is_string());
+    json!({"mcpServers": servers
+        .map(|server| json!({
+            "name": server["name"],
+            "status": server["status"].as_str().unwrap_or("unknown"),
+            "error": server["error"].as_str(),
+        }))
+        .collect::<Vec<_>>()})
 }
 
 /// The status that says an agent's permission mode, Gentle Shell's own too.
@@ -1369,9 +1419,19 @@ impl Engine {
             data = session_stats(cost, success.then_some(&data));
             success = true;
         }
+        if command == "get_mcp_servers" && success {
+            data = mcp_servers(&data);
+        }
         if success {
             let mut translator = self.translator.lock().unwrap();
             match command.as_str() {
+                "get_mcp_servers" => {
+                    let servers = data["mcpServers"].as_array().into_iter().flatten();
+                    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+                    translator.session.mcp_servers = servers
+                        .map(|server| (text(&server["name"]), text(&server["status"])))
+                        .collect();
+                }
                 "initialize" => translator.session.initialized(&data),
                 "get_settings" => translator.session.settings(&data),
                 "set_thinking_level" => {
@@ -2167,6 +2227,18 @@ mod tests {
             rewind_files(&spec("exit 3"), &[]),
             Err(RewindFailure::Refused(said)) if said.contains('3')
         ));
+    }
+
+    /// A slow MCP server gets two minutes, unless the person said how long.
+    #[test]
+    fn a_tab_gives_mcp_servers_longer_to_connect() {
+        let limit = |own: bool| {
+            let env = tab_env(own);
+            assert!(env.contains(&(CHECKPOINTS_ENV.into(), "1".into())));
+            env.iter().any(|(name, _)| name == MCP_TIMEOUT_ENV)
+        };
+        assert!(limit(false));
+        assert!(!limit(true));
     }
 
     #[test]
@@ -2988,6 +3060,61 @@ mod tests {
 
     /// The tab learns its MCP servers and claude.ai connectors, with their
     /// status, from the session's `init`.
+    /// The servers as they are now, by name and status, never with what
+    /// starts them; the state has them too from then on. Connecting one
+    /// again and signing in to it name it as Claude Code does.
+    #[test]
+    fn mcp_servers_are_asked_connected_again_and_signed_in_to() {
+        let engine = Engine::default();
+        let asks = |command: Value| match engine.plan(&command) {
+            Plan::Control(request) => request,
+            _ => panic!("{command}"),
+        };
+        assert_eq!(
+            asks(json!({"type": "reconnect_mcp_server", "name": "Unity MCP"})),
+            json!({"subtype": "mcp_reconnect", "serverName": "Unity MCP"})
+        );
+        assert_eq!(
+            asks(json!({"type": "sign_in_mcp_server", "name": "Jira"})),
+            json!({"subtype": "mcp_authenticate", "serverName": "Jira"})
+        );
+        assert!(matches!(
+            engine.plan(&json!({"type": "reconnect_mcp_server"})),
+            Plan::Fail(_)
+        ));
+
+        let (tx, rx) = async_channel::bounded(1);
+        let status = asks(json!({"type": "get_mcp_servers"}));
+        let record = engine.control("get_mcp_servers", status, Some(tx));
+        engine.line(&json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": record["request_id"],
+                "response": {"mcpServers": [
+                    {"name": "Unity", "status": "failed", "error": "Connection closed",
+                        "config": {"command": "node", "env": {"TOKEN": "secret"}}},
+                    {"status": "connected"},
+                ]},
+            },
+        }));
+        let answer = rx.try_recv().unwrap();
+        assert!(answer.success);
+        assert_eq!(
+            answer.data,
+            json!({"mcpServers": [
+                {"name": "Unity", "status": "failed", "error": "Connection closed"},
+            ]})
+        );
+        let Plan::Reply(state) = engine.plan(&json!({"type": "get_state"})) else {
+            panic!();
+        };
+        assert_eq!(
+            state["mcpServers"],
+            json!([{"name": "Unity", "status": "failed"}])
+        );
+    }
+
     #[test]
     fn the_state_lists_the_session_s_mcp_servers() {
         let engine = Engine::default();

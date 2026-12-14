@@ -5997,7 +5997,7 @@ const FAKE_BACKEND: &str = r#"while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
   case "$line" in
     *'"type":"get_messages"'*) data='{"messages":[{"role":"user","content":"hello"}]}' ;;
-    *'"type":"get_state"'*) data='{"mcpServers":[{"name":"Unity","status":"connected"}]}' ;;
+    *'"type":"get_mcp_servers"'*) data='{"mcpServers":[{"name":"Unity","status":"connected"}]}' ;;
     *'"type":"clear_queue"'*) data=$(cat "${1%/*}/queue.json" 2>/dev/null) || data='{}' ;;
     *'"type":"abort"'*) if [ -e "${1%/*}/abort-fails" ]; then
         printf '{"type":"response","id":"%s","success":false,"error":"abort failed"}\n' "$id"
@@ -8013,24 +8013,33 @@ fn a_permission_prompt_offers_to_allow_from_now_on(cx: &mut TestAppContext) {
     });
 }
 
-/// Claude Code names its MCP servers only once the first message starts its
-/// session, after the state the tab asked for on starting: Configuration's
-/// MCP page asks a Claude Code tab again and shows the list it answers.
+/// Configuration's MCP page asks a Claude Code tab for its servers as they
+/// are now, connects one again and shows how that went.
 #[cfg(unix)]
 #[gpui::test]
-fn a_claude_tab_reads_its_mcp_servers_again_when_asked(cx: &mut TestAppContext) {
+fn a_claude_tab_reads_its_mcp_servers_and_connects_one_again(cx: &mut TestAppContext) {
     let (view, cx) = tab(cx);
     view.update(cx, |view, _| view.engine = pi_rpc::Engine::Claude);
     let backend = Backend::start(&view, cx);
     view.read_with(cx, |view, _| assert!(view.mcp_servers().is_empty()));
     view.update(cx, |view, cx| view.refresh_mcp_servers(cx));
-    backend.settle(&view, cx, |read| read.iter().any(|c| c == "get_state"));
-    view.read_with(cx, |view, _| {
-        assert_eq!(
-            view.mcp_servers(),
-            [("Unity".to_string(), "connected".to_string())]
-        );
+    let asked = |read: &[String], what: &str| read.iter().filter(|c| *c == what).count();
+    backend.settle(&view, cx, |read| asked(read, "get_mcp_servers") == 1);
+    let status = |view: &SessionView| view.mcp_servers()[0].status.clone();
+    view.read_with(cx, |view, _| assert_eq!(status(view), "connected"));
+
+    view.update(cx, |view, cx| {
+        view.reconnect_mcp_server("Unity", cx);
+        assert_eq!(status(view), "pending");
+        view.reconnect_mcp_server("Unity", cx);
     });
+    let read = backend.settle(&view, cx, |read| asked(read, "get_mcp_servers") == 2);
+    assert_eq!(
+        asked(&read, "reconnect_mcp_server"),
+        1,
+        "once while it connects"
+    );
+    view.read_with(cx, |view, _| assert_eq!(status(view), "connected"));
     backend.stop(&view, cx);
 }
 
@@ -8042,26 +8051,8 @@ fn a_gentle_shell_tab_is_not_asked_for_mcp_servers(cx: &mut TestAppContext) {
     let backend = Backend::start(&view, cx);
     view.update(cx, |view, cx| view.refresh_mcp_servers(cx));
     let read = backend.settle(&view, cx, |_| true);
-    assert!(!read.iter().any(|c| c == "get_state"), "it read {read:?}");
+    let asked = |c: &String| c == "get_state" || c == "get_mcp_servers";
+    assert!(!read.iter().any(asked), "it read {read:?}");
     view.read_with(cx, |view, _| assert!(view.mcp_servers().is_empty()));
     backend.stop(&view, cx);
-}
-
-/// The servers a `get_state` answer names, with a missing status read as
-/// unknown and a nameless entry left out.
-#[test]
-fn mcp_servers_are_read_from_the_state() {
-    let state = json!({"mcpServers": [
-        {"name": "Unity", "status": "failed"},
-        {"name": "engram"},
-        {"status": "connected"}
-    ]});
-    assert_eq!(
-        super::rpc::mcp_servers_of(&state),
-        [
-            ("Unity".to_string(), "failed".to_string()),
-            ("engram".to_string(), "unknown".to_string())
-        ]
-    );
-    assert!(super::rpc::mcp_servers_of(&json!({})).is_empty());
 }

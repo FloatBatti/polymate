@@ -67,7 +67,7 @@ pub(super) fn status_row(
     label: impl Into<SharedString>,
     tone: Tone,
     value: impl Into<SharedString>,
-) -> impl IntoElement {
+) -> Div {
     let (color, icon) = tone.look();
     labelled(label).child(
         h_flex()
