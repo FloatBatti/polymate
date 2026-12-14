@@ -29,6 +29,7 @@ use gentle_core::transcript::steps::{self, StepKind};
 use gentle_core::transcript::{Block, Item, NoticeLevel, ToolStatus, assistant_visible};
 
 mod activity;
+mod autoscroll;
 mod cards;
 mod composer;
 mod dialogs;
@@ -2616,6 +2617,7 @@ impl Render for SessionView {
         self.ensure_path_files(cx);
         self.watch_surfaces(window, cx);
         self.step_glide(window);
+        self.step_autoscroll(window);
         // Timed effects (the composer's, answers fading) ask for each next
         // frame only while they play.
         let composing = self.composer_animating();
@@ -2730,7 +2732,18 @@ impl Render for SessionView {
                         .min_h_0()
                         // A wheel or trackpad scroll takes over from a glide and
                         // shows the rail's thumb.
-                        .on_scroll(cx.listener(|this, _, _, cx| this.on_user_scroll(cx)))
+                        .on_scroll(cx.listener(|this, _, _, cx| {
+                            this.live.autoscroll = None;
+                            this.on_user_scroll(cx);
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Middle,
+                            cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                this.start_autoscroll(event.position, cx);
+                            }),
+                        )
+                        .when(self.autoscrolls(), |d| d.cursor_ns_resize())
+                        .children(self.render_autoscroll(cx))
                         // A gutter for the message rail on the left edge.
                         .child(
                             div()

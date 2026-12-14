@@ -8056,3 +8056,78 @@ fn a_gentle_shell_tab_is_not_asked_for_mcp_servers(cx: &mut TestAppContext) {
     view.read_with(cx, |view, _| assert!(view.mcp_servers().is_empty()));
     backend.stop(&view, cx);
 }
+
+/// The wheel's click scrolls the conversation toward the mouse: dragged, it
+/// ends with the button; clicked, with the next click or key, which does
+/// nothing else.
+#[gpui::test]
+fn the_middle_button_scrolls_the_conversation(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let middle = MouseButton::Middle;
+    let none = Modifiers::none();
+    // The row at the top and how far into it: the heights above are guesses.
+    let top = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| {
+            let top = view.list.state().logical_scroll_top();
+            (top.item_ix, f32::from(top.offset_in_item))
+        })
+    };
+    let on = |cx: &mut VisualTestContext| drawn(cx, "autoscroll");
+    // Some frames, as the window asks for them.
+    let play = |cx: &mut VisualTestContext| {
+        for _ in 0..6 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+    };
+
+    view.update(cx, |view, cx| view.note("short".into(), cx));
+    cx.run_until_parked();
+    let at = cx.update(|window, _| window.viewport_size());
+    let from = point(at.width / 2., at.height / 3.);
+    cx.simulate_mouse_down(from, middle, none);
+    assert!(!on(cx), "it all fits");
+    cx.simulate_mouse_up(from, middle, none);
+
+    view.update(cx, |view, cx| {
+        for n in 0..200 {
+            view.note(format!("note {n}"), cx);
+        }
+    });
+    cx.run_until_parked();
+    let bottom = top(cx);
+    assert!(bottom.0 > 100, "{bottom:?}");
+
+    // Held and moved up.
+    cx.simulate_mouse_down(from, middle, none);
+    assert!(on(cx));
+    play(cx);
+    assert_eq!(top(cx), bottom, "the mouse hasn't moved");
+    let above = from - point(px(0.), px(120.));
+    cx.simulate_mouse_move(above, middle, none);
+    play(cx);
+    let up = top(cx);
+    assert!(up < bottom, "{up:?} {bottom:?}");
+    cx.simulate_mouse_up(above, middle, none);
+    assert!(!on(cx), "it ends with the button");
+    play(cx);
+    assert_eq!(top(cx), up);
+
+    // Clicked: it stays on, and a click ends it.
+    cx.simulate_mouse_down(from, middle, none);
+    cx.simulate_mouse_up(from, middle, none);
+    let below = from + point(px(0.), px(60.));
+    cx.simulate_mouse_move(below, None, none);
+    play(cx);
+    assert!(top(cx) > up);
+    cx.simulate_click(below, none);
+    assert!(!on(cx));
+
+    // So does Esc.
+    cx.simulate_mouse_down(from, middle, none);
+    cx.simulate_mouse_up(from, middle, none);
+    assert!(on(cx));
+    cx.simulate_keystrokes("escape");
+    assert!(!on(cx));
+}
