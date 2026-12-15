@@ -362,6 +362,7 @@ impl Workspace {
         );
         let description = language::text(cx, "workspace.move_agent.why");
         let this = cx.entity().downgrade();
+        let cancel_label = language::text(cx, "dialog.cancel");
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let (this, agent, canvas, root) =
                 (this.clone(), agent.clone(), canvas.clone(), root.clone());
@@ -369,6 +370,7 @@ impl Workspace {
                 .title(title.clone())
                 .description(description.clone())
                 .ok_text(language::text(cx, "workspace.move_agent.ok"))
+                .cancel_text(cancel_label.clone())
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
                     let (agent, canvas, root) = (agent.clone(), canvas.clone(), root.clone());
@@ -464,6 +466,7 @@ impl Workspace {
             language::text(cx, "workspace.delete.tabs.suffix")
         );
         let this = cx.entity().downgrade();
+        let cancel_label = language::text(cx, "dialog.cancel");
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let this = this.clone();
             alert
@@ -471,6 +474,7 @@ impl Workspace {
                 .description(description.clone())
                 .ok_text(language::text(cx, "workspace.menu.delete"))
                 .ok_variant(ButtonVariant::Danger)
+                .cancel_text(cancel_label.clone())
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
                     let _ = this.update(cx, |this, cx| this.delete_workspace(index, window, cx));
@@ -597,12 +601,14 @@ impl Workspace {
             language::text(cx, "workspace.branch_switch.why.suffix")
         );
         let this = cx.entity().downgrade();
+        let cancel_label = language::text(cx, "dialog.cancel");
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let (this, root, branch) = (this.clone(), root.clone(), branch.clone());
             alert
                 .title(title.clone())
                 .description(description.clone())
                 .ok_text(language::text(cx, "workspace.branch_switch.ok"))
+                .cancel_text(cancel_label.clone())
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
                     let (root, branch) = (root.clone(), branch.clone());

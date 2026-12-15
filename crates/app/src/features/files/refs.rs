@@ -532,6 +532,7 @@ impl RefsView {
                     language::text(cx, "files.refs.remove_title_suffix")
                 );
                 let ok = language::text(cx, "files.refs.remove_ok");
+                let cancel_label = language::text(cx, "dialog.cancel");
                 window.open_alert_dialog(cx, move |alert, _, _| {
                     let (this, path, workspace) = (this.clone(), path.clone(), workspace.clone());
                     alert
@@ -539,6 +540,7 @@ impl RefsView {
                         .description(description.clone())
                         .ok_text(ok.clone())
                         .ok_variant(ButtonVariant::Danger)
+                        .cancel_text(cancel_label.clone())
                         .show_cancel(true)
                         .on_ok(move |_, window, cx| {
                             let remove = {
@@ -590,12 +592,14 @@ impl RefsView {
         let why = language::text(cx, "files.refs.switch_why");
         let ok = language::text(cx, "files.refs.switch_ok");
         let this = cx.entity().downgrade();
+        let cancel_label = language::text(cx, "dialog.cancel");
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, branch) = (this.clone(), branch.clone());
             alert
                 .title(title.clone())
                 .description(why.clone())
                 .ok_text(ok.clone())
+                .cancel_text(cancel_label.clone())
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     let branch = branch.clone();
@@ -624,6 +628,7 @@ impl RefsView {
         let why = language::text(cx, "files.refs.drop_why");
         let ok = language::text(cx, "files.refs.drop_ok");
         let this = cx.entity().downgrade();
+        let cancel_label = language::text(cx, "dialog.cancel");
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, name) = (this.clone(), name.clone());
             alert
@@ -631,6 +636,7 @@ impl RefsView {
                 .description(format!("\u{201c}{message}\u{201d} {why}"))
                 .ok_text(ok.clone())
                 .ok_variant(ButtonVariant::Danger)
+                .cancel_text(cancel_label.clone())
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     let name = name.clone();

@@ -150,6 +150,7 @@ impl Workspace {
             window.refresh();
             return false;
         }
+        let cancel_label = language::text(cx, "dialog.cancel");
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let question = cx.global::<Asking>().question.clone();
             alert
@@ -157,6 +158,7 @@ impl Workspace {
                 .description(question.description)
                 .ok_text(language::text(cx, question.ok))
                 .ok_variant(question.variant)
+                .cancel_text(cancel_label.clone())
                 .show_cancel(true)
                 .on_ok(|_, _, cx| {
                     if cx.global::<Asking>().question.all {

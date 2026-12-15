@@ -1983,6 +1983,7 @@ impl Workspace {
         };
         let this = cx.entity().downgrade();
         let then = Rc::new(then);
+        let cancel_label = language::text(cx, "dialog.cancel");
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, then) = (this.clone(), then.clone());
             alert
@@ -1990,6 +1991,7 @@ impl Workspace {
                 .description(description.clone())
                 .ok_text(ok.clone())
                 .ok_variant(ButtonVariant::Danger)
+                .cancel_text(cancel_label.clone())
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
                     let then = then.clone();

@@ -223,6 +223,7 @@ impl HistoryView {
         );
         let why = language::text(cx, "history.confirm.reset_why");
         let ok = language::text(cx, "history.confirm.reset_ok");
+        let cancel_label = language::text(cx, "dialog.cancel");
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, hash) = (this.clone(), hash.clone());
             alert
@@ -230,6 +231,7 @@ impl HistoryView {
                 .description(why.clone())
                 .ok_text(ok.clone())
                 .ok_variant(ButtonVariant::Danger)
+                .cancel_text(cancel_label.clone())
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     let hash = hash.clone();
@@ -249,6 +251,7 @@ impl HistoryView {
         );
         let why = language::text(cx, "history.confirm.delete_tag_why");
         let ok = language::text(cx, "history.confirm.delete_tag_ok");
+        let cancel_label = language::text(cx, "dialog.cancel");
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, tag) = (this.clone(), tag.clone());
             alert
@@ -256,6 +259,7 @@ impl HistoryView {
                 .description(why.clone())
                 .ok_text(ok.clone())
                 .ok_variant(ButtonVariant::Danger)
+                .cancel_text(cancel_label.clone())
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     let tag = tag.clone();
@@ -363,6 +367,7 @@ impl HistoryView {
         );
         let why = language::text(cx, "history.confirm.abort_why");
         let ok = language::text(cx, "history.confirm.abort_ok");
+        let cancel_label = language::text(cx, "dialog.cancel");
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             alert
@@ -370,6 +375,7 @@ impl HistoryView {
                 .description(why.clone())
                 .ok_text(ok.clone())
                 .ok_variant(ButtonVariant::Danger)
+                .cancel_text(cancel_label.clone())
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     let _ = this.update(cx, |this, cx| this.finish(op, true, cx));

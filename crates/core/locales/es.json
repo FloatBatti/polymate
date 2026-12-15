@@ -1,4 +1,5 @@
 {
+  "dialog.cancel": "Cancelar",
   "settings.language.section": "Idioma",
   "settings.language.title": "Idioma de la interfaz",
   "settings.language.description": "Idioma del texto propio de la app. El idioma que usas con los agentes no cambia.",
