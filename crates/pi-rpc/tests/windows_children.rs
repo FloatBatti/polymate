@@ -131,6 +131,52 @@ fn contained_children_end_with_the_app() {
     );
 }
 
+/// A process left behind once its parent ended (an MCP server's `node`
+/// after Claude Code killed the `cmd` that started it) is out of reach of a
+/// tree kill, but ends when the agent's own job ([`pi_rpc::Tree`]) drops;
+/// until then it keeps running.
+#[test]
+fn what_a_child_leaves_behind_ends_with_its_tree() {
+    let mut shell = pi_rpc::command("powershell");
+    shell
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "(Start-Process ping -ArgumentList '-n','60','127.0.0.1' \
+             -WindowStyle Hidden -PassThru).Id",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut shell = shell.spawn().unwrap();
+    pi_rpc::contain(&shell);
+    let tree = pi_rpc::Tree::of(&shell);
+    let mut line = String::new();
+    std::io::BufReader::new(shell.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let left: u32 = line.trim().parse().unwrap();
+    assert!(shell.wait().unwrap().success());
+    std::thread::sleep(Duration::from_millis(300));
+    let alive_before = running(left);
+    drop(tree);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while running(left) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let alive_after = running(left);
+    if alive_after {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &left.to_string(), "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    assert!(alive_before, "it ended before its tree did");
+    assert!(!alive_after, "it outlived its tree");
+}
+
 /// What `cmd /C cd` prints for `command`: the folder the child started in.
 fn child_cwd(command: &mut std::process::Command) -> PathBuf {
     let output = command.args(["/C", "cd"]).output().unwrap();

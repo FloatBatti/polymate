@@ -4,6 +4,9 @@
 //! [`crate::features::remote::Runner::engram`]). Runs on the background
 //! executor.
 
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use gentle_core::engram::{
@@ -95,6 +98,69 @@ pub(super) fn running(folder: &Folder, reader: &Reader) -> bool {
         .build()
         .into();
     agent.get(format!("{}/health", reader.at)).call().is_ok()
+}
+
+/// The Engram server this app started, while it may still run.
+static SERVER: Mutex<Option<Child>> = Mutex::new(None);
+
+/// Start this computer's Engram server, the one these reads ask, when
+/// nothing serves it yet. Gentle Shell starts it with its first session,
+/// but a Claude Code tab runs `engram mcp`, which serves no HTTP, so with
+/// only Claude Code tabs nothing would. Not again while the one it started
+/// runs; on Windows it ends with the app, elsewhere it keeps running as
+/// Engram's own daemon does. One already listening, or started by an agent
+/// meanwhile, keeps the port, and the new one exits.
+pub(super) fn start(reader: &Reader) {
+    let Some(mut command) = serve_command(&reader.at, engram_program()) else {
+        return;
+    };
+    let mut server = SERVER.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(child) = server.as_mut()
+        && matches!(child.try_wait(), Ok(None))
+    {
+        return;
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Ok(child) = command.spawn() {
+        pi_rpc::contain(&child);
+        *server = Some(child);
+    }
+}
+
+/// `engram serve <port>` for the Engram at `at`, run with `engram`; `None`
+/// when `at` is not on this computer (that one is not this app's to start)
+/// or there is no Engram to run.
+fn serve_command(at: &str, engram: Option<PathBuf>) -> Option<Command> {
+    let port = local_port(at)?;
+    let mut command = pi_rpc::command(engram?);
+    command.arg("serve").arg(port.to_string());
+    Some(command)
+}
+
+/// The port of `at` when it names this computer: `127.0.0.1`, `localhost`
+/// or `[::1]` over plain HTTP.
+fn local_port(at: &str) -> Option<u16> {
+    let host_port = at.strip_prefix("http://")?.split('/').next()?;
+    let (host, port) = match host_port.rsplit_once(':') {
+        Some((host, port)) if !host.is_empty() && !port.contains(']') => (host, port.parse().ok()?),
+        _ => (host_port, 80),
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]").then_some(port)
+}
+
+/// The Engram to start: `ENGRAM_BIN`, else `engram` on the PATH. None in
+/// tests, which never start one (`ENGRAM_BIN` may name the real one).
+fn engram_program() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    std::env::var_os("ENGRAM_BIN")
+        .filter(|bin| !bin.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| pi_rpc::find_program("engram"))
 }
 
 /// Engram's answer as the screen takes it: the JSON of a success, else its
@@ -221,6 +287,42 @@ mod tests {
             }
         });
         (port, hearing)
+    }
+
+    /// Only an Engram on this computer is started, on the port it is
+    /// asked at; one elsewhere, or no Engram, starts nothing.
+    #[test]
+    fn starts_only_an_engram_on_this_computer() {
+        let engram = || Some(std::path::PathBuf::from("engram"));
+        let args = |at: &str| {
+            super::serve_command(at, engram()).map(|command| {
+                command
+                    .get_args()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            args("http://127.0.0.1:7437"),
+            Some(vec!["serve".into(), "7437".into()])
+        );
+        assert_eq!(
+            args("http://localhost:9000/"),
+            Some(vec!["serve".into(), "9000".into()])
+        );
+        assert_eq!(
+            args("http://[::1]:7440"),
+            Some(vec!["serve".into(), "7440".into()])
+        );
+        assert_eq!(
+            args("http://localhost"),
+            Some(vec!["serve".into(), "80".into()])
+        );
+        assert_eq!(args("http://10.0.0.5:7437"), None);
+        assert_eq!(args("https://127.0.0.1:7437"), None);
+        assert_eq!(args("http://127.0.0.1.example.com:7437"), None);
+        assert_eq!(args("http://127.0.0.1:notaport"), None);
+        assert!(super::serve_command("http://127.0.0.1:7437", None).is_none());
     }
 
     /// This computer's Engram is asked at `ENGRAM_URL` (trimmed as the

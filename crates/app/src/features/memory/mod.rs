@@ -21,7 +21,7 @@ use crate::features::backend::Folder;
 use crate::shared::language;
 
 /// How often, and how many times, a load asks again while this computer's
-/// Engram isn't up: an agent starts it, seconds after the app opens.
+/// Engram isn't up: an agent, or this app ([`client::start`]), starts it.
 const START_RETRY: Duration = Duration::from_secs(1);
 const START_TRIES: usize = if cfg!(test) { 2 } else { 20 };
 
@@ -350,13 +350,21 @@ impl MemoryView {
         self._load = cx.spawn(async move |this, cx| {
             let mut tries = 0;
             let up = loop {
-                let (folder, reader) = (folder.clone(), reader.clone());
+                let (asked, reading) = (folder.clone(), reader.clone());
                 let up = cx
                     .background_executor()
-                    .spawn(async move { client::running(&folder, &reader) })
+                    .spawn(async move { client::running(&asked, &reading) })
                     .await;
                 if up || tries == START_TRIES {
                     break up;
+                }
+                // Not up: start it when nothing will (Claude Code tabs
+                // don't), then keep waiting for it.
+                if tries == 0 {
+                    let reader = reader.clone();
+                    cx.background_executor()
+                        .spawn(async move { client::start(&reader) })
+                        .await;
                 }
                 tries += 1;
                 cx.background_executor().timer(START_RETRY).await;

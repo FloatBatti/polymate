@@ -782,6 +782,7 @@ impl ChangesView {
         );
         let discard = language::text(cx, "files.changes.discard");
         let this = cx.entity().downgrade();
+        let cancel_label = language::text(cx, "dialog.cancel");
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, entry) = (this.clone(), entry.clone());
             alert
@@ -789,6 +790,7 @@ impl ChangesView {
                 .description(description.clone())
                 .ok_text(discard.clone())
                 .ok_variant(ButtonVariant::Danger)
+                .cancel_text(cancel_label.clone())
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     let entry = entry.clone();
@@ -810,6 +812,7 @@ impl ChangesView {
         let title = language::text(cx, "files.changes.stash_title");
         let why = language::text(cx, "files.changes.stash_why");
         let stash = language::text(cx, "files.changes.stash");
+        let cancel_label = language::text(cx, "dialog.cancel");
         window.open_alert_dialog(cx, move |alert, window, cx| {
             if first.replace(false) {
                 input.update(cx, |state, cx| state.focus(window, cx));
@@ -824,6 +827,7 @@ impl ChangesView {
                         .child(ui::field().child(Input::new(&input).appearance(false).small())),
                 )
                 .ok_text(stash.clone())
+                .cancel_text(cancel_label.clone())
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     let message = message.read(cx).value().to_string();
