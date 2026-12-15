@@ -28,7 +28,7 @@ pub use login::{
 };
 
 pub use engine::Engine;
-pub use job::contain;
+pub use job::{Tree, contain};
 #[cfg(windows)]
 pub use launch::neutral_dir;
 pub use launch::{
@@ -81,6 +81,9 @@ pub struct PiProcess {
     /// shutdown doesn't signal and reap twice.
     stopping: AtomicBool,
     pid: u32,
+    /// Its own job ([`job::Tree`]): taken by [`Self::shutdown`], which
+    /// drops it once the backend is stopped, ending what it left running.
+    tree: Mutex<Option<job::Tree>>,
     traffic: Arc<Traffic>,
     /// Set when the backend is Claude Code ([`Self::spawn_claude`]).
     claude: Option<Arc<claude::Engine>>,
@@ -501,6 +504,9 @@ impl PiProcess {
         // Windows: it and every process it starts (tools, an extension's
         // `engram serve`) end with the app even when `shutdown` never runs.
         job::contain(&child);
+        // Windows: what it leaves behind, once their parent ended, ends with
+        // it too (an MCP server's `node` after its `cmd` was killed).
+        let tree = job::Tree::of(&child);
         let stdin = child.stdin.take().context("child stdin unavailable")?;
         let stdout = child.stdout.take().context("child stdout unavailable")?;
         let stderr = child.stderr.take().context("child stderr unavailable")?;
@@ -559,6 +565,7 @@ impl PiProcess {
             next_id: AtomicU64::new(1),
             stopping: AtomicBool::new(false),
             pid,
+            tree: Mutex::new(Some(tree)),
             traffic,
             claude,
             taps,
@@ -953,12 +960,15 @@ impl PiProcess {
         }
         // Taken now so nothing more is written.
         let stdin = self.stdin.lock().unwrap().take();
+        // Dropped once the backend is stopped: what it left running ends.
+        let tree = self.tree.lock().unwrap().take();
         let child = self.child.clone();
         // Under the lock nothing reaps the child, so its pid (and group id)
         // is still its own when signalled. One that already exited was just
         // reaped here; its pid may be reused, so nothing is signalled.
         let mut guard = child.lock().unwrap();
         if !matches!(guard.try_wait(), Ok(None)) {
+            // It ended by itself: `tree` ends what it left running.
             return;
         }
         #[cfg(unix)]
@@ -990,6 +1000,7 @@ impl PiProcess {
                 }
                 drop(stdin);
                 kill_tree(&mut child.lock().unwrap());
+                drop(tree);
             });
     }
 }

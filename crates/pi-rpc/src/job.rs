@@ -25,6 +25,36 @@ pub fn contain(child: &Child) {
     let _ = child;
 }
 
+/// A Job Object of one child's own, nested in the app's: dropping it ends
+/// every process still in it. A tree kill finds a child's descendants by
+/// their parent, so a process whose parent already ended (an MCP server
+/// `npx` started through `cmd`, after Claude Code gave up on it and killed
+/// `cmd`) escapes it and would run until the app ends; this ends it with
+/// the child it came from. Nothing on macOS and Linux, where the child's
+/// process group already holds them.
+pub struct Tree {
+    #[cfg(windows)]
+    /// Held only to be closed when this drops.
+    _job: Option<windows_job::Owned>,
+}
+
+impl Tree {
+    /// Put `child`, and every process it starts from now on, in a job of its
+    /// own. Call it right after [`contain`]. A child that can't join keeps
+    /// running as before; dropping its `Tree` then does nothing.
+    pub fn of(child: &Child) -> Self {
+        #[cfg(windows)]
+        return Self {
+            _job: windows_job::own(child),
+        };
+        #[cfg(not(windows))]
+        {
+            let _ = child;
+            Self {}
+        }
+    }
+}
+
 #[cfg(windows)]
 mod windows_job {
     use std::os::windows::io::AsRawHandle as _;
@@ -52,6 +82,43 @@ mod windows_job {
                 "Couldn't tie process {} to the app's lifetime: {error}",
                 child.id()
             );
+        }
+    }
+
+    /// A job that only this child's [`super::Tree`] holds: closing it kills
+    /// what is left in it.
+    pub(super) struct Owned(usize);
+
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            // SAFETY: the handle is open and owned here alone.
+            let _ = unsafe { CloseHandle(HANDLE(self.0 as *mut _)) };
+        }
+    }
+
+    /// `child` in a new job of its own, nested in the app's when it is in it.
+    pub(super) fn own(child: &Child) -> Option<Owned> {
+        let job = match create() {
+            Ok(job) => Owned(job.0 as usize),
+            Err(error) => {
+                eprintln!("Couldn't create a job for process {}: {error}", child.id());
+                return None;
+            }
+        };
+        let process = HANDLE(child.as_raw_handle());
+        // SAFETY: both handles are open: the job's while `job` lives, the
+        // child's while `child` is borrowed.
+        match unsafe { AssignProcessToJobObject(HANDLE(job.0 as *mut _), process) } {
+            Ok(()) => Some(job),
+            Err(error) => {
+                if running(process) {
+                    eprintln!(
+                        "Couldn't give process {} a job of its own: {error}",
+                        child.id()
+                    );
+                }
+                None
+            }
         }
     }
 
