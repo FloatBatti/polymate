@@ -1003,6 +1003,8 @@ impl PiProcess {
                 }
                 drop(stdin);
                 kill_tree(&mut child.lock().unwrap());
+                // Its job holds something only on Windows.
+                #[cfg_attr(not(windows), allow(clippy::drop_non_drop))]
                 drop(tree);
             });
     }
