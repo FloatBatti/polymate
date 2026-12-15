@@ -81,8 +81,9 @@ pub struct PiProcess {
     /// shutdown doesn't signal and reap twice.
     stopping: AtomicBool,
     pid: u32,
-    /// Its own job ([`job::Tree`]): taken by [`Self::shutdown`], which
-    /// drops it once the backend is stopped, ending what it left running.
+    /// Its own job ([`job::Tree`]), Claude Code's only: taken by
+    /// [`Self::shutdown`], which drops it once the backend is stopped,
+    /// ending what it left running.
     tree: Mutex<Option<job::Tree>>,
     traffic: Arc<Traffic>,
     /// Set when the backend is Claude Code ([`Self::spawn_claude`]).
@@ -504,9 +505,11 @@ impl PiProcess {
         // Windows: it and every process it starts (tools, an extension's
         // `engram serve`) end with the app even when `shutdown` never runs.
         job::contain(&child);
-        // Windows: what it leaves behind, once their parent ended, ends with
-        // it too (an MCP server's `node` after its `cmd` was killed).
-        let tree = job::Tree::of(&child);
+        // Windows, Claude Code: what it leaves behind once their parent
+        // ended (an MCP server's `node` after its `cmd` was killed) ends with
+        // it too. Not Gentle Shell: its extensions start helpers meant to
+        // outlive the session that started them (the shared `engram serve`).
+        let tree = claude.is_some().then(|| job::Tree::of(&child));
         let stdin = child.stdin.take().context("child stdin unavailable")?;
         let stdout = child.stdout.take().context("child stdout unavailable")?;
         let stderr = child.stderr.take().context("child stderr unavailable")?;
@@ -565,7 +568,7 @@ impl PiProcess {
             next_id: AtomicU64::new(1),
             stopping: AtomicBool::new(false),
             pid,
-            tree: Mutex::new(Some(tree)),
+            tree: Mutex::new(tree),
             traffic,
             claude,
             taps,

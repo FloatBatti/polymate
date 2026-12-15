@@ -107,8 +107,9 @@ static SERVER: Mutex<Option<Child>> = Mutex::new(None);
 /// nothing serves it yet. Gentle Shell starts it with its first session,
 /// but a Claude Code tab runs `engram mcp`, which serves no HTTP, so with
 /// only Claude Code tabs nothing would. Not again while the one it started
-/// runs; it ends with the app. One already listening, or started by an
-/// agent meanwhile, keeps the port, and the new one exits.
+/// runs; on Windows it ends with the app, elsewhere it keeps running as
+/// Engram's own daemon does. One already listening, or started by an agent
+/// meanwhile, keeps the port, and the new one exits.
 pub(super) fn start(reader: &Reader) {
     let Some(mut command) = serve_command(&reader.at, engram_program()) else {
         return;
@@ -150,16 +151,16 @@ fn local_port(at: &str) -> Option<u16> {
     matches!(host, "127.0.0.1" | "localhost" | "[::1]").then_some(port)
 }
 
-/// The Engram to start: `ENGRAM_BIN`, else `engram` on the PATH. Tests only
-/// take `ENGRAM_BIN`, so they never start this computer's own.
+/// The Engram to start: `ENGRAM_BIN`, else `engram` on the PATH. None in
+/// tests, which never start one (`ENGRAM_BIN` may name the real one).
 fn engram_program() -> Option<PathBuf> {
-    let named = std::env::var_os("ENGRAM_BIN")
-        .filter(|bin| !bin.is_empty())
-        .map(PathBuf::from);
     if cfg!(test) {
-        return named;
+        return None;
     }
-    named.or_else(|| pi_rpc::find_program("engram"))
+    std::env::var_os("ENGRAM_BIN")
+        .filter(|bin| !bin.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| pi_rpc::find_program("engram"))
 }
 
 /// Engram's answer as the screen takes it: the JSON of a success, else its

@@ -30,8 +30,10 @@ pub fn contain(child: &Child) {
 /// their parent, so a process whose parent already ended (an MCP server
 /// `npx` started through `cmd`, after Claude Code gave up on it and killed
 /// `cmd`) escapes it and would run until the app ends; this ends it with
-/// the child it came from. Nothing on macOS and Linux, where the child's
-/// process group already holds them.
+/// the child it came from. Only for a child whose helpers are not meant to
+/// outlive it: closing the job also ends what it started detached on
+/// purpose (Node's `detached` children stay in the job). Nothing on macOS
+/// and Linux, where the child's process group already holds them.
 pub struct Tree {
     #[cfg(windows)]
     /// Held only to be closed when this drops.
