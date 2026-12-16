@@ -288,8 +288,8 @@ mod tests {
                 assert_eq!(child.hand_off_reports_to(), Some(session.entity_id()));
                 assert_eq!(
                     child.hand_off_launch_mode(),
-                    None,
-                    "Gentle Shell's YOLO is not Claude Code's Accept edits"
+                    Some("auto"),
+                    "Gentle Shell's YOLO runs ordinary work freely: Claude Code's Auto"
                 );
             }
             assert_eq!(

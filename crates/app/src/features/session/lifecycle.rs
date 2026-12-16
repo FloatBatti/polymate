@@ -618,12 +618,12 @@ impl SessionView {
         let claude_branch = claude_resume
             .as_ref()
             .and(self.backend.claude_branch.clone());
-        // The mode picked for the conversation it resumes; a hand-off's new
-        // tab, its parent's.
-        let claude_mode = claude_resume
-            .as_ref()
-            .and(self.mode.map(|mode| mode.id()))
-            .or(self.hand_off_launch_mode());
+        // A hand-off's new tab, until its first turn ends: the mode its
+        // parent's makes (always one, never the profile's default). Else the
+        // mode picked for the conversation it resumes.
+        let claude_mode = self
+            .hand_off_launch_mode()
+            .or(claude_resume.as_ref().and(self.mode.map(|mode| mode.id())));
         // Auto-compaction as the context panel's switch left it.
         let claude_compaction =
             super::claude_compaction::launch_env(super::claude_compaction::enabled(cx));
