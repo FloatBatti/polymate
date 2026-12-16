@@ -1336,6 +1336,7 @@
   "session.hand_off.usage": "Uso: /derivar <tarea>",
   "session.hand_off.no_images": "Las imágenes no se pueden derivar a otro agente. Quítalas o desactiva la derivación.",
   "session.hand_off.child_first": "Esta pestaña se abrió por una derivación: podrá derivar cuando su respuesta haya vuelto.",
+  "session.hand_off.task_lead": "Tarea derivada desde otra pestaña:",
   "session.hand_off.agent_sent": "El agente derivó una tarea a {engine} en una pestaña nueva. Su respuesta volverá aquí.",
   "session.hand_off.refused": "No se abrió la derivación a {engine}: ya hay {limit} derivaciones esperando su resultado. Espera a que vuelva alguna o haz la tarea tú.",
   "session.hand_off.disabled": "No se abrió la derivación a {engine}: el usuario desactivó la derivación por el agente en Configuración. Haz la tarea tú.",

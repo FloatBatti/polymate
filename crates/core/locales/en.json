@@ -1336,6 +1336,7 @@
   "session.hand_off.usage": "Usage: /derivar <task>",
   "session.hand_off.no_images": "Images can't be handed off to another agent. Remove them or turn the hand-off off.",
   "session.hand_off.child_first": "This tab was opened by a hand-off: it can hand off once its answer has gone back.",
+  "session.hand_off.task_lead": "Task handed off from another tab:",
   "session.hand_off.agent_sent": "The agent handed a task off to {engine} in a new tab. Its answer will come back here.",
   "session.hand_off.refused": "The hand-off to {engine} was not opened: {limit} hand-offs are still waiting for their results. Wait for one to come back, or do the task yourself.",
   "session.hand_off.disabled": "The hand-off to {engine} was not opened: the user turned off hand-offs by the agent in Settings. Do the task yourself.",

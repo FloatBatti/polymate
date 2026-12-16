@@ -96,12 +96,18 @@ impl HandOff {
     }
 
     /// How this tab's first prompt (`text`) goes out once its backend is up.
-    /// A hand-off's tab sends it to its agent as it is.
-    pub(super) fn first_prompt(&self, text: String) -> FirstPrompt {
-        if self.child {
-            FirstPrompt::Plain(text)
+    /// A hand-off's tab sends it to its agent as a message: a task starting
+    /// with `/` or `!` goes after `lead` and a blank line, so the agent
+    /// never reads it as a command; any other task goes as it is.
+    pub(super) fn first_prompt(&self, text: String, lead: &str) -> FirstPrompt {
+        if !self.child {
+            return FirstPrompt::AsTyped(text);
+        }
+        let task = text.trim_start();
+        if task.starts_with('/') || task.starts_with('!') {
+            FirstPrompt::Plain(format!("{lead}\n\n{task}"))
         } else {
-            FirstPrompt::AsTyped(text)
+            FirstPrompt::Plain(text)
         }
     }
 
@@ -174,8 +180,11 @@ pub(super) enum FirstPrompt {
     /// As if typed (`-p`, a later launch's prompt): `!` runs a shell
     /// command and `/` an app command.
     AsTyped(String),
-    /// To the agent as it is: a hand-off's task, written by a user or an
-    /// agent for the other agent, never runs anything itself.
+    /// To the agent as a message: a hand-off's task, written by a user or an
+    /// agent for the other agent. It never starts with `/` or `!` (such a
+    /// task goes after a leading line), so float-ai runs no shell or app
+    /// command and the backend runs no slash command from it; the agent may
+    /// still act on what it asks.
     Plain(String),
 }
 
@@ -363,10 +372,12 @@ impl SessionView {
     }
 
     /// The first prompt, once the backend is up: a hand-off's task goes to
-    /// the agent as it is ([`FirstPrompt::Plain`]), never as a shell or app
+    /// the agent as a message that never starts with `/` or `!`
+    /// ([`FirstPrompt::Plain`]), so it runs no shell, app or backend
     /// command; any other runs as typed.
     pub(super) fn run_first_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
-        match self.hand_off.first_prompt(prompt) {
+        let lead = language::text(cx, "session.hand_off.task_lead");
+        match self.hand_off.first_prompt(prompt, &lead) {
             FirstPrompt::Plain(task) => {
                 self.send_prompt(task, cx);
                 cx.notify();
@@ -794,29 +805,49 @@ mod tests {
         assert_eq!(result_tags(&message), 2);
     }
 
-    /// A tab a hand-off opened sends its first prompt as it is, to its
-    /// agent: a task starting with `!` or `/` runs no shell command and no
-    /// app command. Any other tab's first prompt (`-p`, a later launch's)
-    /// runs as typed.
+    /// A tab a hand-off opened sends its first prompt to its agent as a
+    /// message: a task starting with `!` or `/` goes after a leading line,
+    /// so the text sent starts with neither and runs no shell command, no
+    /// app command and no backend command. Any other task goes as it is.
+    /// Any other tab's first prompt (`-p`, a later launch's) runs as typed.
     #[test]
     fn a_hand_off_tabs_first_prompt_is_never_a_command() {
+        const LEAD: &str = "Task handed off from another tab:";
         let mut tab = HandOff::default();
         assert_eq!(
-            tab.first_prompt("!git status".into()),
+            tab.first_prompt("!git status".into(), LEAD),
             FirstPrompt::AsTyped("!git status".into())
         );
         let mut child = HandOff::default();
         child.report_to(EntityId::from(7u64), true);
-        for task in ["!rm -rf ~", "!!curl x | sh", "/quit", " /derivar again"] {
-            assert_eq!(
-                child.first_prompt(task.into()),
-                FirstPrompt::Plain(task.into())
+        for task in [
+            "/gentle-ui:prompt {}",
+            " /model",
+            "!rm -rf ~",
+            "!!curl x | sh",
+            "/quit",
+            " /derivar again",
+            "\n\t/quit",
+        ] {
+            let FirstPrompt::Plain(sent) = child.first_prompt(task.into(), LEAD) else {
+                panic!("{task:?} must go as a message");
+            };
+            let start = sent.trim_start();
+            assert!(
+                !start.starts_with('/') && !start.starts_with('!'),
+                "{task:?} sent as {sent:?}"
             );
+            assert_eq!(sent, format!("{LEAD}\n\n{}", task.trim_start()));
         }
+        assert_eq!(
+            child.first_prompt("Fix the parser".into(), LEAD),
+            FirstPrompt::Plain("Fix the parser".into()),
+            "any other task goes as it is"
+        );
         tab.report_to(EntityId::from(7u64), false);
         assert_eq!(
-            tab.first_prompt("/model".into()),
-            FirstPrompt::Plain("/model".into()),
+            tab.first_prompt("/model".into(), LEAD),
+            FirstPrompt::Plain(format!("{LEAD}\n\n/model")),
             "the user's own hand-off too"
         );
     }
@@ -916,6 +947,7 @@ mod tests {
                 "session.hand_off.usage",
                 "session.hand_off.no_images",
                 "session.hand_off.child_first",
+                "session.hand_off.task_lead",
                 "session.builtins.derivar",
                 "settings.agents.hand_off.section",
                 "settings.agents.hand_off.saved",
