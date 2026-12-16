@@ -166,7 +166,6 @@ impl SessionView {
             }
             Some("tool_execution_start") => {
                 self.activity.tool_started(event);
-                self.hand_off_tool_started(event);
                 // An agent booting or driving a device from its shell shows up
                 // in the window's instance tray. Launching from the card
                 // itself does not pass through here.
@@ -187,8 +186,6 @@ impl SessionView {
                 let details = &event["result"]["details"];
                 self.apply_todo_details(details, cx);
                 self.activity.tool_ended(event);
-                // The agent's hand-off: the other agent's tab opens.
-                self.hand_off_tool_ended(event, cx);
                 if event["toolName"] == "gentle_design"
                     && let Some(canvas) =
                         tool_design_canvas(details, self.desktop.design_events_ready())
@@ -203,6 +200,9 @@ impl SessionView {
                     cx.emit(SessionEvent::AgentWeb(url));
                 }
             }
+            // The agent's hand-off call asks for the other agent's tab and
+            // waits for the answer.
+            Some("tool_execution_update") => self.hand_off_tool_asked(event, cx),
             Some("message_end") if event["message"]["role"] == "custom" => {
                 self.activity.custom_message_ended(event);
             }

@@ -167,14 +167,15 @@ pub enum SessionEvent {
         engine: pi_rpc::Engine,
         prompt: String,
     },
-    /// The agent handed `task` off to `engine` (its `polymate_handoff`
-    /// call finished): the window opens that agent's tab under this one, as
-    /// for [`Self::HandOff`] but without showing it, unless this tab
-    /// already has `agent_hand_off::MAX_PENDING` of them waiting; it tells
-    /// this tab which happened.
+    /// The agent asks to hand `task` off to `engine` (its running
+    /// `polymate_handoff` call waits for the answer): the window opens that
+    /// agent's tab under this one, as for [`Self::HandOff`] but without
+    /// showing it, unless this tab already has
+    /// `agent_hand_off::MAX_PENDING` of them waiting; it tells this tab
+    /// which happened, and so the call.
     AgentHandOff {
         engine: pi_rpc::Engine,
-        task: String,
+        task: agent_hand_off::AgentTask,
     },
     /// A tab a hand-off opened ended its first turn: the window sends
     /// `message` to the session it came from, `parent`, if a tab still

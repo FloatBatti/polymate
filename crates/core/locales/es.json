@@ -1340,6 +1340,7 @@
   "session.hand_off.agent_sent": "El agente derivó una tarea a {engine} en una pestaña nueva. Su respuesta volverá aquí.",
   "session.hand_off.refused": "No se abrió la derivación a {engine}: ya hay {limit} derivaciones esperando su resultado. Espera a que vuelva alguna o haz la tarea tú.",
   "session.hand_off.disabled": "No se abrió la derivación a {engine}: el usuario desactivó la derivación por el agente en Configuración. Haz la tarea tú.",
+  "session.hand_off.child_refused": "No se abrió la derivación a {engine}: esta pestaña se abrió por una derivación, y esas pestañas no derivan. Haz la tarea tú.",
   "session.permissions.tooltip": "Modo de permisos:",
   "session.permissions.mode_auto.claude": "Automático",
   "session.permissions.mode_auto_description.claude": "Ejecuta lo que considera de menor riesgo, bloquea lo demás y rara vez pregunta",

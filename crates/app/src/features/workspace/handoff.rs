@@ -5,9 +5,11 @@
 //! that one is still open.
 //!
 //! The agent hands off the same way (`session::agent_hand_off`), with at
-//! most `MAX_PENDING` of its hand-offs waiting per tab.
+//! most `MAX_PENDING` of its hand-offs waiting per tab; its call waits for
+//! the window's answer (opened, with the tab's title, or refused).
 
 use super::*;
+use crate::features::session::agent_hand_off::AgentTask;
 
 impl Workspace {
     /// Pane `from`, running `session`, handed `prompt` off to `engine`
@@ -26,6 +28,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let agent = by_agent.then(String::new);
+        self.open_hand_off_tab(from, session, engine, prompt, agent, window, cx);
+    }
+
+    /// [`Self::open_hand_off`], `agent` being the id the agent's call gave
+    /// the task (`None`: the user's own hand-off): the new tab's session.
+    #[allow(clippy::too_many_arguments)]
+    fn open_hand_off_tab(
+        &mut self,
+        from: PaneId,
+        session: &Entity<SessionView>,
+        engine: pi_rpc::Engine,
+        prompt: String,
+        agent: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<SessionView>> {
+        let by_agent = agent.is_some();
         let parent = self
             .spaces
             .iter()
@@ -34,10 +54,11 @@ impl Workspace {
             .map(|tab| tab.id);
         let cwd = session.read(cx).cwd().clone();
         let pane = self.new_agent_pane(cwd, Some(prompt), None, engine, false, window, cx);
-        if let Some(child) = self.panes.get(&pane).and_then(|p| p.session.clone()) {
+        let child = self.panes.get(&pane).and_then(|p| p.session.clone());
+        if let Some(child) = &child {
             let parent = session.entity_id();
             child.update(cx, |child, cx| {
-                child.report_hand_off_to(parent, by_agent);
+                child.report_hand_off_to(parent, agent);
                 // Not shown, so nothing else starts it.
                 if by_agent {
                     child.ensure_started(window, cx);
@@ -50,6 +71,7 @@ impl Workspace {
             self.push_tab_under(pane, parent, false, window, cx);
         }
         self.schedule_save(cx);
+        child
     }
 
     /// A tab for `pane` under tab `parent`, in that tab's workspace (else
@@ -87,17 +109,17 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The agent of pane `from`, running `session`, handed `task` off to
-    /// `engine`: its tab opens as for the user's hand-off, and `session`
-    /// says so, unless it already has `MAX_PENDING` agent hand-offs
-    /// waiting; then it shows the refusal and the agent is told so instead
-    /// (now, or once it is idle).
+    /// The agent of pane `from`, running `session`, asks to hand `task`
+    /// off to `engine`: its tab opens as for the user's hand-off, and
+    /// `session` says so and tells the waiting call (with the tab's title),
+    /// unless it already has `MAX_PENDING` agent hand-offs waiting; then it
+    /// shows the refusal and the call fails with it.
     pub(super) fn open_agent_hand_off(
         &mut self,
         from: PaneId,
         session: &Entity<SessionView>,
         engine: pi_rpc::Engine,
-        task: String,
+        task: AgentTask,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -110,11 +132,20 @@ impl Workspace {
             let refused = crate::shared::language::text(cx, "session.hand_off.refused")
                 .replace("{engine}", &crate::shared::language::text(cx, name))
                 .replace("{limit}", &MAX_PENDING.to_string());
-            session.update(cx, |session, cx| session.refuse_agent_hand_off(refused, cx));
+            session.update(cx, |session, cx| {
+                session.refuse_agent_hand_off(&task.id, refused, cx)
+            });
             return;
         }
-        self.open_hand_off(from, session, engine, task, true, window, cx);
-        session.update(cx, |session, cx| session.agent_hand_off_opened(engine, cx));
+        let AgentTask { id, text } = task;
+        let child =
+            self.open_hand_off_tab(from, session, engine, text, Some(id.clone()), window, cx);
+        let tab = child
+            .map(|child| child.read(cx).hand_off_tab_title())
+            .unwrap_or_default();
+        session.update(cx, |session, cx| {
+            session.agent_hand_off_opened(&id, engine, &tab, cx)
+        });
     }
 
     /// How many of session `parent`'s agent hand-offs open tabs still owe
@@ -242,11 +273,14 @@ mod tests {
     /// With the user's consent, an agent tab starts with the hand-off tool
     /// and the user's rule; the tabs its agent hands off to never do. The
     /// agent's hand-offs open tabs as the user's do, at most three waiting
-    /// at once: a fourth is refused and the agent is told so; once one
-    /// answered there is room again.
+    /// at once: a fourth is refused and its call is told so; once one
+    /// answered there is room again. Each call hears its tab opened, with
+    /// the id its result will name.
     #[gpui::test]
     fn the_agent_hands_off_up_to_three_tabs_at_once(cx: &mut TestAppContext) {
-        use crate::features::session::agent_hand_off::{self, ENV, Setting, WHEN_ENV};
+        use crate::features::session::agent_hand_off::{
+            self, AgentTask, Answer, ENV, MAX_PENDING, Setting, WHEN_ENV, answer_command,
+        };
         let space = Space::new("shop".into(), std::env::temp_dir());
         with_workspace(cx, vec![space], 0, |ws, window, cx| {
             cx.set_global(crate::features::session::InertTestBackend(
@@ -277,7 +311,10 @@ mod tests {
 
             let hand_off = |task: &str| SessionEvent::AgentHandOff {
                 engine: pi_rpc::Engine::Gentle,
-                task: task.into(),
+                task: AgentTask {
+                    id: format!("handoff-{task}"),
+                    text: task.into(),
+                },
             };
             for task in ["one", "two", "three"] {
                 ws.on_session_event(from, &session, &hand_off(task), window, cx);
@@ -292,24 +329,50 @@ mod tests {
                 vec![opened.clone(); 3],
                 "said once each tab opened"
             );
+            // Each waiting call hears its tab opened, under its own id and
+            // with what titles the tab (its task).
+            let answers = session.read(cx).hand_off_answers_for_test();
+            let opened_as = |task: &str| {
+                answer_command(
+                    &format!("handoff-{task}"),
+                    &Answer::Opened { tab: task.into() },
+                )
+            };
+            assert_eq!(
+                answers,
+                vec![opened_as("one"), opened_as("two"), opened_as("three")]
+            );
             let first_pane = tabs[1].focused().unwrap();
             let first = ws.panes[&first_pane].session.clone().unwrap();
             assert_eq!(first.read(cx).engine(), pi_rpc::Engine::Gentle);
             assert_eq!(first.read(cx).pending_prompt_for_test(), Some("one"));
             assert_eq!(first.read(cx).hand_off_reports_to(), Some(parent));
+            assert_eq!(first.read(cx).hand_off_id_for_test(), Some("handoff-one"));
             assert_eq!(first.read(cx).hand_off_env(cx), vec![], "one level only");
             assert!(session.read(cx).hand_off_inbox().is_empty());
 
-            // A fourth: no tab, and the agent hears why (it waits here, the
-            // agent being down in this test).
+            // A fourth: no tab, and its call is refused with why (the app's
+            // cap); nothing waits for the agent.
             ws.on_session_event(from, &session, &hand_off("four"), window, cx);
             assert_eq!(ws.space().unwrap().tabs.len(), 4);
-            let inbox = session.read(cx).hand_off_inbox();
-            assert_eq!(inbox.len(), 1);
-            assert!(inbox[0].contains('3'), "{inbox:?}");
+            assert!(
+                session.read(cx).hand_off_inbox().is_empty(),
+                "nothing queued"
+            );
             let notes = session.read(cx).notices_for_test();
             assert_eq!(notes.len(), 4);
-            assert_eq!(notes[3], inbox[0], "the refusal, not an opened tab");
+            assert!(notes[3].contains(&MAX_PENDING.to_string()), "{notes:?}");
+            let answers = session.read(cx).hand_off_answers_for_test();
+            assert_eq!(
+                answers.last(),
+                Some(&answer_command(
+                    "handoff-four",
+                    &Answer::Refused {
+                        reason: notes[3].clone()
+                    }
+                )),
+                "the refusal, not an opened tab"
+            );
 
             // One answered: room for another.
             first.update(cx, |first, _| first.settle_hand_off_for_test());
@@ -337,7 +400,10 @@ mod tests {
             let session = ws.panes[&from].session.clone().unwrap();
             let hand_off = |task: &str| SessionEvent::AgentHandOff {
                 engine: pi_rpc::Engine::Gentle,
-                task: task.into(),
+                task: crate::features::session::agent_hand_off::AgentTask {
+                    id: format!("handoff-{task}"),
+                    text: task.into(),
+                },
             };
 
             ws.on_session_event(from, &session, &hand_off("one"), window, cx);
