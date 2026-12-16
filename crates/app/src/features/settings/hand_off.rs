@@ -62,7 +62,14 @@ impl SettingsView {
         )
         .child(setting(
             language::text(cx, "settings.agents.hand_off.enabled"),
-            Some(language::text(cx, "settings.agents.hand_off.enabled_hint").into()),
+            Some(
+                language::text(cx, "settings.agents.hand_off.enabled_hint")
+                    .replace(
+                        "{}",
+                        &crate::features::session::agent_hand_off::MAX_PENDING.to_string(),
+                    )
+                    .into(),
+            ),
             switch(
                 "agent-hand-off",
                 current.enabled,

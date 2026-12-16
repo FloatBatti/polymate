@@ -344,6 +344,8 @@ mod tests {
             engine: Some(engine),
             claude_transcript: claude.then(|| file.to_path_buf()),
             served: None,
+            hand_off_child: false,
+            hand_off_tool: false,
             claude_fork: None,
         }
     }
@@ -360,6 +362,7 @@ mod tests {
                 pinned: false,
                 focused: 0,
                 fork: false,
+                homes: Vec::new(),
             })),
         }
     }

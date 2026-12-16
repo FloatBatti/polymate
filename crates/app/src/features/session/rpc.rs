@@ -647,6 +647,8 @@ impl SessionView {
         if changed {
             cx.notify();
         }
+        // A hand-off's tab waiting for its parent's mode moves on.
+        self.hand_off_mode_step(cx);
     }
 
     /// Hand Gentle Desktop requests to the backend. Each one is a `prompt` the
@@ -1427,20 +1429,24 @@ impl SessionView {
     /// The first prompt of a conversation without a name: ask the tab's
     /// model, once, for a short title (as Tern names its tabs), and name the
     /// session with it, unless a name arrived meanwhile or the conversation
-    /// changed. Commands and `!shell` lines are not prompts to title.
+    /// changed. Commands and `!shell` lines are not prompts to title, nor
+    /// is a hand-off's result.
     fn ask_title(&mut self, text: &str, cx: &mut Context<Self>) {
         // A hand-off's task sent behind a lead line is titled by the task.
         let titled = self.hand_off.take_title_text();
         let text = titled.as_deref().unwrap_or(text).trim();
-        let first = !self
+        // The user's messages so far: a hand-off's result delivered before
+        // the first of them titles nothing and doesn't count.
+        let sent = self
             .transcript
             .items
             .iter()
-            .any(|item| matches!(item, gentle_core::transcript::Item::User { .. }));
+            .filter(|item| matches!(item, gentle_core::transcript::Item::User { .. }))
+            .count();
         if text.is_empty()
             || text.starts_with('/')
             || text.starts_with('!')
-            || !first
+            || !self.hand_off_titles(sent)
             || self.session_name.is_some()
             || self.remote.is_some()
             || self.title_asked == Some(self.conversation)

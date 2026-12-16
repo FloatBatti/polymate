@@ -9,6 +9,8 @@ use crate::shared::pane::{PaneKind, PaneTree, SplitAxis};
 
 fn sample() -> SavedState {
     let agent = SavedPane {
+        hand_off_child: false,
+        hand_off_tool: false,
         claude_fork: None,
         engine: None,
         claude_transcript: None,
@@ -20,6 +22,8 @@ fn sample() -> SavedState {
         served: None,
     };
     let terminal = SavedPane {
+        hand_off_child: false,
+        hand_off_tool: false,
         claude_fork: None,
         engine: None,
         claude_transcript: None,
@@ -31,6 +35,8 @@ fn sample() -> SavedState {
         served: None,
     };
     let file = SavedPane {
+        hand_off_child: false,
+        hand_off_tool: false,
         claude_fork: None,
         engine: None,
         claude_transcript: None,
@@ -55,6 +61,7 @@ fn sample() -> SavedState {
                     pinned: true,
                     focused: 0,
                     fork: false,
+                    homes: Vec::new(),
                 }],
                 active_tab: 0,
                 last_active: 10,
@@ -82,6 +89,7 @@ fn sample() -> SavedState {
                     },
                     focused: 2,
                     fork: false,
+                    homes: Vec::new(),
                 }],
                 active_tab: 0,
                 last_active: 20,
@@ -254,6 +262,8 @@ fn an_artifacts_pane_round_trips() {
     let mut state = sample();
     let mut tab = state.workspaces[0].tabs[0].clone();
     tab.layout = PaneTree::Leaf(SavedPane {
+        hand_off_child: false,
+        hand_off_tool: false,
         claude_fork: None,
         engine: None,
         claude_transcript: None,
@@ -321,9 +331,80 @@ fn a_fork_is_saved_as_one() {
     assert!(!back.workspaces[1].tabs[0].fork);
 }
 
+/// A split's homes (the tabs its panes were, with their parent, fork mark
+/// and forks) round-trip; a file from before them loads with none, and a
+/// tab without any writes none.
+#[test]
+fn split_homes_round_trip_and_are_optional() {
+    let mut state = sample();
+    state.workspaces[1].tabs[0].homes = vec![super::SavedHome {
+        leaf: 2,
+        parent: Some(0),
+        parent_leaf: Some(1),
+        fork: true,
+        children: vec![0],
+        id: None,
+    }];
+    let json = serde_json::to_value(&state).unwrap();
+    assert_eq!(
+        json["workspaces"][1]["tabs"][0]["homes"],
+        serde_json::json!([
+            {"leaf": 2, "parent": 0, "parent_leaf": 1, "fork": true, "children": [0]}
+        ])
+    );
+    assert!(json["workspaces"][0]["tabs"][0].get("homes").is_none());
+    let back: SavedState = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(back, state);
+    // As a build from before homes wrote it.
+    let mut legacy = json;
+    legacy["workspaces"][1]["tabs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("homes");
+    let old: SavedState = serde_json::from_value(legacy).unwrap();
+    assert!(old.workspaces[1].tabs[0].homes.is_empty());
+    assert_eq!(old.workspaces, sample().workspaces);
+    // A home with only its leaf reads with the rest unset.
+    let bare: super::SavedHome = serde_json::from_str(r#"{"leaf": 0}"#).unwrap();
+    assert_eq!(
+        (bare.parent, bare.parent_leaf, bare.fork),
+        (None, None, false)
+    );
+    assert!(bare.children.is_empty() && bare.id.is_none());
+}
+
 /// Dropping an unreadable tab keeps every other tab's `parent` on the tab
 /// it named: positions after the dropped one shift down, and a tab forked
 /// from the dropped one goes under that one's own parent, else the top.
+/// A workspace that lost a tab or a pane it could not read drops its saved
+/// homes (their positions would name other tabs and panes); another
+/// workspace keeps its own.
+#[test]
+fn dropping_a_pane_drops_the_workspaces_saved_homes() {
+    let dir = std::env::temp_dir().join(format!("gentle-ws-homes-{}", std::process::id()));
+    let path = dir.join("workspaces.json");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut tab = serde_json::to_value(&sample().workspaces[0].tabs[0]).unwrap();
+    tab["homes"] = serde_json::json!([{"leaf": 0, "fork": true, "forks": [1]}]);
+    let mut unknown = serde_json::to_value(&sample().workspaces[0].tabs[0]).unwrap();
+    unknown["layout"]["leaf"]["kind"] = "from_a_newer_build".into();
+    let mut json = serde_json::to_value(sample()).unwrap();
+    json["workspaces"][0]["tabs"] = serde_json::json!([unknown, tab.clone()]);
+    json["workspaces"][1]["tabs"] = serde_json::json!([tab]);
+    std::fs::write(&path, json.to_string()).unwrap();
+    let state = load_from(&path).expect("loads despite the unknown tab");
+    assert!(
+        state.workspaces[0].tabs[0].homes.is_empty(),
+        "positions moved"
+    );
+    assert_eq!(
+        state.workspaces[1].tabs[0].homes.len(),
+        1,
+        "nothing dropped there"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn dropped_tabs_keep_the_saved_parents_on_their_tabs() {
     let dir = std::env::temp_dir().join(format!("gentle-ws-parents-{}", std::process::id()));

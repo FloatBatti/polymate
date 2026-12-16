@@ -998,6 +998,8 @@ mod tests {
     #[gpui::test]
     fn agent_tabs_are_the_ones_showing_an_agent(cx: &mut TestAppContext) {
         let pane = |kind| SavedPane {
+            hand_off_child: false,
+            hand_off_tool: false,
             claude_fork: None,
             engine: None,
             claude_transcript: None,
@@ -1019,6 +1021,7 @@ mod tests {
                 pinned: false,
                 focused,
                 fork: false,
+                homes: Vec::new(),
             })),
         };
         let split = || PaneTree::Split {

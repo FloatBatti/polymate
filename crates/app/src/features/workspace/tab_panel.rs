@@ -1011,6 +1011,8 @@ pub(super) mod tests {
                 stamps: Default::default(),
                 parent: None,
                 layout: PaneTree::Leaf(SavedPane {
+                    hand_off_child: false,
+                    hand_off_tool: false,
                     claude_fork: None,
                     engine: None,
                     claude_transcript: None,
@@ -1024,6 +1026,7 @@ pub(super) mod tests {
                 pinned,
                 focused: 0,
                 fork: false,
+                homes: Vec::new(),
             })),
         }
     }
@@ -1762,6 +1765,8 @@ pub(super) mod tests {
                 stamps: Default::default(),
                 parent: None,
                 layout: PaneTree::Leaf(SavedPane {
+                    hand_off_child: false,
+                    hand_off_tool: false,
                     claude_fork: None,
                     engine: None,
                     claude_transcript: None,
@@ -1775,6 +1780,7 @@ pub(super) mod tests {
                 pinned: false,
                 focused: 0,
                 fork: false,
+                homes: Vec::new(),
             })),
         };
         let root = std::env::temp_dir();

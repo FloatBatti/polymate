@@ -2,14 +2,19 @@
 //! on, each agent tab starts with [`ENV`]` = 1` and the user's rule for when
 //! ([`WHEN_ENV`]), and its Agent UI extension (`gentle-ui.ts`) gives the
 //! agent a `polymate_handoff` tool (`mcp__polymate__handoff` in Claude
-//! Code). A call returns at once; the app reads the finished call
-//! ([`request`]) and opens the other agent in a new tab under this one, as
-//! the user's own hand-off does (`hand_off`), and that agent's answer comes
-//! back the same way.
+//! Code). A call asks the app while it runs (its partial result carries
+//! the [`request`]) and waits for the app's [`Answer`], sent back with
+//! [`answer_command`]: the app opens the other agent in a new tab under
+//! this one, as the user's own hand-off does (`hand_off`), or refuses, and
+//! the call returns that to the agent. A call no app answers fails on its
+//! own, and one that gave up waiting (or whose answer could not be sent)
+//! has its tab, if the app opened one, closed again ([`cancelled`]). The
+//! opened agent's answer comes back the same way as the user's.
 //!
 //! Off by default: both agents spend tokens without asking. A tab a
-//! hand-off opened never gets the tool (one level only), and a tab has at
-//! most [`MAX_PENDING`] of the agent's hand-offs waiting for results.
+//! hand-off opened never hands off (one level only), and a tab has at
+//! most [`MAX_PENDING`] of the agent's hand-offs waiting for results: the
+//! only place that number lives.
 //!
 //! Saved in the app's `settings.json` as `agentHandOff`:
 //! `{"enabled": bool, "when": "…"}` (no `when`: the interface's default).
@@ -132,11 +137,59 @@ pub(crate) fn launch_env(setting: &Setting, child: bool, when: &str) -> Vec<(Str
     vec![(ENV.into(), "1".into()), (WHEN_ENV.into(), when)]
 }
 
+/// How this machine's server words its refusal of a variable it doesn't
+/// let an agent have (`pi_rpc::remote::relay::Launch::parse`).
+const NOT_ALLOWED: &str = " is not a variable an agent may be given";
+
+/// Whether this machine's server refused a launch, for `why`, because it
+/// doesn't know the hand-off variables: one older than the app, or of the
+/// same version but built before them.
+pub(crate) fn refuses_variables(why: &str) -> bool {
+    [ENV, WHEN_ENV]
+        .iter()
+        .any(|name| why.contains(&format!("{name}{NOT_ALLOWED}")))
+}
+
+/// Drop the hand-off variables from a launch's `env`; whether it had any.
+pub(crate) fn without_variables(env: &mut Vec<(String, String)>) -> bool {
+    let before = env.len();
+    env.retain(|(key, _)| key != ENV && key != WHEN_ENV);
+    env.len() != before
+}
+
+/// This machine's server refused the hand-off variables, as last seen in
+/// this run. A tab it already runs restarts without them meanwhile (its
+/// refusal could not be asked again); a new tab still offers them, and
+/// once a server takes them again this is cleared.
+struct ServerRefuses(bool);
+
+impl Global for ServerRefuses {}
+
+/// Whether this machine's server was last seen refusing the hand-off
+/// variables.
+pub(crate) fn server_refuses(cx: &App) -> bool {
+    cx.try_global::<ServerRefuses>()
+        .is_some_and(|refuses| refuses.0)
+}
+
+/// Remember whether this machine's server takes the hand-off variables.
+pub(crate) fn set_server_refuses(refuses: bool, cx: &mut App) {
+    cx.set_global(ServerRefuses(refuses));
+}
+
+/// The task the agent handed off, under the id its call gave it (the
+/// id the result block carries back).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentTask {
+    pub id: String,
+    pub text: String,
+}
+
 /// What the agent asked for: `task` for `engine`, in a new tab.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Request {
     pub engine: pi_rpc::Engine,
-    pub task: String,
+    pub task: AgentTask,
 }
 
 /// Whether `name` is the hand-off tool, as either engine names it.
@@ -144,39 +197,118 @@ pub(super) fn is_tool(name: &str) -> bool {
     TOOL_NAMES.contains(&name)
 }
 
-/// The request a finished hand-off call carries: its result's
-/// `details.handoff` (`{id, agent, task, status: "submitted"}`), else the
-/// call's arguments (`args`, `{agent, task}`), for a result whose details
-/// did not reach the app. `None` for anything else.
-pub(super) fn request(details: &Value, args: Option<&Value>) -> Option<Request> {
+/// The request a running hand-off call makes of the app: its partial
+/// result's `details.handoff`, `{id, agent, task, status: "asking"}`.
+/// `None` for anything else (no id, an unknown agent, an empty task).
+pub(super) fn request(details: &Value) -> Option<Request> {
     let handoff = &details["handoff"];
-    let (agent, task) = if handoff.is_object() {
-        if handoff["status"] != "submitted" {
-            return None;
-        }
-        (&handoff["agent"], &handoff["task"])
-    } else {
-        let args = args?;
-        (&args["agent"], &args["task"])
-    };
-    let engine = match agent.as_str()? {
+    if handoff["status"] != "asking" {
+        return None;
+    }
+    let id = handoff["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())?;
+    let engine = match handoff["agent"].as_str()? {
         "claude" => pi_rpc::Engine::Claude,
         "gentle" => pi_rpc::Engine::Gentle,
         _ => return None,
     };
-    let task = task.as_str()?.trim();
+    let task = handoff["task"].as_str()?.trim();
     (!task.is_empty()).then(|| Request {
         engine,
-        task: task.to_string(),
+        task: AgentTask {
+            id: id.to_string(),
+            text: task.to_string(),
+        },
     })
+}
+
+/// The hand-off a call gave up on, when it stopped waiting for the app's
+/// answer (its time ran out, or it was stopped): its partial result's
+/// `details.handoff`, `{id, status: "cancelled"}`. The app closes the tab
+/// it opened for that id, if it has not answered, and sends nothing.
+pub(super) fn cancelled(details: &Value) -> Option<String> {
+    let handoff = &details["handoff"];
+    if handoff["status"] != "cancelled" {
+        return None;
+    }
+    handoff["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
+/// What the app tells a hand-off call waiting for it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Answer {
+    /// The tab opened, titled `tab` for now.
+    Opened { tab: String },
+    /// Nothing opened, for `reason` (the agent reads it).
+    Refused { reason: String },
+}
+
+/// The extension command that gives hand-off call `id` the app's `answer`:
+/// `/gentle-ui:event {"op":"handoff","id","status",…}`, on one line.
+pub(crate) fn answer_command(id: &str, answer: &Answer) -> String {
+    let event = match answer {
+        Answer::Opened { tab } => {
+            json!({"op": "handoff", "id": id, "status": "opened", "tab": tab})
+        }
+        Answer::Refused { reason } => {
+            json!({"op": "handoff", "id": id, "status": "refused", "reason": reason})
+        }
+    };
+    format!("/{} {event}", gentle_core::genui::EVENT_COMMAND)
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
-    use super::{ENV, MAX_PENDING, Request, Setting, WHEN_ENV, is_tool, launch_env, request};
+    use super::{
+        AgentTask, Answer, ENV, MAX_PENDING, Request, Setting, WHEN_ENV, answer_command, cancelled,
+        is_tool, launch_env, refuses_variables, request, without_variables,
+    };
     use pi_rpc::Engine::{Claude, Gentle};
+
+    /// A server that doesn't know the hand-off variables names one of them
+    /// in its refusal: only that refusal is read as such, and the launch
+    /// goes again without them, keeping every other variable.
+    #[test]
+    fn a_server_refusing_the_hand_off_variables_is_told_apart() {
+        assert!(refuses_variables(
+            "POLYMATE_HANDOFF is not a variable an agent may be given"
+        ));
+        assert!(refuses_variables(
+            " POLYMATE_HANDOFF_WHEN is not a variable an agent may be given."
+        ));
+        for other in [
+            "CLAUDE_CONFIG_DIR is not a variable an agent may be given",
+            "POLYMATE_HANDOFFS is not a variable an agent may be given",
+            "a launch's value must be text of up to 4096 bytes",
+            "the folder does not exist: POLYMATE_HANDOFF",
+            "",
+        ] {
+            assert!(!refuses_variables(other), "{other:?}");
+        }
+        let mut env = vec![
+            ("GENTLE_UI_MODE".to_string(), "proactive".to_string()),
+            (ENV.to_string(), "1".to_string()),
+            (WHEN_ENV.to_string(), "Always".to_string()),
+            ("POLYMATE_INSTANCE".to_string(), "/r".to_string()),
+        ];
+        assert!(without_variables(&mut env));
+        assert_eq!(
+            env,
+            vec![
+                ("GENTLE_UI_MODE".to_string(), "proactive".to_string()),
+                ("POLYMATE_INSTANCE".to_string(), "/r".to_string()),
+            ]
+        );
+        assert!(!without_variables(&mut env), "none left to drop");
+    }
 
     /// Off, a tab gets nothing; on, the switch and the user's rule on one
     /// line; a tab a hand-off opened gets nothing either way.
@@ -220,42 +352,92 @@ mod tests {
         assert_eq!(Setting::from_json(&json!("on")), Setting::default());
     }
 
-    /// The finished call's details make the request; without them, its
-    /// arguments do. A bad agent or an empty task makes none.
+    /// A running call's request names its id, agent and task; anything
+    /// else (another status, no id, a bad agent, an empty task) is none.
     #[test]
-    fn a_finished_call_becomes_a_hand_off_request() {
+    fn a_running_call_asks_for_a_hand_off() {
         assert!(is_tool("polymate_handoff") && is_tool("mcp__polymate__handoff"));
         assert!(!is_tool("gentle_ui"));
-        let details = json!({"handoff": {"id": "handoff-1-c1", "agent": "claude",
-            "task": " Fix the parser in src/parse.rs ", "status": "submitted"}});
+        let ask = |handoff: serde_json::Value| request(&json!({ "handoff": handoff }));
         assert_eq!(
-            request(&details, None),
+            ask(json!({"id": "handoff-1-x", "agent": "claude",
+                "task": " Fix the parser in src/parse.rs ", "status": "asking"})),
             Some(Request {
                 engine: Claude,
-                task: "Fix the parser in src/parse.rs".into()
+                task: AgentTask {
+                    id: "handoff-1-x".into(),
+                    text: "Fix the parser in src/parse.rs".into()
+                },
             })
         );
-        let args = json!({"agent": "gentle", "task": "Review the tests"});
         assert_eq!(
-            request(&serde_json::Value::Null, Some(&args)),
-            Some(Request {
-                engine: Gentle,
-                task: "Review the tests".into()
-            })
+            ask(json!({"id": "h", "agent": "gentle", "task": "x", "status": "asking"}))
+                .map(|request| request.engine),
+            Some(Gentle)
         );
-        assert_eq!(request(&serde_json::Value::Null, None), None);
-        let other = json!({"handoff": {"agent": "claude", "task": "x", "status": "done"}});
-        assert_eq!(request(&other, Some(&args)), None);
+        for handoff in [
+            json!({"id": "h", "agent": "claude", "task": "x", "status": "submitted"}),
+            json!({"id": "h", "agent": "claude", "task": "x", "status": "opened"}),
+            json!({"agent": "claude", "task": "x", "status": "asking"}),
+            json!({"id": " ", "agent": "claude", "task": "x", "status": "asking"}),
+            json!({"id": "h", "agent": "codex", "task": "x", "status": "asking"}),
+            json!({"id": "h", "agent": "claude", "task": "  ", "status": "asking"}),
+        ] {
+            assert_eq!(ask(handoff.clone()), None, "{handoff}");
+        }
+        assert_eq!(request(&serde_json::Value::Null), None);
+    }
+
+    /// A call that gave up waiting names its hand-off; anything else (a
+    /// request, another status, no id) cancels nothing.
+    #[test]
+    fn a_call_that_gave_up_names_its_hand_off() {
+        let gave_up = |handoff: serde_json::Value| cancelled(&json!({ "handoff": handoff }));
         assert_eq!(
-            request(&json!(null), Some(&json!({"agent": "codex", "task": "x"}))),
-            None
+            gave_up(json!({"id": " handoff-1-x ", "agent": "gentle", "status": "cancelled"})),
+            Some("handoff-1-x".into())
         );
+        for handoff in [
+            json!({"id": "h", "agent": "gentle", "task": "x", "status": "asking"}),
+            json!({"id": "h", "status": "opened"}),
+            json!({"status": "cancelled"}),
+            json!({"id": "  ", "status": "cancelled"}),
+        ] {
+            assert_eq!(gave_up(handoff.clone()), None, "{handoff}");
+        }
+        assert_eq!(cancelled(&serde_json::Value::Null), None);
+    }
+
+    /// The answer goes back as the extension's event command, on one line,
+    /// whatever the tab's title or the reason say.
+    #[test]
+    fn the_answer_is_the_extension_s_event_command() {
+        let opened = answer_command(
+            "handoff-1-x",
+            &Answer::Opened {
+                tab: "Fix \"parser\"\nnow".into(),
+            },
+        );
+        let json = opened
+            .strip_prefix("/gentle-ui:event ")
+            .expect("the event command");
+        assert!(!json.contains('\n'), "{opened}");
+        let event: serde_json::Value = serde_json::from_str(json).unwrap();
         assert_eq!(
-            request(
-                &json!(null),
-                Some(&json!({"agent": "claude", "task": "  "}))
-            ),
-            None
+            event,
+            json!({"op": "handoff", "id": "handoff-1-x", "status": "opened", "tab": "Fix \"parser\"\nnow"})
+        );
+        let refused = answer_command(
+            "h",
+            &Answer::Refused {
+                reason: "3 wait".into(),
+            },
+        );
+        let event: serde_json::Value =
+            serde_json::from_str(refused.strip_prefix("/gentle-ui:event ").unwrap()).unwrap();
+        assert_eq!(
+            event,
+            json!({"op": "handoff", "id": "h", "status": "refused", "reason": "3 wait"})
         );
     }
 }

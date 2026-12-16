@@ -1,6 +1,7 @@
 //! Session lookup, layout snapshots and debounced saving.
 
 use super::*;
+use crate::features::workspaces::SavedHome;
 
 impl Workspace {
     pub(super) fn active_cwd(&self, cx: &App) -> PathBuf {
@@ -327,6 +328,14 @@ impl Workspace {
                 .as_ref()
                 .and_then(|session| session.read(cx).unsaved_claude_fork())
                 .map(|(session, at)| crate::features::workspaces::ClaudeFork { session, at }),
+            hand_off_child: pane
+                .session
+                .as_ref()
+                .is_some_and(|session| session.read(cx).is_hand_off_child()),
+            hand_off_tool: pane
+                .session
+                .as_ref()
+                .is_some_and(|session| session.read(cx).launched_with_hand_off_tool()),
         })
     }
 
@@ -347,7 +356,9 @@ impl Workspace {
             .map(|space| {
                 let mut tabs = Vec::new();
                 let mut ids = Vec::new();
+                let mut held = Vec::new();
                 let mut active_tab = 0;
+                let merged = self.merged_homes(space);
                 for (i, tab) in space.tabs.iter().enumerate() {
                     if let Some(mut saved) =
                         saved_tab(tab, self.tab_stamps(tab.id), |id| self.saved_pane(id, cx))
@@ -358,7 +369,11 @@ impl Workspace {
                         }
                         tabs.push(saved);
                         ids.push(tab.id);
+                        held.push(self.held_homes(tab, &merged, cx));
                     }
+                }
+                for (saved, homes) in tabs.iter_mut().zip(self.saved_homes(space, &ids, &held)) {
+                    saved.homes = homes;
                 }
                 // Positions among the tabs saved, so after the ones dropped.
                 let parents: HashMap<usize, Option<usize>> = space
@@ -393,6 +408,208 @@ impl Workspace {
             tabs_sidebar_hidden: self.tabs_sidebar_hidden,
             presentation: Some(self.presentation_snapshot(cx)),
             recent_folders: self.recent_folders.clone(),
+        }
+    }
+
+    /// The tabs merged into `tab`'s split (`merged`: as
+    /// [`Self::merged_homes`] finds them) whose panes are saved: each as the
+    /// index of its pane among the saved leaves, and its id.
+    fn held_homes(
+        &self,
+        tab: &Tab,
+        merged: &HashMap<usize, usize>,
+        cx: &App,
+    ) -> Vec<(usize, usize)> {
+        let held: Vec<(usize, usize)> = match &tab.state {
+            TabState::Unbuilt(saved) => saved
+                .homes
+                .iter()
+                .filter_map(|home| Some((home.leaf, home.id?)))
+                .collect(),
+            TabState::Built { .. } => {
+                let leaves = tab.leaves();
+                if !leaves.iter().any(|pane| self.pane_homes.contains_key(pane)) {
+                    return Vec::new();
+                }
+                // Leaves counted as the saved layout keeps them.
+                leaves
+                    .into_iter()
+                    .filter(|pane| self.saved_pane(*pane, cx).is_some())
+                    .enumerate()
+                    .filter_map(|(leaf, pane)| Some((leaf, *self.pane_homes.get(&pane)?)))
+                    .collect()
+            }
+        };
+        let mut seen = std::collections::HashSet::new();
+        held.into_iter()
+            .filter(|(_, home)| merged.get(home) == Some(&tab.id) && seen.insert(*home))
+            .collect()
+    }
+
+    /// The homes saved with each saved tab of `space` (`ids`, with `held`
+    /// from [`Self::held_homes`]): their own parent and fork mark, and the
+    /// saved tabs forked from them, which a restart puts back under them.
+    fn saved_homes(
+        &self,
+        space: &Space,
+        ids: &[usize],
+        held: &[Vec<(usize, usize)>],
+    ) -> Vec<Vec<SavedHome>> {
+        if held.iter().all(Vec::is_empty) {
+            return vec![Vec::new(); held.len()];
+        }
+        // Where each saved tab and home is: its position, with the leaf
+        // for a home.
+        let places: HashMap<usize, (usize, Option<usize>)> = ids
+            .iter()
+            .enumerate()
+            .map(|(position, &id)| (id, (position, None)))
+            .chain(held.iter().enumerate().flat_map(|(position, homes)| {
+                homes
+                    .iter()
+                    .map(move |&(leaf, home)| (home, (position, Some(leaf))))
+            }))
+            .collect();
+        // The saved place of `parent`, else of its closest ancestor saved.
+        let place_of = |parent: Option<usize>| {
+            let mut at = self.present_parent(space, parent)?;
+            let mut seen = std::collections::HashSet::new();
+            loop {
+                if let Some(&place) = places.get(&at) {
+                    return Some(place);
+                }
+                if !seen.insert(at) {
+                    return None;
+                }
+                let above = match space.tabs.iter().find(|tab| tab.id == at) {
+                    Some(tab) => tab.parent,
+                    None => self.tab_lineage.get(&at).copied().flatten(),
+                };
+                at = self.present_parent(space, above)?;
+            }
+        };
+        let mut saved: Vec<Vec<SavedHome>> = held
+            .iter()
+            .map(|homes| {
+                homes
+                    .iter()
+                    .map(|&(leaf, home)| {
+                        let parent = place_of(self.tab_lineage.get(&home).copied().flatten());
+                        SavedHome {
+                            leaf,
+                            parent: parent.map(|(position, _)| position),
+                            parent_leaf: parent.and_then(|(_, leaf)| leaf),
+                            fork: self.fork_tabs.contains(&home),
+                            children: Vec::new(),
+                            id: None,
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        for (position, id) in ids.iter().enumerate() {
+            let parent = space
+                .tabs
+                .iter()
+                .find(|tab| tab.id == *id)
+                .and_then(|tab| place_of(tab.parent));
+            if let Some((at, Some(leaf))) = parent
+                && let Some(home) = saved
+                    .get_mut(at)
+                    .and_then(|homes| homes.iter_mut().find(|home| home.leaf == leaf))
+            {
+                home.children.push(position);
+            }
+        }
+        saved
+    }
+
+    /// The saved tabs of each workspace (`restored`: its tabs and the one
+    /// shown, in the workspaces' order) back as unbuilt placeholders, forks
+    /// under their tabs, and the tabs merged into a split kept for its
+    /// panes (with new ids), their forks under them.
+    pub(super) fn restore_tabs(&mut self, restored: Vec<(Vec<SavedTab>, usize)>) {
+        for (index, (tabs, active)) in restored.into_iter().enumerate() {
+            let mut tabs: Vec<Tab> = tabs
+                .into_iter()
+                .map(|mut saved| {
+                    let id = self.alloc_id();
+                    self.restore_tab_stamps(id, saved.stamps);
+                    // A leaf the layout doesn't have names no pane.
+                    let leaves = saved.layout.len();
+                    for home in &mut saved.homes {
+                        home.id = (home.leaf < leaves).then(|| self.alloc_id());
+                    }
+                    Tab {
+                        id,
+                        pinned: saved.pinned,
+                        parent: None,
+                        state: TabState::Unbuilt(Box::new(saved)),
+                    }
+                })
+                .collect();
+            // Saved positions back to the new ids: forks under their tabs.
+            let ids: Vec<usize> = tabs.iter().map(|tab| tab.id).collect();
+            let saved: Vec<Option<usize>> = tabs
+                .iter()
+                .map(|tab| tab.state.unbuilt().and_then(|saved| saved.parent))
+                .collect();
+            for (tab, parent) in tabs.iter_mut().zip(restored_parents(&ids, &saved)) {
+                tab.parent = parent;
+            }
+            self.fork_tabs.extend(tabs.iter().filter_map(|tab| {
+                tab.state
+                    .unbuilt()
+                    .is_some_and(|saved| saved.fork || saved.parent.is_some())
+                    .then_some(tab.id)
+            }));
+            self.restore_homes(&mut tabs);
+            let Some(space) = self.spaces.get_mut(index) else {
+                continue;
+            };
+            space.active = active.min(tabs.len().saturating_sub(1));
+            space.tabs = tabs;
+        }
+    }
+
+    /// The homes saved with one workspace's restored `tabs` (given ids):
+    /// each remembers its parent and fork mark, and the tabs forked from it
+    /// go under it, as before the restart.
+    fn restore_homes(&mut self, tabs: &mut [Tab]) {
+        let ids: Vec<usize> = tabs.iter().map(|tab| tab.id).collect();
+        let homes: Vec<(usize, SavedHome)> = tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(position, tab)| Some((position, tab.state.unbuilt()?)))
+            .flat_map(|(position, saved)| {
+                saved.homes.iter().map(move |home| (position, home.clone()))
+            })
+            .collect();
+        let by_place: HashMap<(usize, usize), usize> = homes
+            .iter()
+            .filter_map(|(position, home)| Some(((*position, home.leaf), home.id?)))
+            .collect();
+        for (position, home) in &homes {
+            let Some(id) = home.id else { continue };
+            let parent = home.parent.and_then(|position| match home.parent_leaf {
+                Some(leaf) => by_place.get(&(position, leaf)).copied(),
+                None => ids.get(position).copied(),
+            });
+            self.tab_lineage
+                .insert(id, parent.filter(|&parent| parent != id));
+            if home.fork {
+                self.fork_tabs.insert(id);
+            }
+            // Only a tab saved under the split's tab (or that tab itself):
+            // one naming another tab was not saved with this list.
+            let holder = ids.get(*position).copied();
+            for &child in &home.children {
+                if let Some(tab) = tabs.get_mut(child)
+                    && (child == *position || tab.parent == holder)
+                {
+                    tab.parent = Some(id);
+                }
+            }
         }
     }
 
@@ -515,6 +732,7 @@ fn saved_tab(
         layout: tree.filter_map(&mut |id| pane(*id))?,
         focused: kept.iter().position(|id| *id == focused).unwrap_or(0),
         fork: false,
+        homes: Vec::new(),
     })
 }
 
@@ -532,6 +750,8 @@ mod tests {
 
     fn pane(kind: PaneKind, folder: &str) -> SavedPane {
         SavedPane {
+            hand_off_child: false,
+            hand_off_tool: false,
             claude_fork: None,
             engine: None,
             claude_transcript: None,
@@ -561,6 +781,7 @@ mod tests {
                 pinned,
                 focused: 1,
                 fork: false,
+                homes: Vec::new(),
             })),
         }
     }

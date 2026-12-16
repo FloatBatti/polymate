@@ -593,6 +593,8 @@ mod tests {
                 stamps: Default::default(),
                 parent: None,
                 layout: crate::shared::pane::PaneTree::Leaf(SavedPane {
+                    hand_off_child: false,
+                    hand_off_tool: false,
                     claude_fork: None,
                     engine: None,
                     claude_transcript: None,
@@ -606,6 +608,7 @@ mod tests {
                 pinned: false,
                 focused: 0,
                 fork: false,
+                homes: Vec::new(),
             })),
         }
     }

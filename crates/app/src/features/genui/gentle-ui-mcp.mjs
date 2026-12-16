@@ -18,7 +18,9 @@
 //   GENTLE_DESIGN_OPEN_BROWSER  0: the app shows the canvas, not the browser
 //   POLYMATE_HANDOFF      1: the user lets this tab's agent hand tasks off;
 //                         the extension then registers `polymate_handoff`,
-//                         served as `handoff`
+//                         served as `handoff`, whose call asks the app over
+//                         the channel below and waits for its answer (and,
+//                         giving up, tells the app it cancelled that id)
 //   POLYMATE_HANDOFF_WHEN the user's rule for when, in its description
 //
 // Results carry the surface in `_meta.polymate.details`: Claude Code hands
@@ -98,6 +100,7 @@ nodeModule.register(shimUrl(hooks));
 // `/design`), so the model never looks for a tool or command it does not
 // have. The app keys panels and the canvas by `details`, untouched.
 const TOOL = "gentle_ui";
+const HANDOFF = "polymate_handoff";
 const SERVED_AS = { gentle_ui: "ui", gentle_design: "design", gentle_design_comments: "design_comments", polymate_handoff: "handoff" };
 const shown = (name) => `mcp__polymate__${SERVED_AS[name]}`;
 const forModel = (text) =>
@@ -231,6 +234,9 @@ function toolList() {
 // review that waits for the user's decisions.
 const running = new Map();
 let calls = 0;
+// Hand-off calls waiting for the app's answer, by hand-off id: if the app's
+// channel goes away they are told at once, not after their time limit.
+const handoffsAsking = new Set();
 
 async function callTool(id, params) {
 	const name = Object.keys(SERVED_AS).find((key) => SERVED_AS[key] === params?.name);
@@ -240,13 +246,30 @@ async function callTool(id, params) {
 	}
 	const controller = new AbortController();
 	running.set(id, controller);
+	let asking = null;
 	try {
 		let args = params.arguments ?? {};
 		if (typeof tool.prepareArguments === "function") args = tool.prepareArguments(args);
 		if (name === TOOL && !["show", "update", "close"].includes(args?.action)) throw new Error("gentle_ui: action must be show, update or close");
-		// Only a gentle_ui review shows while it waits.
+		// Only a gentle_ui review shows while it waits, and a hand-off
+		// asks the app to open its tab: without the app's channel it is
+		// told at once that the app is not reachable. A hand-off that
+		// gave up waiting tells the app, which closes the tab it may have
+		// opened for it.
 		const onUpdate = (partial) => {
-			if (name === TOOL) channel.send({ type: "update", details: partial?.details ?? null });
+			const details = partial?.details ?? null;
+			if (name === TOOL) channel.send({ type: "update", details });
+			const handoff = details?.handoff;
+			if (name === HANDOFF && handoff?.status === "asking" && typeof handoff.id === "string") {
+				asking = handoff.id;
+				handoffsAsking.add(asking);
+				if (channel.live()) channel.send({ type: "update", details });
+				else unreachable(asking);
+			}
+			if (name === HANDOFF && handoff?.status === "cancelled" && typeof handoff.id === "string") {
+				handoffsAsking.delete(handoff.id);
+				if (channel.live()) channel.send({ type: "update", details });
+			}
 		};
 		const result = await tool.execute(`mcp-${++calls}`, args, controller.signal, onUpdate, context());
 		return { content: contentForModel(result.content), _meta: { polymate: { details: result.details ?? null } } };
@@ -254,6 +277,7 @@ async function callTool(id, params) {
 		return { content: [{ type: "text", text: forModel(error?.message ?? String(error)) }], isError: true };
 	} finally {
 		running.delete(id);
+		if (asking !== null) handoffsAsking.delete(asking);
 	}
 }
 
@@ -321,16 +345,45 @@ input.on("close", async () => {
 // also sends `{type: "state", idle}` when the tab's turn starts or ends,
 // which needs no answer.
 
+// Events run one at a time, in order, as Pi runs commands; `reply` gets the
+// answer.
+let events = Promise.resolve();
+function queueEvent(request, reply) {
+	events = events.then(() => runEvent(request, reply));
+}
+async function runEvent(request, reply) {
+	const command = commands.get(EVENT_COMMAND);
+	collected = { messages: [], widgets: [], notes: [] };
+	try {
+		if (!command) throw new Error("gentle_ui is not loaded");
+		await command.handler(String(request.args ?? ""), context(request.idle !== false));
+		reply({ type: "event", seq: request.seq, ...collected });
+	} catch (error) {
+		reply({ type: "event", seq: request.seq, ...collected, error: error?.message ?? String(error) });
+	} finally {
+		collected = null;
+	}
+}
+// The app can't be asked: the hand-off call `id` hears so, as the app's own
+// answer would say it.
+function unreachable(id) {
+	queueEvent({ args: JSON.stringify({ op: "handoff", id, status: "unreachable" }) }, () => {});
+}
+
 const channel = (() => {
 	const port = Number(process.env.POLYMATE_GENUI_PORT);
 	const token = process.env.POLYMATE_GENUI_TOKEN;
-	if (!port || !token) return { send() {}, close() {} };
+	if (!port || !token) return { send() {}, close() {}, live: () => false };
 	const socket = connect({ host: "127.0.0.1", port });
+	let open = true;
 	socket.setEncoding("utf8");
 	socket.on("error", (error) => process.stderr.write(`gentle-ui-mcp: app channel: ${error.message}\n`));
+	socket.on("close", () => {
+		open = false;
+		for (const id of handoffsAsking) unreachable(id);
+	});
 	socket.write(`${JSON.stringify({ token })}\n`);
 	let buffer = "";
-	let queue = Promise.resolve();
 	socket.on("data", (chunk) => {
 		buffer += chunk;
 		let newline;
@@ -348,25 +401,11 @@ const channel = (() => {
 				appIdle = request.idle !== false;
 				continue;
 			}
-			// One event at a time, in order, as Pi runs commands.
-			queue = queue.then(() => runEvent(request));
+			queueEvent(request, write);
 		}
 	});
-	const write = (message) => {
+	function write(message) {
 		if (!socket.destroyed) socket.write(`${JSON.stringify(message)}\n`);
-	};
-	async function runEvent(request) {
-		const command = commands.get(EVENT_COMMAND);
-		collected = { messages: [], widgets: [], notes: [] };
-		try {
-			if (!command) throw new Error("gentle_ui is not loaded");
-			await command.handler(String(request.args ?? ""), context(request.idle !== false));
-			write({ type: "event", seq: request.seq, ...collected });
-		} catch (error) {
-			write({ type: "event", seq: request.seq, ...collected, error: error?.message ?? String(error) });
-		} finally {
-			collected = null;
-		}
 	}
-	return { send: write, close: () => socket.end() };
+	return { send: write, close: () => socket.end(), live: () => open && !socket.destroyed };
 })();

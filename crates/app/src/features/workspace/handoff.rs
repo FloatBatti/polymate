@@ -1,13 +1,18 @@
 //! Hand-off to another agent (`session::hand_off`): a tab hands a message
 //! off, and the window opens that engine's agent in a new tab under it, in
 //! the same folder, with the message as its first prompt. When that tab's
-//! first turn ends, its answer goes back to the session it came from, if
-//! that one is still open.
+//! first turn ends, its answer (or why it has none) goes back to the
+//! session it came from, if that one is still open; a tab closed before it
+//! answered tells that session itself (`SessionView::close_agent`).
 //!
 //! The agent hands off the same way (`session::agent_hand_off`), with at
-//! most `MAX_PENDING` of its hand-offs waiting per tab.
+//! most `MAX_PENDING` of its hand-offs waiting per tab; its call waits for
+//! the window's answer (opened, with the tab's title, or refused). A call
+//! that gave up waiting, or that the answer could not reach, has the tab
+//! opened for it closed again ([`Workspace::cancel_agent_hand_off`]).
 
 use super::*;
+use crate::features::session::agent_hand_off::AgentTask;
 
 impl Workspace {
     /// Pane `from`, running `session`, handed `prompt` off to `engine`
@@ -26,18 +31,44 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let agent = by_agent.then(String::new);
+        self.open_hand_off_tab(from, session, engine, prompt, agent, window, cx);
+    }
+
+    /// [`Self::open_hand_off`], `agent` being the id the agent's call gave
+    /// the task (`None`: the user's own hand-off): the new tab's session.
+    #[allow(clippy::too_many_arguments)]
+    fn open_hand_off_tab(
+        &mut self,
+        from: PaneId,
+        session: &Entity<SessionView>,
+        engine: pi_rpc::Engine,
+        prompt: String,
+        agent: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<SessionView>> {
+        let by_agent = agent.is_some();
         let parent = self
             .spaces
             .iter()
             .flat_map(|space| space.tabs.iter())
             .find(|tab| tab.state.contains(&from))
             .map(|tab| tab.id);
-        let cwd = session.read(cx).cwd().clone();
+        // The parent's mode, with the engine it means it for: the child
+        // makes its own of it (`session::hand_off::child_mode`).
+        let (cwd, mode) = {
+            let session = session.read(cx);
+            let engine = session.engine();
+            let mode = session.permission_mode().map(|mode| (engine, mode));
+            (session.cwd().clone(), mode)
+        };
         let pane = self.new_agent_pane(cwd, Some(prompt), None, engine, false, window, cx);
-        if let Some(child) = self.panes.get(&pane).and_then(|p| p.session.clone()) {
-            let parent = session.entity_id();
+        let child = self.panes.get(&pane).and_then(|p| p.session.clone());
+        if let Some(child) = &child {
+            let parent = session.downgrade();
             child.update(cx, |child, cx| {
-                child.report_hand_off_to(parent, by_agent);
+                child.report_hand_off_to(parent, agent, mode);
                 // Not shown, so nothing else starts it.
                 if by_agent {
                     child.ensure_started(window, cx);
@@ -50,6 +81,7 @@ impl Workspace {
             self.push_tab_under(pane, parent, false, window, cx);
         }
         self.schedule_save(cx);
+        child
     }
 
     /// A tab for `pane` under tab `parent`, in that tab's workspace (else
@@ -87,17 +119,17 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The agent of pane `from`, running `session`, handed `task` off to
-    /// `engine`: its tab opens as for the user's hand-off, and `session`
-    /// says so, unless it already has `MAX_PENDING` agent hand-offs
-    /// waiting; then it shows the refusal and the agent is told so instead
-    /// (now, or once it is idle).
+    /// The agent of pane `from`, running `session`, asks to hand `task`
+    /// off to `engine`: its tab opens as for the user's hand-off, and
+    /// `session` says so and tells the waiting call (with the tab's title),
+    /// unless it already has `MAX_PENDING` agent hand-offs waiting; then it
+    /// shows the refusal and the call fails with it.
     pub(super) fn open_agent_hand_off(
         &mut self,
         from: PaneId,
         session: &Entity<SessionView>,
         engine: pi_rpc::Engine,
-        task: String,
+        task: AgentTask,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -110,11 +142,57 @@ impl Workspace {
             let refused = crate::shared::language::text(cx, "session.hand_off.refused")
                 .replace("{engine}", &crate::shared::language::text(cx, name))
                 .replace("{limit}", &MAX_PENDING.to_string());
-            session.update(cx, |session, cx| session.refuse_agent_hand_off(refused, cx));
+            session.update(cx, |session, cx| {
+                session.refuse_agent_hand_off(&task.id, refused, cx)
+            });
             return;
         }
-        self.open_hand_off(from, session, engine, task, true, window, cx);
-        session.update(cx, |session, cx| session.agent_hand_off_opened(engine, cx));
+        let AgentTask { id, text } = task;
+        let child =
+            self.open_hand_off_tab(from, session, engine, text, Some(id.clone()), window, cx);
+        let tab = child
+            .map(|child| child.read(cx).hand_off_tab_title())
+            .unwrap_or_default();
+        session.update(cx, |session, cx| {
+            session.agent_hand_off_opened(&id, engine, &tab, cx)
+        });
+    }
+
+    /// Session `parent`'s agent hand-off `id` will never hear its tab
+    /// opened: the tab opened for it, if any and still owing its result,
+    /// closes, its agent stopped, sending `parent` nothing. An unknown id
+    /// (refused, already answered) does nothing.
+    pub(super) fn cancel_agent_hand_off(
+        &mut self,
+        parent: EntityId,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.panes.iter().find_map(|(pane, item)| {
+            let session = item.session.as_ref()?;
+            session
+                .update(cx, |session, _| session.drop_agent_hand_off(parent, id))
+                .then_some(*pane)
+        });
+        let Some(pane) = pane else {
+            return;
+        };
+        let at = self.spaces.iter().enumerate().find_map(|(space, entry)| {
+            entry
+                .tabs
+                .iter()
+                .position(|tab| tab.state.contains(&pane))
+                .map(|index| (space, index))
+        });
+        let Some((space, index)) = at else {
+            return;
+        };
+        if self.spaces[space].tabs[index].state.len() == 1 {
+            self.close_tab_now_in_space(space, index, window, cx);
+        } else {
+            self.close_panes_now_in_tab(space, index, &[pane], window, cx);
+        }
     }
 
     /// How many of session `parent`'s agent hand-offs open tabs still owe
@@ -187,6 +265,8 @@ mod tests {
             let parent_tab = ws.space().unwrap().tabs[0].id;
             let from = ws.focused_pane().unwrap();
             let session = ws.panes[&from].session.clone().unwrap();
+            let mode = gentle_core::gentle_state::PermissionMode::Yolo;
+            session.update(cx, |session, _| session.set_mode_for_test(Some(mode)));
             let hand_off = SessionEvent::HandOff {
                 engine: pi_rpc::Engine::Claude,
                 prompt: "Review the parser".into(),
@@ -206,6 +286,11 @@ mod tests {
                 assert_eq!(child.cwd(), session.read(cx).cwd());
                 assert_eq!(child.pending_prompt_for_test(), Some("Review the parser"));
                 assert_eq!(child.hand_off_reports_to(), Some(session.entity_id()));
+                assert_eq!(
+                    child.hand_off_launch_mode(),
+                    Some("normal"),
+                    "Claude Code's own default is not read here: it asks first"
+                );
             }
             assert_eq!(
                 tabs[0].focused(),
@@ -242,11 +327,14 @@ mod tests {
     /// With the user's consent, an agent tab starts with the hand-off tool
     /// and the user's rule; the tabs its agent hands off to never do. The
     /// agent's hand-offs open tabs as the user's do, at most three waiting
-    /// at once: a fourth is refused and the agent is told so; once one
-    /// answered there is room again.
+    /// at once: a fourth is refused and its call is told so; once one
+    /// answered there is room again. Each call hears its tab opened, with
+    /// the id its result will name.
     #[gpui::test]
     fn the_agent_hands_off_up_to_three_tabs_at_once(cx: &mut TestAppContext) {
-        use crate::features::session::agent_hand_off::{self, ENV, Setting, WHEN_ENV};
+        use crate::features::session::agent_hand_off::{
+            self, AgentTask, Answer, ENV, MAX_PENDING, Setting, WHEN_ENV, answer_command,
+        };
         let space = Space::new("shop".into(), std::env::temp_dir());
         with_workspace(cx, vec![space], 0, |ws, window, cx| {
             cx.set_global(crate::features::session::InertTestBackend(
@@ -277,7 +365,10 @@ mod tests {
 
             let hand_off = |task: &str| SessionEvent::AgentHandOff {
                 engine: pi_rpc::Engine::Gentle,
-                task: task.into(),
+                task: AgentTask {
+                    id: format!("handoff-{task}"),
+                    text: task.into(),
+                },
             };
             for task in ["one", "two", "three"] {
                 ws.on_session_event(from, &session, &hand_off(task), window, cx);
@@ -292,24 +383,50 @@ mod tests {
                 vec![opened.clone(); 3],
                 "said once each tab opened"
             );
+            // Each waiting call hears its tab opened, under its own id and
+            // with what titles the tab (its task).
+            let answers = session.read(cx).hand_off_answers_for_test();
+            let opened_as = |task: &str| {
+                answer_command(
+                    &format!("handoff-{task}"),
+                    &Answer::Opened { tab: task.into() },
+                )
+            };
+            assert_eq!(
+                answers,
+                vec![opened_as("one"), opened_as("two"), opened_as("three")]
+            );
             let first_pane = tabs[1].focused().unwrap();
             let first = ws.panes[&first_pane].session.clone().unwrap();
             assert_eq!(first.read(cx).engine(), pi_rpc::Engine::Gentle);
             assert_eq!(first.read(cx).pending_prompt_for_test(), Some("one"));
             assert_eq!(first.read(cx).hand_off_reports_to(), Some(parent));
+            assert_eq!(first.read(cx).hand_off_id_for_test(), Some("handoff-one"));
             assert_eq!(first.read(cx).hand_off_env(cx), vec![], "one level only");
             assert!(session.read(cx).hand_off_inbox().is_empty());
 
-            // A fourth: no tab, and the agent hears why (it waits here, the
-            // agent being down in this test).
+            // A fourth: no tab, and its call is refused with why (the app's
+            // cap); nothing waits for the agent.
             ws.on_session_event(from, &session, &hand_off("four"), window, cx);
             assert_eq!(ws.space().unwrap().tabs.len(), 4);
-            let inbox = session.read(cx).hand_off_inbox();
-            assert_eq!(inbox.len(), 1);
-            assert!(inbox[0].contains('3'), "{inbox:?}");
+            assert!(
+                session.read(cx).hand_off_inbox().is_empty(),
+                "nothing queued"
+            );
             let notes = session.read(cx).notices_for_test();
             assert_eq!(notes.len(), 4);
-            assert_eq!(notes[3], inbox[0], "the refusal, not an opened tab");
+            assert!(notes[3].contains(&MAX_PENDING.to_string()), "{notes:?}");
+            let answers = session.read(cx).hand_off_answers_for_test();
+            assert_eq!(
+                answers.last(),
+                Some(&answer_command(
+                    "handoff-four",
+                    &Answer::Refused {
+                        reason: notes[3].clone()
+                    }
+                )),
+                "the refusal, not an opened tab"
+            );
 
             // One answered: room for another.
             first.update(cx, |first, _| first.settle_hand_off_for_test());
@@ -318,6 +435,214 @@ mod tests {
             ws.on_session_event(from, &session, &hand_off("five"), window, cx);
             assert_eq!(ws.space().unwrap().tabs.len(), 5);
             assert_eq!(ws.agent_hand_offs_pending(parent, cx), 3);
+        });
+    }
+
+    /// An agent's hand-off whose call gave up waiting, or whose answer
+    /// could not reach it, closes the tab opened for it: its agent stops,
+    /// the tab it came from hears nothing, and its slot is free. An
+    /// unknown id, or one whose tab is the user's own hand-off, closes
+    /// nothing.
+    #[gpui::test]
+    fn a_cancelled_agent_hand_off_closes_its_tab_and_sends_nothing(cx: &mut TestAppContext) {
+        use crate::features::session::agent_hand_off::AgentTask;
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            ws.new_agent_tab_on(pi_rpc::Engine::Claude, window, cx);
+            let from = ws.focused_pane().unwrap();
+            let session = ws.panes[&from].session.clone().unwrap();
+            let parent = session.entity_id();
+            let hand_off = |task: &str| SessionEvent::AgentHandOff {
+                engine: pi_rpc::Engine::Gentle,
+                task: AgentTask {
+                    id: format!("handoff-{task}"),
+                    text: task.into(),
+                },
+            };
+            let cancel = |task: &str| SessionEvent::HandOffCancelled {
+                id: format!("handoff-{task}"),
+            };
+            ws.on_session_event(from, &session, &hand_off("one"), window, cx);
+            ws.on_session_event(from, &session, &hand_off("two"), window, cx);
+            let user = SessionEvent::HandOff {
+                engine: pi_rpc::Engine::Gentle,
+                prompt: "Review".into(),
+            };
+            ws.on_session_event(from, &session, &user, window, cx);
+            assert_eq!(ws.space().unwrap().tabs.len(), 4);
+            assert_eq!(ws.agent_hand_offs_pending(parent, cx), 2);
+            let one_pane = ws.space().unwrap().tabs[1].focused().unwrap();
+
+            ws.on_session_event(from, &session, &cancel("unknown"), window, cx);
+            assert_eq!(ws.space().unwrap().tabs.len(), 4, "an unknown id");
+
+            ws.on_session_event(from, &session, &cancel("one"), window, cx);
+            let tabs = &ws.space().unwrap().tabs;
+            assert_eq!(tabs.len(), 3);
+            assert!(!ws.panes.contains_key(&one_pane), "its pane is gone");
+            assert_eq!(ws.agent_hand_offs_pending(parent, cx), 1, "its slot freed");
+            assert!(
+                session.read(cx).hand_off_inbox().is_empty(),
+                "the parent hears nothing"
+            );
+            ws.on_session_event(from, &session, &cancel("one"), window, cx);
+            assert_eq!(ws.space().unwrap().tabs.len(), 3, "once");
+
+            // Another tab's cancel never closes this one's hand-offs.
+            let user_pane = ws.space().unwrap().tabs[2].focused().unwrap();
+            let user_child = ws.panes[&user_pane].session.clone().unwrap();
+            ws.on_session_event(user_pane, &user_child, &cancel("two"), window, cx);
+            assert_eq!(ws.space().unwrap().tabs.len(), 3, "not its hand-off");
+            ws.on_session_event(from, &session, &cancel("two"), window, cx);
+            assert_eq!(ws.space().unwrap().tabs.len(), 2);
+            assert_eq!(ws.agent_hand_offs_pending(parent, cx), 0);
+            assert!(session.read(cx).hand_off_inbox().is_empty());
+        });
+    }
+
+    /// Whether an agent pane's agent was launched with the hand-off tool is
+    /// saved with the pane (nothing when not), and a pane restored to
+    /// follow its server session again keeps it, whatever the setting says
+    /// when it reattaches.
+    #[gpui::test]
+    fn a_pane_keeps_whether_its_agent_got_the_hand_off_tool(cx: &mut TestAppContext) {
+        use crate::features::session::agent_hand_off::{self, Setting};
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            let on = Setting {
+                enabled: true,
+                when: None,
+            };
+            agent_hand_off::set_for_test(on, cx);
+            ws.new_agent_tab_on(pi_rpc::Engine::Claude, window, cx);
+            let pane = ws.focused_pane().unwrap();
+            let session = ws.panes[&pane].session.clone().unwrap();
+
+            let saved = ws.saved_pane(pane, cx).unwrap();
+            assert!(!saved.hand_off_tool);
+            let json = serde_json::to_value(&saved).unwrap();
+            assert!(json.get("hand_off_tool").is_none(), "{json}");
+            session.update(cx, |session, _| session.restore_hand_off_tool(true));
+            let json = serde_json::to_value(ws.saved_pane(pane, cx).unwrap()).unwrap();
+            assert_eq!(json["hand_off_tool"], true);
+
+            for tool in [false, true] {
+                let saved = crate::features::workspaces::SavedPane {
+                    served: Some("here-1".into()),
+                    hand_off_tool: tool,
+                    ..saved.clone()
+                };
+                let json = serde_json::to_value(&saved).unwrap();
+                let saved: crate::features::workspaces::SavedPane =
+                    serde_json::from_value(json).unwrap();
+                let restored = ws.restore_pane_in_space(0, &saved, window, cx).unwrap();
+                let restored = ws.panes[&restored].session.clone().unwrap();
+                restored.update(cx, |restored, cx| {
+                    assert!(!restored.hand_off_launch_env(true, cx).is_empty());
+                    assert_eq!(restored.launched_with_hand_off_tool(), tool);
+                });
+            }
+        });
+    }
+
+    /// A tab a hand-off opened stays one across a restart and in its forks:
+    /// its saved pane says so (a normal tab's saves nothing), the tab
+    /// restored from it never gets the hand-off tool, and neither does a
+    /// menu fork of it, nor the tab a session fork leaves in its place.
+    #[gpui::test]
+    fn a_hand_off_child_stays_one_after_a_restart_and_in_its_forks(cx: &mut TestAppContext) {
+        use crate::features::session::agent_hand_off::{self, Setting};
+        use crate::features::workspace::fork_tab::{ForkSource, Forked};
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            let on = Setting {
+                enabled: true,
+                when: None,
+            };
+            agent_hand_off::set_for_test(on, cx);
+            ws.new_agent_tab_on(pi_rpc::Engine::Claude, window, cx);
+            let from = ws.focused_pane().unwrap();
+            let session = ws.panes[&from].session.clone().unwrap();
+            let hand_off = SessionEvent::HandOff {
+                engine: pi_rpc::Engine::Gentle,
+                prompt: "Review the parser".into(),
+            };
+            ws.on_session_event(from, &session, &hand_off, window, cx);
+            let child_tab = ws.space().unwrap().tabs[1].id;
+            let child_pane = ws.space().unwrap().tabs[1].focused().unwrap();
+            let child = ws.panes[&child_pane].session.clone().unwrap();
+            child.update(cx, |child, _| child.settle_hand_off_for_test());
+
+            let parent = ws.saved_pane(from, cx).unwrap();
+            assert!(!parent.hand_off_child);
+            let json = serde_json::to_value(&parent).unwrap();
+            assert!(json.get("hand_off_child").is_none(), "{json}");
+            let saved = ws.saved_pane(child_pane, cx).unwrap();
+            assert!(saved.hand_off_child, "saved as a hand-off's tab");
+            let json = serde_json::to_value(&saved).unwrap();
+            assert_eq!(json["hand_off_child"], true);
+            let saved: crate::features::workspaces::SavedPane =
+                serde_json::from_value(json).unwrap();
+            let restored = ws.restore_pane_in_space(0, &saved, window, cx).unwrap();
+            let restored = ws.panes[&restored].session.clone().unwrap();
+            assert!(restored.read(cx).is_hand_off_child());
+            assert_eq!(restored.read(cx).hand_off_env(cx), vec![], "no tool");
+            assert_ne!(
+                session.read(cx).hand_off_env(cx),
+                vec![],
+                "the parent has it"
+            );
+
+            // A menu fork of the child tab, from its live pane or as saved.
+            let dir = std::env::temp_dir();
+            let source = ws.fork_source(&ws.space().unwrap().tabs[1], cx);
+            assert_eq!(source, None, "nothing saved yet");
+            let source = ForkSource {
+                engine: pi_rpc::Engine::Gentle,
+                cwd: dir.clone(),
+                file: dir.join("child.jsonl"),
+                title: None,
+                child: true,
+            };
+            ws.open_tab_fork(
+                child_tab,
+                source,
+                None,
+                Forked::Gentle(dir.join("copy.jsonl")),
+                window,
+                cx,
+            );
+            let fork_pane = ws.space().unwrap().tabs.last().unwrap().focused().unwrap();
+            let fork = ws.panes[&fork_pane].session.clone().unwrap();
+            assert!(fork.read(cx).is_hand_off_child());
+            assert_eq!(fork.read(cx).hand_off_env(cx), vec![]);
+            let saved_source = crate::features::workspace::fork_tab::saved_fork_source(
+                &crate::features::workspaces::SavedPane {
+                    session: Some(dir.join("child.jsonl")),
+                    ..saved.clone()
+                },
+            )
+            .unwrap();
+            assert!(saved_source.child, "a saved child forks as one");
+
+            // A session fork keeps the live child in a new tab and resumes
+            // the original conversation in a new pane in its place.
+            ws.activate(1, window, cx);
+            ws.finish_fork(child_pane, &child, dir.join("child.jsonl"), window, cx);
+            let back = ws.space().unwrap().tabs[1].focused().unwrap();
+            assert_ne!(back, child_pane);
+            let back = ws.panes[&back].session.clone().unwrap();
+            assert!(back.read(cx).is_hand_off_child());
+            assert!(child.read(cx).is_hand_off_child());
         });
     }
 
@@ -337,7 +662,10 @@ mod tests {
             let session = ws.panes[&from].session.clone().unwrap();
             let hand_off = |task: &str| SessionEvent::AgentHandOff {
                 engine: pi_rpc::Engine::Gentle,
-                task: task.into(),
+                task: crate::features::session::agent_hand_off::AgentTask {
+                    id: format!("handoff-{task}"),
+                    text: task.into(),
+                },
             };
 
             ws.on_session_event(from, &session, &hand_off("one"), window, cx);

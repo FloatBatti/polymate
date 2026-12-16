@@ -1224,6 +1224,8 @@ pub(super) mod tests {
                 parent: None,
                 state: TabState::Unbuilt(Box::new(SavedTab {
                     layout: PaneTree::Leaf(SavedPane {
+                        hand_off_child: false,
+                        hand_off_tool: false,
                         claude_fork: None,
                         kind: PaneKind::Terminal,
                         cwd: std::env::temp_dir(),
@@ -1239,6 +1241,7 @@ pub(super) mod tests {
                     stamps: Default::default(),
                     parent: None,
                     fork: false,
+                    homes: Vec::new(),
                 })),
             })
             .collect();

@@ -2689,6 +2689,8 @@ mod tests {
             state: TabState::Unbuilt(Box::new(SavedTab {
                 fork: false,
                 layout: PaneTree::Leaf(SavedPane {
+                    hand_off_child: false,
+                    hand_off_tool: false,
                     engine: None,
                     claude_transcript: None,
                     kind: PaneKind::Agent,
@@ -2703,6 +2705,7 @@ mod tests {
                 focused: 0,
                 stamps: Default::default(),
                 parent: None,
+                homes: Vec::new(),
             })),
         }
     }
@@ -3071,6 +3074,8 @@ mod tests {
             state: TabState::Unbuilt(Box::new(SavedTab {
                 fork: false,
                 layout: PaneTree::Leaf(SavedPane {
+                    hand_off_child: false,
+                    hand_off_tool: false,
                     engine: None,
                     claude_transcript: None,
                     kind: PaneKind::Agent,
@@ -3085,6 +3090,7 @@ mod tests {
                 focused: 0,
                 stamps: Default::default(),
                 parent: None,
+                homes: Vec::new(),
             })),
         });
         let (workspace, mut cx) = drawn_workspace(cx, space, 1280., 1.);
@@ -3777,6 +3783,8 @@ mod tests {
             state: TabState::Unbuilt(Box::new(SavedTab {
                 fork: false,
                 layout: PaneTree::Leaf(SavedPane {
+                    hand_off_child: false,
+                    hand_off_tool: false,
                     kind: PaneKind::Agent,
                     cwd: root.clone(),
                     path: None,
@@ -3791,6 +3799,7 @@ mod tests {
                 focused: 0,
                 stamps: Default::default(),
                 parent: None,
+                homes: Vec::new(),
             })),
         });
         cx.update(|cx| {
@@ -4179,6 +4188,8 @@ mod tests {
             state: TabState::Unbuilt(Box::new(SavedTab {
                 fork: false,
                 layout: PaneTree::Leaf(SavedPane {
+                    hand_off_child: false,
+                    hand_off_tool: false,
                     kind: PaneKind::Agent,
                     cwd: root.clone(),
                     path: None,
@@ -4193,6 +4204,7 @@ mod tests {
                 focused: 0,
                 stamps: Default::default(),
                 parent: None,
+                homes: Vec::new(),
             })),
         });
         cx.update(|cx| {
@@ -4291,6 +4303,8 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let agent = || {
             PaneTree::Leaf(SavedPane {
+                hand_off_child: false,
+                hand_off_tool: false,
                 kind: PaneKind::Agent,
                 cwd: root.clone(),
                 path: None,
@@ -4326,6 +4340,7 @@ mod tests {
                     stamps: Default::default(),
                     parent: None,
                     fork: false,
+                    homes: Vec::new(),
                 })),
             });
         }
@@ -4603,6 +4618,8 @@ mod tests {
             state: TabState::Unbuilt(Box::new(SavedTab {
                 fork: false,
                 layout: PaneTree::Leaf(SavedPane {
+                    hand_off_child: false,
+                    hand_off_tool: false,
                     kind: PaneKind::Agent,
                     cwd: root.clone(),
                     path: None,
@@ -4617,6 +4634,7 @@ mod tests {
                 focused: 0,
                 stamps: Default::default(),
                 parent: None,
+                homes: Vec::new(),
             })),
         });
         cx.update(|cx| {

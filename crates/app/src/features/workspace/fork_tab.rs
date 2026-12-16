@@ -16,10 +16,13 @@ pub(super) struct ForkSource {
     /// A Gentle Shell session file, or a Claude Code transcript.
     pub file: PathBuf,
     pub title: Option<String>,
+    /// A hand-off opened the tab: its fork is a hand-off's tab too, and
+    /// never gets the agent's hand-off.
+    pub child: bool,
 }
 
 /// The copy made for a fork.
-enum Forked {
+pub(super) enum Forked {
     /// A new Gentle Shell session file.
     Gentle(PathBuf),
     /// A Claude Code conversation and the entry the copy goes on from.
@@ -76,6 +79,7 @@ pub(super) fn saved_fork_source(saved: &SavedPane) -> Option<ForkSource> {
         cwd: saved.cwd.clone(),
         file,
         title: saved.title.clone(),
+        child: saved.hand_off_child,
     })
 }
 
@@ -118,6 +122,7 @@ impl Workspace {
             cwd: session.cwd().clone(),
             file,
             title: session.named_title(),
+            child: session.is_hand_off_child(),
         })
     }
 
@@ -169,7 +174,7 @@ impl Workspace {
 
     /// The fork's own tab, under tab `parent`, titled as the original was
     /// until its agent names it.
-    fn open_tab_fork(
+    pub(super) fn open_tab_fork(
         &mut self,
         parent: usize,
         source: ForkSource,
@@ -191,6 +196,9 @@ impl Workspace {
                 }
                 if let Forked::Claude { session: id, at } = forked {
                     session.fork_claude_on_start(id, at);
+                }
+                if source.child {
+                    session.mark_hand_off_child();
                 }
             });
         }
@@ -224,6 +232,8 @@ mod tests {
             engine,
             claude_transcript: None,
             served: None,
+            hand_off_child: false,
+            hand_off_tool: false,
             claude_fork: None,
         }
     }
@@ -281,6 +291,7 @@ mod tests {
                 cwd: PathBuf::from("/work"),
                 file: PathBuf::from("/sessions/a.jsonl"),
                 title: Some("Plan".into()),
+                child: false,
             })
         );
         assert_eq!(
@@ -344,6 +355,7 @@ mod tests {
                 cwd: dir.clone(),
                 file: dir.join("original.jsonl"),
                 title: Some("Plan".into()),
+                child: false,
             };
             ws.open_tab_fork(
                 parent,
@@ -371,6 +383,7 @@ mod tests {
                 cwd: dir.clone(),
                 file: dir.join(format!("{id}.jsonl")),
                 title: None,
+                child: false,
             };
             let at = Forked::Claude {
                 session: id.into(),

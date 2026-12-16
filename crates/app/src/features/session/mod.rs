@@ -167,14 +167,15 @@ pub enum SessionEvent {
         engine: pi_rpc::Engine,
         prompt: String,
     },
-    /// The agent handed `task` off to `engine` (its `polymate_handoff`
-    /// call finished): the window opens that agent's tab under this one, as
-    /// for [`Self::HandOff`] but without showing it, unless this tab
-    /// already has `agent_hand_off::MAX_PENDING` of them waiting; it tells
-    /// this tab which happened.
+    /// The agent asks to hand `task` off to `engine` (its running
+    /// `polymate_handoff` call waits for the answer): the window opens that
+    /// agent's tab under this one, as for [`Self::HandOff`] but without
+    /// showing it, unless this tab already has
+    /// `agent_hand_off::MAX_PENDING` of them waiting; it tells this tab
+    /// which happened, and so the call.
     AgentHandOff {
         engine: pi_rpc::Engine,
-        task: String,
+        task: agent_hand_off::AgentTask,
     },
     /// A tab a hand-off opened ended its first turn: the window sends
     /// `message` to the session it came from, `parent`, if a tab still
@@ -182,6 +183,14 @@ pub enum SessionEvent {
     HandOffResult {
         parent: EntityId,
         message: String,
+    },
+    /// The agent's hand-off `id` will never hear its tab opened: its call
+    /// gave up waiting, or the answer could not reach it. The window closes
+    /// the tab it opened for it under this one, if that tab still owes its
+    /// result, stopping its agent and sending nothing; an unknown id does
+    /// nothing.
+    HandOffCancelled {
+        id: String,
     },
 }
 
@@ -364,6 +373,9 @@ pub struct SessionView {
     /// Hand-off to another agent in a new tab: armed for the next message,
     /// or the session this tab reports back to (see [`hand_off`]).
     hand_off: hand_off::HandOff,
+    /// The tab a hand-off opened this one from, while this one owes it its
+    /// result: told when this tab closes first.
+    hand_off_parent: Option<WeakEntity<SessionView>>,
     active_shell: Option<usize>,
     banner: crate::shared::banner::BannerConfig,
     banner_reveal: f32,
@@ -680,6 +692,7 @@ impl SessionView {
             refine: composer_tools::Refine::Idle,
             handoff: composer_tools::Handoff::None,
             hand_off: Default::default(),
+            hand_off_parent: None,
             active_shell: None,
             credentials_reload: None,
             banner: crate::shared::banner::read_config(&pi_rpc::resolve_homes().config),
@@ -814,6 +827,8 @@ impl SessionView {
     ///
     /// [`UNDO_CLOSE_SECS`]: pi_rpc::remote::relay::UNDO_CLOSE_SECS
     pub fn close_agent(&mut self, cx: &mut App) {
+        // A hand-off's tab that owes its result says it won't come.
+        self.hand_off_closed(cx);
         // The tab leaves Gentle Tower with its close, whatever runs on.
         self.tower.close();
         if self.keep_running {
