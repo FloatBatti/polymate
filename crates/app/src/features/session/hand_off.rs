@@ -55,6 +55,9 @@ pub(super) struct HandOff {
     /// The agent's hand-off calls already handed off, by call: a result
     /// seen again opens nothing.
     taken: HashSet<String>,
+    /// What to title the conversation after when its first prompt went out
+    /// behind a lead line: the task itself, without its leading `/` or `!`.
+    title_text: Option<String>,
 }
 
 impl HandOff {
@@ -99,16 +102,25 @@ impl HandOff {
     /// A hand-off's tab sends it to its agent as a message: a task starting
     /// with `/` or `!` goes after `lead` and a blank line, so the agent
     /// never reads it as a command; any other task goes as it is.
-    pub(super) fn first_prompt(&self, text: String, lead: &str) -> FirstPrompt {
+    /// Such a tab is then titled after the task ([`Self::take_title_text`]).
+    pub(super) fn first_prompt(&mut self, text: String, lead: &str) -> FirstPrompt {
         if !self.child {
             return FirstPrompt::AsTyped(text);
         }
         let task = text.trim_start();
         if task.starts_with('/') || task.starts_with('!') {
+            let title = task.trim_start_matches(['/', '!']).trim();
+            self.title_text = (!title.is_empty()).then(|| title.to_string());
             FirstPrompt::Plain(format!("{lead}\n\n{task}"))
         } else {
             FirstPrompt::Plain(text)
         }
+    }
+
+    /// The text to title this tab's conversation after in place of the
+    /// first prompt it sent, once.
+    pub(super) fn take_title_text(&mut self) -> Option<String> {
+        self.title_text.take()
     }
 
     /// Whether a hand-off opened this tab, even once its answer went back.
@@ -838,12 +850,22 @@ mod tests {
                 "{task:?} sent as {sent:?}"
             );
             assert_eq!(sent, format!("{LEAD}\n\n{}", task.trim_start()));
+            // The tab is titled after the task, not after the lead line.
+            let title = child.take_title_text().expect("a title from the task");
+            assert!(
+                !title.contains(LEAD) && !title.starts_with(['/', '!']),
+                "{title:?}"
+            );
         }
+        child.first_prompt("!echo hi".into(), LEAD);
+        assert_eq!(child.take_title_text().as_deref(), Some("echo hi"));
+        assert_eq!(child.take_title_text(), None, "taken once");
         assert_eq!(
             child.first_prompt("Fix the parser".into(), LEAD),
             FirstPrompt::Plain("Fix the parser".into()),
             "any other task goes as it is"
         );
+        assert_eq!(child.take_title_text(), None, "titled from what it sends");
         tab.report_to(EntityId::from(7u64), false);
         assert_eq!(
             tab.first_prompt("/model".into(), LEAD),

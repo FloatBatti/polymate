@@ -1429,7 +1429,9 @@ impl SessionView {
     /// session with it, unless a name arrived meanwhile or the conversation
     /// changed. Commands and `!shell` lines are not prompts to title.
     fn ask_title(&mut self, text: &str, cx: &mut Context<Self>) {
-        let text = text.trim();
+        // A hand-off's task sent behind a lead line is titled by the task.
+        let titled = self.hand_off.take_title_text();
+        let text = titled.as_deref().unwrap_or(text).trim();
         let first = !self
             .transcript
             .items
