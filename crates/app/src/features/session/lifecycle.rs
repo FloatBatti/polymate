@@ -882,7 +882,7 @@ impl SessionView {
                     this.open_session(path, cx);
                 }
                 if let Some(prompt) = this.backend.pending_prompt.take() {
-                    this.run_text(prompt, cx);
+                    this.run_first_prompt(prompt, cx);
                 } else {
                     // A hand-off's result that came while it was down.
                     this.flush_hand_off_results(cx);
