@@ -55,6 +55,7 @@ fn sample() -> SavedState {
                     pinned: true,
                     focused: 0,
                     fork: false,
+                    homes: Vec::new(),
                 }],
                 active_tab: 0,
                 last_active: 10,
@@ -82,6 +83,7 @@ fn sample() -> SavedState {
                     },
                     focused: 2,
                     fork: false,
+                    homes: Vec::new(),
                 }],
                 active_tab: 0,
                 last_active: 20,
@@ -319,6 +321,48 @@ fn a_fork_is_saved_as_one() {
     let back: SavedState = serde_json::from_value(json).unwrap();
     assert!(back.workspaces[0].tabs[0].fork);
     assert!(!back.workspaces[1].tabs[0].fork);
+}
+
+/// A split's homes (the tabs its panes were, with their parent, fork mark
+/// and forks) round-trip; a file from before them loads with none, and a
+/// tab without any writes none.
+#[test]
+fn split_homes_round_trip_and_are_optional() {
+    let mut state = sample();
+    state.workspaces[1].tabs[0].homes = vec![super::SavedHome {
+        leaf: 2,
+        parent: Some(0),
+        parent_leaf: Some(1),
+        fork: true,
+        children: vec![0],
+        id: None,
+    }];
+    let json = serde_json::to_value(&state).unwrap();
+    assert_eq!(
+        json["workspaces"][1]["tabs"][0]["homes"],
+        serde_json::json!([
+            {"leaf": 2, "parent": 0, "parent_leaf": 1, "fork": true, "children": [0]}
+        ])
+    );
+    assert!(json["workspaces"][0]["tabs"][0].get("homes").is_none());
+    let back: SavedState = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(back, state);
+    // As a build from before homes wrote it.
+    let mut legacy = json;
+    legacy["workspaces"][1]["tabs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("homes");
+    let old: SavedState = serde_json::from_value(legacy).unwrap();
+    assert!(old.workspaces[1].tabs[0].homes.is_empty());
+    assert_eq!(old.workspaces, sample().workspaces);
+    // A home with only its leaf reads with the rest unset.
+    let bare: super::SavedHome = serde_json::from_str(r#"{"leaf": 0}"#).unwrap();
+    assert_eq!(
+        (bare.parent, bare.parent_leaf, bare.fork),
+        (None, None, false)
+    );
+    assert!(bare.children.is_empty() && bare.id.is_none());
 }
 
 /// Dropping an unreadable tab keeps every other tab's `parent` on the tab

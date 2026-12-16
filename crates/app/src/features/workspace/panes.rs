@@ -1186,6 +1186,7 @@ impl Workspace {
         if let Some(tab) = self.spaces[space_index].tabs.get_mut(tab_index) {
             tab.state.set_built(tree, focused);
         }
+        self.adopt_saved_homes(&saved, &built);
     }
 
     pub(super) fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2791,6 +2792,7 @@ mod tests {
                 pinned: false,
                 focused: 0,
                 fork: false,
+                homes: Vec::new(),
             })),
         });
         let space = Space::new("A".into(), root);
@@ -3122,6 +3124,110 @@ mod tests {
                 .map(|tab| tab.fork)
                 .collect();
             assert_eq!(forks.iter().filter(|fork| **fork).count(), 2, "{forks:?}");
+        });
+    }
+
+    /// The same after a restart while split: the save says which tab each
+    /// pane of the split was and which tabs were forked from it, so the
+    /// restored split, once unsplit, gives the session's pane its own tab
+    /// again with both forks under it, still marked as forks.
+    #[gpui::test]
+    fn forks_find_their_tab_again_after_a_restart_while_split(cx: &mut TestAppContext) {
+        restart_while_split(cx, false);
+    }
+
+    /// As above, with the session dropped into one of its own forks' split.
+    #[gpui::test]
+    fn forks_find_their_tab_again_after_a_restart_in_a_forks_split(cx: &mut TestAppContext) {
+        restart_while_split(cx, true);
+    }
+
+    /// A session with two forks dropped into a split (another tab's, or
+    /// with `into_fork` its first fork's), saved, restored and unsplit.
+    fn restart_while_split(cx: &mut TestAppContext, into_fork: bool) {
+        let kept = Rc::new(std::cell::RefCell::new(None));
+        let save = kept.clone();
+        let space = Space::new("A".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, move |ws, window, cx| {
+            let (target, shown) = open_terminal_tab(ws, window, cx);
+            let (session, _) = open_terminal_tab(ws, window, cx);
+            let (first, first_pane) = open_terminal_tab(ws, window, cx);
+            let (second, _) = open_terminal_tab(ws, window, cx);
+            for tab in &mut ws.spaces[0].tabs {
+                if tab.id == first || tab.id == second {
+                    tab.parent = Some(session);
+                }
+            }
+            ws.fork_tabs.extend([first, second]);
+            ws.sync_tab_stamps();
+            let (target, shown) = if into_fork {
+                (first, first_pane)
+            } else {
+                (target, shown)
+            };
+            let at = ws.spaces[0].tabs.iter().position(|t| t.id == target);
+            ws.activate(at.unwrap(), window, cx);
+            ws.drop_tab_on_pane(session, shown, DropZone::Right, window, cx);
+            ws.sync_tab_stamps();
+            *save.borrow_mut() = Some(ws.snapshot(cx));
+        });
+        // Through the file's text, as a restart reads it.
+        let text = serde_json::to_string(&kept.borrow_mut().take().unwrap()).unwrap();
+        let saved: crate::features::workspaces::SavedState = serde_json::from_str(&text).unwrap();
+        let space = Space::new("A".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, move |ws, window, cx| {
+            let tabs = saved.workspaces[0].tabs.clone();
+            ws.restore_tabs(vec![(tabs, saved.workspaces[0].active_tab)]);
+            ws.sync_tab_stamps();
+            assert!(
+                saved.workspaces[0]
+                    .tabs
+                    .iter()
+                    .any(|tab| !tab.homes.is_empty()),
+                "the split saves its pane's tab"
+            );
+            assert_eq!(
+                ws.snapshot(cx).workspaces[0].tabs,
+                saved.workspaces[0].tabs,
+                "saved again as restored before it is shown"
+            );
+            let split = ws.spaces[0]
+                .tabs
+                .iter()
+                .position(|tab| tab.state.len() == 2)
+                .expect("the split is restored");
+            let split_id = ws.spaces[0].tabs[split].id;
+            ws.activate(split, window, cx);
+            ws.sync_tab_stamps();
+            let leaves = ws.tab().unwrap().leaves();
+            let session_pane = leaves[1];
+            let forks: Vec<usize> = ws.spaces[0]
+                .tabs
+                .iter()
+                .filter(|tab| ws.fork_tabs.contains(&tab.id))
+                .map(|tab| tab.id)
+                .collect();
+            assert_eq!(forks.len(), 2, "both forks restored as forks");
+            ws.unsplit_tab(window, cx);
+            ws.sync_tab_stamps();
+            let space = ws.space().unwrap();
+            assert_eq!(space.tabs.len(), 4);
+            let home = space
+                .tabs
+                .iter()
+                .find(|tab| tab.state.contains(&session_pane))
+                .unwrap();
+            assert_ne!(home.id, split_id, "the session's pane has its own tab");
+            assert_eq!(home.leaves(), vec![session_pane]);
+            assert!(!ws.fork_tabs.contains(&home.id), "the session is no fork");
+            for fork in forks {
+                let tab = space.tabs.iter().find(|tab| tab.id == fork).unwrap();
+                assert_eq!(ws.live_parent(space, tab), Some(home.id), "back under it");
+                assert!(ws.fork_tabs.contains(&fork), "still a fork");
+            }
+            let rows = ws.sidebar_tabs(0, cx);
+            let forks = rows.iter().filter(|row| row.fork && row.depth == 1).count();
+            assert_eq!(forks, 2, "drawn as forks under the session");
         });
     }
 

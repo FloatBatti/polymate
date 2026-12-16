@@ -420,6 +420,7 @@ fn the_badge_finds_a_restored_tab_not_shown_yet(cx: &mut TestAppContext) {
                     stamps: Default::default(),
                     parent: None,
                     fork: false,
+                    homes: Vec::new(),
                 })),
             };
             ws.spaces[space].tabs.push(tab);

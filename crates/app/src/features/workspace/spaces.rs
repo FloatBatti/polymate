@@ -1019,6 +1019,7 @@ mod tests {
                 pinned: false,
                 focused,
                 fork: false,
+                homes: Vec::new(),
             })),
         };
         let split = || PaneTree::Split {

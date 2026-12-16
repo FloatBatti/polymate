@@ -105,19 +105,45 @@ impl Workspace {
     }
 
     /// The tabs merged into a split of `space` that its panes came from
-    /// ([`Workspace::pane_homes`]), with the tab holding each now.
-    fn merged_homes(&self, space: &Space) -> HashMap<usize, usize> {
+    /// ([`Workspace::pane_homes`], or as restored for a tab not built yet),
+    /// with the tab holding each now.
+    pub(super) fn merged_homes(&self, space: &Space) -> HashMap<usize, usize> {
         let mut homes = HashMap::new();
         for tab in &space.tabs {
-            for pane in tab.leaves() {
-                if let Some(&home) = self.pane_homes.get(&pane)
-                    && !space.tabs.iter().any(|tab| tab.id == home)
-                {
+            let held: Vec<usize> = match tab.state.unbuilt() {
+                Some(saved) => saved.homes.iter().filter_map(|home| home.id).collect(),
+                None => tab
+                    .leaves()
+                    .iter()
+                    .filter_map(|pane| self.pane_homes.get(pane).copied())
+                    .collect(),
+            };
+            for home in held {
+                if !space.tabs.iter().any(|tab| tab.id == home) {
                     homes.entry(home).or_insert(tab.id);
                 }
             }
         }
         homes
+    }
+
+    /// The tab `parent` stands for in `space`: itself while open there or
+    /// merged into one of its splits, else its closest ancestor that is.
+    pub(super) fn present_parent(&self, space: &Space, parent: Option<usize>) -> Option<usize> {
+        let homes = self.merged_homes(space);
+        let present = |id| space.tabs.iter().any(|tab| tab.id == id) || homes.contains_key(&id);
+        surviving_parent(parent, present, &self.tab_lineage)
+    }
+
+    /// A restored split tab just built: its panes get back the tabs they
+    /// were saved with ([`SavedTab::homes`]); `built` holds the pane made
+    /// for each saved leaf, if any.
+    pub(super) fn adopt_saved_homes(&mut self, saved: &SavedTab, built: &[Option<PaneId>]) {
+        for home in &saved.homes {
+            if let (Some(id), Some(pane)) = (home.id, built.get(home.leaf).copied().flatten()) {
+                self.pane_homes.entry(pane).or_insert(id);
+            }
+        }
     }
 
     /// Tabs whose parent closed (or left for another workspace) go to the

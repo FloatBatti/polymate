@@ -89,6 +89,38 @@ pub struct SavedTab {
     /// tab is gone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fork: bool,
+    /// The tabs its panes were before those tabs were dropped into its
+    /// split: each pane gets its tab back, forks and all, when it leaves the
+    /// split. Files from before have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub homes: Vec<SavedHome>,
+}
+
+/// A tab merged into a split, kept for the pane it became
+/// ([`SavedTab::homes`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedHome {
+    /// Index of that pane among the split tab's layout leaves.
+    pub leaf: usize,
+    /// The position, among its workspace's saved tabs, of the tab it was
+    /// forked from, as [`SavedTab::parent`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<usize>,
+    /// With `parent`: that tab is the home of this leaf of the tab there,
+    /// merged into its split too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_leaf: Option<usize>,
+    /// It was opened as a fork of another tab.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork: bool,
+    /// The positions of the saved tabs forked from it. Their own `parent`
+    /// names the split's tab, where builds that don't know homes put them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<usize>,
+    /// The tab id it has while the app runs, given when restored; never
+    /// saved.
+    #[serde(skip)]
+    pub id: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

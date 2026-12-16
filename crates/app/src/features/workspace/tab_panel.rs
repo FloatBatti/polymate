@@ -1024,6 +1024,7 @@ pub(super) mod tests {
                 pinned,
                 focused: 0,
                 fork: false,
+                homes: Vec::new(),
             })),
         }
     }
@@ -1775,6 +1776,7 @@ pub(super) mod tests {
                 pinned: false,
                 focused: 0,
                 fork: false,
+                homes: Vec::new(),
             })),
         };
         let root = std::env::temp_dir();

@@ -472,6 +472,7 @@ mod tests {
             pinned: false,
             focused: 0,
             fork: false,
+            homes: Vec::new(),
         };
         let (handle, _) = cx
             .update(|cx| {

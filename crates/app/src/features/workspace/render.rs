@@ -1239,6 +1239,7 @@ pub(super) mod tests {
                     stamps: Default::default(),
                     parent: None,
                     fork: false,
+                    homes: Vec::new(),
                 })),
             })
             .collect();

@@ -1641,6 +1641,7 @@ exec /bin/cat >/dev/null
                         pinned: false,
                         focused: 0,
                         fork: false,
+                        homes: Vec::new(),
                     })),
                 });
                 cx.notify();

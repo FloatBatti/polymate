@@ -959,42 +959,7 @@ impl Workspace {
         this._claude_offer = Self::offer_claude_import(this.root(), window, cx);
         // Restore every workspace's tab list as cheap unbuilt placeholders now,
         // so the sidebar, counts, search and menus see one model everywhere.
-        for (index, (tabs, active)) in restored.into_iter().enumerate() {
-            let mut tabs: Vec<Tab> = tabs
-                .into_iter()
-                .map(|saved| {
-                    let id = this.alloc_id();
-                    this.restore_tab_stamps(id, saved.stamps);
-                    Tab {
-                        id,
-                        pinned: saved.pinned,
-                        parent: None,
-                        state: TabState::Unbuilt(Box::new(saved)),
-                    }
-                })
-                .collect();
-            // Saved positions back to the new ids: forks under their tabs.
-            let ids: Vec<usize> = tabs.iter().map(|tab| tab.id).collect();
-            let saved: Vec<Option<usize>> = tabs
-                .iter()
-                .map(|tab| tab.state.unbuilt().and_then(|saved| saved.parent))
-                .collect();
-            for (tab, parent) in tabs
-                .iter_mut()
-                .zip(persistence::restored_parents(&ids, &saved))
-            {
-                tab.parent = parent;
-            }
-            this.fork_tabs.extend(tabs.iter().filter_map(|tab| {
-                tab.state
-                    .unbuilt()
-                    .is_some_and(|saved| saved.fork || saved.parent.is_some())
-                    .then_some(tab.id)
-            }));
-            let space = &mut this.spaces[index];
-            space.active = active.min(tabs.len().saturating_sub(1));
-            space.tabs = tabs;
-        }
+        this.restore_tabs(restored);
         this.show_launch(folder, prompt, window, cx);
         if let Some(url) = url {
             this.open_agent_page(url, None, false, window, cx);
