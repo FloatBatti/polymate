@@ -647,6 +647,8 @@ impl SessionView {
         if changed {
             cx.notify();
         }
+        // A hand-off's tab waiting for its parent's mode moves on.
+        self.hand_off_mode_step(cx);
     }
 
     /// Hand Gentle Desktop requests to the backend. Each one is a `prompt` the

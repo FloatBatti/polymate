@@ -618,8 +618,12 @@ impl SessionView {
         let claude_branch = claude_resume
             .as_ref()
             .and(self.backend.claude_branch.clone());
-        // The mode picked for the conversation it resumes.
-        let claude_mode = claude_resume.as_ref().and(self.mode.map(|mode| mode.id()));
+        // The mode picked for the conversation it resumes; a hand-off's new
+        // tab, its parent's.
+        let claude_mode = claude_resume
+            .as_ref()
+            .and(self.mode.map(|mode| mode.id()))
+            .or(self.hand_off_launch_mode());
         // Auto-compaction as the context panel's switch left it.
         let claude_compaction =
             super::claude_compaction::launch_env(super::claude_compaction::enabled(cx));
@@ -881,7 +885,10 @@ impl SessionView {
                 if let Some(path) = this.backend.pending_session.clone() {
                     this.open_session(path, cx);
                 }
-                if let Some(prompt) = this.backend.pending_prompt.take() {
+                if this.backend.pending_prompt.is_some() && this.hand_off_waits_for_mode(cx) {
+                    // A hand-off's Gentle Shell tab: its first prompt goes
+                    // once it is in its parent's mode.
+                } else if let Some(prompt) = this.backend.pending_prompt.take() {
                     this.run_first_prompt(prompt, cx);
                 } else {
                     // A hand-off's result that came while it was down.

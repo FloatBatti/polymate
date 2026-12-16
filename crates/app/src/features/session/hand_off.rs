@@ -26,6 +26,7 @@ use std::collections::{HashSet, VecDeque};
 
 use serde_json::Value;
 
+use gentle_core::gentle_state::PermissionMode;
 use gentle_core::transcript::{Block, Item};
 use gpui_kit::*;
 
@@ -73,6 +74,11 @@ pub(super) struct HandOff {
     results_sent: usize,
     /// A result is going to the agent now (it titles nothing).
     delivering: bool,
+    /// For a tab a hand-off opened, until its first turn ends: the
+    /// permission mode it starts in, its parent's.
+    mode: Option<PermissionMode>,
+    /// That mode was asked of a Gentle Shell backend already.
+    mode_asked: bool,
 }
 
 impl HandOff {
@@ -177,6 +183,7 @@ impl HandOff {
     /// result to, only the first time. The tab is a normal tab afterwards.
     pub(super) fn settled(&mut self) -> Option<EntityId> {
         self.by_agent = false;
+        self.mode = None;
         self.reports_to.take()
     }
 
@@ -225,6 +232,41 @@ pub(super) enum FirstPrompt {
     /// still act on what it asks.
     Plain(String),
 }
+
+/// What a Gentle Shell child waiting to be in its parent's mode does next.
+#[derive(Debug, PartialEq)]
+pub(super) enum ModeStep {
+    /// Wait: the backend hasn't said its mode yet, or answers the switch.
+    Wait,
+    /// Ask for the mode, once.
+    Ask,
+    /// Send the first prompt: in the mode, or it can't be had.
+    Done,
+}
+
+/// The next step towards `wanted` for a backend in mode `confirmed` (once
+/// it said), with a request of the permission channel `in_flight`, the
+/// switch already `asked` or not, and offered (`Some(true)`) or not by the
+/// backend (`None`: not known yet).
+pub(super) fn mode_step(
+    wanted: PermissionMode,
+    confirmed: Option<PermissionMode>,
+    in_flight: bool,
+    asked: bool,
+    offered: Option<bool>,
+) -> ModeStep {
+    if confirmed == Some(wanted) || offered == Some(false) {
+        return ModeStep::Done;
+    }
+    if in_flight || confirmed.is_none() {
+        return ModeStep::Wait;
+    }
+    if asked { ModeStep::Done } else { ModeStep::Ask }
+}
+
+/// How long a Gentle Shell child's first prompt waits for its parent's
+/// mode before it goes in the mode it has.
+const MODE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How a hand-off's first turn ended, or why it never did.
 #[derive(Debug, Clone, PartialEq)]
@@ -479,9 +521,120 @@ impl SessionView {
     /// This tab was opened by a hand-off from session `parent` (`agent`:
     /// its agent asked for it, with the id its call gave the task): its
     /// first answer goes back there, or why none will.
-    pub fn report_hand_off_to(&mut self, parent: WeakEntity<SessionView>, agent: Option<String>) {
+    /// It starts in `mode`, its parent's, when its engine has that mode and
+    /// it isn't the one it starts in anyway.
+    pub fn report_hand_off_to(
+        &mut self,
+        parent: WeakEntity<SessionView>,
+        agent: Option<String>,
+        mode: Option<PermissionMode>,
+    ) {
         self.hand_off.report_to(parent.entity_id(), agent);
         self.hand_off_parent = Some(parent);
+        let claude = self.claude();
+        self.hand_off.mode = mode.filter(|mode| {
+            PermissionMode::modes(claude).contains(mode)
+                && (claude || Some(*mode) != self.default_mode)
+        });
+    }
+
+    /// The permission mode this tab's agent is in, as it last said.
+    pub fn permission_mode(&self) -> Option<PermissionMode> {
+        self.mode
+    }
+
+    /// The mode a Claude Code tab a hand-off opened launches in, its
+    /// parent's, until its first turn ends.
+    pub(crate) fn hand_off_launch_mode(&self) -> Option<&'static str> {
+        self.hand_off
+            .mode
+            .filter(|_| self.claude())
+            .map(PermissionMode::id)
+    }
+
+    /// Whether this tab's first prompt waits for its parent's mode: a
+    /// Gentle Shell tab a hand-off opened, switched once its backend says
+    /// its mode ([`Self::hand_off_mode_step`]), within [`MODE_WAIT`].
+    pub(super) fn hand_off_waits_for_mode(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.claude() || self.hand_off.mode.is_none() {
+            return false;
+        }
+        self.hand_off.mode_asked = false;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(MODE_WAIT).await;
+            let _ = this.update(cx, |this, cx| this.hand_off_mode_done(cx));
+        })
+        .detach();
+        true
+    }
+
+    /// The permission state moved: a Gentle Shell tab a hand-off opened,
+    /// its first prompt waiting, asks for its parent's mode (this tab's
+    /// only, not saved as the default) once its backend said its own, and
+    /// lets the prompt go once in it or once it can't be had.
+    pub(super) fn hand_off_mode_step(&mut self, cx: &mut Context<Self>) {
+        let Some(wanted) = self.hand_off.mode else {
+            return;
+        };
+        if self.claude() || self.link().is_none() || self.backend.pending_prompt.is_none() {
+            return;
+        }
+        let confirmed = self
+            .permission
+            .confirmed()
+            .mode
+            .map(super::from_desktop_mode);
+        let offered = self
+            .permission
+            .capabilities()
+            .map(|offered| offered.supports(pi_rpc::desktop_rpc::DesktopMethod::SetPermissionMode));
+        let in_flight = self.permission.requested().is_some();
+        match mode_step(
+            wanted,
+            confirmed,
+            in_flight,
+            self.hand_off.mode_asked,
+            offered,
+        ) {
+            ModeStep::Wait => {}
+            ModeStep::Done => self.hand_off_mode_done(cx),
+            ModeStep::Ask => {
+                self.hand_off.mode_asked = true;
+                let wire = super::to_desktop_mode(wanted);
+                let applied =
+                    self.permission
+                        .set_permission_mode(self.desktop.session(), wire, Some(false));
+                if applied.report.is_some() {
+                    self.hand_off_mode_done(cx);
+                } else {
+                    self.apply_permission(applied, cx);
+                }
+            }
+        }
+    }
+
+    /// Stop waiting for the parent's mode: the first prompt goes now, if
+    /// the backend is up and it still waits.
+    fn hand_off_mode_done(&mut self, cx: &mut Context<Self>) {
+        if self.hand_off.mode.take().is_none() || self.link().is_none() {
+            return;
+        }
+        if let Some(prompt) = self.backend.pending_prompt.take() {
+            self.run_first_prompt(prompt, cx);
+        }
+        cx.notify();
+    }
+
+    /// The parent's mode this tab still waits to switch to, for tests.
+    #[cfg(test)]
+    pub(crate) fn hand_off_mode_for_test(&self) -> Option<PermissionMode> {
+        self.hand_off.mode.filter(|_| !self.claude())
+    }
+
+    /// Set the mode this tab's agent said it is in, for tests.
+    #[cfg(test)]
+    pub(crate) fn set_mode_for_test(&mut self, mode: Option<PermissionMode>) {
+        self.mode = mode;
     }
 
     /// What this tab, just opened by a hand-off, is titled as far as the
@@ -760,8 +913,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        Ending, FirstPrompt, HandOff, RESULT_CHARS, ResultWording, engine_name, last_answer,
-        other_engine, result_message, turn_ending,
+        Ending, FirstPrompt, HandOff, ModeStep, RESULT_CHARS, ResultWording, engine_name,
+        last_answer, mode_step, other_engine, result_message, turn_ending,
     };
     use crate::features::session::agent_hand_off::{self, AgentTask, Answer, Request, Setting};
     use crate::features::session::{SessionEvent, SessionView};
@@ -1217,7 +1370,7 @@ mod tests {
         assert_eq!(asked.get(), 1, "one tab per call");
 
         view.update(cx, |view, cx| {
-            view.report_hand_off_to(cx.weak_entity(), Some("h0".into()));
+            view.report_hand_off_to(cx.weak_entity(), Some("h0".into()), None);
             view.hand_off_tool_asked(&hand_off_asked("c3", "h3"), cx);
             let child = language::text(cx, "session.hand_off.child_refused")
                 .replace("{engine}", &engine_name(Claude, cx));
@@ -1264,7 +1417,7 @@ mod tests {
             });
             let weak = parent.downgrade();
             child.update(cx, |child, _| {
-                child.report_hand_off_to(weak, Some("handoff-1-x".into()))
+                child.report_hand_off_to(weak, Some("handoff-1-x".into()), None)
             });
             child
         };
@@ -1339,6 +1492,116 @@ mod tests {
             1
         );
         assert_eq!(sent.borrow().len(), 3, "a close goes straight to the tab");
+    }
+
+    /// A Gentle Shell child switches to its parent's mode before its first
+    /// prompt goes: it waits for the mode the backend reports, asks once
+    /// for the parent's, and lets the prompt go once it is in it, or once
+    /// the switch can't be made (not offered, refused, or asked and still
+    /// another mode).
+    #[test]
+    fn a_gentle_child_takes_its_parents_mode_before_its_first_prompt() {
+        use gentle_core::gentle_state::PermissionMode::{Normal, Yolo};
+        let step = |confirmed, in_flight, asked, offered| {
+            mode_step(Yolo, confirmed, in_flight, asked, offered)
+        };
+        assert_eq!(
+            step(None, false, false, None),
+            ModeStep::Wait,
+            "not known yet"
+        );
+        assert_eq!(step(None, true, false, Some(true)), ModeStep::Wait);
+        assert_eq!(step(Some(Normal), false, false, Some(true)), ModeStep::Ask);
+        assert_eq!(
+            step(Some(Normal), true, true, Some(true)),
+            ModeStep::Wait,
+            "asked"
+        );
+        assert_eq!(step(Some(Yolo), false, true, Some(true)), ModeStep::Done);
+        assert_eq!(
+            step(Some(Yolo), false, false, None),
+            ModeStep::Done,
+            "already"
+        );
+        assert_eq!(
+            step(Some(Normal), false, true, Some(true)),
+            ModeStep::Done,
+            "refused"
+        );
+        assert_eq!(
+            step(Some(Normal), false, false, Some(false)),
+            ModeStep::Done,
+            "not offered"
+        );
+        assert_eq!(step(None, false, false, Some(false)), ModeStep::Done);
+    }
+
+    /// A hand-off's tab starts in the mode its parent is in when its own
+    /// engine has that mode, else in the default for new tabs: a Claude
+    /// Code child launches in it, a Gentle Shell child switches to it
+    /// before its first prompt (not when it is the saved default anyway).
+    #[gpui::test]
+    fn a_hand_off_child_starts_in_its_parents_mode(cx: &mut gpui::TestAppContext) {
+        use gentle_core::gentle_state::PermissionMode::{Auto, Plan, Yolo};
+        use gpui_kit::AppContext as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (parent, cx) = cx.add_window_view(|window, cx| {
+            SessionView::new(std::env::temp_dir(), None, window, cx, false)
+        });
+        let child = |engine, mode, cx: &mut gpui::VisualTestContext| {
+            let child = parent.update_in(cx, |_, window, cx| {
+                cx.new(|cx| {
+                    let mut child = SessionView::new(
+                        std::env::temp_dir(),
+                        Some("task".into()),
+                        window,
+                        cx,
+                        false,
+                    );
+                    child.set_engine(engine);
+                    child
+                })
+            });
+            let weak = parent.downgrade();
+            child.update(cx, |child, _| child.report_hand_off_to(weak, None, mode));
+            child
+        };
+        let claude = child(Claude, Some(Plan), cx);
+        claude.read_with(cx, |child, _| {
+            assert_eq!(child.hand_off_launch_mode(), Some("plan"));
+            assert_eq!(child.hand_off_mode_for_test(), None, "nothing to switch");
+        });
+        let none = child(Claude, None, cx);
+        none.read_with(cx, |child, _| {
+            assert_eq!(child.hand_off_launch_mode(), None)
+        });
+        // Gentle Shell has no Plan: the default.
+        let gentle = child(Gentle, Some(Plan), cx);
+        gentle.read_with(cx, |child, _| {
+            assert_eq!(child.hand_off_mode_for_test(), None);
+            assert_eq!(child.hand_off_launch_mode(), None);
+        });
+        let default = gentle.read_with(cx, |child, _| child.default_mode);
+        let other = if default == Some(Yolo) { Auto } else { Yolo };
+        let gentle = child(Gentle, Some(other), cx);
+        gentle.read_with(cx, |child, _| {
+            assert_eq!(child.hand_off_mode_for_test(), Some(other));
+            assert_eq!(child.hand_off_launch_mode(), None, "switched, not launched");
+        });
+        if let Some(default) = default {
+            let same = child(Gentle, Some(default), cx);
+            same.read_with(cx, |child, _| {
+                assert_eq!(child.hand_off_mode_for_test(), None, "the default already")
+            });
+        }
+        // Once its first turn ended, a restart starts it as any tab.
+        claude.update(cx, |child, _| child.settle_hand_off_for_test());
+        claude.read_with(cx, |child, _| {
+            assert_eq!(child.hand_off_launch_mode(), None)
+        });
     }
 
     /// A long answer is cut to its first characters and says where the

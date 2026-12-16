@@ -53,13 +53,16 @@ impl Workspace {
             .flat_map(|space| space.tabs.iter())
             .find(|tab| tab.state.contains(&from))
             .map(|tab| tab.id);
-        let cwd = session.read(cx).cwd().clone();
+        let (cwd, mode) = {
+            let session = session.read(cx);
+            (session.cwd().clone(), session.permission_mode())
+        };
         let pane = self.new_agent_pane(cwd, Some(prompt), None, engine, false, window, cx);
         let child = self.panes.get(&pane).and_then(|p| p.session.clone());
         if let Some(child) = &child {
             let parent = session.downgrade();
             child.update(cx, |child, cx| {
-                child.report_hand_off_to(parent, agent);
+                child.report_hand_off_to(parent, agent, mode);
                 // Not shown, so nothing else starts it.
                 if by_agent {
                     child.ensure_started(window, cx);
@@ -219,6 +222,8 @@ mod tests {
             let parent_tab = ws.space().unwrap().tabs[0].id;
             let from = ws.focused_pane().unwrap();
             let session = ws.panes[&from].session.clone().unwrap();
+            let mode = gentle_core::gentle_state::PermissionMode::Yolo;
+            session.update(cx, |session, _| session.set_mode_for_test(Some(mode)));
             let hand_off = SessionEvent::HandOff {
                 engine: pi_rpc::Engine::Claude,
                 prompt: "Review the parser".into(),
@@ -238,6 +243,11 @@ mod tests {
                 assert_eq!(child.cwd(), session.read(cx).cwd());
                 assert_eq!(child.pending_prompt_for_test(), Some("Review the parser"));
                 assert_eq!(child.hand_off_reports_to(), Some(session.entity_id()));
+                assert_eq!(
+                    child.hand_off_launch_mode(),
+                    Some("yolo"),
+                    "the parent's mode"
+                );
             }
             assert_eq!(
                 tabs[0].focused(),
