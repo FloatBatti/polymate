@@ -10,6 +10,7 @@ use crate::shared::pane::{PaneKind, PaneTree, SplitAxis};
 fn sample() -> SavedState {
     let agent = SavedPane {
         hand_off_child: false,
+        hand_off_tool: false,
         claude_fork: None,
         engine: None,
         claude_transcript: None,
@@ -22,6 +23,7 @@ fn sample() -> SavedState {
     };
     let terminal = SavedPane {
         hand_off_child: false,
+        hand_off_tool: false,
         claude_fork: None,
         engine: None,
         claude_transcript: None,
@@ -34,6 +36,7 @@ fn sample() -> SavedState {
     };
     let file = SavedPane {
         hand_off_child: false,
+        hand_off_tool: false,
         claude_fork: None,
         engine: None,
         claude_transcript: None,
@@ -260,6 +263,7 @@ fn an_artifacts_pane_round_trips() {
     let mut tab = state.workspaces[0].tabs[0].clone();
     tab.layout = PaneTree::Leaf(SavedPane {
         hand_off_child: false,
+        hand_off_tool: false,
         claude_fork: None,
         engine: None,
         claude_transcript: None,

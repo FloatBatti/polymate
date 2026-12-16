@@ -503,6 +503,54 @@ mod tests {
         });
     }
 
+    /// Whether an agent pane's agent was launched with the hand-off tool is
+    /// saved with the pane (nothing when not), and a pane restored to
+    /// follow its server session again keeps it, whatever the setting says
+    /// when it reattaches.
+    #[gpui::test]
+    fn a_pane_keeps_whether_its_agent_got_the_hand_off_tool(cx: &mut TestAppContext) {
+        use crate::features::session::agent_hand_off::{self, Setting};
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            let on = Setting {
+                enabled: true,
+                when: None,
+            };
+            agent_hand_off::set_for_test(on, cx);
+            ws.new_agent_tab_on(pi_rpc::Engine::Claude, window, cx);
+            let pane = ws.focused_pane().unwrap();
+            let session = ws.panes[&pane].session.clone().unwrap();
+
+            let saved = ws.saved_pane(pane, cx).unwrap();
+            assert!(!saved.hand_off_tool);
+            let json = serde_json::to_value(&saved).unwrap();
+            assert!(json.get("hand_off_tool").is_none(), "{json}");
+            session.update(cx, |session, _| session.restore_hand_off_tool(true));
+            let json = serde_json::to_value(ws.saved_pane(pane, cx).unwrap()).unwrap();
+            assert_eq!(json["hand_off_tool"], true);
+
+            for tool in [false, true] {
+                let saved = crate::features::workspaces::SavedPane {
+                    served: Some("here-1".into()),
+                    hand_off_tool: tool,
+                    ..saved.clone()
+                };
+                let json = serde_json::to_value(&saved).unwrap();
+                let saved: crate::features::workspaces::SavedPane =
+                    serde_json::from_value(json).unwrap();
+                let restored = ws.restore_pane_in_space(0, &saved, window, cx).unwrap();
+                let restored = ws.panes[&restored].session.clone().unwrap();
+                restored.update(cx, |restored, cx| {
+                    assert!(!restored.hand_off_launch_env(true, cx).is_empty());
+                    assert_eq!(restored.launched_with_hand_off_tool(), tool);
+                });
+            }
+        });
+    }
+
     /// A tab a hand-off opened stays one across a restart and in its forks:
     /// its saved pane says so (a normal tab's saves nothing), the tab
     /// restored from it never gets the hand-off tool, and neither does a

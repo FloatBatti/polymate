@@ -1040,10 +1040,11 @@ impl Workspace {
                     self.new_agent_pane(saved.cwd.clone(), None, resume, engine, false, window, cx);
                 if let Some(session) = self.panes.get(&id).and_then(|p| p.session.clone()) {
                     let (title, served) = (saved.title.clone(), saved.served.clone());
-                    let child = saved.hand_off_child;
+                    let (child, tool) = (saved.hand_off_child, saved.hand_off_tool);
                     session.update(cx, |s, _| {
                         s.set_restored_title(title);
                         s.follow_served(served);
+                        s.restore_hand_off_tool(tool);
                         if child {
                             s.mark_hand_off_child();
                         }
@@ -2794,6 +2795,7 @@ mod tests {
                 parent: None,
                 layout: PaneTree::Leaf(SavedPane {
                     hand_off_child: false,
+                    hand_off_tool: false,
                     claude_fork: None,
                     engine: None,
                     claude_transcript: None,
@@ -3278,6 +3280,7 @@ mod tests {
         let root = std::env::temp_dir();
         let pane = |engine| SavedPane {
             hand_off_child: false,
+            hand_off_tool: false,
             claude_fork: None,
             engine,
             claude_transcript: None,
@@ -3462,6 +3465,7 @@ mod tests {
         assert!(!conversation.exists());
         let saved = SavedPane {
             hand_off_child: false,
+            hand_off_tool: false,
             claude_fork: None,
             engine: Some(pi_rpc::Engine::Gentle),
             claude_transcript: None,
@@ -3493,6 +3497,7 @@ mod tests {
         std::fs::write(&conversation, "").unwrap();
         let saved = SavedPane {
             hand_off_child: false,
+            hand_off_tool: false,
             claude_fork: None,
             engine: Some(pi_rpc::Engine::Gentle),
             claude_transcript: None,

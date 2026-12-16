@@ -594,6 +594,7 @@ mod tests {
                 parent: None,
                 layout: crate::shared::pane::PaneTree::Leaf(SavedPane {
                     hand_off_child: false,
+                    hand_off_tool: false,
                     claude_fork: None,
                     engine: None,
                     claude_transcript: None,

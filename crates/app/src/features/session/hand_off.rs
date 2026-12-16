@@ -795,12 +795,34 @@ impl SessionView {
     }
 
     /// The variables this launch gives the agent for its hand-off
-    /// ([`Self::hand_off_env`]), remembered: only a tab launched with them
-    /// takes its agent's hand-off requests.
-    pub(crate) fn hand_off_launch_env(&mut self, cx: &App) -> Vec<(String, String)> {
-        let env = self.hand_off_env(cx);
-        self.hand_off.launched_with_tool = !env.is_empty();
-        env
+    /// ([`Self::hand_off_env`]). Only a tab whose agent was launched with
+    /// them takes its hand-off requests: none until the launch is up
+    /// ([`Self::hand_off_launched`]), unless the tab follows (`attach`) an
+    /// agent this machine's server already runs, which keeps what it was
+    /// launched with (saved with the pane), whatever the setting says now.
+    pub(crate) fn hand_off_launch_env(&mut self, attach: bool, cx: &App) -> Vec<(String, String)> {
+        if !attach {
+            self.hand_off.launched_with_tool = false;
+        }
+        self.hand_off_env(cx)
+    }
+
+    /// The launch is up: its agent got the hand-off variables
+    /// (`with_tool`) or not.
+    pub(super) fn hand_off_launched(&mut self, with_tool: bool) {
+        self.hand_off.launched_with_tool = with_tool;
+    }
+
+    /// Whether this tab's agent was launched with the hand-off variables,
+    /// saved with its pane.
+    pub fn launched_with_hand_off_tool(&self) -> bool {
+        self.hand_off.launched_with_tool
+    }
+
+    /// A tab restored from its saved pane: whether the agent it follows
+    /// again was launched with the hand-off variables.
+    pub fn restore_hand_off_tool(&mut self, launched: bool) {
+        self.hand_off.launched_with_tool = launched;
     }
 
     /// The launch went without the hand-off variables after all (its
@@ -1529,7 +1551,7 @@ mod tests {
         view.update(cx, |view, cx| {
             agent_hand_off::set_for_test(Setting::default(), cx);
             assert!(
-                view.hand_off_launch_env(cx).is_empty(),
+                view.hand_off_launch_env(false, cx).is_empty(),
                 "launched while off"
             );
             view.hand_off_tool_asked(&hand_off_asked("c1", "h1"), cx);
@@ -1568,8 +1590,9 @@ mod tests {
                 ))
             );
             assert_eq!(view.notices_for_test().last(), Some(&without));
-            // Restarted with them: its requests are taken.
-            assert!(!view.hand_off_launch_env(cx).is_empty());
+            // Restarted with them: its requests are taken once it is up.
+            assert!(!view.hand_off_launch_env(false, cx).is_empty());
+            view.hand_off_launched(true);
             view.hand_off_tool_asked(&hand_off_asked("c2", "h2"), cx);
             view.hand_off_tool_asked(&hand_off_asked("c2", "h2"), cx);
             assert_eq!(
@@ -1634,6 +1657,70 @@ mod tests {
             );
         });
         assert_eq!(asked.get(), 1, "a hand-off's tab hands nothing off");
+    }
+
+    /// Whether a tab takes its agent's hand-off requests follows what its
+    /// agent was launched with: a launch clears it until it is up with the
+    /// variables, a server that refused them leaves it off, and a tab that
+    /// follows an agent the server already runs (`attach`, no launch
+    /// variables applied) keeps what its pane saved, whatever the setting
+    /// says now.
+    #[gpui::test]
+    fn a_tab_takes_hand_off_requests_only_if_its_agent_got_the_tool(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            SessionView::new(std::env::temp_dir(), None, window, cx, false)
+        });
+        let asked = Rc::new(Cell::new(0));
+        cx.update(|_, cx| {
+            let asked = asked.clone();
+            cx.subscribe(&view, move |_, event: &SessionEvent, _| {
+                if let SessionEvent::AgentHandOff { .. } = event {
+                    asked.set(asked.get() + 1);
+                }
+            })
+            .detach();
+        });
+        let on = Setting {
+            enabled: true,
+            when: None,
+        };
+        let mut call = 0;
+        let mut ask = |view: &mut SessionView, cx: &mut gpui_kit::Context<SessionView>| {
+            call += 1;
+            view.hand_off_tool_asked(
+                &hand_off_asked(&format!("c{call}"), &format!("h{call}")),
+                cx,
+            );
+        };
+        view.update(cx, |view, cx| {
+            agent_hand_off::set_for_test(on, cx);
+            // Saved without the tool, followed again with the setting on:
+            // still refused.
+            view.restore_hand_off_tool(false);
+            assert!(!view.hand_off_launch_env(true, cx).is_empty());
+            ask(view, cx);
+            assert!(!view.launched_with_hand_off_tool());
+            // Saved with it: still taken.
+            view.restore_hand_off_tool(true);
+            view.hand_off_launch_env(true, cx);
+            ask(view, cx);
+        });
+        assert_eq!(asked.get(), 1, "only the agent launched with the tool");
+        view.update(cx, |view, cx| {
+            // A new launch: nothing taken until it is up with them.
+            view.hand_off_launch_env(false, cx);
+            ask(view, cx);
+            view.hand_off_launched(true);
+            ask(view, cx);
+            // The server refused them.
+            view.hand_off_launched_without();
+            ask(view, cx);
+        });
+        assert_eq!(asked.get(), 2);
     }
 
     /// A hand-off's tab whose first turn ends without an answer (stopped,

@@ -999,6 +999,7 @@ mod tests {
     fn agent_tabs_are_the_ones_showing_an_agent(cx: &mut TestAppContext) {
         let pane = |kind| SavedPane {
             hand_off_child: false,
+            hand_off_tool: false,
             claude_fork: None,
             engine: None,
             claude_transcript: None,

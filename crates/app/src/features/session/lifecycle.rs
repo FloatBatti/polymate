@@ -640,6 +640,9 @@ impl SessionView {
         // Agent UI: the extension loads in the app's mode (a change made
         // while it starts is sent once it is ready).
         let genui_mode = crate::features::genui::mode::mode(cx);
+        // Following an agent this machine's server already runs: its launch
+        // variables don't apply.
+        let attach = std::mem::take(&mut self.attach_served);
         // Where agents' pages go, as chosen now: a change applies to the tabs
         // started (or restarted) after it. So does the agent's hand-off,
         // which only a tab the user lets hand off gets.
@@ -650,14 +653,15 @@ impl SessionView {
                 crate::platform::display::window()
                     == gentle_core::display_server::DisplayServer::Wayland,
             ))
-            .chain(self.hand_off_launch_env(cx))
+            .chain(self.hand_off_launch_env(attach, cx))
             .collect();
+        // Whether an agent this tab launches itself gets the hand-off tool.
+        let offers_tool = env.iter().any(|(key, _)| key == super::agent_hand_off::ENV);
         let canvas = self.canvas.clone();
         // The backend chosen when the tab first started: a restart resumes
         // its conversation there, wherever new tabs go now.
         let runs_on = self.runs_on.clone();
         let served = self.served.clone();
-        let attach = std::mem::take(&mut self.attach_served);
         let title = cwd
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -869,6 +873,8 @@ impl SessionView {
                 if matches!(link, Link::Local(_)) {
                     this.backend.claude_session = None;
                     this.backend.claude_branch = None;
+                    // Started here, with the launch's variables.
+                    this.hand_off_launched(offers_tool);
                 }
                 this.backend.status = BackendStatus::Ready(link);
                 this.backend.startup.spawned(resolved, spawned_at);
@@ -1292,6 +1298,18 @@ async fn serve_here(
             return Some(Err(anyhow::anyhow!(why)));
         }
     };
+    // Started with the launch's variables (as they went), unless the tab
+    // follows the agent it followed before: that one keeps what it was
+    // launched with.
+    let attached = attach && served.as_deref() == Some(id.as_str());
+    if !attached {
+        let with_tool = launch
+            .env
+            .iter()
+            .any(|(key, _)| key == super::agent_hand_off::ENV);
+        this.update(cx, |this, _| this.hand_off_launched(with_tool))
+            .ok()?;
+    }
     let followed = this.update(cx, |this, cx| {
         this.served = Some(id.clone());
         crate::features::remote::follow(

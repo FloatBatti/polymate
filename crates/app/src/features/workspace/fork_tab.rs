@@ -233,6 +233,7 @@ mod tests {
             claude_transcript: None,
             served: None,
             hand_off_child: false,
+            hand_off_tool: false,
             claude_fork: None,
         }
     }
