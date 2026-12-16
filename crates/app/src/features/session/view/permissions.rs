@@ -2,12 +2,14 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::session::SessionView;
+use crate::shared::button::ActionButton;
 use crate::shared::language;
 use crate::shared::ui;
 use gentle_core::gentle_state::PermissionMode;
@@ -22,6 +24,52 @@ impl SessionView {
         self.live.permission_picker = true;
         self.focus_composer(window, cx);
         cx.notify();
+    }
+
+    /// The hand-off button (`session::hand_off`): its menu sends the next
+    /// message to Claude Code or Gentle Shell in a new tab under this one,
+    /// or back to this tab's agent. Armed, it takes the accent.
+    pub(super) fn render_hand_off_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let armed = self.hand_off_armed();
+        let tooltip = match armed {
+            Some(engine) => {
+                let name = crate::features::session::hand_off::engine_name(engine, cx);
+                language::text(cx, "session.hand_off.armed").replace("{engine}", &name)
+            }
+            None => language::text(cx, "session.hand_off.tooltip"),
+        };
+        let weak = cx.entity().downgrade();
+        ActionButton::new("hand-off-picker")
+            .debug_selector(|| "hand-off-picker".into())
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(IconName::Route))
+            .text_color(if armed.is_some() {
+                ui::accent()
+            } else {
+                ui::faint()
+            })
+            .tooltip(tooltip)
+            .dropdown_menu(move |menu, _, cx| {
+                let choice = |key: &'static str, engine: Option<pi_rpc::Engine>| {
+                    let weak = weak.clone();
+                    PopupMenuItem::new(language::text(cx, key))
+                        .checked(armed == engine)
+                        .on_click(move |_, _, cx| {
+                            let _ = weak.update(cx, |this, cx| this.arm_hand_off(engine, cx));
+                        })
+                };
+                menu.item(choice(
+                    "session.hand_off.to_claude",
+                    Some(pi_rpc::Engine::Claude),
+                ))
+                .item(choice(
+                    "session.hand_off.to_gentle",
+                    Some(pi_rpc::Engine::Gentle),
+                ))
+                .separator()
+                .item(choice("session.hand_off.off", None))
+            })
     }
 
     pub(super) fn render_mode_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {

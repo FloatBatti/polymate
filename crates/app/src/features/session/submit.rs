@@ -141,6 +141,12 @@ impl SessionView {
             self.warn(message, window, cx);
             return;
         }
+        // A hand-off carries text and file paths, never images.
+        if images && self.hand_off_armed().is_some() {
+            let message = language::text(cx, "session.hand_off.no_images");
+            self.warn(message, window, cx);
+            return;
+        }
         if images && let Some(model) = self.no_image_model() {
             let message = image_warning(model, &language::text(cx, IMAGES_REFUSED));
             self.warn(message, window, cx);
@@ -271,10 +277,17 @@ impl SessionView {
             return;
         }
 
-        let images = std::mem::take(&mut self.attachments);
         let files = std::mem::take(&mut self.files);
         // What the prompt says: the text, then where the agent reads the files.
         let message = self.prompt_message(&text, &files);
+        // Armed, the message goes to another agent in a new tab instead
+        // (`submit` already kept images from it).
+        if self.hand_off_armed().is_some() && self.attachments.is_empty() {
+            self.hand_off_message(message, cx);
+            cx.notify();
+            return;
+        }
+        let images = std::mem::take(&mut self.attachments);
         self.send_prompt_with(message, images, cx);
         cx.notify();
     }
@@ -455,6 +468,7 @@ impl SessionView {
             builtins::Builtin::Voice => {
                 crate::features::voice::Voice::click(cx.entity_id(), cx);
             }
+            builtins::Builtin::HandOff(task) => self.hand_off_command(task, cx),
         }
     }
 

@@ -78,6 +78,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let fork = parent.is_some();
+        self.push_tab_under(pane, parent, fork, window, cx);
+    }
+
+    /// [`Self::push_child_tab`], marking the new tab a fork only when
+    /// `fork` says so (a hand-off's tab is a child, not a fork).
+    pub(super) fn push_tab_under(
+        &mut self,
+        pane: PaneId,
+        parent: Option<usize>,
+        fork: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let home = parent.and_then(|parent| {
             self.spaces
                 .iter()
@@ -88,7 +102,6 @@ impl Workspace {
         {
             self.switch_workspace(home, window, cx);
         }
-        let fork = parent.is_some();
         let parent = parent.filter(|_| home.is_some() && home == Some(self.current));
         // A tab lives in a workspace: with none open yet, the pane's folder
         // becomes the first one, as if chosen in the explorer.
@@ -313,7 +326,9 @@ impl Workspace {
         // Another machine's agent: its files, pages and devices are there.
         if session.read(cx).is_remote() {
             match event {
-                SessionEvent::OpenFile { .. } | SessionEvent::OpenWeb(_) => {
+                SessionEvent::OpenFile { .. }
+                | SessionEvent::OpenWeb(_)
+                | SessionEvent::HandOff { .. } => {
                     self.refuse_for_remote(Some(session), window, cx);
                     return;
                 }
@@ -443,6 +458,12 @@ impl Workspace {
                     cx.notify();
                 });
                 cx.notify();
+            }
+            SessionEvent::HandOff { engine, prompt } => {
+                self.open_hand_off(id, session, *engine, prompt.clone(), window, cx)
+            }
+            SessionEvent::HandOffResult { parent, message } => {
+                self.deliver_hand_off(*parent, message.clone(), cx)
             }
         }
     }

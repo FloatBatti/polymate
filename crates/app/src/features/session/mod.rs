@@ -26,6 +26,7 @@ mod claude_plan;
 mod composer_tools;
 mod events;
 mod fork;
+mod hand_off;
 pub mod input_style;
 mod lifecycle;
 pub(crate) mod mcp;
@@ -158,6 +159,20 @@ pub enum SessionEvent {
     /// A toast this tab raised was clicked: the window shows the tab (its
     /// workspace, its tab, its pane).
     Reveal,
+    /// A message was handed off to another agent (the hand-off button,
+    /// `/derivar`): the window opens `engine`'s agent in a new tab under
+    /// this one, in its folder, with `prompt` as its first prompt.
+    HandOff {
+        engine: pi_rpc::Engine,
+        prompt: String,
+    },
+    /// A tab a hand-off opened ended its first turn: the window sends
+    /// `message` to the session it came from, `parent`, if a tab still
+    /// shows it.
+    HandOffResult {
+        parent: EntityId,
+        message: String,
+    },
 }
 
 /// What the window reads from a tab, to emit [`SessionEvent::ChromeChanged`]
@@ -336,6 +351,9 @@ pub struct SessionView {
     /// The composer's Handoff, from when it is asked until the next
     /// conversation.
     handoff: composer_tools::Handoff,
+    /// Hand-off to another agent in a new tab: armed for the next message,
+    /// or the session this tab reports back to (see [`hand_off`]).
+    hand_off: hand_off::HandOff,
     active_shell: Option<usize>,
     banner: crate::shared::banner::BannerConfig,
     banner_reveal: f32,
@@ -651,6 +669,7 @@ impl SessionView {
             _title_task: Task::ready(()),
             refine: composer_tools::Refine::Idle,
             handoff: composer_tools::Handoff::None,
+            hand_off: Default::default(),
             active_shell: None,
             credentials_reload: None,
             banner: crate::shared::banner::read_config(&pi_rpc::resolve_homes().config),

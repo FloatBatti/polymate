@@ -306,6 +306,12 @@ impl SessionView {
             .when(!collapse || self.live.review_picker, |this| {
                 this.children(self.render_review_chip(cx))
             })
+            // Hand-off to another agent, right before the permission mode;
+            // armed, it stays shown however narrow the row.
+            .when(
+                self.hand_off_offered() && (!collapse || self.hand_off_armed().is_some()),
+                |this| this.child(self.render_hand_off_picker(cx)),
+            )
             .child(self.render_mode_picker(cx));
 
         h_flex()

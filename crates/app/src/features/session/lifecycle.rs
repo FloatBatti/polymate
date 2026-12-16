@@ -876,6 +876,9 @@ impl SessionView {
                 }
                 if let Some(prompt) = this.backend.pending_prompt.take() {
                     this.run_text(prompt, cx);
+                } else {
+                    // A hand-off's result that came while it was down.
+                    this.flush_hand_off_results(cx);
                 }
                 cx.notify();
             });

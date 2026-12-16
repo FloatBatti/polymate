@@ -206,6 +206,7 @@ impl SessionView {
             _ => {}
         }
         if effects.settled {
+            self.hand_off_settled(event["aborted"] == true, cx);
             self.activity.phase = None;
             self.activity.queued.clear();
             self.refresh_stats(cx);
@@ -224,6 +225,8 @@ impl SessionView {
         if effects.settled {
             // Always once at turn end, whatever the tool calls scheduled.
             self.refresh_git(cx);
+            // Idle again: a hand-off's result that waited goes in now.
+            self.flush_hand_off_results(cx);
         } else if effects.files_touched {
             self.refresh_git_soon(cx);
         }

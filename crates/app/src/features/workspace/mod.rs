@@ -62,6 +62,7 @@ mod commands;
 mod delete_conversation;
 mod floating_terminal;
 mod fork_tab;
+mod handoff;
 pub(crate) mod last_tab;
 mod layout;
 mod leader;
