@@ -660,6 +660,16 @@ impl Engine {
                     ));
                 }
             }
+            // The agent's hand-off asks the app to open its tab while the
+            // call waits for the answer (`/gentle-ui:event {"op":"handoff"}`):
+            // the request names itself, so no call id is needed.
+            Some("update") if answer["details"]["handoff"].is_object() => {
+                out.push(Incoming::Event(json!({
+                    "type": "tool_execution_update",
+                    "toolName": crate::genui::HANDOFF_TOOL,
+                    "partialResult": {"content": [], "details": answer["details"]},
+                })));
+            }
             // A review waiting for the user's decisions shows meanwhile.
             Some("update") => {
                 if let Some(call) = self.translator.lock().unwrap().open_genui_call() {
@@ -3345,6 +3355,30 @@ go on"
         assert_eq!(event["toolCallId"], "call-9");
         assert_eq!(event["toolName"], gentle_core::genui::TOOL);
         assert_eq!(event["partialResult"]["details"]["kind"], "review");
+    }
+
+    /// The agent's hand-off asks the app to open its tab while the call
+    /// waits: the request reaches the app as the hand-off tool's update,
+    /// whatever gentle_ui call is open (or none), with the request whole.
+    #[test]
+    fn a_hand_off_request_reaches_the_app_while_its_call_waits() {
+        let engine = Engine::default();
+        let ask = json!({"type": "update", "details": {"handoff": {"id": "handoff-1-x",
+            "agent": "gentle", "task": "Fix src/parse.rs", "status": "asking"}}});
+        let incoming = engine.genui_answer(&ask, |_| true);
+        let [Incoming::Event(event)] = incoming.as_slice() else {
+            panic!("one request: {incoming:?}");
+        };
+        assert_eq!(event["type"], "tool_execution_update");
+        assert_eq!(event["toolName"], crate::genui::HANDOFF_TOOL);
+        assert_eq!(
+            event["partialResult"]["details"]["handoff"]["id"],
+            "handoff-1-x"
+        );
+        assert_eq!(
+            event["partialResult"]["details"]["handoff"]["task"],
+            "Fix src/parse.rs"
+        );
     }
 
     /// A subagent's records publish the helpers widget; a Stop for it is

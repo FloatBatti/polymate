@@ -1102,12 +1102,57 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A running `gentle-ui-mcp.mjs`, spoken to as Claude Code does.
+    struct Mcp {
+        child: std::process::Child,
+        stdin: std::process::ChildStdin,
+        stdout: BufReader<std::process::ChildStdout>,
+    }
+
+    impl Mcp {
+        fn send(&mut self, request: Value) {
+            writeln!(self.stdin, "{request}").unwrap();
+        }
+
+        fn read(&mut self) -> Value {
+            let mut line = String::new();
+            self.stdout.read_line(&mut line).unwrap();
+            serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"))
+        }
+
+        fn call(&mut self, request: Value) -> Value {
+            self.send(request);
+            self.read()
+        }
+
+        fn end(self) {
+            let Mcp {
+                mut child, stdin, ..
+            } = self;
+            drop(stdin);
+            let _ = child.wait();
+        }
+    }
+
+    /// One line from the server over the app's channel.
+    fn line_from(link: &TcpStream) -> Value {
+        link.set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(link.try_clone().unwrap())
+            .read_line(&mut line)
+            .expect("a line from the server");
+        serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"))
+    }
+
     /// The hand-off tool is served only to a tab the app lets hand off
     /// (`POLYMATE_HANDOFF=1`), its description carries the user's rule for
-    /// when, and a call returns at once: submitted, with the request in
-    /// `_meta.polymate.details.handoff` for the app.
+    /// when (and no cap of its own: the app keeps it). A call asks the app
+    /// over the tab's channel and answers only once the app did: opened
+    /// (with the hand-off id and the tab), refused (with the app's reason),
+    /// or not reachable when no app answers; nothing then is queued.
     #[test]
-    fn the_handoff_tool_is_served_only_when_the_tab_may_hand_off() {
+    fn the_handoff_tool_answers_only_once_the_app_decided() {
         use std::process::{Command, Stdio};
 
         let Some(node) = node() else {
@@ -1119,14 +1164,13 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
         for file in ["gentle-ui-mcp.mjs", "gentle-ui.ts"] {
             std::fs::copy(source.join(file), dir.join(file)).unwrap();
         }
-        let channel = Channel::open().unwrap();
         let tab = launch(
             &Server {
                 node,
                 adapter: dir.join("gentle-ui-mcp.mjs"),
                 extension: dir.join("gentle-ui.ts"),
             },
-            &channel,
+            &Channel::open().unwrap(),
             "proactive",
             Path::new(env!("CARGO_MANIFEST_DIR")),
             None,
@@ -1139,8 +1183,10 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
         let config: Value =
             serde_json::from_str(&std::fs::read_to_string(&tab.args[1]).unwrap()).unwrap();
         let entry = config["mcpServers"][SERVER].clone();
-        let run = |extra: &[(&str, &str)]| {
-            let mut server = Command::new(entry["command"].as_str().unwrap())
+        // The server with `extra` variables, on `channel` (none: no app).
+        let start = |extra: &[(&str, &str)], channel: Option<&Channel>| {
+            let mut command = Command::new(entry["command"].as_str().unwrap());
+            command
                 .args(
                     entry["args"]
                         .as_array()
@@ -1154,61 +1200,125 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
                 .envs(extra.iter().copied())
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap();
-            let mut stdin = server.stdin.take().unwrap();
-            let mut stdout = BufReader::new(server.stdout.take().unwrap());
-            let mut call = |request: Value| {
-                writeln!(stdin, "{request}").unwrap();
-                let mut line = String::new();
-                stdout.read_line(&mut line).unwrap();
-                serde_json::from_str::<Value>(&line).unwrap()
+                .stderr(Stdio::null());
+            match channel {
+                Some(channel) => command
+                    .env("POLYMATE_GENUI_PORT", channel.port.to_string())
+                    .env("POLYMATE_GENUI_TOKEN", &channel.token),
+                None => command
+                    .env_remove("POLYMATE_GENUI_PORT")
+                    .env_remove("POLYMATE_GENUI_TOKEN"),
             };
-            let listed = call(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
-            let handoff = listed["result"]["tools"]
+            let mut child = command.spawn().unwrap();
+            Mcp {
+                stdin: child.stdin.take().unwrap(),
+                stdout: BufReader::new(child.stdout.take().unwrap()),
+                child,
+            }
+        };
+        let listed = |server: &mut Mcp| {
+            let listed = server.call(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+            listed["result"]["tools"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .find(|tool| tool["name"] == "handoff")
-                .cloned();
-            let called = handoff.as_ref().map(|_| {
-                call(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "handoff",
-                    "arguments": {"agent": "gentle", "task": "Goal: fix the parser. Files: src/parse.rs"}}}))
-            });
-            drop(stdin);
-            let _ = server.wait();
-            (handoff, called)
+                .cloned()
         };
+        let task = "Goal: fix the parser. Files: src/parse.rs";
+        let hand_off = |id: u64| {
+            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "handoff",
+                "arguments": {"agent": "gentle", "task": task}}})
+        };
+        let text = |result: &Value| result["content"][0]["text"].as_str().unwrap().to_string();
 
-        let (absent, _) = run(&[]);
-        assert_eq!(absent, None, "not served without the user's consent");
-        let (absent, _) = run(&[(HANDOFF_ENV, "0")]);
-        assert_eq!(absent, None);
+        for extra in [&[][..], &[(HANDOFF_ENV, "0")][..]] {
+            let mut server = start(extra, None);
+            assert_eq!(listed(&mut server), None, "not served without consent");
+            server.end();
+        }
 
+        // No app at all: an honest error at once, nothing queued.
         let rule = "Only when the task touches the database";
-        let (tool, called) = run(&[(HANDOFF_ENV, "1"), (HANDOFF_WHEN_ENV, rule)]);
-        let tool = tool.expect("served with POLYMATE_HANDOFF=1");
+        let on = [(HANDOFF_ENV, "1"), (HANDOFF_WHEN_ENV, rule)];
+        let mut alone = start(&on, None);
+        assert!(listed(&mut alone).is_some());
+        let result = alone.call(hand_off(2))["result"].clone();
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(text(&result).contains("not reachable"), "{result}");
+        alone.end();
+
+        let channel = Channel::open().unwrap();
+        let mut server = start(&on, Some(&channel));
+        let tool = listed(&mut server).expect("served with POLYMATE_HANDOFF=1");
         let description = tool["description"].as_str().unwrap();
         assert!(description.contains(rule), "{description}");
         assert!(!description.contains("polymate_handoff"), "{description}");
-        let required = &tool["inputSchema"]["required"];
-        assert_eq!(required, &json!(["agent", "task"]));
-        let result = &called.unwrap()["result"];
+        assert!(
+            !description.chars().any(|c| c.is_ascii_digit()),
+            "the cap is the app's: {description}"
+        );
+        assert_eq!(&tool["inputSchema"]["required"], &json!(["agent", "task"]));
+
+        // The app opens the tab: the call says so, with the hand-off id
+        // the result will carry and the tab's title.
+        server.send(hand_off(3));
+        let mut link = accept(&channel).expect("the server connects with its token");
+        let asked = line_from(&link);
+        assert_eq!(asked["type"], "update", "{asked}");
+        let request = &asked["details"]["handoff"];
+        assert_eq!(request["status"], "asking", "{asked}");
+        assert_eq!(request["agent"], "gentle");
+        assert_eq!(request["task"], task);
+        let id = request["id"].as_str().expect("an id").to_string();
+        assert!(id.starts_with("handoff-"), "{id}");
+        let opened =
+            json!({"op": "handoff", "id": id, "status": "opened", "tab": "Fix the parser"});
+        send(&mut link, &event_line(1, &opened.to_string(), false)).unwrap();
+        let result = server.read()["result"].clone();
         assert_ne!(result["isError"], true, "{result}");
-        let text = result["content"][0]["text"].as_str().unwrap();
+        let said = text(&result);
         assert!(
-            text.contains("later") && text.contains("new message"),
-            "{text}"
+            said.contains(&id) && said.contains("Fix the parser"),
+            "{said}"
         );
-        let handoff = &result["_meta"]["polymate"]["details"]["handoff"];
-        assert_eq!(handoff["agent"], "gentle");
-        assert_eq!(handoff["task"], "Goal: fix the parser. Files: src/parse.rs");
-        assert_eq!(handoff["status"], "submitted");
         assert!(
-            handoff["id"].as_str().is_some_and(|id| !id.is_empty()),
-            "{handoff}"
+            said.contains("later") && said.contains("new message"),
+            "{said}"
         );
+        let details = &result["_meta"]["polymate"]["details"]["handoff"];
+        assert_eq!(details["status"], "opened");
+        assert_eq!(details["id"], id.as_str());
+        assert_eq!(details["tab"], "Fix the parser");
+        // The answer to the app's event line.
+        assert_eq!(line_from(&link)["type"], "event");
+
+        // The app refuses: the call fails with the app's reason.
+        server.send(hand_off(4));
+        let asked = line_from(&link);
+        let second = asked["details"]["handoff"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(second, id, "an id per call");
+        let reason = "3 hand-offs are still waiting for their results.";
+        let refused = json!({"op": "handoff", "id": second, "status": "refused", "reason": reason});
+        send(&mut link, &event_line(2, &refused.to_string(), false)).unwrap();
+        let result = server.read()["result"].clone();
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(text(&result).contains(reason), "{result}");
+        assert!(!text(&result).contains("polymate_handoff"), "{result}");
+        assert_eq!(line_from(&link)["type"], "event");
+
+        // The app goes away before answering: not reachable, at once.
+        server.send(hand_off(5));
+        let asked = line_from(&link);
+        assert_eq!(asked["details"]["handoff"]["status"], "asking");
+        drop(link);
+        let result = server.read()["result"].clone();
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(text(&result).contains("not reachable"), "{result}");
+        server.end();
 
         let _ = std::fs::remove_dir_all(&dir);
     }
