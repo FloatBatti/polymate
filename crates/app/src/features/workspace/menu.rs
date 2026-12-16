@@ -250,7 +250,7 @@ impl Workspace {
                     let weak = weak.clone();
                     menu = menu.item(
                         PopupMenuItem::element(move |_, _| {
-                            super::view::menu_row(icon.clone(), label.clone(), detail.clone(), None)
+                            super::view::menu_row(icon, label.clone(), detail.clone(), None)
                         })
                         .on_click(move |_, window, cx| {
                             let _ = weak.update(cx, |this, cx| {

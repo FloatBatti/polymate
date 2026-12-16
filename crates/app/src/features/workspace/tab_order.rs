@@ -163,7 +163,7 @@ impl Workspace {
         let present = |id| space.tabs.iter().any(|tab| tab.id == id) || homes.contains_key(&id);
         let mut parent = surviving_parent(tab.parent, present, &self.tab_lineage);
         for _ in 0..space.tabs.len() + homes.len() {
-            let Some(at) = parent else { return None };
+            let at = parent?;
             match homes.get(&at) {
                 None => return Some(at),
                 Some(&holder) if holder != tab.id => return Some(holder),
