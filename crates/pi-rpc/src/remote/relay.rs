@@ -294,14 +294,19 @@ pub const UNDO_CLOSE_SECS: u64 = 300;
 
 /// The variables a local tab's agent may be given (`launch.env`), as the
 /// app sets them per tab: its Agent UI mode, where design pages open, the
-/// canvas it works on, and the app's instance record. Any other is refused:
-/// never `NODE_OPTIONS`, `LD_PRELOAD` or the like. The app's tests check
-/// they match its own names.
-pub const LAUNCH_ENV: [&str; 4] = [
+/// canvas it works on, the app's instance record, and whether its agent may
+/// hand tasks off to another agent and when (`POLYMATE_HANDOFF`,
+/// `POLYMATE_HANDOFF_WHEN`, set only when the user turned that on). Any
+/// other is refused: never `NODE_OPTIONS`, `LD_PRELOAD` or the like. The
+/// app's tests check they match its own names. A server older than the app
+/// refuses the launch of a tab that sets a name it does not know.
+pub const LAUNCH_ENV: [&str; 6] = [
     "GENTLE_UI_MODE",
     "GENTLE_DESIGN_OPEN_BROWSER",
     "GENTLE_CANVAS_FILE",
     "POLYMATE_INSTANCE",
+    "POLYMATE_HANDOFF",
+    "POLYMATE_HANDOFF_WHEN",
 ];
 
 /// The variables a Claude Code tab's launch may add to [`LAUNCH_ENV`]: its
@@ -3576,6 +3581,26 @@ mod tests {
         assert!(Launch::parse(&json!({"claude": "yes"})).is_err());
         let old = json!({"env": [], "systemPrompt": null, "extensions": [], "path": []});
         assert_eq!(Launch::parse(&old).unwrap().claude, None);
+    }
+
+    /// A tab whose user lets its agent hand off starts with the switch and
+    /// the rule, a Gentle Shell tab and a Claude Code one alike.
+    #[test]
+    fn a_launch_may_let_the_agent_hand_off() {
+        let env = json!([
+            ["POLYMATE_HANDOFF", "1"],
+            ["POLYMATE_HANDOFF_WHEN", "Only when I ask you to"]
+        ]);
+        let wanted = vec![
+            ("POLYMATE_HANDOFF".to_string(), "1".to_string()),
+            (
+                "POLYMATE_HANDOFF_WHEN".to_string(),
+                "Only when I ask you to".to_string(),
+            ),
+        ];
+        assert_eq!(Launch::parse(&json!({"env": env})).unwrap().env, wanted);
+        let claude = Launch::parse(&json!({"env": env, "claude": {}})).unwrap();
+        assert_eq!(claude.env, wanted);
     }
 
     #[test]

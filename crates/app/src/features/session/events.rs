@@ -166,6 +166,7 @@ impl SessionView {
             }
             Some("tool_execution_start") => {
                 self.activity.tool_started(event);
+                self.hand_off_tool_started(event);
                 // An agent booting or driving a device from its shell shows up
                 // in the window's instance tray. Launching from the card
                 // itself does not pass through here.
@@ -186,6 +187,8 @@ impl SessionView {
                 let details = &event["result"]["details"];
                 self.apply_todo_details(details, cx);
                 self.activity.tool_ended(event);
+                // The agent's hand-off: the other agent's tab opens.
+                self.hand_off_tool_ended(event, cx);
                 if event["toolName"] == "gentle_design"
                     && let Some(canvas) =
                         tool_design_canvas(details, self.desktop.design_events_ready())
@@ -206,6 +209,7 @@ impl SessionView {
             _ => {}
         }
         if effects.settled {
+            self.hand_off_settled(event["aborted"] == true, cx);
             self.activity.phase = None;
             self.activity.queued.clear();
             self.refresh_stats(cx);
@@ -224,6 +228,8 @@ impl SessionView {
         if effects.settled {
             // Always once at turn end, whatever the tool calls scheduled.
             self.refresh_git(cx);
+            // Idle again: a hand-off's result that waited goes in now.
+            self.flush_hand_off_results(cx);
         } else if effects.files_touched {
             self.refresh_git_soon(cx);
         }

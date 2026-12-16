@@ -26,6 +26,7 @@ mod devices;
 mod diagnostics;
 mod events;
 mod fonts;
+mod hand_off;
 mod hydration;
 mod input_style;
 mod interface;
@@ -107,6 +108,8 @@ pub struct SettingsView {
     _language: Subscription,
     changelog: changelog::Changelog,
     bug_report: bug_report::BugReport,
+    /// The agent's hand-off rule field (Agent UI page).
+    hand_off_when: hand_off::HandOffWhen,
     compact_categories_open: bool,
     /// The configuration files' read, filled in as the slower checks answer.
     snapshot: Option<Snapshot>,
@@ -293,6 +296,7 @@ impl SettingsView {
             ),
             changelog: changelog::Changelog::default(),
             bug_report: bug_report::BugReport::new(window, cx),
+            hand_off_when: hand_off::HandOffWhen::new(window, cx),
             _workspace_sub: cx.observe(&workspace, |this, workspace, cx| {
                 this.sync_workspace(workspace, cx);
             }),
@@ -400,6 +404,7 @@ impl SettingsView {
         self.fonts.refresh_placeholder(window, cx);
         self.keymap.refresh_placeholder(window, cx);
         self.bug_report.refresh_placeholder(window, cx);
+        self.hand_off_when.refresh_placeholder(window, cx);
         self.profiles.refresh_placeholder(window, cx);
         self.plugins.refresh_placeholder(window, cx);
         self.mcp.refresh_placeholder(window, cx);

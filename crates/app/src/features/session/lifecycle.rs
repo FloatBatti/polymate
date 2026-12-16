@@ -637,7 +637,8 @@ impl SessionView {
         // while it starts is sent once it is ready).
         let genui_mode = crate::features::genui::mode::mode(cx);
         // Where agents' pages go, as chosen now: a change applies to the tabs
-        // started (or restarted) after it.
+        // started (or restarted) after it. So does the agent's hand-off,
+        // which only a tab the user lets hand off gets.
         let env: Vec<(String, String)> = [crate::features::genui::mode::launch_env(genui_mode)]
             .into_iter()
             .chain(gentle_core::web_browsers::design_launch_env(
@@ -645,6 +646,7 @@ impl SessionView {
                 crate::platform::display::window()
                     == gentle_core::display_server::DisplayServer::Wayland,
             ))
+            .chain(self.hand_off_env(cx))
             .collect();
         let canvas = self.canvas.clone();
         // The backend chosen when the tab first started: a restart resumes
@@ -672,10 +674,15 @@ impl SessionView {
                             claude_resume.as_deref(),
                             claude_mode,
                         )?;
-                        // Agent UI's mode, for the tab's gentle_ui server.
+                        // Agent UI's mode and the agent's hand-off, for the
+                        // tab's gentle_ui server.
                         spec.env.extend(
                             env.iter()
-                                .filter(|(key, _)| key == gentle_core::genui::mode::ENV)
+                                .filter(|(key, _)| {
+                                    key == gentle_core::genui::mode::ENV
+                                        || key == super::agent_hand_off::ENV
+                                        || key == super::agent_hand_off::WHEN_ENV
+                                })
                                 .map(|(key, value)| (key.clone(), value.into())),
                         );
                         spec.env
@@ -875,7 +882,10 @@ impl SessionView {
                     this.open_session(path, cx);
                 }
                 if let Some(prompt) = this.backend.pending_prompt.take() {
-                    this.run_text(prompt, cx);
+                    this.run_first_prompt(prompt, cx);
+                } else {
+                    // A hand-off's result that came while it was down.
+                    this.flush_hand_off_results(cx);
                 }
                 cx.notify();
             });

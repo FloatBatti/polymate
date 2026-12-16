@@ -44,6 +44,7 @@ pub(super) const BUILTINS: &[(&str, &str)] = &[
     ("mcp", "session.builtins.mcp"),
     ("web", "session.builtins.web"),
     ("ui-template", "session.builtins.ui_template"),
+    ("derivar", "session.builtins.derivar"),
 ];
 
 /// The key `name`'s description is drawn from, when it is one of the app's own
@@ -98,6 +99,9 @@ pub(super) enum Builtin {
     UiTemplate(String),
     /// `/gentle:voice` (`/voice` on Claude Code): the composer's microphone.
     Voice,
+    /// `/derivar <task>`: the task goes to another agent in a new tab
+    /// (`hand_off`).
+    HandOff(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,6 +132,7 @@ pub(super) fn parse_builtin(text: &str) -> Option<Builtin> {
         "web" => Builtin::Web(args.to_string()),
         "ui-template" => Builtin::UiTemplate(args.to_string()),
         "gentle:voice" | "voice" => Builtin::Voice,
+        "derivar" => Builtin::HandOff(args.to_string()),
         _ => return None,
     })
 }
@@ -292,6 +297,14 @@ mod tests {
         assert_eq!(parse_builtin("/reload"), Some(Builtin::Reload));
         assert_eq!(parse_builtin("/gentle:voice"), Some(Builtin::Voice));
         assert_eq!(parse_builtin("/voice"), Some(Builtin::Voice));
+        assert_eq!(
+            parse_builtin("/derivar review the parser"),
+            Some(Builtin::HandOff("review the parser".into()))
+        );
+        assert_eq!(
+            parse_builtin("/derivar"),
+            Some(Builtin::HandOff(String::new()))
+        );
         // Not built-ins: other names, prefixes of them, plain text.
         assert_eq!(parse_builtin("/compacting"), None);
         assert_eq!(parse_builtin("/gentle:doctor"), None);

@@ -335,7 +335,7 @@ impl SettingsPage {
                 "settings-nav-agents-agent-ui",
                 "settings.nav.agents.agent_ui",
                 "settings.nav.agents.agent_ui.description",
-                "agent ui generative proactive when asked surfaces",
+                "agent ui generative proactive when asked surfaces hand off handoff delegate derivar tokens",
             ),
             Self::ModelsDefaults => (
                 C::Models,
