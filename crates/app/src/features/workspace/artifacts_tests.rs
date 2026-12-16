@@ -419,6 +419,7 @@ fn the_badge_finds_a_restored_tab_not_shown_yet(cx: &mut TestAppContext) {
                     focused: 0,
                     stamps: Default::default(),
                     parent: None,
+                    fork: false,
                 })),
             };
             ws.spaces[space].tabs.push(tab);

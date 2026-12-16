@@ -85,6 +85,10 @@ pub struct SavedTab {
     /// nested have none; one naming no other saved tab is ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<usize>,
+    /// It was opened as a fork of another tab: marked as one even once that
+    /// tab is gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

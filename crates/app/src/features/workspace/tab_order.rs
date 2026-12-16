@@ -92,35 +92,100 @@ impl Workspace {
             let opened = self.next_stamp();
             self.tab_stamps.insert(id, TabStamps { opened, active: 0 });
         }
+        let panes = &self.panes;
+        self.pane_homes.retain(|pane, _| panes.contains_key(pane));
         self.relink_tab_parents();
+        let alive: HashSet<usize> = self
+            .tab_lineage
+            .keys()
+            .copied()
+            .chain(self.pane_homes.values().copied())
+            .collect();
+        self.fork_tabs.retain(|id| alive.contains(id));
+    }
+
+    /// The tabs merged into a split of `space` that its panes came from
+    /// ([`Workspace::pane_homes`]), with the tab holding each now.
+    fn merged_homes(&self, space: &Space) -> HashMap<usize, usize> {
+        let mut homes = HashMap::new();
+        for tab in &space.tabs {
+            for pane in tab.leaves() {
+                if let Some(&home) = self.pane_homes.get(&pane)
+                    && !space.tabs.iter().any(|tab| tab.id == home)
+                {
+                    homes.entry(home).or_insert(tab.id);
+                }
+            }
+        }
+        homes
     }
 
     /// Tabs whose parent closed (or left for another workspace) go to the
     /// closest of its ancestors still in their workspace, else become
-    /// roots; then every tab's parent is remembered for the next time.
+    /// roots; then every tab's parent is remembered for the next time. A
+    /// parent merged into a split there still counts, so its forks keep it.
     pub(super) fn relink_tab_parents(&mut self) {
+        let homes: Vec<HashMap<usize, usize>> = self
+            .spaces
+            .iter()
+            .map(|space| self.merged_homes(space))
+            .collect();
         let lineage = &self.tab_lineage;
-        for space in &mut self.spaces {
+        for (space, homes) in self.spaces.iter_mut().zip(&homes) {
             let ids: HashSet<usize> = space.tabs.iter().map(|tab| tab.id).collect();
             for tab in &mut space.tabs {
-                tab.parent = surviving_parent(tab.parent, |id| ids.contains(&id), lineage);
+                tab.parent = surviving_parent(
+                    tab.parent,
+                    |id| ids.contains(&id) || homes.contains_key(&id),
+                    lineage,
+                );
             }
         }
-        self.tab_lineage = self
+        let mut next: HashMap<usize, Option<usize>> = self
             .spaces
             .iter()
             .flat_map(|space| space.tabs.iter().map(|tab| (tab.id, tab.parent)))
             .collect();
+        for home in homes.iter().flat_map(|homes| homes.keys()) {
+            if let Some(&parent) = self.tab_lineage.get(home) {
+                next.entry(*home).or_insert(parent);
+            }
+        }
+        self.tab_lineage = next;
     }
 
     /// The parent tab `tab` of `space` has now: its own while it is open in
-    /// the same workspace, else its closest ancestor that is.
+    /// the same workspace, else its closest ancestor that is. A parent
+    /// merged into a split is drawn as the tab holding that split, unless
+    /// that is `tab` itself, which then goes under that parent's parent.
     pub(super) fn live_parent(&self, space: &Space, tab: &Tab) -> Option<usize> {
-        surviving_parent(
-            tab.parent,
-            |id| space.tabs.iter().any(|tab| tab.id == id),
-            &self.tab_lineage,
-        )
+        let homes = self.merged_homes(space);
+        let present = |id| space.tabs.iter().any(|tab| tab.id == id) || homes.contains_key(&id);
+        let mut parent = surviving_parent(tab.parent, present, &self.tab_lineage);
+        for _ in 0..space.tabs.len() + homes.len() {
+            let at = parent?;
+            match homes.get(&at) {
+                None => return Some(at),
+                Some(&holder) if holder != tab.id => return Some(holder),
+                Some(_) => {
+                    let above = self.tab_lineage.get(&at).copied().flatten();
+                    parent = surviving_parent(above, present, &self.tab_lineage);
+                }
+            }
+        }
+        None
+    }
+
+    /// The tab pane `pane` was the tab of before it joined a split, when
+    /// that tab is not open again: its id and the parent it had. Forgotten
+    /// once taken, as the pane leaves the split.
+    pub(super) fn take_pane_home(&mut self, pane: PaneId) -> Option<(usize, Option<usize>)> {
+        let home = self.pane_homes.remove(&pane)?;
+        let open = self
+            .spaces
+            .iter()
+            .any(|space| space.tabs.iter().any(|tab| tab.id == home));
+        (!open).then(|| (home, self.tab_lineage.get(&home).copied().flatten()))
     }
 
     /// Pane `pane` sent a message or finished a reply: its tab, in whatever

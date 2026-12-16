@@ -88,6 +88,7 @@ impl Workspace {
         {
             self.switch_workspace(home, window, cx);
         }
+        let fork = parent.is_some();
         let parent = parent.filter(|_| home.is_some() && home == Some(self.current));
         // A tab lives in a workspace: with none open yet, the pane's folder
         // becomes the first one, as if chosen in the explorer.
@@ -99,6 +100,9 @@ impl Workspace {
             self.show_folder(folder, window, cx);
         }
         let id = self.alloc_id();
+        if fork {
+            self.fork_tabs.insert(id);
+        }
         let Some(space) = self.space_mut() else {
             return;
         };
@@ -1686,6 +1690,12 @@ impl Workspace {
         let TabState::Built { tree, focused, .. } = source.state else {
             return;
         };
+        // Its panes remember the tab they were, for its forks and for when
+        // they leave the split.
+        self.tab_lineage.insert(source.id, source.parent);
+        for pane in tree.leaves() {
+            self.pane_homes.entry(pane).or_insert(source.id);
+        }
         if let Some(shown) = self.tab_mut().and_then(|t| t.built_tree_mut()) {
             graft(shown, &target, tree, axis, before);
         }
@@ -1703,7 +1713,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let id = self.alloc_id();
+        let splits = self
+            .space()
+            .and_then(|space| space.tabs.iter().find(|t| t.state.contains(&pane)))
+            .is_some_and(|tab| tab.state.len() > 1);
+        if !splits {
+            return;
+        }
+        // The tab it was before joining the split comes back, forks and all.
+        let (id, parent) = match self.take_pane_home(pane) {
+            Some((home, parent)) => (home, parent),
+            None => (self.alloc_id(), None),
+        };
         let Some(space) = self.space_mut() else {
             return;
         };
@@ -1729,7 +1750,7 @@ impl Workspace {
             Tab {
                 id,
                 pinned,
-                parent: None,
+                parent,
                 state: TabState::Built {
                     zoomed: false,
                     tree: PaneTree::Leaf(pane),
@@ -1795,29 +1816,49 @@ impl Workspace {
     }
 
     /// Every pane of the shown tab in a tab of its own, in reading order
-    /// where the tab was: the tab keeps its first pane, the others follow
-    /// it, and the tab of the pane that had focus is shown.
+    /// where the tab was: the tab keeps its own pane (its first one when it
+    /// has none left), the others follow it, and the tab of the pane that
+    /// had focus is shown. A pane whose tab was dropped into the split gets
+    /// that tab back, its forks with it.
     pub(super) fn unsplit_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tab() else { return };
         let (leaves, focused, pinned) = (tab.leaves(), tab.focused(), tab.pinned);
-        let Some((&first, rest)) = leaves.split_first().filter(|(_, rest)| !rest.is_empty()) else {
+        if leaves.len() < 2 {
             return;
-        };
-        let ids: Vec<usize> = rest.iter().map(|_| self.alloc_id()).collect();
+        }
+        let kept = leaves
+            .iter()
+            .position(|pane| !self.pane_homes.contains_key(pane))
+            .unwrap_or(0);
+        let mut order = vec![leaves[kept]];
+        order.extend(
+            leaves
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != kept)
+                .map(|(_, p)| *p),
+        );
+        let tabs: Vec<(usize, Option<usize>)> = order[1..]
+            .iter()
+            .map(|&pane| match self.take_pane_home(pane) {
+                Some(home) => home,
+                None => (self.alloc_id(), None),
+            })
+            .collect();
         let Some(space) = self.space_mut() else {
             return;
         };
         let index = space.active;
         space.tabs[index]
             .state
-            .set_built(PaneTree::Leaf(first), first);
-        for (offset, (&pane, id)) in rest.iter().zip(ids).enumerate() {
+            .set_built(PaneTree::Leaf(order[0]), order[0]);
+        for (offset, (&pane, (id, parent))) in order[1..].iter().zip(tabs).enumerate() {
             space.tabs.insert(
                 index + 1 + offset,
                 Tab {
                     id,
                     pinned,
-                    parent: None,
+                    parent,
                     state: TabState::Built {
                         zoomed: false,
                         tree: PaneTree::Leaf(pane),
@@ -1826,7 +1867,7 @@ impl Workspace {
                 },
             );
         }
-        let shown = leaves.iter().position(|p| Some(*p) == focused);
+        let shown = order.iter().position(|p| Some(*p) == focused);
         self.activate(index + shown.unwrap_or(0), window, cx);
     }
 
@@ -2724,6 +2765,7 @@ mod tests {
                 }),
                 pinned: false,
                 focused: 0,
+                fork: false,
             })),
         });
         let space = Space::new("A".into(), root);
@@ -2943,6 +2985,118 @@ mod tests {
             assert_eq!(source.len(), 1);
             assert_eq!(source[0].id, split);
             assert_eq!(source[0].leaves(), vec![first]);
+        });
+    }
+
+    /// A click on a pane's grip opens its menu only while the pane is in a
+    /// split of the shown tab.
+    #[gpui::test]
+    fn a_pane_grip_opens_its_menu_in_a_split(cx: &mut TestAppContext) {
+        let space = Space::new("A".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            let (_, alone) = open_terminal_tab(ws, window, cx);
+            let at = gpui_kit::point(gpui_kit::px(10.), gpui_kit::px(10.));
+            ws.open_pane_grip_menu(alone, at, window, cx);
+            assert!(ws.open_menu.is_none(), "a tab's only pane has no menu");
+            ws.split(SplitAxis::Horizontal, None, false, window, cx);
+            let second = ws.focused_pane().unwrap();
+            ws.open_pane_grip_menu(second, at, window, cx);
+            assert_eq!(
+                ws.open_menu.as_ref().map(|menu| menu.key),
+                Some("pane-grip")
+            );
+        });
+    }
+
+    /// A tab with forks dropped into another tab's split keeps them: they
+    /// sit under the split while it lasts, and under that tab again once
+    /// its pane leaves the split, by unsplitting or by moving it to a tab of
+    /// its own; the forks stay marked as forks.
+    #[gpui::test]
+    fn forks_follow_their_tab_into_a_split_and_back(cx: &mut TestAppContext) {
+        let space = Space::new("A".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            let (target, shown) = open_terminal_tab(ws, window, cx);
+            let (session, pane) = open_terminal_tab(ws, window, cx);
+            let (first, _) = open_terminal_tab(ws, window, cx);
+            let (second, _) = open_terminal_tab(ws, window, cx);
+            for tab in &mut ws.spaces[0].tabs {
+                if tab.id == first || tab.id == second {
+                    tab.parent = Some(session);
+                }
+            }
+            ws.fork_tabs.extend([first, second]);
+            ws.sync_tab_stamps();
+            let parent_of = |ws: &Workspace, id: usize| {
+                let space = ws.space().unwrap();
+                let tab = space.tabs.iter().find(|tab| tab.id == id).unwrap();
+                ws.live_parent(space, tab)
+            };
+            let position = |ws: &Workspace, id: usize| {
+                ws.space()
+                    .unwrap()
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.id == id)
+                    .unwrap()
+            };
+            let holder = |ws: &Workspace| {
+                ws.space()
+                    .unwrap()
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.state.contains(&pane))
+                    .unwrap()
+                    .id
+            };
+            for leave in ["unsplit", "move"] {
+                ws.activate(position(ws, target), window, cx);
+                ws.drop_tab_on_pane(session, shown, DropZone::Right, window, cx);
+                ws.sync_tab_stamps();
+                assert_eq!(holder(ws), target, "{leave}: in the split");
+                assert_eq!(
+                    parent_of(ws, first),
+                    Some(target),
+                    "{leave}: under the split"
+                );
+                assert_eq!(
+                    parent_of(ws, second),
+                    Some(target),
+                    "{leave}: under the split"
+                );
+                match leave {
+                    "unsplit" => {
+                        ws.activate(position(ws, target), window, cx);
+                        ws.unsplit_tab(window, cx);
+                    }
+                    _ => ws.move_pane_to_new_tab(pane, None, window, cx),
+                }
+                ws.sync_tab_stamps();
+                assert_eq!(holder(ws), session, "{leave}: its own tab again");
+                assert_eq!(
+                    parent_of(ws, first),
+                    Some(session),
+                    "{leave}: back under it"
+                );
+                assert_eq!(
+                    parent_of(ws, second),
+                    Some(session),
+                    "{leave}: back under it"
+                );
+                assert!(ws.fork_tabs.contains(&first) && ws.fork_tabs.contains(&second));
+                assert!(!ws.fork_tabs.contains(&session), "{leave}: not a fork");
+            }
+            // The rows say which tabs are forks, and the save keeps it.
+            let rows = ws.sidebar_tabs(0, cx);
+            let fork = |id: usize| rows.iter().find(|row| row.id == id).unwrap().fork;
+            assert!(fork(first) && fork(second) && !fork(session) && !fork(target));
+            let saved = ws.snapshot(cx);
+            let forks: Vec<bool> = saved.workspaces[0]
+                .tabs
+                .iter()
+                .map(|tab| tab.fork)
+                .collect();
+            assert_eq!(forks.iter().filter(|fork| **fork).count(), 2, "{forks:?}");
         });
     }
 

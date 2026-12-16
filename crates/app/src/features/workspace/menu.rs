@@ -9,8 +9,16 @@ use crate::shared::language;
 
 /// A context menu built and positioned by the workspace. Kept here instead
 /// of gpui-kit's `ContextMenu` so the workspace knows when any menu is open.
+/// What a row of a pane grip's menu does ([`Workspace::open_pane_grip_menu`]).
+#[derive(Clone, Copy)]
+enum GripAct {
+    TakeOut,
+    Unsplit,
+    Close,
+}
+
 pub(super) struct OpenMenu {
-    key: &'static str,
+    pub(super) key: &'static str,
     menu: Entity<PopupMenu>,
     position: Point<Pixels>,
     focus_handle: FocusHandle,
@@ -193,6 +201,77 @@ impl Workspace {
             _subscription: subscription,
         });
         cx.notify();
+    }
+
+    /// The menu of pane `pane`'s grip, at `position`: take that pane out of
+    /// the split into a tab of its own (the others stay split), every pane
+    /// in its own tab, or close that pane.
+    pub(super) fn open_pane_grip_menu(
+        &mut self,
+        pane: PaneId,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .tab()
+            .is_some_and(|tab| tab.state.contains(&pane) && tab.state.len() > 1)
+        {
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        let text = |key| language::text(cx, key);
+        let rows = [
+            (
+                IconName::ExternalLink,
+                text("workspace.pane_grip.take_out"),
+                text("workspace.pane_grip.take_out_why"),
+                GripAct::TakeOut,
+            ),
+            (
+                IconName::Ungroup,
+                text("workspace.layout.unsplit"),
+                text("workspace.layout.unsplit_why"),
+                GripAct::Unsplit,
+            ),
+            (
+                IconName::Close,
+                text("workspace.pane_grip.close"),
+                String::new(),
+                GripAct::Close,
+            ),
+        ];
+        self.open_owned_menu(
+            "pane-grip",
+            position,
+            move |menu, window, _| {
+                let mut menu = super::view::row_menu(menu, 260., window);
+                for (icon, label, detail, act) in rows {
+                    let weak = weak.clone();
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            super::view::menu_row(icon, label.clone(), detail.clone(), None)
+                        })
+                        .on_click(move |_, window, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.close_menu(window, cx);
+                                match act {
+                                    GripAct::TakeOut => {
+                                        this.move_pane_to_new_tab(pane, None, window, cx)
+                                    }
+                                    GripAct::Unsplit => this.unsplit_tab(window, cx),
+                                    GripAct::Close => this.close_pane(pane, window, cx),
+                                }
+                                this.schedule_save(cx);
+                            });
+                        }),
+                    );
+                }
+                menu
+            },
+            window,
+            cx,
+        );
     }
 
     /// Where a new agent of workspace `index` can work, for

@@ -44,6 +44,8 @@ pub(super) struct TabEntry {
     /// How many forks deep it sits under the tab it came from (0: a tab of
     /// its own); the accordion indents it that many steps.
     pub depth: usize,
+    /// It was opened as a fork of another tab: its row says so, for good.
+    pub fork: bool,
 }
 
 impl TabEntry {
@@ -285,6 +287,7 @@ impl Workspace {
                             panes: saved.layout.len(),
                             todo: None,
                             depth: 0,
+                            fork: self.fork_tabs.contains(&tab.id),
                         }
                     }
                     TabState::Built { tree, focused, .. } => {
@@ -315,6 +318,7 @@ impl Workspace {
                             panes: leaves.len(),
                             todo: self.tab_todo(tab),
                             depth: 0,
+                            fork: self.fork_tabs.contains(&tab.id),
                         }
                     }
                 }

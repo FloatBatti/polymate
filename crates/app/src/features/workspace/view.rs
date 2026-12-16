@@ -1025,6 +1025,10 @@ impl Workspace {
                         s.visible()
                     })
                     .hover(|s| s.text_color(ui::fg()).border_color(ui::border_strong()))
+                    // A click (not a drag) offers to take this pane out.
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.open_pane_grip_menu(id, event.position(), window, cx)
+                    }))
                     .on_drag(
                         PaneDrag {
                             pane: id,
@@ -1361,6 +1365,8 @@ pub(super) mod tests {
                         tab_stamps: HashMap::new(),
                         last_stamp: 0,
                         tab_lineage: HashMap::new(),
+                        pane_homes: HashMap::new(),
+                        fork_tabs: Default::default(),
                         overlay: None,
                         floating_terminal: None,
                         web_shown: Default::default(),
@@ -1634,6 +1640,7 @@ exec /bin/cat >/dev/null
                         }),
                         pinned: false,
                         focused: 0,
+                        fork: false,
                     })),
                 });
                 cx.notify();
@@ -2455,6 +2462,8 @@ exec /bin/cat >/dev/null
                             tab_stamps: HashMap::new(),
                             last_stamp: 0,
                             tab_lineage: HashMap::new(),
+                            pane_homes: HashMap::new(),
+                            fork_tabs: Default::default(),
                             overlay: None,
                             floating_terminal: None,
                             web_shown: Default::default(),
