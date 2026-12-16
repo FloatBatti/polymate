@@ -694,13 +694,20 @@ impl SessionView {
         let call = event["toolCallId"].as_str().unwrap_or_default();
         let tool = event["toolName"].as_str().unwrap_or_default();
         let details = &event["partialResult"]["details"];
-        let Some(Request { engine, task }) = self.hand_off.asked(call, tool, details) else {
+        let Some(Request {
+            engine,
+            task,
+            deadline,
+        }) = self.hand_off.asked(call, tool, details)
+        else {
             return;
         };
         let refused = if self.hand_off.is_child() {
             Some("session.hand_off.child_refused")
         } else if !agent_hand_off::setting(cx).enabled {
             Some("session.hand_off.disabled")
+        } else if agent_hand_off::too_late(deadline, agent_hand_off::now_ms()) {
+            Some("session.hand_off.too_late")
         } else {
             None
         };
@@ -1038,6 +1045,7 @@ mod tests {
                     id: id.into(),
                     text: "Review the tests".into(),
                 },
+                deadline: None,
             })
         };
         assert_eq!(
@@ -1327,7 +1335,7 @@ mod tests {
             let asked = asked.clone();
             cx.subscribe(&view, move |_, event: &SessionEvent, _| {
                 if let SessionEvent::AgentHandOff { task, .. } = event {
-                    assert_eq!(task.id, "h2");
+                    assert!(["h2", "h5"].contains(&task.id.as_str()), "{}", task.id);
                     assert_eq!(task.text, "Fix the parser");
                     asked.set(asked.get() + 1);
                 }
@@ -1369,6 +1377,31 @@ mod tests {
         });
         assert_eq!(asked.get(), 1, "one tab per call");
 
+        // A request the app takes after its call stopped waiting opens
+        // nothing: the agent was told the app was not reachable.
+        view.update(cx, |view, cx| {
+            let mut late = hand_off_asked("c4", "h4");
+            late["partialResult"]["details"]["handoff"]["deadline"] = json!(1_000);
+            view.hand_off_tool_asked(&late, cx);
+            let reason = language::text(cx, "session.hand_off.too_late")
+                .replace("{engine}", &engine_name(Claude, cx));
+            assert_eq!(
+                view.hand_off_answers_for_test().last(),
+                Some(&agent_hand_off::answer_command(
+                    "h4",
+                    &Answer::Refused {
+                        reason: reason.clone()
+                    }
+                ))
+            );
+            assert_eq!(view.notices_for_test().last(), Some(&reason));
+            // In time, it asks for the tab.
+            let mut early = hand_off_asked("c5", "h5");
+            early["partialResult"]["details"]["handoff"]["deadline"] = json!(u64::MAX);
+            view.hand_off_tool_asked(&early, cx);
+        });
+        assert_eq!(asked.get(), 2, "only the one in time");
+
         view.update(cx, |view, cx| {
             view.report_hand_off_to(cx.weak_entity(), Some("h0".into()), None);
             view.hand_off_tool_asked(&hand_off_asked("c3", "h3"), cx);
@@ -1383,7 +1416,7 @@ mod tests {
                 ))
             );
         });
-        assert_eq!(asked.get(), 1, "a hand-off's tab hands nothing off");
+        assert_eq!(asked.get(), 2, "a hand-off's tab hands nothing off");
     }
 
     /// A hand-off's tab whose first turn ends without an answer (stopped,
@@ -1671,6 +1704,7 @@ mod tests {
                 "session.hand_off.agent_sent",
                 "session.hand_off.disabled",
                 "session.hand_off.child_refused",
+                "session.hand_off.too_late",
             ] {
                 assert!(catalog.text(code, key).contains("{engine}"), "{code} {key}");
             }

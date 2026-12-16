@@ -34,7 +34,8 @@ const parseMode = (value: unknown): Mode | undefined => {
 // tab with a task; that agent's final answer comes back later as a new
 // message. Never set for a tab a hand-off opened (one level only).
 // The call asks through its partial result (`details.handoff`, status
-// "asking") and waits for the app's answer, `/gentle-ui:event
+// "asking", with `deadline`: when it stops waiting, in Unix ms, so the app
+// never opens a tab after the call gave up) and waits for the app's answer, `/gentle-ui:event
 // {"op":"handoff","id","status":"opened"|"refused"|"unreachable","tab"?,
 // "reason"?}`; the app alone decides (its cap, the user's setting).
 const HANDOFF_TOOL = "polymate_handoff";
@@ -2700,6 +2701,7 @@ export default function gentleUi(pi: ExtensionAPI) {
 				const name = agent === "claude" ? "Claude Code" : "Gentle Shell";
 				const { promise, resolve } = Promise.withResolvers<Json | undefined>();
 				const onAbort = () => resolve({ status: "stopped" });
+				const deadline = Date.now() + HANDOFF_WAIT_MS;
 				const timer = setTimeout(() => resolve(undefined), HANDOFF_WAIT_MS);
 				handoffsAsking.set(id, resolve);
 				if (signal?.aborted) onAbort();
@@ -2708,7 +2710,7 @@ export default function gentleUi(pi: ExtensionAPI) {
 				try {
 					onUpdate?.({
 						content: [{ type: "text", text: `Asking the app to open ${name} in a new tab…` }],
-						details: { handoff: { id, agent, task, status: "asking" } },
+						details: { handoff: { id, agent, task, status: "asking", deadline } },
 					});
 					answer = await promise;
 				} finally {

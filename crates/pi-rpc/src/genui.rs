@@ -1270,6 +1270,14 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
         assert_eq!(request["status"], "asking", "{asked}");
         assert_eq!(request["agent"], "gentle");
         assert_eq!(request["task"], task);
+        // When the call stops waiting (Unix ms): the app opens nothing
+        // after the call told the agent it was not reachable.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let deadline = request["deadline"].as_u64().expect("a deadline");
+        assert!(deadline > now && deadline <= now + 21_000, "{asked}");
         let id = request["id"].as_str().expect("an id").to_string();
         assert!(id.starts_with("handoff-"), "{id}");
         let opened =

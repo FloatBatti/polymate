@@ -183,11 +183,32 @@ pub struct AgentTask {
     pub text: String,
 }
 
-/// What the agent asked for: `task` for `engine`, in a new tab.
+/// What the agent asked for: `task` for `engine`, in a new tab, before
+/// `deadline` (Unix ms), when its call stops waiting for the app.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Request {
     pub engine: pi_rpc::Engine,
     pub task: AgentTask,
+    /// None from an extension older than the deadline.
+    pub deadline: Option<u64>,
+}
+
+/// How long before its call's deadline the app last opens a tab for a
+/// request: room for the answer to reach the call while it still waits.
+pub(crate) const ANSWER_MARGIN_MS: u64 = 1500;
+
+/// Whether a request with `deadline` comes too late to open its tab at
+/// `now` (both Unix ms): its call has stopped waiting, or would before the
+/// answer reached it, and told the agent the app was not reachable.
+pub(crate) fn too_late(deadline: Option<u64>, now: u64) -> bool {
+    deadline.is_some_and(|deadline| now.saturating_add(ANSWER_MARGIN_MS) >= deadline)
+}
+
+/// The time now, in Unix ms.
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
 }
 
 /// Whether `name` is the hand-off tool, as either engine names it.
@@ -196,7 +217,8 @@ pub(super) fn is_tool(name: &str) -> bool {
 }
 
 /// The request a running hand-off call makes of the app: its partial
-/// result's `details.handoff`, `{id, agent, task, status: "asking"}`.
+/// result's `details.handoff`, `{id, agent, task, status: "asking",
+/// deadline}`.
 /// `None` for anything else (no id, an unknown agent, an empty task).
 pub(super) fn request(details: &Value) -> Option<Request> {
     let handoff = &details["handoff"];
@@ -219,6 +241,7 @@ pub(super) fn request(details: &Value) -> Option<Request> {
             id: id.to_string(),
             text: task.to_string(),
         },
+        deadline: handoff["deadline"].as_u64(),
     })
 }
 
@@ -250,8 +273,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        AgentTask, Answer, ENV, MAX_PENDING, Request, Setting, WHEN_ENV, answer_command, is_tool,
-        launch_env, refuses_variables, request, without_variables,
+        ANSWER_MARGIN_MS, AgentTask, Answer, ENV, MAX_PENDING, Request, Setting, WHEN_ENV,
+        answer_command, is_tool, launch_env, refuses_variables, request, too_late,
+        without_variables,
     };
     use pi_rpc::Engine::{Claude, Gentle};
 
@@ -349,7 +373,8 @@ mod tests {
                 task: AgentTask {
                     id: "handoff-1-x".into(),
                     text: "Fix the parser in src/parse.rs".into()
-                }
+                },
+                deadline: None,
             })
         );
         assert_eq!(
@@ -368,6 +393,30 @@ mod tests {
             assert_eq!(ask(handoff.clone()), None, "{handoff}");
         }
         assert_eq!(request(&serde_json::Value::Null), None);
+    }
+
+    /// A request names the time its call stops waiting (Unix ms); one the
+    /// app takes too close to it, or past it, is too late to open: the call
+    /// told the agent the app was not reachable. One without it (an older
+    /// extension) is never too late.
+    #[test]
+    fn a_request_past_its_calls_wait_is_too_late() {
+        let asked = request(
+            &json!({"handoff": {"id": "h", "agent": "gentle", "task": "x",
+            "status": "asking", "deadline": 1_000_000}}),
+        )
+        .unwrap();
+        assert_eq!(asked.deadline, Some(1_000_000));
+        assert!(!too_late(asked.deadline, 1_000_000 - ANSWER_MARGIN_MS - 1));
+        assert!(too_late(asked.deadline, 1_000_000 - ANSWER_MARGIN_MS));
+        assert!(too_late(asked.deadline, 1_000_001));
+        assert!(!too_late(None, u64::MAX));
+        let older = request(
+            &json!({"handoff": {"id": "h", "agent": "gentle", "task": "x",
+            "status": "asking", "deadline": "soon"}}),
+        )
+        .unwrap();
+        assert_eq!(older.deadline, None);
     }
 
     /// The answer goes back as the extension's event command, on one line,
