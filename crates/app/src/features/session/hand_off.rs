@@ -16,8 +16,8 @@
 //! its running `polymate_handoff` call asks for the tab, the window opens
 //! it the same way (or refuses), and the call hears which before it
 //! returns. Each call opens at most one tab, and its result block carries
-//! the hand-off's id. A call that gave up waiting, or that the app's answer
-//! could not reach, has that tab closed again, sending nothing
+//! the hand-off's id. A call that gave up waiting (its answer never
+//! reached it) has that tab closed again, sending nothing
 //! ([`SessionEvent::HandOffCancelled`]).
 //!
 //! Not the composer's Handoff button (`composer_tools`), which has the agent
@@ -895,10 +895,11 @@ impl SessionView {
         self.answer_agent_hand_off(id, &Answer::Refused { reason }, cx);
     }
 
-    /// Give the agent's hand-off call `id` the app's `answer`. One that
-    /// can't be sent leaves the call to fail on its own time limit, telling
-    /// the agent the hand-off was not made: a tab opened for it is closed
-    /// again, sending nothing ([`SessionEvent::HandOffCancelled`]).
+    /// Give the agent's hand-off call `id` the app's `answer`. A send that
+    /// fails is only logged: the answer may still have reached the call.
+    /// One that did not leaves the call to give up on its own time limit,
+    /// and its cancel closes any tab opened for it
+    /// ([`SessionEvent::HandOffCancelled`]).
     fn answer_agent_hand_off(&mut self, id: &str, answer: &Answer, cx: &mut Context<Self>) {
         let command = agent_hand_off::answer_command(id, answer);
         #[cfg(test)]
@@ -908,20 +909,9 @@ impl SessionView {
                 return;
             }
         }
-        let opened = matches!(answer, Answer::Opened { .. });
-        let (this, id) = (cx.weak_entity(), id.to_string());
-        self.run_extension_command(command, cx, move |result, cx| {
-            let Err(error) = result else {
-                return;
-            };
-            eprintln!("polymate: could not answer the agent's hand-off: {error}");
-            if opened {
-                // Not from inside this tab's update, which may still run.
-                cx.defer(move |cx| {
-                    let _ = this.update(cx, |_, cx| {
-                        cx.emit(SessionEvent::HandOffCancelled { id });
-                    });
-                });
+        self.run_extension_command(command, cx, move |result, _| {
+            if let Err(error) = result {
+                eprintln!("polymate: could not answer the agent's hand-off: {error}");
             }
         });
     }
@@ -1628,9 +1618,10 @@ mod tests {
             vec!["h2".to_string(), "h4".to_string()]
         );
 
-        // An opened tab whose answer can't reach the call is closed again:
-        // the call tells the agent the hand-off was not made. A refusal
-        // that can't be sent opened nothing to close.
+        // An "opened" answer whose send failed may still have reached the
+        // call: its tab stays, and only the call's own cancel (on its time
+        // limit or a stop) closes it. Nor does a refusal that can't be
+        // sent close anything.
         view.update(cx, |view, cx| {
             view.send_hand_off_answers_for_test();
             view.agent_hand_off_opened("h5", Gentle, "Fix the parser", cx);
@@ -1639,7 +1630,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             *cancelled.borrow(),
-            vec!["h2".to_string(), "h4".to_string(), "h5".to_string()]
+            vec!["h2".to_string(), "h4".to_string()]
         );
 
         view.update(cx, |view, cx| {
