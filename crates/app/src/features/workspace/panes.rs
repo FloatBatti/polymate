@@ -328,7 +328,8 @@ impl Workspace {
             match event {
                 SessionEvent::OpenFile { .. }
                 | SessionEvent::OpenWeb(_)
-                | SessionEvent::HandOff { .. } => {
+                | SessionEvent::HandOff { .. }
+                | SessionEvent::AgentHandOff { .. } => {
                     self.refuse_for_remote(Some(session), window, cx);
                     return;
                 }
@@ -460,7 +461,10 @@ impl Workspace {
                 cx.notify();
             }
             SessionEvent::HandOff { engine, prompt } => {
-                self.open_hand_off(id, session, *engine, prompt.clone(), window, cx)
+                self.open_hand_off(id, session, *engine, prompt.clone(), false, window, cx)
+            }
+            SessionEvent::AgentHandOff { engine, task } => {
+                self.open_agent_hand_off(id, session, *engine, task.clone(), window, cx)
             }
             SessionEvent::HandOffResult { parent, message } => {
                 self.deliver_hand_off(*parent, message.clone(), cx)

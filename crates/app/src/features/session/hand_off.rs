@@ -8,14 +8,23 @@
 //! One level only: a tab a hand-off opened hands nothing off until its own
 //! answer has gone back.
 //!
+//! The agent can hand off too, when the user lets it ([`agent_hand_off`]):
+//! its `polymate_handoff` call, once finished, opens the tab the same way.
+//! Each call opens at most one tab.
+//!
 //! Not the composer's Handoff button (`composer_tools`), which has the agent
 //! write `handoff.md` for a fresh conversation.
+//!
+//! [`agent_hand_off`]: super::agent_hand_off
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use serde_json::Value;
 
 use gentle_core::transcript::{Block, Item};
 use gpui_kit::*;
 
+use super::agent_hand_off::{self, Request};
 use super::{SessionEvent, SessionView};
 use crate::shared::language;
 
@@ -35,6 +44,17 @@ pub(super) struct HandOff {
     /// Results of tabs this one handed off to that arrived while its agent
     /// was busy, oldest first: each goes out once it is idle.
     inbox: VecDeque<String>,
+    /// A hand-off opened this tab: it stays one (no agent hand-off, no
+    /// hand-off tool) after its answer went back.
+    child: bool,
+    /// The result it owes came from the agent's own hand-off: it counts
+    /// toward [`agent_hand_off::MAX_PENDING`] of the tab it reports to.
+    by_agent: bool,
+    /// The arguments of the agent's hand-off calls still running, by call.
+    calls: HashMap<String, Value>,
+    /// The agent's hand-off calls already handed off, by call: a result
+    /// seen again opens nothing.
+    taken: HashSet<String>,
 }
 
 impl HandOff {
@@ -66,16 +86,59 @@ impl HandOff {
         self.armed.take().unwrap_or_else(|| other_engine(own))
     }
 
-    /// This tab was opened by a hand-off from session `parent`.
-    pub(super) fn report_to(&mut self, parent: EntityId) {
+    /// This tab was opened by a hand-off from session `parent`; `by_agent`
+    /// when that tab's agent asked for it.
+    pub(super) fn report_to(&mut self, parent: EntityId, by_agent: bool) {
         self.armed = None;
         self.reports_to = Some(parent);
+        self.child = true;
+        self.by_agent = by_agent;
+    }
+
+    /// Whether a hand-off opened this tab, even once its answer went back.
+    pub(super) fn is_child(&self) -> bool {
+        self.child
+    }
+
+    /// Whether this tab is one of `parent`'s agent hand-offs still owing
+    /// its result.
+    pub(super) fn agent_pending_for(&self, parent: EntityId) -> bool {
+        self.by_agent && self.reports_to == Some(parent)
+    }
+
+    /// A tool call started: the hand-off tool's arguments are kept until it
+    /// ends, for a result whose details don't name the task.
+    pub(super) fn tool_started(&mut self, call: &str, tool: &str, args: &Value) {
+        if agent_hand_off::is_tool(tool) && !call.is_empty() {
+            self.calls.insert(call.to_string(), args.clone());
+        }
+    }
+
+    /// A tool call ended: what a finished hand-off call asks for, once per
+    /// call. Nothing for a failed call, another tool, or a tab a hand-off
+    /// opened (one level only).
+    pub(super) fn tool_ended(
+        &mut self,
+        call: &str,
+        tool: &str,
+        failed: bool,
+        details: &Value,
+    ) -> Option<Request> {
+        if !agent_hand_off::is_tool(tool) || call.is_empty() {
+            return None;
+        }
+        let args = self.calls.remove(call);
+        if failed || self.child || !self.taken.insert(call.to_string()) {
+            return None;
+        }
+        agent_hand_off::request(details, args.as_ref())
     }
 
     /// A turn of this tab ended: the session its answer goes back to, only
     /// for the first turn and only when it was not stopped. Either way the
     /// tab is a normal tab afterwards.
     pub(super) fn settled(&mut self, aborted: bool) -> Option<EntityId> {
+        self.by_agent = false;
         self.reports_to.take().filter(|_| !aborted)
     }
 
@@ -237,10 +300,54 @@ impl SessionView {
         self.note(sent, cx);
     }
 
-    /// This tab was opened by a hand-off from session `parent`: its first
-    /// answer goes back there.
-    pub fn report_hand_off_to(&mut self, parent: EntityId) {
-        self.hand_off.report_to(parent);
+    /// This tab was opened by a hand-off from session `parent` (`by_agent`:
+    /// its agent asked for it): its first answer goes back there.
+    pub fn report_hand_off_to(&mut self, parent: EntityId, by_agent: bool) {
+        self.hand_off.report_to(parent, by_agent);
+    }
+
+    /// Whether this tab is one of session `parent`'s agent hand-offs still
+    /// owing its result.
+    pub fn agent_hand_off_pending_for(&self, parent: EntityId) -> bool {
+        self.hand_off.agent_pending_for(parent)
+    }
+
+    /// The variables this tab's agent starts with for the agent's hand-off:
+    /// none unless the user turned it on, and never for another machine's
+    /// session or a tab a hand-off opened.
+    pub(crate) fn hand_off_env(&self, cx: &App) -> Vec<(String, String)> {
+        let setting = agent_hand_off::setting(cx);
+        let when = agent_hand_off::when(&setting, cx);
+        let child = self.hand_off.is_child() || self.is_remote();
+        agent_hand_off::launch_env(&setting, child, &when)
+    }
+
+    /// `tool_execution_start`: the hand-off tool's arguments, kept for its
+    /// end.
+    pub(super) fn hand_off_tool_started(&mut self, event: &Value) {
+        let call = event["toolCallId"].as_str().unwrap_or_default();
+        let tool = event["toolName"].as_str().unwrap_or_default();
+        self.hand_off.tool_started(call, tool, &event["args"]);
+    }
+
+    /// `tool_execution_end`: the agent's finished hand-off call asks the
+    /// window for the other agent's tab, once per call, and says so here.
+    pub(super) fn hand_off_tool_ended(&mut self, event: &Value, cx: &mut Context<Self>) {
+        if self.is_remote() {
+            return;
+        }
+        let call = event["toolCallId"].as_str().unwrap_or_default();
+        let tool = event["toolName"].as_str().unwrap_or_default();
+        let failed = event["isError"] == true;
+        let details = &event["result"]["details"];
+        let Some(Request { engine, task }) = self.hand_off.tool_ended(call, tool, failed, details)
+        else {
+            return;
+        };
+        cx.emit(SessionEvent::AgentHandOff { engine, task });
+        let name = engine_name(engine, cx);
+        let sent = language::text(cx, "session.hand_off.agent_sent").replace("{engine}", &name);
+        self.note(sent, cx);
     }
 
     /// A turn ended (`aborted`: stopped): the first one of a tab a hand-off
@@ -297,6 +404,12 @@ impl SessionView {
         self.hand_off.reports_to
     }
 
+    /// This tab's first turn ended, for tests.
+    #[cfg(test)]
+    pub(crate) fn settle_hand_off_for_test(&mut self) {
+        self.hand_off.settled(false);
+    }
+
     /// The results waiting for this tab's agent, for tests.
     #[cfg(test)]
     pub(crate) fn hand_off_inbox(&self) -> Vec<String> {
@@ -315,7 +428,10 @@ mod tests {
     use gentle_core::transcript::{Block, Item};
     use gpui_kit::EntityId;
 
+    use serde_json::{Value, json};
+
     use super::{HandOff, RESULT_CHARS, ResultWording, last_answer, other_engine, result_message};
+    use crate::features::session::agent_hand_off::Request;
     use pi_rpc::Engine::{Claude, Gentle};
 
     fn answer(texts: &[&str]) -> Item {
@@ -368,20 +484,100 @@ mod tests {
         let mut hand_off = HandOff::default();
         assert_eq!(hand_off.settled(false), None);
         assert!(hand_off.can_hand_off());
-        hand_off.report_to(parent);
+        hand_off.report_to(parent, false);
         assert!(!hand_off.can_hand_off(), "one level only");
         hand_off.arm(Some(Claude));
         assert_eq!(hand_off.armed(), None);
         assert_eq!(hand_off.settled(false), Some(parent));
         assert_eq!(hand_off.settled(false), None, "only once");
         assert!(hand_off.can_hand_off(), "a normal tab afterwards");
-        hand_off.report_to(parent);
+        hand_off.report_to(parent, false);
         assert_eq!(
             hand_off.settled(true),
             None,
             "a stopped turn reports nothing"
         );
         assert_eq!(hand_off.settled(false), None, "and the tab is a normal one");
+    }
+
+    /// The agent's finished hand-off call makes one request, from its
+    /// details or else its arguments; the same result seen again, a failed
+    /// call or another tool makes none.
+    #[test]
+    fn each_agent_hand_off_call_asks_for_one_tab() {
+        let mut hand_off = HandOff::default();
+        let args = json!({"agent": "claude", "task": "Fix src/parse.rs"});
+        let wanted = Some(Request {
+            engine: Claude,
+            task: "Fix src/parse.rs".into(),
+        });
+        // Claude Code's result: its details don't reach the app.
+        hand_off.tool_started("c1", "mcp__polymate__handoff", &args);
+        let ended = hand_off.tool_ended("c1", "mcp__polymate__handoff", false, &Value::Null);
+        assert_eq!(ended, wanted);
+        assert_eq!(
+            hand_off.tool_ended("c1", "mcp__polymate__handoff", false, &Value::Null),
+            None,
+            "seen twice"
+        );
+        // Gentle Shell's: the details name it.
+        let details = json!({"handoff": {"id": "handoff-1-p1", "agent": "gentle",
+            "task": "Review the tests", "status": "submitted"}});
+        hand_off.tool_started("p1", "polymate_handoff", &args);
+        assert_eq!(
+            hand_off.tool_ended("p1", "polymate_handoff", false, &details),
+            Some(Request {
+                engine: Gentle,
+                task: "Review the tests".into()
+            })
+        );
+        assert_eq!(
+            hand_off.tool_ended("p1", "polymate_handoff", false, &details),
+            None
+        );
+        hand_off.tool_started("e1", "polymate_handoff", &args);
+        assert_eq!(
+            hand_off.tool_ended("e1", "polymate_handoff", true, &details),
+            None,
+            "failed"
+        );
+        assert_eq!(
+            hand_off.tool_ended("g1", "gentle_ui", false, &details),
+            None
+        );
+        assert!(hand_off.calls.is_empty(), "nothing kept after the end");
+    }
+
+    /// A tab a hand-off opened stays one: its agent's hand-off calls open
+    /// nothing even after its answer went back. It counts as its parent's
+    /// pending agent hand-off only while it owes the result of one.
+    #[test]
+    fn a_hand_off_child_never_hands_off_by_itself() {
+        let parent = EntityId::from(7u64);
+        let other = EntityId::from(8u64);
+        let mut child = HandOff::default();
+        assert!(!child.is_child());
+        child.report_to(parent, true);
+        assert!(child.is_child());
+        assert!(child.agent_pending_for(parent));
+        assert!(!child.agent_pending_for(other));
+        let args = json!({"agent": "claude", "task": "x"});
+        child.tool_started("c1", "polymate_handoff", &args);
+        assert_eq!(
+            child.tool_ended("c1", "polymate_handoff", false, &Value::Null),
+            None
+        );
+        assert_eq!(child.settled(false), Some(parent));
+        assert!(!child.agent_pending_for(parent), "its result went back");
+        assert!(child.is_child(), "still a hand-off's tab");
+        child.tool_started("c2", "polymate_handoff", &args);
+        assert_eq!(
+            child.tool_ended("c2", "polymate_handoff", false, &Value::Null),
+            None
+        );
+        let mut by_user = HandOff::default();
+        by_user.report_to(parent, false);
+        assert!(!by_user.agent_pending_for(parent), "the user's own");
     }
 
     /// A result reaches an idle agent at once; one that finds it working
@@ -469,6 +665,14 @@ mod tests {
                 "session.hand_off.no_images",
                 "session.hand_off.child_first",
                 "session.builtins.derivar",
+                "settings.agents.hand_off.section",
+                "settings.agents.hand_off.saved",
+                "settings.agents.hand_off.enabled",
+                "settings.agents.hand_off.enabled_hint",
+                "settings.agents.hand_off.warning",
+                "settings.agents.hand_off.when",
+                "settings.agents.hand_off.when_hint",
+                crate::features::session::agent_hand_off::DEFAULT_WHEN_KEY,
             ] {
                 assert_ne!(catalog.text(code, key), key, "{code} {key}");
             }
@@ -479,7 +683,16 @@ mod tests {
             );
             let cut = catalog.text(code, "session.hand_off.cut");
             assert!(cut.contains("{limit}") && cut.contains("{title}"), "{code}");
-            for key in ["session.hand_off.sent", "session.hand_off.armed"] {
+            let refused = catalog.text(code, "session.hand_off.refused");
+            assert!(
+                refused.contains("{engine}") && refused.contains("{limit}"),
+                "{code}"
+            );
+            for key in [
+                "session.hand_off.sent",
+                "session.hand_off.armed",
+                "session.hand_off.agent_sent",
+            ] {
                 assert!(catalog.text(code, key).contains("{engine}"), "{code} {key}");
             }
         }

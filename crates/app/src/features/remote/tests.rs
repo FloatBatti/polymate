@@ -130,6 +130,8 @@ fn the_server_allows_the_variables_a_tab_sets() {
         gentle_core::web_browsers::DESIGN_OPEN_BROWSER_ENV,
         crate::features::canvas::AGENT_ENV,
         crate::platform::instance::AGENT_ENV,
+        crate::features::session::agent_hand_off::ENV,
+        crate::features::session::agent_hand_off::WHEN_ENV,
     ];
     ours.sort_unstable();
     assert_eq!(allowed, ours);

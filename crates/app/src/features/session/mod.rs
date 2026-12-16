@@ -16,6 +16,7 @@ use gentle_core::double_interrupt::{self, Outcome};
 use gentle_core::skill_source::{SkillScope, SkillSource};
 use gentle_core::transcript::{NoticeLevel, Transcript};
 
+pub(crate) mod agent_hand_off;
 mod agents;
 mod agents_dock;
 mod attachments;
@@ -165,6 +166,14 @@ pub enum SessionEvent {
     HandOff {
         engine: pi_rpc::Engine,
         prompt: String,
+    },
+    /// The agent handed `task` off to `engine` (its `polymate_handoff`
+    /// call finished): the window opens that agent's tab under this one, as
+    /// for [`Self::HandOff`], unless this tab already has
+    /// `agent_hand_off::MAX_PENDING` of them waiting.
+    AgentHandOff {
+        engine: pi_rpc::Engine,
+        task: String,
     },
     /// A tab a hand-off opened ended its first turn: the window sends
     /// `message` to the session it came from, `parent`, if a tab still
