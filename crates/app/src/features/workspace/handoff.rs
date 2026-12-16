@@ -288,8 +288,8 @@ mod tests {
                 assert_eq!(child.hand_off_reports_to(), Some(session.entity_id()));
                 assert_eq!(
                     child.hand_off_launch_mode(),
-                    Some("auto"),
-                    "Gentle Shell's YOLO runs ordinary work freely: Claude Code's Auto"
+                    Some("normal"),
+                    "Claude Code's own default is not read here: it asks first"
                 );
             }
             assert_eq!(

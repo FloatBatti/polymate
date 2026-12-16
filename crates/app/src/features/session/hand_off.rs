@@ -356,10 +356,13 @@ pub(super) fn child_mode(
     {
         return Some(mode);
     }
-    let mut limit = parent.map_or(ASKS_FIRST, |(engine, mode)| permissiveness(engine, mode));
-    if let Some(default) = default {
-        limit = limit.min(permissiveness(child, default));
-    }
+    // The child's own default caps it too. Unknown, it counts as asking
+    // first: Gentle Shell starts in Normal without a saved mode, and Claude
+    // Code's comes from a profile this app does not read.
+    let own = default.unwrap_or(PermissionMode::Normal);
+    let mut limit = parent
+        .map_or(ASKS_FIRST, |(engine, mode)| permissiveness(engine, mode))
+        .min(permissiveness(child, own));
     if by_agent {
         limit = limit.min(ASKS_BEFORE_COMMANDS);
     }
@@ -1964,6 +1967,29 @@ mod tests {
     /// modes' descriptions (`session.permissions.mode_*_description`).
     #[test]
     fn a_hand_off_child_is_never_looser_than_its_parent_or_its_default() {
+        // Unknown defaults ask first: never Super YOLO, Auto or Accept edits.
+        assert_eq!(
+            child_mode(
+                Some((Claude, PermissionMode::SuperYolo)),
+                Gentle,
+                false,
+                None
+            ),
+            Some(PermissionMode::Normal)
+        );
+        assert_eq!(
+            child_mode(Some((Gentle, PermissionMode::Auto)), Claude, false, None),
+            Some(PermissionMode::Normal)
+        );
+        assert_eq!(
+            child_mode(
+                Some((Gentle, PermissionMode::SuperYolo)),
+                Claude,
+                true,
+                None
+            ),
+            Some(PermissionMode::Normal)
+        );
         use super::child_mode;
         use gentle_core::gentle_state::PermissionMode::{
             self, Auto, Normal, Plan, SuperYolo, Yolo,
@@ -2021,10 +2047,15 @@ mod tests {
                                 assert_eq!(got, mode, "{case}: the user's own mode");
                                 continue;
                             }
-                            let mut limit = parent.map_or(ASKS_FIRST, |(e, m)| level(e, m));
-                            if let Some(default) = default {
-                                limit = limit.min(level(child, default));
-                            }
+                            // A child's own default, when the app does not
+                            // know it, counts as asking first: Gentle Shell
+                            // starts in Normal without a saved one, and
+                            // Claude Code's profile is not read here.
+                            let own = default.unwrap_or(PermissionMode::Normal);
+                            let limit = parent
+                                .map_or(ASKS_FIRST, |(e, m)| level(e, m))
+                                .min(level(child, own));
+                            let mut limit = limit;
                             if by_agent {
                                 limit = limit.min(ASKS_BEFORE_COMMANDS);
                             }
@@ -2078,7 +2109,7 @@ mod tests {
         );
         assert_eq!(
             child_mode(Some((Gentle, SuperYolo)), Claude, true, None),
-            Some(Yolo)
+            Some(Normal)
         );
         assert_eq!(
             child_mode(Some((Claude, Plan)), Gentle, false, None),
@@ -2131,19 +2162,21 @@ mod tests {
         none.read_with(cx, |child, _| {
             assert_eq!(child.hand_off_launch_mode(), Some("normal"))
         });
-        // Gentle Shell's YOLO is looser than Claude Code's Auto, not less.
+        // Across engines a Claude Code child asks first: its own default
+        // (its profile's) is not read here, so it counts as Manual.
         let across = child(Claude, None, Some((Gentle, Yolo)), cx);
         across.read_with(cx, |child, _| {
-            assert_eq!(child.hand_off_launch_mode(), Some("auto"))
+            assert_eq!(child.hand_off_launch_mode(), Some("normal"))
         });
-        // The user's own bypass passes on; the agent's stops at Accept edits.
+        // The user's own bypass passes on; the agent's asks first (its own
+        // default, unknown here, counts as Manual).
         let bypass = child(Claude, None, Some((Claude, SuperYolo)), cx);
         bypass.read_with(cx, |child, _| {
             assert_eq!(child.hand_off_launch_mode(), Some("super-yolo"))
         });
         let bypass = child(Claude, Some("h1"), Some((Claude, SuperYolo)), cx);
         bypass.read_with(cx, |child, _| {
-            assert_eq!(child.hand_off_launch_mode(), Some("yolo"))
+            assert_eq!(child.hand_off_launch_mode(), Some("normal"))
         });
         let gentle = child(Gentle, None, None, cx);
         let default = gentle.read_with(cx, |child, _| child.default_mode);
