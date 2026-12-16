@@ -2687,6 +2687,7 @@ mod tests {
             pinned: false,
             parent: None,
             state: TabState::Unbuilt(Box::new(SavedTab {
+                fork: false,
                 layout: PaneTree::Leaf(SavedPane {
                     engine: None,
                     claude_transcript: None,
@@ -3068,6 +3069,7 @@ mod tests {
             pinned: false,
             parent: None,
             state: TabState::Unbuilt(Box::new(SavedTab {
+                fork: false,
                 layout: PaneTree::Leaf(SavedPane {
                     engine: None,
                     claude_transcript: None,
@@ -3773,6 +3775,7 @@ mod tests {
             pinned: false,
             parent: None,
             state: TabState::Unbuilt(Box::new(SavedTab {
+                fork: false,
                 layout: PaneTree::Leaf(SavedPane {
                     kind: PaneKind::Agent,
                     cwd: root.clone(),
@@ -4174,6 +4177,7 @@ mod tests {
             pinned: false,
             parent: None,
             state: TabState::Unbuilt(Box::new(SavedTab {
+                fork: false,
                 layout: PaneTree::Leaf(SavedPane {
                     kind: PaneKind::Agent,
                     cwd: root.clone(),
@@ -4597,6 +4601,7 @@ mod tests {
             pinned: false,
             parent: None,
             state: TabState::Unbuilt(Box::new(SavedTab {
+                fork: false,
                 layout: PaneTree::Leaf(SavedPane {
                     kind: PaneKind::Agent,
                     cwd: root.clone(),
