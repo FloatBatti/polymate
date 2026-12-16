@@ -2689,6 +2689,8 @@ mod tests {
             state: TabState::Unbuilt(Box::new(SavedTab {
                 fork: false,
                 layout: PaneTree::Leaf(SavedPane {
+                    hand_off_child: false,
+                    hand_off_tool: false,
                     engine: None,
                     claude_transcript: None,
                     kind: PaneKind::Agent,
@@ -3072,6 +3074,8 @@ mod tests {
             state: TabState::Unbuilt(Box::new(SavedTab {
                 fork: false,
                 layout: PaneTree::Leaf(SavedPane {
+                    hand_off_child: false,
+                    hand_off_tool: false,
                     engine: None,
                     claude_transcript: None,
                     kind: PaneKind::Agent,
@@ -3779,6 +3783,8 @@ mod tests {
             state: TabState::Unbuilt(Box::new(SavedTab {
                 fork: false,
                 layout: PaneTree::Leaf(SavedPane {
+                    hand_off_child: false,
+                    hand_off_tool: false,
                     kind: PaneKind::Agent,
                     cwd: root.clone(),
                     path: None,
@@ -4182,6 +4188,8 @@ mod tests {
             state: TabState::Unbuilt(Box::new(SavedTab {
                 fork: false,
                 layout: PaneTree::Leaf(SavedPane {
+                    hand_off_child: false,
+                    hand_off_tool: false,
                     kind: PaneKind::Agent,
                     cwd: root.clone(),
                     path: None,
@@ -4295,6 +4303,8 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let agent = || {
             PaneTree::Leaf(SavedPane {
+                hand_off_child: false,
+                hand_off_tool: false,
                 kind: PaneKind::Agent,
                 cwd: root.clone(),
                 path: None,
@@ -4608,6 +4618,8 @@ mod tests {
             state: TabState::Unbuilt(Box::new(SavedTab {
                 fork: false,
                 layout: PaneTree::Leaf(SavedPane {
+                    hand_off_child: false,
+                    hand_off_tool: false,
                     kind: PaneKind::Agent,
                     cwd: root.clone(),
                     path: None,
