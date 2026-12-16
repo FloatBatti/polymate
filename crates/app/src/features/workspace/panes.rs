@@ -2988,6 +2988,26 @@ mod tests {
         });
     }
 
+    /// A click on a pane's grip opens its menu only while the pane is in a
+    /// split of the shown tab.
+    #[gpui::test]
+    fn a_pane_grip_opens_its_menu_in_a_split(cx: &mut TestAppContext) {
+        let space = Space::new("A".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            let (_, alone) = open_terminal_tab(ws, window, cx);
+            let at = gpui_kit::point(gpui_kit::px(10.), gpui_kit::px(10.));
+            ws.open_pane_grip_menu(alone, at, window, cx);
+            assert!(ws.open_menu.is_none(), "a tab's only pane has no menu");
+            ws.split(SplitAxis::Horizontal, None, false, window, cx);
+            let second = ws.focused_pane().unwrap();
+            ws.open_pane_grip_menu(second, at, window, cx);
+            assert_eq!(
+                ws.open_menu.as_ref().map(|menu| menu.key),
+                Some("pane-grip")
+            );
+        });
+    }
+
     /// A tab with forks dropped into another tab's split keeps them: they
     /// sit under the split while it lasts, and under that tab again once
     /// its pane leaves the split, by unsplitting or by moving it to a tab of
