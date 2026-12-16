@@ -19,7 +19,8 @@
 //   POLYMATE_HANDOFF      1: the user lets this tab's agent hand tasks off;
 //                         the extension then registers `polymate_handoff`,
 //                         served as `handoff`, whose call asks the app over
-//                         the channel below and waits for its answer
+//                         the channel below and waits for its answer (and,
+//                         giving up, tells the app it cancelled that id)
 //   POLYMATE_HANDOFF_WHEN the user's rule for when, in its description
 //
 // Results carry the surface in `_meta.polymate.details`: Claude Code hands
@@ -252,7 +253,9 @@ async function callTool(id, params) {
 		if (name === TOOL && !["show", "update", "close"].includes(args?.action)) throw new Error("gentle_ui: action must be show, update or close");
 		// Only a gentle_ui review shows while it waits, and a hand-off
 		// asks the app to open its tab: without the app's channel it is
-		// told at once that the app is not reachable.
+		// told at once that the app is not reachable. A hand-off that
+		// gave up waiting tells the app, which closes the tab it may have
+		// opened for it.
 		const onUpdate = (partial) => {
 			const details = partial?.details ?? null;
 			if (name === TOOL) channel.send({ type: "update", details });
@@ -262,6 +265,10 @@ async function callTool(id, params) {
 				handoffsAsking.add(asking);
 				if (channel.live()) channel.send({ type: "update", details });
 				else unreachable(asking);
+			}
+			if (name === HANDOFF && handoff?.status === "cancelled" && typeof handoff.id === "string") {
+				handoffsAsking.delete(handoff.id);
+				if (channel.live()) channel.send({ type: "update", details });
 			}
 		};
 		const result = await tool.execute(`mcp-${++calls}`, args, controller.signal, onUpdate, context());

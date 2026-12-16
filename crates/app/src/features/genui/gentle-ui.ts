@@ -34,10 +34,12 @@ const parseMode = (value: unknown): Mode | undefined => {
 // tab with a task; that agent's final answer comes back later as a new
 // message. Never set for a tab a hand-off opened (one level only).
 // The call asks through its partial result (`details.handoff`, status
-// "asking", with `deadline`: when it stops waiting, in Unix ms, so the app
-// never opens a tab after the call gave up) and waits for the app's answer, `/gentle-ui:event
+// "asking") and waits for the app's answer, `/gentle-ui:event
 // {"op":"handoff","id","status":"opened"|"refused"|"unreachable","tab"?,
-// "reason"?}`; the app alone decides (its cap, the user's setting).
+// "reason"?}`; the app alone decides (its cap, the user's setting). A call
+// that stops waiting without "opened" or "refused" (its time ran out, or it
+// was stopped) says so the same way, status "cancelled": the app then
+// closes the tab it opened for that id, if any, so "not made" stays true.
 const HANDOFF_TOOL = "polymate_handoff";
 const HANDOFF_ENV = "POLYMATE_HANDOFF";
 const HANDOFF_WHEN_ENV = "POLYMATE_HANDOFF_WHEN";
@@ -2701,7 +2703,6 @@ export default function gentleUi(pi: ExtensionAPI) {
 				const name = agent === "claude" ? "Claude Code" : "Gentle Shell";
 				const { promise, resolve } = Promise.withResolvers<Json | undefined>();
 				const onAbort = () => resolve({ status: "stopped" });
-				const deadline = Date.now() + HANDOFF_WAIT_MS;
 				const timer = setTimeout(() => resolve(undefined), HANDOFF_WAIT_MS);
 				handoffsAsking.set(id, resolve);
 				if (signal?.aborted) onAbort();
@@ -2710,7 +2711,7 @@ export default function gentleUi(pi: ExtensionAPI) {
 				try {
 					onUpdate?.({
 						content: [{ type: "text", text: `Asking the app to open ${name} in a new tab…` }],
-						details: { handoff: { id, agent, task, status: "asking", deadline } },
+						details: { handoff: { id, agent, task, status: "asking" } },
 					});
 					answer = await promise;
 				} finally {
@@ -2730,11 +2731,18 @@ export default function gentleUi(pi: ExtensionAPI) {
 					const reason = typeof answer.reason === "string" && answer.reason.trim() !== "" ? answer.reason.trim() : "no reason given.";
 					throw new Error(`${HANDOFF_TOOL}: the app refused hand-off ${id}: ${reason} ${nothing}.`);
 				}
+				// Gave up waiting: the app closes the tab it may have opened for
+				// this id meanwhile, and sends nothing back for it.
+				onUpdate?.({
+					content: [{ type: "text", text: `Stopped waiting for the app; hand-off ${id} is cancelled.` }],
+					details: { handoff: { id, agent, task, status: "cancelled" } },
+				});
+				const closed = "Nothing is queued, and a tab the app opens for it is closed again with no answer";
 				if (answer?.status === "stopped") {
-					throw new Error(`${HANDOFF_TOOL}: stopped before the app answered; if it opened the tab anyway, its answer still comes back in a <handoff-result id="${id}"> block.`);
+					throw new Error(`${HANDOFF_TOOL}: stopped before the app answered, so hand-off ${id} was not made. ${closed}.`);
 				}
 				throw new Error(
-					`${HANDOFF_TOOL}: the polymate app is not reachable (it is closed, or this session is driven from another device), so hand-off ${id} was not made. ${nothing}; tell the user, or do the task yourself.`,
+					`${HANDOFF_TOOL}: the polymate app is not reachable (it is closed, or this session is driven from another device), so hand-off ${id} was not made. ${closed}; tell the user, or do the task yourself.`,
 				);
 			},
 		});

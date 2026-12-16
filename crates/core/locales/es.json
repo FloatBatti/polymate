@@ -1341,7 +1341,6 @@
   "session.hand_off.refused": "No se abrió la derivación a {engine}: ya hay {limit} derivaciones esperando su resultado. Espera a que vuelva alguna o haz la tarea tú.",
   "session.hand_off.disabled": "No se abrió la derivación a {engine}: el usuario desactivó la derivación por el agente en Configuración. Haz la tarea tú.",
   "session.hand_off.child_refused": "No se abrió la derivación a {engine}: esta pestaña se abrió por una derivación, y esas pestañas no derivan. Haz la tarea tú.",
-  "session.hand_off.too_late": "No se abrió la derivación a {engine}: la app la vio cuando la llamada del agente ya había dejado de esperar y había dicho que la app no estaba disponible.",
   "session.hand_off.server_old": "El polymate-server de esta máquina todavía no conoce la derivación por el agente, así que el agente de esta pestaña arrancó sin ella. No estará disponible aquí hasta que el servidor se reinicie con la versión de la app.",
   "session.hand_off.ended_stopped": "La derivación terminó sin respuesta: se detuvo su turno.",
   "session.hand_off.ended_failed": "La derivación terminó sin respuesta: su turno falló ({error}).",

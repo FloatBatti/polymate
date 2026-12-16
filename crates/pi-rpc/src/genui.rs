@@ -1270,14 +1270,8 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
         assert_eq!(request["status"], "asking", "{asked}");
         assert_eq!(request["agent"], "gentle");
         assert_eq!(request["task"], task);
-        // When the call stops waiting (Unix ms): the app opens nothing
-        // after the call told the agent it was not reachable.
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as u64;
-        let deadline = request["deadline"].as_u64().expect("a deadline");
-        assert!(deadline > now && deadline <= now + 21_000, "{asked}");
+        // No clock of the agent's for the app to compare with its own.
+        assert!(request.get("deadline").is_none(), "{asked}");
         let id = request["id"].as_str().expect("an id").to_string();
         assert!(id.starts_with("handoff-"), "{id}");
         let opened =
@@ -1317,6 +1311,36 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
         assert!(text(&result).contains(reason), "{result}");
         assert!(!text(&result).contains("polymate_handoff"), "{result}");
         assert_eq!(line_from(&link)["type"], "event");
+
+        // The call is stopped before the app answered: it tells the app it
+        // cancelled that id (the app closes a tab it opened for it), and
+        // the agent hears the hand-off was not made.
+        server.send(hand_off(6));
+        let asked = line_from(&link);
+        let third = asked["details"]["handoff"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        server.send(
+            json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": {"requestId": 6}}),
+        );
+        let cancel = line_from(&link);
+        assert_eq!(cancel["type"], "update", "{cancel}");
+        assert_eq!(
+            cancel["details"]["handoff"]["status"], "cancelled",
+            "{cancel}"
+        );
+        assert_eq!(
+            cancel["details"]["handoff"]["id"],
+            third.as_str(),
+            "{cancel}"
+        );
+        let result = server.read()["result"].clone();
+        assert_eq!(result["isError"], true, "{result}");
+        let said = text(&result);
+        assert!(said.contains(&third) && said.contains("not made"), "{said}");
+        assert!(!said.contains("still comes back"), "{said}");
 
         // The app goes away before answering: not reachable, at once.
         server.send(hand_off(5));

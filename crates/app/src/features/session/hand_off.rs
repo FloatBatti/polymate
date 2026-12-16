@@ -15,7 +15,9 @@
 //! its running `polymate_handoff` call asks for the tab, the window opens
 //! it the same way (or refuses), and the call hears which before it
 //! returns. Each call opens at most one tab, and its result block carries
-//! the hand-off's id.
+//! the hand-off's id. A call that gave up waiting, or that the app's answer
+//! could not reach, has that tab closed again, sending nothing
+//! ([`SessionEvent::HandOffCancelled`]).
 //!
 //! Not the composer's Handoff button (`composer_tools`), which has the agent
 //! write `handoff.md` for a fresh conversation.
@@ -65,6 +67,10 @@ pub(super) struct HandOff {
     /// The answers sent to the agent's hand-off calls, for tests.
     #[cfg(test)]
     answers: Vec<String>,
+    /// Tests: the answers go to the backend (and fail there without one)
+    /// instead of only being kept.
+    #[cfg(test)]
+    answers_sent: bool,
     /// What to title the conversation after when its first prompt went out
     /// behind a lead line: the task itself, without its leading `/` or `!`.
     title_text: Option<String>,
@@ -177,6 +183,28 @@ impl HandOff {
             return None;
         }
         Some(request)
+    }
+
+    /// A tool call's partial result: the hand-off id an agent's call gave
+    /// up on, once it stopped waiting for the app. A request for it seen
+    /// later asks for nothing.
+    pub(super) fn gave_up(&mut self, tool: &str, details: &Value) -> Option<String> {
+        if !agent_hand_off::is_tool(tool) {
+            return None;
+        }
+        let id = agent_hand_off::cancelled(details)?;
+        self.taken.insert(id.clone());
+        Some(id)
+    }
+
+    /// Whether this tab is `parent`'s agent hand-off `id`, still owing its
+    /// result: if so it owes nothing any more, and sends nothing.
+    pub(super) fn drop_agent(&mut self, parent: EntityId, id: &str) -> bool {
+        if !self.agent_pending_for(parent) || self.id.as_deref() != Some(id) {
+            return false;
+        }
+        self.settled();
+        true
     }
 
     /// A turn of this tab ended, or the tab closed: the session it owes its
@@ -735,7 +763,9 @@ impl SessionView {
     /// ([`Self::agent_hand_off_opened`]) or refuses it
     /// ([`Self::refuse_agent_hand_off`]), and the call hears which. A tab a
     /// hand-off opened, or one whose user turned the setting off, refuses
-    /// at once. Another machine's session is that machine's app's to answer.
+    /// at once. A call that gave up waiting has the window close the tab it
+    /// opened for it, if any ([`SessionEvent::HandOffCancelled`]). Another
+    /// machine's session is that machine's app's to answer.
     pub(super) fn hand_off_tool_asked(&mut self, event: &Value, cx: &mut Context<Self>) {
         if self.is_remote() {
             return;
@@ -743,20 +773,17 @@ impl SessionView {
         let call = event["toolCallId"].as_str().unwrap_or_default();
         let tool = event["toolName"].as_str().unwrap_or_default();
         let details = &event["partialResult"]["details"];
-        let Some(Request {
-            engine,
-            task,
-            deadline,
-        }) = self.hand_off.asked(call, tool, details)
-        else {
+        if let Some(id) = self.hand_off.gave_up(tool, details) {
+            cx.emit(SessionEvent::HandOffCancelled { id });
+            return;
+        }
+        let Some(Request { engine, task }) = self.hand_off.asked(call, tool, details) else {
             return;
         };
         let refused = if self.hand_off.is_child() {
             Some("session.hand_off.child_refused")
         } else if !agent_hand_off::setting(cx).enabled {
             Some("session.hand_off.disabled")
-        } else if agent_hand_off::too_late(deadline, agent_hand_off::now_ms()) {
-            Some("session.hand_off.too_late")
         } else {
             None
         };
@@ -794,16 +821,52 @@ impl SessionView {
     }
 
     /// Give the agent's hand-off call `id` the app's `answer`. One that
-    /// can't be sent leaves the call to fail on its own time limit.
+    /// can't be sent leaves the call to fail on its own time limit, telling
+    /// the agent the hand-off was not made: a tab opened for it is closed
+    /// again, sending nothing ([`SessionEvent::HandOffCancelled`]).
     fn answer_agent_hand_off(&mut self, id: &str, answer: &Answer, cx: &mut Context<Self>) {
         let command = agent_hand_off::answer_command(id, answer);
         #[cfg(test)]
-        self.hand_off.answers.push(command.clone());
-        self.run_extension_command(command, cx, |result, _| {
-            if let Err(error) = result {
-                eprintln!("polymate: could not answer the agent's hand-off: {error}");
+        {
+            self.hand_off.answers.push(command.clone());
+            if !self.hand_off.answers_sent {
+                return;
+            }
+        }
+        let opened = matches!(answer, Answer::Opened { .. });
+        let (this, id) = (cx.weak_entity(), id.to_string());
+        self.run_extension_command(command, cx, move |result, cx| {
+            let Err(error) = result else {
+                return;
+            };
+            eprintln!("polymate: could not answer the agent's hand-off: {error}");
+            if opened {
+                // Not from inside this tab's update, which may still run.
+                cx.defer(move |cx| {
+                    let _ = this.update(cx, |_, cx| {
+                        cx.emit(SessionEvent::HandOffCancelled { id });
+                    });
+                });
             }
         });
+    }
+
+    /// Whether this tab was session `parent`'s agent hand-off `id`, still
+    /// owing its result: if so it owes nothing any more, and its closing
+    /// sends nothing.
+    pub fn drop_agent_hand_off(&mut self, parent: EntityId, id: &str) -> bool {
+        let dropped = self.hand_off.drop_agent(parent, id);
+        if dropped {
+            self.hand_off_parent = None;
+        }
+        dropped
+    }
+
+    /// Tests: this tab's answers to its agent's hand-off calls go to its
+    /// backend, where they fail without one.
+    #[cfg(test)]
+    pub(crate) fn send_hand_off_answers_for_test(&mut self) {
+        self.hand_off.answers_sent = true;
     }
 
     /// A turn ended (`aborted`: stopped): the first one of a tab a hand-off
@@ -1094,7 +1157,6 @@ mod tests {
                     id: id.into(),
                     text: "Review the tests".into(),
                 },
-                deadline: None,
             })
         };
         assert_eq!(
@@ -1380,14 +1442,17 @@ mod tests {
             SessionView::new(std::env::temp_dir(), None, window, cx, false)
         });
         let asked = Rc::new(Cell::new(0));
+        let cancelled: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
         cx.update(|_, cx| {
-            let asked = asked.clone();
-            cx.subscribe(&view, move |_, event: &SessionEvent, _| {
-                if let SessionEvent::AgentHandOff { task, .. } = event {
-                    assert!(["h2", "h5"].contains(&task.id.as_str()), "{}", task.id);
+            let (asked, cancelled) = (asked.clone(), cancelled.clone());
+            cx.subscribe(&view, move |_, event: &SessionEvent, _| match event {
+                SessionEvent::AgentHandOff { task, .. } => {
+                    assert_eq!(task.id, "h2");
                     assert_eq!(task.text, "Fix the parser");
                     asked.set(asked.get() + 1);
                 }
+                SessionEvent::HandOffCancelled { id } => cancelled.borrow_mut().push(id.clone()),
+                _ => {}
             })
             .detach();
         });
@@ -1426,30 +1491,43 @@ mod tests {
         });
         assert_eq!(asked.get(), 1, "one tab per call");
 
-        // A request the app takes after its call stopped waiting opens
-        // nothing: the agent was told the app was not reachable.
+        // A call that gave up waiting asks the window to close the tab it
+        // opened for it (an unknown id too: the window finds none), and a
+        // request seen after its cancel asks for nothing.
         view.update(cx, |view, cx| {
-            let mut late = hand_off_asked("c4", "h4");
-            late["partialResult"]["details"]["handoff"]["deadline"] = json!(1_000);
-            view.hand_off_tool_asked(&late, cx);
-            let reason = language::text(cx, "session.hand_off.too_late")
-                .replace("{engine}", &engine_name(Claude, cx));
+            let gave_up = |call: &str, id: &str| {
+                let mut event = hand_off_asked(call, id);
+                event["partialResult"]["details"]["handoff"]["status"] = json!("cancelled");
+                event
+            };
+            view.hand_off_tool_asked(&gave_up("c2", "h2"), cx);
+            view.hand_off_tool_asked(&gave_up("c4", "h4"), cx);
+            view.hand_off_tool_asked(&hand_off_asked("c4", "h4"), cx);
             assert_eq!(
-                view.hand_off_answers_for_test().last(),
-                Some(&agent_hand_off::answer_command(
-                    "h4",
-                    &Answer::Refused {
-                        reason: reason.clone()
-                    }
-                ))
+                view.hand_off_answers_for_test().len(),
+                1,
+                "nothing answered"
             );
-            assert_eq!(view.notices_for_test().last(), Some(&reason));
-            // In time, it asks for the tab.
-            let mut early = hand_off_asked("c5", "h5");
-            early["partialResult"]["details"]["handoff"]["deadline"] = json!(u64::MAX);
-            view.hand_off_tool_asked(&early, cx);
         });
-        assert_eq!(asked.get(), 2, "only the one in time");
+        assert_eq!(asked.get(), 1, "nothing asked after its cancel");
+        assert_eq!(
+            *cancelled.borrow(),
+            vec!["h2".to_string(), "h4".to_string()]
+        );
+
+        // An opened tab whose answer can't reach the call is closed again:
+        // the call tells the agent the hand-off was not made. A refusal
+        // that can't be sent opened nothing to close.
+        view.update(cx, |view, cx| {
+            view.send_hand_off_answers_for_test();
+            view.agent_hand_off_opened("h5", Gentle, "Fix the parser", cx);
+            view.refuse_agent_hand_off("h6", "no".into(), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            *cancelled.borrow(),
+            vec!["h2".to_string(), "h4".to_string(), "h5".to_string()]
+        );
 
         view.update(cx, |view, cx| {
             view.report_hand_off_to(cx.weak_entity(), Some("h0".into()), None);
@@ -1465,7 +1543,7 @@ mod tests {
                 ))
             );
         });
-        assert_eq!(asked.get(), 2, "a hand-off's tab hands nothing off");
+        assert_eq!(asked.get(), 1, "a hand-off's tab hands nothing off");
     }
 
     /// A hand-off's tab whose first turn ends without an answer (stopped,
@@ -1870,7 +1948,6 @@ mod tests {
                 "session.hand_off.agent_sent",
                 "session.hand_off.disabled",
                 "session.hand_off.child_refused",
-                "session.hand_off.too_late",
             ] {
                 assert!(catalog.text(code, key).contains("{engine}"), "{code} {key}");
             }

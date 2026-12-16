@@ -7,7 +7,9 @@
 //!
 //! The agent hands off the same way (`session::agent_hand_off`), with at
 //! most `MAX_PENDING` of its hand-offs waiting per tab; its call waits for
-//! the window's answer (opened, with the tab's title, or refused).
+//! the window's answer (opened, with the tab's title, or refused). A call
+//! that gave up waiting, or that the answer could not reach, has the tab
+//! opened for it closed again ([`Workspace::cancel_agent_hand_off`]).
 
 use super::*;
 use crate::features::session::agent_hand_off::AgentTask;
@@ -154,6 +156,43 @@ impl Workspace {
         session.update(cx, |session, cx| {
             session.agent_hand_off_opened(&id, engine, &tab, cx)
         });
+    }
+
+    /// Session `parent`'s agent hand-off `id` will never hear its tab
+    /// opened: the tab opened for it, if any and still owing its result,
+    /// closes, its agent stopped, sending `parent` nothing. An unknown id
+    /// (refused, already answered) does nothing.
+    pub(super) fn cancel_agent_hand_off(
+        &mut self,
+        parent: EntityId,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.panes.iter().find_map(|(pane, item)| {
+            let session = item.session.as_ref()?;
+            session
+                .update(cx, |session, _| session.drop_agent_hand_off(parent, id))
+                .then_some(*pane)
+        });
+        let Some(pane) = pane else {
+            return;
+        };
+        let at = self.spaces.iter().enumerate().find_map(|(space, entry)| {
+            entry
+                .tabs
+                .iter()
+                .position(|tab| tab.state.contains(&pane))
+                .map(|index| (space, index))
+        });
+        let Some((space, index)) = at else {
+            return;
+        };
+        if self.spaces[space].tabs[index].state.len() == 1 {
+            self.close_tab_now_in_space(space, index, window, cx);
+        } else {
+            self.close_panes_now_in_tab(space, index, &[pane], window, cx);
+        }
     }
 
     /// How many of session `parent`'s agent hand-offs open tabs still owe
@@ -396,6 +435,71 @@ mod tests {
             ws.on_session_event(from, &session, &hand_off("five"), window, cx);
             assert_eq!(ws.space().unwrap().tabs.len(), 5);
             assert_eq!(ws.agent_hand_offs_pending(parent, cx), 3);
+        });
+    }
+
+    /// An agent's hand-off whose call gave up waiting, or whose answer
+    /// could not reach it, closes the tab opened for it: its agent stops,
+    /// the tab it came from hears nothing, and its slot is free. An
+    /// unknown id, or one whose tab is the user's own hand-off, closes
+    /// nothing.
+    #[gpui::test]
+    fn a_cancelled_agent_hand_off_closes_its_tab_and_sends_nothing(cx: &mut TestAppContext) {
+        use crate::features::session::agent_hand_off::AgentTask;
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            ws.new_agent_tab_on(pi_rpc::Engine::Claude, window, cx);
+            let from = ws.focused_pane().unwrap();
+            let session = ws.panes[&from].session.clone().unwrap();
+            let parent = session.entity_id();
+            let hand_off = |task: &str| SessionEvent::AgentHandOff {
+                engine: pi_rpc::Engine::Gentle,
+                task: AgentTask {
+                    id: format!("handoff-{task}"),
+                    text: task.into(),
+                },
+            };
+            let cancel = |task: &str| SessionEvent::HandOffCancelled {
+                id: format!("handoff-{task}"),
+            };
+            ws.on_session_event(from, &session, &hand_off("one"), window, cx);
+            ws.on_session_event(from, &session, &hand_off("two"), window, cx);
+            let user = SessionEvent::HandOff {
+                engine: pi_rpc::Engine::Gentle,
+                prompt: "Review".into(),
+            };
+            ws.on_session_event(from, &session, &user, window, cx);
+            assert_eq!(ws.space().unwrap().tabs.len(), 4);
+            assert_eq!(ws.agent_hand_offs_pending(parent, cx), 2);
+            let one_pane = ws.space().unwrap().tabs[1].focused().unwrap();
+
+            ws.on_session_event(from, &session, &cancel("unknown"), window, cx);
+            assert_eq!(ws.space().unwrap().tabs.len(), 4, "an unknown id");
+
+            ws.on_session_event(from, &session, &cancel("one"), window, cx);
+            let tabs = &ws.space().unwrap().tabs;
+            assert_eq!(tabs.len(), 3);
+            assert!(!ws.panes.contains_key(&one_pane), "its pane is gone");
+            assert_eq!(ws.agent_hand_offs_pending(parent, cx), 1, "its slot freed");
+            assert!(
+                session.read(cx).hand_off_inbox().is_empty(),
+                "the parent hears nothing"
+            );
+            ws.on_session_event(from, &session, &cancel("one"), window, cx);
+            assert_eq!(ws.space().unwrap().tabs.len(), 3, "once");
+
+            // Another tab's cancel never closes this one's hand-offs.
+            let user_pane = ws.space().unwrap().tabs[2].focused().unwrap();
+            let user_child = ws.panes[&user_pane].session.clone().unwrap();
+            ws.on_session_event(user_pane, &user_child, &cancel("two"), window, cx);
+            assert_eq!(ws.space().unwrap().tabs.len(), 3, "not its hand-off");
+            ws.on_session_event(from, &session, &cancel("two"), window, cx);
+            assert_eq!(ws.space().unwrap().tabs.len(), 2);
+            assert_eq!(ws.agent_hand_offs_pending(parent, cx), 0);
+            assert!(session.read(cx).hand_off_inbox().is_empty());
         });
     }
 

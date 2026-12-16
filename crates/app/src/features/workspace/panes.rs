@@ -476,6 +476,9 @@ impl Workspace {
             SessionEvent::HandOffResult { parent, message } => {
                 self.deliver_hand_off(*parent, message.clone(), cx)
             }
+            SessionEvent::HandOffCancelled { id } => {
+                self.cancel_agent_hand_off(session.entity_id(), id, window, cx)
+            }
         }
     }
 
@@ -2099,7 +2102,7 @@ impl Workspace {
         }
     }
 
-    fn close_panes_now_in_tab(
+    pub(super) fn close_panes_now_in_tab(
         &mut self,
         space: usize,
         index: usize,
@@ -2287,7 +2290,7 @@ impl Workspace {
         self.close_tab_now_in_space(self.current, index, window, cx);
     }
 
-    fn close_tab_now_in_space(
+    pub(super) fn close_tab_now_in_space(
         &mut self,
         space: usize,
         index: usize,

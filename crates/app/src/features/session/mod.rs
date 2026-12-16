@@ -184,6 +184,14 @@ pub enum SessionEvent {
         parent: EntityId,
         message: String,
     },
+    /// The agent's hand-off `id` will never hear its tab opened: its call
+    /// gave up waiting, or the answer could not reach it. The window closes
+    /// the tab it opened for it under this one, if that tab still owes its
+    /// result, stopping its agent and sending nothing; an unknown id does
+    /// nothing.
+    HandOffCancelled {
+        id: String,
+    },
 }
 
 /// What the window reads from a tab, to emit [`SessionEvent::ChromeChanged`]
