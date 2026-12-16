@@ -39,6 +39,20 @@ pub const TOOL: &str = gentle_core::claude_code::GENUI_TOOL;
 pub const DESIGN_TOOL: &str = gentle_core::claude_code::DESIGN_TOOL;
 pub const DESIGN_COMMENTS_TOOL: &str = gentle_core::claude_code::DESIGN_COMMENTS_TOOL;
 
+/// The extension's `polymate_handoff` as Claude Code names it: served only
+/// to a tab whose user let the agent hand tasks off ([`HANDOFF_ENV`]), so
+/// allowing it without a prompt allows nothing to any other tab.
+pub const HANDOFF_TOOL: &str = "mcp__polymate__handoff";
+
+/// `1` when the user lets the tab's agent hand tasks off to another agent
+/// (Configuration › Agent UI); the extension registers its hand-off tool
+/// only then. Never set for a tab a hand-off opened.
+pub const HANDOFF_ENV: &str = "POLYMATE_HANDOFF";
+
+/// The user's rule for when to hand off, which the tool's description
+/// carries.
+pub const HANDOFF_WHEN_ENV: &str = "POLYMATE_HANDOFF_WHEN";
+
 /// Where the server finds Gentle Shell's design extension
 /// (`extensions/gentle-design.ts` in its npm package), when it is installed.
 pub const DESIGN_ENV: &str = "POLYMATE_GENTLE_DESIGN";
@@ -202,9 +216,11 @@ pub fn launch(
     };
     let prompt_path = dir.join(format!("gentle-ui-prompt-{policy}{app}.md"));
     write_atomic(&prompt_path, &said)?;
+    // The hand-off tool too: the extension serves it only to a tab whose
+    // user turned the hand-off on (their consent), so nothing else has it.
     let allowed = match design {
-        Some(_) => format!("{TOOL},{DESIGN_TOOL},{DESIGN_COMMENTS_TOOL}"),
-        None => TOOL.to_string(),
+        Some(_) => format!("{TOOL},{HANDOFF_TOOL},{DESIGN_TOOL},{DESIGN_COMMENTS_TOOL}"),
+        None => format!("{TOOL},{HANDOFF_TOOL}"),
     };
     let args = vec![
         "--mcp-config".into(),
@@ -527,7 +543,8 @@ mod tests {
         // Nothing of the tab's is in the config: no environment, port or token.
         assert_eq!(entry.get("env"), None);
         assert!(!text.contains(&channel.token) && !text.contains("POLYMATE_GENUI"));
-        assert_eq!(&args[2..4], ["--allowedTools", TOOL]);
+        assert_eq!(args[2], "--allowedTools");
+        assert_eq!(args[3], format!("{TOOL},{HANDOFF_TOOL}"));
         assert_eq!(args[4], "--append-system-prompt-file");
         assert_eq!(std::fs::read_to_string(&args[5]).unwrap(), prompt("asked"));
         // The command line has no line break, JSON or token for `claude.cmd`.
@@ -639,7 +656,7 @@ mod tests {
             &tab.args[2..4],
             [
                 "--allowedTools",
-                &format!("{TOOL},{DESIGN_TOOL},{DESIGN_COMMENTS_TOOL}")
+                &format!("{TOOL},{HANDOFF_TOOL},{DESIGN_TOOL},{DESIGN_COMMENTS_TOOL}")
             ]
         );
         assert_eq!(env_of(&tab, DESIGN_ENV), design.to_str());
@@ -647,7 +664,10 @@ mod tests {
         // The config stays the same for every tab.
         let plain = launch(&server, &channel, "asked", Path::new("project"), None, None).unwrap();
         assert_eq!(plain.args[1], tab.args[1]);
-        assert_eq!(&plain.args[2..4], ["--allowedTools", TOOL]);
+        assert_eq!(
+            &plain.args[2..4],
+            ["--allowedTools", &format!("{TOOL},{HANDOFF_TOOL}")]
+        );
         assert_eq!(env_of(&plain, DESIGN_ENV), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1079,6 +1099,117 @@ export default function gentleDesign(pi: Pi, deps: { env?: Record<string, string
 
         drop(stdin);
         let _ = server.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The hand-off tool is served only to a tab the app lets hand off
+    /// (`POLYMATE_HANDOFF=1`), its description carries the user's rule for
+    /// when, and a call returns at once: submitted, with the request in
+    /// `_meta.polymate.details.handoff` for the app.
+    #[test]
+    fn the_handoff_tool_is_served_only_when_the_tab_may_hand_off() {
+        use std::process::{Command, Stdio};
+
+        let Some(node) = node() else {
+            eprintln!("skipped: Node.js 22.6+ is not on PATH");
+            return;
+        };
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/src/features/genui");
+        let dir = scratch("handoff");
+        for file in ["gentle-ui-mcp.mjs", "gentle-ui.ts"] {
+            std::fs::copy(source.join(file), dir.join(file)).unwrap();
+        }
+        let channel = Channel::open().unwrap();
+        let tab = launch(
+            &Server {
+                node,
+                adapter: dir.join("gentle-ui-mcp.mjs"),
+                extension: dir.join("gentle-ui.ts"),
+            },
+            &channel,
+            "proactive",
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+            None,
+            None,
+        )
+        .unwrap();
+        // Allowed without a prompt: only a tab whose user turned the
+        // hand-off on has the tool at all.
+        assert!(tab.args[3].split(',').any(|tool| tool == HANDOFF_TOOL));
+        let config: Value =
+            serde_json::from_str(&std::fs::read_to_string(&tab.args[1]).unwrap()).unwrap();
+        let entry = config["mcpServers"][SERVER].clone();
+        let run = |extra: &[(&str, &str)]| {
+            let mut server = Command::new(entry["command"].as_str().unwrap())
+                .args(
+                    entry["args"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|arg| arg.as_str().unwrap()),
+                )
+                .envs(tab.env.iter().map(|(key, value)| (key, value)))
+                .env_remove(HANDOFF_ENV)
+                .env_remove(HANDOFF_WHEN_ENV)
+                .envs(extra.iter().copied())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut stdin = server.stdin.take().unwrap();
+            let mut stdout = BufReader::new(server.stdout.take().unwrap());
+            let mut call = |request: Value| {
+                writeln!(stdin, "{request}").unwrap();
+                let mut line = String::new();
+                stdout.read_line(&mut line).unwrap();
+                serde_json::from_str::<Value>(&line).unwrap()
+            };
+            let listed = call(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+            let handoff = listed["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == "handoff")
+                .cloned();
+            let called = handoff.as_ref().map(|_| {
+                call(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "handoff",
+                    "arguments": {"agent": "gentle", "task": "Goal: fix the parser. Files: src/parse.rs"}}}))
+            });
+            drop(stdin);
+            let _ = server.wait();
+            (handoff, called)
+        };
+
+        let (absent, _) = run(&[]);
+        assert_eq!(absent, None, "not served without the user's consent");
+        let (absent, _) = run(&[(HANDOFF_ENV, "0")]);
+        assert_eq!(absent, None);
+
+        let rule = "Only when the task touches the database";
+        let (tool, called) = run(&[(HANDOFF_ENV, "1"), (HANDOFF_WHEN_ENV, rule)]);
+        let tool = tool.expect("served with POLYMATE_HANDOFF=1");
+        let description = tool["description"].as_str().unwrap();
+        assert!(description.contains(rule), "{description}");
+        assert!(!description.contains("polymate_handoff"), "{description}");
+        let required = &tool["inputSchema"]["required"];
+        assert_eq!(required, &json!(["agent", "task"]));
+        let result = &called.unwrap()["result"];
+        assert_ne!(result["isError"], true, "{result}");
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("later") && text.contains("new message"),
+            "{text}"
+        );
+        let handoff = &result["_meta"]["polymate"]["details"]["handoff"];
+        assert_eq!(handoff["agent"], "gentle");
+        assert_eq!(handoff["task"], "Goal: fix the parser. Files: src/parse.rs");
+        assert_eq!(handoff["status"], "submitted");
+        assert!(
+            handoff["id"].as_str().is_some_and(|id| !id.is_empty()),
+            "{handoff}"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

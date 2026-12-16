@@ -16,6 +16,10 @@
 //                         (extensions/gentle-design.ts in its npm package):
 //                         served too, as `design` and `design_comments`
 //   GENTLE_DESIGN_OPEN_BROWSER  0: the app shows the canvas, not the browser
+//   POLYMATE_HANDOFF      1: the user lets this tab's agent hand tasks off;
+//                         the extension then registers `polymate_handoff`,
+//                         served as `handoff`
+//   POLYMATE_HANDOFF_WHEN the user's rule for when, in its description
 //
 // Results carry the surface in `_meta.polymate.details`: Claude Code hands
 // `_meta` to the app (stream-json `tool_use_result`) without showing it to
@@ -94,12 +98,12 @@ nodeModule.register(shimUrl(hooks));
 // `/design`), so the model never looks for a tool or command it does not
 // have. The app keys panels and the canvas by `details`, untouched.
 const TOOL = "gentle_ui";
-const SERVED_AS = { gentle_ui: "ui", gentle_design: "design", gentle_design_comments: "design_comments" };
+const SERVED_AS = { gentle_ui: "ui", gentle_design: "design", gentle_design_comments: "design_comments", polymate_handoff: "handoff" };
 const shown = (name) => `mcp__polymate__${SERVED_AS[name]}`;
 const forModel = (text) =>
 	typeof text === "string"
 		? text
-				.replace(/\b(gentle_ui|gentle_design_comments|gentle_design)\b/g, (name) => shown(name))
+				.replace(/\b(gentle_ui|gentle_design_comments|gentle_design|polymate_handoff)\b/g, (name) => shown(name))
 				.replace(/\/gentle:design\b/g, "/design")
 				.replace(/(?<![\w-])gentle-design\b/g, "design")
 				.replaceAll("the Gentle Shell desktop app", "the polymate desktop app")
