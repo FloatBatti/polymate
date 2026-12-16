@@ -1349,6 +1349,7 @@
   "session.hand_off.ended_closed": "La derivación terminó sin respuesta: su pestaña se cerró antes de que respondiera.",
   "session.hand_off.ended_exited": "La derivación terminó sin respuesta: su agente se detuvo antes de responder.",
   "session.hand_off.ended_not_started": "La derivación terminó sin respuesta: su agente no pudo iniciarse.",
+  "session.hand_off.task_dropped": "Esta derivación terminó, así que su tarea no se ejecutó aquí. Reintentar abre esta pestaña vacía.",
   "session.permissions.tooltip": "Modo de permisos:",
   "session.permissions.mode_auto.claude": "Automático",
   "session.permissions.mode_auto_description.claude": "Ejecuta lo que considera de menor riesgo, bloquea lo demás y rara vez pregunta",

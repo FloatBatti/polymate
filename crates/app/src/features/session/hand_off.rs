@@ -937,12 +937,18 @@ impl SessionView {
     /// A tab a hand-off opened, still owing its result, sends the session
     /// it came from how it ended (`ending`), once: its first turn settled,
     /// or its agent exited or could not start first. Its slot under
-    /// `MAX_PENDING` is free afterwards.
+    /// `MAX_PENDING` is free afterwards, and a task it had not sent yet
+    /// never runs: it is dropped (Try again starts the tab empty), and the
+    /// tab says so.
     pub(super) fn hand_off_ended(&mut self, ending: Ending, cx: &mut Context<Self>) {
         let Some(parent) = self.hand_off.settled() else {
             return;
         };
         self.hand_off_parent = None;
+        if self.backend.pending_prompt.take().is_some() {
+            let note = language::text(cx, "session.hand_off.task_dropped");
+            self.note(note, cx);
+        }
         let message = self.hand_off_result(ending, cx);
         cx.emit(SessionEvent::HandOffResult { parent, message });
     }
@@ -1782,7 +1788,9 @@ mod tests {
 
     /// A hand-off's tab whose agent exits, or can't start, before its
     /// first turn settled tells the tab it came from why, once, and frees
-    /// its slot; one that already answered says nothing more.
+    /// its slot; one that already answered says nothing more. Having told
+    /// it so, the tab never runs the task (its Try again starts it empty),
+    /// and says so in the tab.
     #[gpui::test]
     fn a_hand_off_whose_agent_is_gone_says_so_once(cx: &mut gpui::TestAppContext) {
         use gpui_kit::AppContext as _;
@@ -1832,6 +1840,11 @@ mod tests {
         assert!(sent.borrow()[0].contains(&text), "{:?}", sent.borrow()[0]);
         assert!(sent.borrow()[0].contains("id=\"handoff-1-x\""));
         assert!(!exited.read_with(cx, |child, _| child.agent_hand_off_pending_for(parent_id)));
+        let dropped = why("session.hand_off.task_dropped", cx);
+        exited.read_with(cx, |child, _| {
+            assert_eq!(child.pending_prompt_for_test(), None, "the task never runs");
+            assert_eq!(child.notices_for_test(), vec![dropped.clone()], "said once");
+        });
 
         // Its agent could not start.
         let failed = child(cx);
@@ -1844,6 +1857,14 @@ mod tests {
         let text = why("session.hand_off.ended_not_started", cx);
         assert!(sent.borrow()[1].contains(&text), "{:?}", sent.borrow()[1]);
         assert!(!failed.read_with(cx, |child, _| child.agent_hand_off_pending_for(parent_id)));
+        failed.read_with(cx, |child, _| {
+            assert_eq!(
+                child.pending_prompt_for_test(),
+                None,
+                "Try again starts it empty"
+            );
+            assert_eq!(child.notices_for_test(), vec![dropped.clone()]);
+        });
 
         // One that already answered says nothing more when its agent exits.
         let answered = child(cx);
@@ -1853,6 +1874,7 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(sent.borrow().len(), 2);
+        answered.read_with(cx, |child, _| assert!(child.notices_for_test().is_empty()));
     }
 
     /// A hand-off's tab is never looser than its parent, nor than its own
@@ -2113,6 +2135,7 @@ mod tests {
                 "session.hand_off.ended_closed",
                 "session.hand_off.ended_exited",
                 "session.hand_off.ended_not_started",
+                "session.hand_off.task_dropped",
                 "session.builtins.derivar",
                 "settings.agents.hand_off.section",
                 "settings.agents.hand_off.saved",
