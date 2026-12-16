@@ -349,9 +349,10 @@ impl Workspace {
                 let mut ids = Vec::new();
                 let mut active_tab = 0;
                 for (i, tab) in space.tabs.iter().enumerate() {
-                    if let Some(saved) =
+                    if let Some(mut saved) =
                         saved_tab(tab, self.tab_stamps(tab.id), |id| self.saved_pane(id, cx))
                     {
+                        saved.fork = self.fork_tabs.contains(&tab.id);
                         if i <= space.active {
                             active_tab = tabs.len();
                         }
@@ -513,6 +514,7 @@ fn saved_tab(
         pinned: tab.pinned,
         layout: tree.filter_map(&mut |id| pane(*id))?,
         focused: kept.iter().position(|id| *id == focused).unwrap_or(0),
+        fork: false,
     })
 }
 
@@ -558,6 +560,7 @@ mod tests {
                 },
                 pinned,
                 focused: 1,
+                fork: false,
             })),
         }
     }

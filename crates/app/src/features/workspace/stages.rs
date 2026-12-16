@@ -1655,6 +1655,8 @@ mod tests {
                     tab_stamps: HashMap::new(),
                     last_stamp: 0,
                     tab_lineage: HashMap::new(),
+                    pane_homes: HashMap::new(),
+                    fork_tabs: Default::default(),
                     overlay: None,
                     floating_terminal: None,
                     web_shown: Default::default(),

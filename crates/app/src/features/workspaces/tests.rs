@@ -54,6 +54,7 @@ fn sample() -> SavedState {
                     layout: PaneTree::Leaf(agent.clone()),
                     pinned: true,
                     focused: 0,
+                    fork: false,
                 }],
                 active_tab: 0,
                 last_active: 10,
@@ -80,6 +81,7 @@ fn sample() -> SavedState {
                         }),
                     },
                     focused: 2,
+                    fork: false,
                 }],
                 active_tab: 0,
                 last_active: 20,
@@ -303,6 +305,20 @@ fn unknown_pane_kinds_drop_only_those_panes() {
     assert_eq!(tab.focused, 0);
     assert!(!dir.join("workspaces.json.unreadable").exists());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A fork tab is saved as one, and a file from before forks were marked
+/// reads as not one.
+#[test]
+fn a_fork_is_saved_as_one() {
+    let mut state = sample();
+    state.workspaces[0].tabs[0].fork = true;
+    let json = serde_json::to_value(&state).unwrap();
+    assert_eq!(json["workspaces"][0]["tabs"][0]["fork"], true);
+    assert!(json["workspaces"][1]["tabs"][0].get("fork").is_none());
+    let back: SavedState = serde_json::from_value(json).unwrap();
+    assert!(back.workspaces[0].tabs[0].fork);
+    assert!(!back.workspaces[1].tabs[0].fork);
 }
 
 /// Dropping an unreadable tab keeps every other tab's `parent` on the tab

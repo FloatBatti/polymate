@@ -359,6 +359,7 @@ mod tests {
                 layout,
                 pinned: false,
                 focused: 0,
+                fork: false,
             })),
         }
     }

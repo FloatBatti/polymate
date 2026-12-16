@@ -1018,6 +1018,7 @@ mod tests {
                 layout,
                 pinned: false,
                 focused,
+                fork: false,
             })),
         };
         let split = || PaneTree::Split {

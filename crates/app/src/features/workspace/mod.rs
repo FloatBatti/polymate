@@ -738,6 +738,14 @@ pub struct Workspace {
     /// The parent each tab had when last looked at, by tab id: a tab whose
     /// parent closed goes to that one's parent ([`tab_order`]).
     tab_lineage: HashMap<usize, Option<usize>>,
+    /// The tab each pane was the tab of before that tab was dropped into
+    /// another tab's split, by pane: its forks stay under the split while
+    /// it lasts, and the pane gets that tab back (its id, parent and forks)
+    /// when it leaves the split ([`tab_order`]).
+    pane_homes: HashMap<PaneId, usize>,
+    /// Tabs opened as forks of another tab: marked as such for good, even
+    /// once the tab they came from closed.
+    fork_tabs: std::collections::HashSet<usize>,
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -874,6 +882,8 @@ impl Workspace {
             tab_stamps: HashMap::new(),
             last_stamp: 0,
             tab_lineage: HashMap::new(),
+            pane_homes: HashMap::new(),
+            fork_tabs: Default::default(),
             overlay: None,
             floating_terminal: None,
             web_shown: Default::default(),
@@ -974,6 +984,12 @@ impl Workspace {
             {
                 tab.parent = parent;
             }
+            this.fork_tabs.extend(tabs.iter().filter_map(|tab| {
+                tab.state
+                    .unbuilt()
+                    .is_some_and(|saved| saved.fork || saved.parent.is_some())
+                    .then_some(tab.id)
+            }));
             let space = &mut this.spaces[index];
             space.active = active.min(tabs.len().saturating_sub(1));
             space.tabs = tabs;

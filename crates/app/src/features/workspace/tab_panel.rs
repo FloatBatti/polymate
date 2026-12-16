@@ -1023,6 +1023,7 @@ pub(super) mod tests {
                 }),
                 pinned,
                 focused: 0,
+                fork: false,
             })),
         }
     }
@@ -1463,6 +1464,8 @@ pub(super) mod tests {
                         tab_stamps: HashMap::new(),
                         last_stamp: 0,
                         tab_lineage: HashMap::new(),
+                        pane_homes: HashMap::new(),
+                        fork_tabs: Default::default(),
                         overlay: None,
                         floating_terminal: None,
                         web_shown: Default::default(),
@@ -1771,6 +1774,7 @@ pub(super) mod tests {
                 }),
                 pinned: false,
                 focused: 0,
+                fork: false,
             })),
         };
         let root = std::env::temp_dir();

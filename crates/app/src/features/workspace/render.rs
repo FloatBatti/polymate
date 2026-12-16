@@ -1238,6 +1238,7 @@ pub(super) mod tests {
                     focused: 0,
                     stamps: Default::default(),
                     parent: None,
+                    fork: false,
                 })),
             })
             .collect();

@@ -1361,6 +1361,8 @@ pub(super) mod tests {
                         tab_stamps: HashMap::new(),
                         last_stamp: 0,
                         tab_lineage: HashMap::new(),
+                        pane_homes: HashMap::new(),
+                        fork_tabs: Default::default(),
                         overlay: None,
                         floating_terminal: None,
                         web_shown: Default::default(),
@@ -1634,6 +1636,7 @@ exec /bin/cat >/dev/null
                         }),
                         pinned: false,
                         focused: 0,
+                        fork: false,
                     })),
                 });
                 cx.notify();
@@ -2455,6 +2458,8 @@ exec /bin/cat >/dev/null
                             tab_stamps: HashMap::new(),
                             last_stamp: 0,
                             tab_lineage: HashMap::new(),
+                            pane_homes: HashMap::new(),
+                            fork_tabs: Default::default(),
                             overlay: None,
                             floating_terminal: None,
                             web_shown: Default::default(),

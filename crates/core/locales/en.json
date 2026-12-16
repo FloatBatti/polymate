@@ -2213,6 +2213,7 @@
   "workspace.menu.profile": "Claude profile",
   "workspace.menu.profile_default": "Default",
   "workspace.menu.rename": "Rename",
+  "workspace.tabs.fork_badge": "fork",
   "workspace.tabs.fork": "Fork",
   "workspace.tabs.fork_failed": "Could not fork the tab:",
   "workspace.tabs.fork_not_saved": "Its conversation isn't saved yet: try again after its first answer.",

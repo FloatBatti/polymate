@@ -17,6 +17,11 @@ pub(super) const FORK_STEP: f32 = 12.;
 /// Forks deeper than this sit no further in.
 pub(super) const FORK_MAX_DEPTH: usize = 4;
 
+/// The label a fork's row carries, after its title.
+pub(super) fn fork_badge(cx: &App) -> Div {
+    ui::chip(language::text(cx, "workspace.tabs.fork_badge"), ui::faint()).flex_none()
+}
+
 /// The extra indent of a tab `depth` forks deep.
 pub(super) fn fork_indent(depth: usize) -> f32 {
     depth.min(FORK_MAX_DEPTH) as f32 * FORK_STEP
@@ -217,6 +222,7 @@ impl Workspace {
                 if tab.shown { ui::fg() } else { ui::muted() },
                 cx,
             ))
+            .when(tab.fork, |d| d.child(fork_badge(cx)))
             .when(tab.pinned, |d| {
                 d.child(Icon::new(IconName::Pin).xsmall().text_color(ui::faint()))
             })
@@ -288,12 +294,17 @@ impl Workspace {
                 .into_iter()
                 .filter_map(|id| {
                     let pane = self.panes.get(&id)?;
+                    let fork = self
+                        .pane_homes
+                        .get(&id)
+                        .is_some_and(|home| self.fork_tabs.contains(home));
                     Some((
                         Some(id),
                         pane.title.clone(),
                         pane.item.kind,
                         pane.running,
                         pane.needs_you,
+                        fork,
                     ))
                 })
                 .collect(),
@@ -301,13 +312,13 @@ impl Workspace {
                 .layout
                 .leaves()
                 .iter()
-                .map(|pane| (None, saved_title(pane, cx), pane.kind, false, false))
+                .map(|pane| (None, saved_title(pane, cx), pane.kind, false, false, false))
                 .collect(),
         };
         items
             .into_iter()
             .enumerate()
-            .map(|(index, (pane, title, kind, running, needs_you))| {
+            .map(|(index, (pane, title, kind, running, needs_you, fork))| {
                 let selected = entry.shown && pane.is_some() && pane == entry.pane;
                 let color = if needs_you {
                     ui::warning()
@@ -339,6 +350,7 @@ impl Workspace {
                             .text_color(ui::fg())
                             .child(title),
                     )
+                    .when(fork, |d| d.child(fork_badge(cx)))
                     .children(expanded_agent_status(
                         running,
                         needs_you,

@@ -347,6 +347,9 @@ impl Workspace {
             // The whole tab closed: it comes back where it sat.
             None => {
                 let id = self.alloc_id();
+                if closed.parent.is_some() {
+                    self.fork_tabs.insert(id);
+                }
                 let parent = closed
                     .parent
                     .filter(|parent| self.spaces[space].tabs.iter().any(|t| t.id == *parent));
@@ -468,6 +471,7 @@ mod tests {
             }),
             pinned: false,
             focused: 0,
+            fork: false,
         };
         let (handle, _) = cx
             .update(|cx| {
@@ -533,6 +537,8 @@ mod tests {
                     tab_stamps: HashMap::new(),
                     last_stamp: 0,
                     tab_lineage: HashMap::new(),
+                    pane_homes: HashMap::new(),
+                    fork_tabs: Default::default(),
                     overlay: None,
                     floating_terminal: None,
                     web_shown: Default::default(),
