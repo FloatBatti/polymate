@@ -1088,6 +1088,7 @@ mod tests {
                 "session.hand_off.no_images",
                 "session.hand_off.child_first",
                 "session.hand_off.task_lead",
+                "session.hand_off.server_old",
                 "session.builtins.derivar",
                 "settings.agents.hand_off.section",
                 "settings.agents.hand_off.saved",

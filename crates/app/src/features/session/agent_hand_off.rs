@@ -135,6 +135,46 @@ pub(crate) fn launch_env(setting: &Setting, child: bool, when: &str) -> Vec<(Str
     vec![(ENV.into(), "1".into()), (WHEN_ENV.into(), when)]
 }
 
+/// How this machine's server words its refusal of a variable it doesn't
+/// let an agent have (`pi_rpc::remote::relay::Launch::parse`).
+const NOT_ALLOWED: &str = " is not a variable an agent may be given";
+
+/// Whether this machine's server refused a launch, for `why`, because it
+/// doesn't know the hand-off variables: one older than the app, or of the
+/// same version but built before them.
+pub(crate) fn refuses_variables(why: &str) -> bool {
+    [ENV, WHEN_ENV]
+        .iter()
+        .any(|name| why.contains(&format!("{name}{NOT_ALLOWED}")))
+}
+
+/// Drop the hand-off variables from a launch's `env`; whether it had any.
+pub(crate) fn without_variables(env: &mut Vec<(String, String)>) -> bool {
+    let before = env.len();
+    env.retain(|(key, _)| key != ENV && key != WHEN_ENV);
+    env.len() != before
+}
+
+/// This machine's server refused the hand-off variables, as last seen in
+/// this run. A tab it already runs restarts without them meanwhile (its
+/// refusal could not be asked again); a new tab still offers them, and
+/// once a server takes them again this is cleared.
+struct ServerRefuses(bool);
+
+impl Global for ServerRefuses {}
+
+/// Whether this machine's server was last seen refusing the hand-off
+/// variables.
+pub(crate) fn server_refuses(cx: &App) -> bool {
+    cx.try_global::<ServerRefuses>()
+        .is_some_and(|refuses| refuses.0)
+}
+
+/// Remember whether this machine's server takes the hand-off variables.
+pub(crate) fn set_server_refuses(refuses: bool, cx: &mut App) {
+    cx.set_global(ServerRefuses(refuses));
+}
+
 /// The task the agent handed off, under the id its call gave it (the
 /// id the result block carries back).
 #[derive(Debug, Clone, PartialEq)]
@@ -211,9 +251,46 @@ mod tests {
 
     use super::{
         AgentTask, Answer, ENV, MAX_PENDING, Request, Setting, WHEN_ENV, answer_command, is_tool,
-        launch_env, request,
+        launch_env, refuses_variables, request, without_variables,
     };
     use pi_rpc::Engine::{Claude, Gentle};
+
+    /// A server that doesn't know the hand-off variables names one of them
+    /// in its refusal: only that refusal is read as such, and the launch
+    /// goes again without them, keeping every other variable.
+    #[test]
+    fn a_server_refusing_the_hand_off_variables_is_told_apart() {
+        assert!(refuses_variables(
+            "POLYMATE_HANDOFF is not a variable an agent may be given"
+        ));
+        assert!(refuses_variables(
+            " POLYMATE_HANDOFF_WHEN is not a variable an agent may be given."
+        ));
+        for other in [
+            "CLAUDE_CONFIG_DIR is not a variable an agent may be given",
+            "POLYMATE_HANDOFFS is not a variable an agent may be given",
+            "a launch's value must be text of up to 4096 bytes",
+            "the folder does not exist: POLYMATE_HANDOFF",
+            "",
+        ] {
+            assert!(!refuses_variables(other), "{other:?}");
+        }
+        let mut env = vec![
+            ("GENTLE_UI_MODE".to_string(), "proactive".to_string()),
+            (ENV.to_string(), "1".to_string()),
+            (WHEN_ENV.to_string(), "Always".to_string()),
+            ("POLYMATE_INSTANCE".to_string(), "/r".to_string()),
+        ];
+        assert!(without_variables(&mut env));
+        assert_eq!(
+            env,
+            vec![
+                ("GENTLE_UI_MODE".to_string(), "proactive".to_string()),
+                ("POLYMATE_INSTANCE".to_string(), "/r".to_string()),
+            ]
+        );
+        assert!(!without_variables(&mut env), "none left to drop");
+    }
 
     /// Off, a tab gets nothing; on, the switch and the user's rule on one
     /// line; a tab a hand-off opened gets nothing either way.

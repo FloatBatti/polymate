@@ -1215,6 +1215,12 @@ impl SessionView {
 /// Start the tab's agent in this machine's server with `launch`, resuming
 /// `resume`, and follow it: its link and records, or why not; `None` once
 /// the tab is gone.
+///
+/// A server that doesn't know the agent's hand-off variables (older than
+/// the app) refuses a launch that has them: the launch goes once more
+/// without them, and the tab says hand-offs wait for the server's restart.
+/// A restart of a session it runs, whose refusal can't be asked again,
+/// goes without them while that server is known to refuse them.
 #[allow(clippy::too_many_arguments)]
 async fn serve_here(
     this: &WeakEntity<SessionView>,
@@ -1226,22 +1232,44 @@ async fn serve_here(
     title: String,
     cx: &mut AsyncWindowContext,
 ) -> Option<anyhow::Result<(Link, async_channel::Receiver<pi_rpc::Incoming>)>> {
-    let asked = this.update(cx, |_, cx| {
-        crate::features::remote::start_here(served.as_deref(), attach, folder, launch, resume, cx)
-    });
-    let started = match asked {
-        Err(_) => return None,
-        Ok(Err(why)) => Err(local_agent_error(ServerTrouble::Down(&why))),
-        Ok(Ok(answer)) => match answer.recv().await {
-            Ok(started) => started.map_err(|why| local_agent_error(ServerTrouble::Refused(&why))),
-            Err(_) => Err(local_agent_error(ServerTrouble::Down(
-                "its connection closed",
-            ))),
-        },
+    use super::agent_hand_off::{
+        refuses_variables, server_refuses, set_server_refuses, without_variables,
     };
+    let mut launch = launch.clone();
+    let restart = served.is_some() && !attach;
+    if restart
+        && this.update(cx, |_, cx| server_refuses(cx)).ok()?
+        && without_variables(&mut launch.env)
+    {
+        say_hand_offs_wait(this, cx);
+    }
+    let offered = launch
+        .env
+        .iter()
+        .any(|(key, _)| key == super::agent_hand_off::ENV);
+    let mut started =
+        ask_to_start(this, served.as_deref(), attach, folder, &launch, resume, cx).await?;
+    if let Err(ServerAnswer::Refused(why)) = &started
+        && refuses_variables(why)
+        && without_variables(&mut launch.env)
+    {
+        this.update(cx, |_, cx| set_server_refuses(true, cx)).ok()?;
+        say_hand_offs_wait(this, cx);
+        started =
+            ask_to_start(this, served.as_deref(), attach, folder, &launch, resume, cx).await?;
+    } else if offered && started.is_ok() {
+        this.update(cx, |_, cx| set_server_refuses(false, cx))
+            .ok()?;
+    }
     let id = match started {
         Ok(id) => id,
-        Err(why) => return Some(Err(anyhow::anyhow!(why))),
+        Err(answer) => {
+            let why = match &answer {
+                ServerAnswer::Down(why) => local_agent_error(ServerTrouble::Down(why)),
+                ServerAnswer::Refused(why) => local_agent_error(ServerTrouble::Refused(why)),
+            };
+            return Some(Err(anyhow::anyhow!(why)));
+        }
     };
     let followed = this.update(cx, |this, cx| {
         this.served = Some(id.clone());
@@ -1263,6 +1291,49 @@ async fn serve_here(
                 .map_err(anyhow::Error::msg),
         ),
     }
+}
+
+/// Why this machine's server started no agent.
+enum ServerAnswer {
+    /// It couldn't be asked, in these words.
+    Down(String),
+    /// It answered no, for this reason.
+    Refused(String),
+}
+
+/// Ask this machine's server to start the tab's agent with `launch` (see
+/// `remote::start_here`): the session's id, or why not; `None` once the
+/// tab is gone.
+async fn ask_to_start(
+    this: &WeakEntity<SessionView>,
+    served: Option<&str>,
+    attach: bool,
+    folder: &str,
+    launch: &pi_rpc::remote::relay::Launch,
+    resume: Option<&str>,
+    cx: &mut AsyncWindowContext,
+) -> Option<Result<String, ServerAnswer>> {
+    let asked = this.update(cx, |_, cx| {
+        crate::features::remote::start_here(served, attach, folder, launch, resume, cx)
+    });
+    Some(match asked {
+        Err(_) => return None,
+        Ok(Err(why)) => Err(ServerAnswer::Down(why)),
+        Ok(Ok(answer)) => match answer.recv().await {
+            Ok(started) => started.map_err(ServerAnswer::Refused),
+            Err(_) => Err(ServerAnswer::Down("its connection closed".into())),
+        },
+    })
+}
+
+/// Tell the tab its agent started without the agent's hand-off, which
+/// this machine's server doesn't know until it restarts on the app's
+/// version.
+fn say_hand_offs_wait(this: &WeakEntity<SessionView>, cx: &mut AsyncWindowContext) {
+    let _ = this.update(cx, |this, cx| {
+        let note = language::text(cx, "session.hand_off.server_old");
+        this.note(note, cx);
+    });
 }
 
 /// What this machine's server is asked to start for a Claude Code tab
