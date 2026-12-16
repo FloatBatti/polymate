@@ -898,8 +898,9 @@ impl SessionView {
         self.answer_agent_hand_off(id, &Answer::Refused { reason }, cx);
     }
 
-    /// Give the agent's hand-off call `id` the app's `answer`. A send that
-    /// fails is only logged: the answer may still have reached the call.
+    /// Give the agent's hand-off call `id` the app's `answer`. With no agent
+    /// to send it to, an opened tab is closed again (the call never hears).
+    /// A send that fails later is only logged: it may have reached the call.
     /// One that did not leaves the call to give up on its own time limit,
     /// and its cancel closes any tab opened for it
     /// ([`SessionEvent::HandOffCancelled`]).
@@ -911,6 +912,20 @@ impl SessionView {
             if !self.hand_off.answers_sent {
                 return;
             }
+        }
+        // With no agent to send to, the answer surely never reaches the
+        // call, which then can't cancel either: close the tab it opened.
+        if self.link().is_none() {
+            if matches!(answer, Answer::Opened { .. }) {
+                let id = id.to_string();
+                let this = cx.entity().downgrade();
+                cx.defer(move |cx| {
+                    let _ = this.update(cx, |_, cx| {
+                        cx.emit(SessionEvent::HandOffCancelled { id });
+                    });
+                });
+            }
+            return;
         }
         self.run_extension_command(command, cx, move |result, _| {
             if let Err(error) = result {
@@ -1621,10 +1636,11 @@ mod tests {
             vec!["h2".to_string(), "h4".to_string()]
         );
 
-        // An "opened" answer whose send failed may still have reached the
-        // call: its tab stays, and only the call's own cancel (on its time
-        // limit or a stop) closes it. Nor does a refusal that can't be
-        // sent close anything.
+        // An "opened" answer that can't even be sent (this tab has no agent
+        // any more, as here) never reached the call, which can't cancel
+        // either: its tab closes. One whose send fails later may have
+        // reached it and stays (the call's own cancel closes it). A
+        // refusal that can't be sent closes nothing.
         view.update(cx, |view, cx| {
             view.send_hand_off_answers_for_test();
             view.agent_hand_off_opened("h5", Gentle, "Fix the parser", cx);
@@ -1633,7 +1649,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             *cancelled.borrow(),
-            vec!["h2".to_string(), "h4".to_string()]
+            vec!["h2".to_string(), "h4".to_string(), "h5".to_string()]
         );
 
         view.update(cx, |view, cx| {
