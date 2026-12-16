@@ -459,6 +459,7 @@ mod tests {
             stamps: Default::default(),
             parent: None,
             layout: PaneTree::Leaf(SavedPane {
+                hand_off_child: false,
                 claude_fork: None,
                 engine: None,
                 claude_transcript: None,
@@ -709,6 +710,7 @@ mod tests {
             ws.panes
                 .insert(3, inert_pane(&root, PaneKind::Terminal, cx));
             let saved = SavedPane {
+                hand_off_child: false,
                 claude_fork: None,
                 engine: None,
                 claude_transcript: None,
@@ -891,6 +893,7 @@ mod tests {
 
     fn saved(kind: PaneKind, cwd: &std::path::Path) -> SavedPane {
         SavedPane {
+            hand_off_child: false,
             claude_fork: None,
             engine: None,
             claude_transcript: None,

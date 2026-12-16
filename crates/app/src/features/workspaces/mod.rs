@@ -57,6 +57,11 @@ pub struct SavedPane {
     /// the same fork again. Its transcript, once it has one, takes over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_fork: Option<ClaudeFork>,
+    /// An agent pane a hand-off opened (`session::hand_off`): it never
+    /// gets the agent's hand-off, restored or forked. The tab it reported
+    /// to is not kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hand_off_child: bool,
 }
 
 /// Where a Claude Code fork goes on from: conversation `session`, up to

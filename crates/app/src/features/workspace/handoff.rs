@@ -384,6 +384,101 @@ mod tests {
         });
     }
 
+    /// A tab a hand-off opened stays one across a restart and in its forks:
+    /// its saved pane says so (a normal tab's saves nothing), the tab
+    /// restored from it never gets the hand-off tool, and neither does a
+    /// menu fork of it, nor the tab a session fork leaves in its place.
+    #[gpui::test]
+    fn a_hand_off_child_stays_one_after_a_restart_and_in_its_forks(cx: &mut TestAppContext) {
+        use crate::features::session::agent_hand_off::{self, Setting};
+        use crate::features::workspace::fork_tab::{ForkSource, Forked};
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            let on = Setting {
+                enabled: true,
+                when: None,
+            };
+            agent_hand_off::set_for_test(on, cx);
+            ws.new_agent_tab_on(pi_rpc::Engine::Claude, window, cx);
+            let from = ws.focused_pane().unwrap();
+            let session = ws.panes[&from].session.clone().unwrap();
+            let hand_off = SessionEvent::HandOff {
+                engine: pi_rpc::Engine::Gentle,
+                prompt: "Review the parser".into(),
+            };
+            ws.on_session_event(from, &session, &hand_off, window, cx);
+            let child_tab = ws.space().unwrap().tabs[1].id;
+            let child_pane = ws.space().unwrap().tabs[1].focused().unwrap();
+            let child = ws.panes[&child_pane].session.clone().unwrap();
+            child.update(cx, |child, _| child.settle_hand_off_for_test());
+
+            let parent = ws.saved_pane(from, cx).unwrap();
+            assert!(!parent.hand_off_child);
+            let json = serde_json::to_value(&parent).unwrap();
+            assert!(json.get("hand_off_child").is_none(), "{json}");
+            let saved = ws.saved_pane(child_pane, cx).unwrap();
+            assert!(saved.hand_off_child, "saved as a hand-off's tab");
+            let json = serde_json::to_value(&saved).unwrap();
+            assert_eq!(json["hand_off_child"], true);
+            let saved: crate::features::workspaces::SavedPane =
+                serde_json::from_value(json).unwrap();
+            let restored = ws.restore_pane_in_space(0, &saved, window, cx).unwrap();
+            let restored = ws.panes[&restored].session.clone().unwrap();
+            assert!(restored.read(cx).is_hand_off_child());
+            assert_eq!(restored.read(cx).hand_off_env(cx), vec![], "no tool");
+            assert_ne!(
+                session.read(cx).hand_off_env(cx),
+                vec![],
+                "the parent has it"
+            );
+
+            // A menu fork of the child tab, from its live pane or as saved.
+            let dir = std::env::temp_dir();
+            let source = ws.fork_source(&ws.space().unwrap().tabs[1], cx);
+            assert_eq!(source, None, "nothing saved yet");
+            let source = ForkSource {
+                engine: pi_rpc::Engine::Gentle,
+                cwd: dir.clone(),
+                file: dir.join("child.jsonl"),
+                title: None,
+                child: true,
+            };
+            ws.open_tab_fork(
+                child_tab,
+                source,
+                None,
+                Forked::Gentle(dir.join("copy.jsonl")),
+                window,
+                cx,
+            );
+            let fork_pane = ws.space().unwrap().tabs.last().unwrap().focused().unwrap();
+            let fork = ws.panes[&fork_pane].session.clone().unwrap();
+            assert!(fork.read(cx).is_hand_off_child());
+            assert_eq!(fork.read(cx).hand_off_env(cx), vec![]);
+            let saved_source = crate::features::workspace::fork_tab::saved_fork_source(
+                &crate::features::workspaces::SavedPane {
+                    session: Some(dir.join("child.jsonl")),
+                    ..saved.clone()
+                },
+            )
+            .unwrap();
+            assert!(saved_source.child, "a saved child forks as one");
+
+            // A session fork keeps the live child in a new tab and resumes
+            // the original conversation in a new pane in its place.
+            ws.activate(1, window, cx);
+            ws.finish_fork(child_pane, &child, dir.join("child.jsonl"), window, cx);
+            let back = ws.space().unwrap().tabs[1].focused().unwrap();
+            assert_ne!(back, child_pane);
+            let back = ws.panes[&back].session.clone().unwrap();
+            assert!(back.read(cx).is_hand_off_child());
+            assert!(child.read(cx).is_hand_off_child());
+        });
+    }
+
     /// The agent's hand-off opens its tab under the agent's tab, in that
     /// tab's workspace, and starts it there, but shows nothing: the
     /// workspace, the tab and the pane the user is on stay as they were.

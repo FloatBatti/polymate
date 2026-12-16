@@ -1628,6 +1628,7 @@ exec /bin/cat >/dev/null
                         stamps: Default::default(),
                         parent: None,
                         layout: PaneTree::Leaf(SavedPane {
+                            hand_off_child: false,
                             claude_fork: None,
                             engine: None,
                             claude_transcript: None,

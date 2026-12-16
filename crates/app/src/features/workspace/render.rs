@@ -1224,6 +1224,7 @@ pub(super) mod tests {
                 parent: None,
                 state: TabState::Unbuilt(Box::new(SavedTab {
                     layout: PaneTree::Leaf(SavedPane {
+                        hand_off_child: false,
                         claude_fork: None,
                         kind: PaneKind::Terminal,
                         cwd: std::env::temp_dir(),

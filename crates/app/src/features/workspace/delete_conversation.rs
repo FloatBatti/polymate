@@ -344,6 +344,7 @@ mod tests {
             engine: Some(engine),
             claude_transcript: claude.then(|| file.to_path_buf()),
             served: None,
+            hand_off_child: false,
             claude_fork: None,
         }
     }

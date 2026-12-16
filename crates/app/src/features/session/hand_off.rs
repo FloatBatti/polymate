@@ -136,6 +136,12 @@ impl HandOff {
         self.child
     }
 
+    /// A hand-off opened the tab this one was restored or forked from: it
+    /// is a hand-off's tab too, owing no result.
+    pub(super) fn mark_child(&mut self) {
+        self.child = true;
+    }
+
     /// Whether this tab is one of `parent`'s agent hand-offs still owing
     /// its result.
     pub(super) fn agent_pending_for(&self, parent: EntityId) -> bool {
@@ -420,6 +426,18 @@ impl SessionView {
             .filter(|task| !task.is_empty())
             .map(|task| gentle_core::text::first_line(task, super::TITLE_CHARS))
             .unwrap_or_else(|| self.title())
+    }
+
+    /// Whether a hand-off opened this tab (or the one it was restored or
+    /// forked from): its agent never hands off.
+    pub fn is_hand_off_child(&self) -> bool {
+        self.hand_off.is_child()
+    }
+
+    /// This tab was restored or forked from one a hand-off opened: it stays
+    /// a hand-off's tab, owing no result to anyone.
+    pub fn mark_hand_off_child(&mut self) {
+        self.hand_off.mark_child();
     }
 
     /// Whether this tab is one of session `parent`'s agent hand-offs still

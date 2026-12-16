@@ -328,6 +328,10 @@ impl Workspace {
                 .as_ref()
                 .and_then(|session| session.read(cx).unsaved_claude_fork())
                 .map(|(session, at)| crate::features::workspaces::ClaudeFork { session, at }),
+            hand_off_child: pane
+                .session
+                .as_ref()
+                .is_some_and(|session| session.read(cx).is_hand_off_child()),
         })
     }
 
@@ -742,6 +746,7 @@ mod tests {
 
     fn pane(kind: PaneKind, folder: &str) -> SavedPane {
         SavedPane {
+            hand_off_child: false,
             claude_fork: None,
             engine: None,
             claude_transcript: None,

@@ -266,8 +266,9 @@ impl Workspace {
     }
 
     /// Keep the forked live process in a new tab, restoring the original
-    /// saved conversation in the old pane's layout.
-    fn finish_fork(
+    /// saved conversation in the old pane's layout. A hand-off's tab stays
+    /// one in both.
+    pub(super) fn finish_fork(
         &mut self,
         id: PaneId,
         session: &Entity<SessionView>,
@@ -283,12 +284,13 @@ impl Workspace {
             return;
         }
         self.reveal_pane(id, window, cx);
-        let (cwd, backend, engine) = {
+        let (cwd, backend, engine, child) = {
             let agent = session.read(cx);
             (
                 agent.cwd().clone(),
                 agent.credential_backend(),
                 agent.engine(),
+                agent.is_hand_off_child(),
             )
         };
         let restored = self.new_agent_pane(cwd, None, Some(original), engine, false, window, cx);
@@ -297,7 +299,12 @@ impl Workspace {
             .get(&restored)
             .and_then(|pane| pane.session.clone())
         {
-            agent.update(cx, |agent, _| agent.set_fork_backend(backend));
+            agent.update(cx, |agent, _| {
+                agent.set_fork_backend(backend);
+                if child {
+                    agent.mark_hand_off_child();
+                }
+            });
         }
         // The tab it was forked from: the fork's tab goes under it.
         let parent = self.tab().map(|tab| tab.id);
@@ -1030,9 +1037,13 @@ impl Workspace {
                     self.new_agent_pane(saved.cwd.clone(), None, resume, engine, false, window, cx);
                 if let Some(session) = self.panes.get(&id).and_then(|p| p.session.clone()) {
                     let (title, served) = (saved.title.clone(), saved.served.clone());
+                    let child = saved.hand_off_child;
                     session.update(cx, |s, _| {
                         s.set_restored_title(title);
                         s.follow_served(served);
+                        if child {
+                            s.mark_hand_off_child();
+                        }
                         if let Some(fork) = fork {
                             s.fork_claude_on_start(fork.session, fork.at);
                         }
@@ -2779,6 +2790,7 @@ mod tests {
                 stamps: Default::default(),
                 parent: None,
                 layout: PaneTree::Leaf(SavedPane {
+                    hand_off_child: false,
                     claude_fork: None,
                     engine: None,
                     claude_transcript: None,
@@ -3262,6 +3274,7 @@ mod tests {
     fn an_agent_tab_keeps_its_engine_when_saved_and_restored(cx: &mut TestAppContext) {
         let root = std::env::temp_dir();
         let pane = |engine| SavedPane {
+            hand_off_child: false,
             claude_fork: None,
             engine,
             claude_transcript: None,
@@ -3445,6 +3458,7 @@ mod tests {
         ));
         assert!(!conversation.exists());
         let saved = SavedPane {
+            hand_off_child: false,
             claude_fork: None,
             engine: Some(pi_rpc::Engine::Gentle),
             claude_transcript: None,
@@ -3475,6 +3489,7 @@ mod tests {
         let conversation = root.join("conversation.jsonl");
         std::fs::write(&conversation, "").unwrap();
         let saved = SavedPane {
+            hand_off_child: false,
             claude_fork: None,
             engine: Some(pi_rpc::Engine::Gentle),
             claude_transcript: None,

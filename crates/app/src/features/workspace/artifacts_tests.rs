@@ -388,6 +388,7 @@ fn the_badge_finds_a_restored_tab_not_shown_yet(cx: &mut TestAppContext) {
         engine: None,
         claude_transcript: None,
         served: None,
+        hand_off_child: false,
         claude_fork: None,
     };
     let id = |pane: &SavedPane| {
