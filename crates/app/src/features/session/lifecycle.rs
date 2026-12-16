@@ -650,7 +650,7 @@ impl SessionView {
                 crate::platform::display::window()
                     == gentle_core::display_server::DisplayServer::Wayland,
             ))
-            .chain(self.hand_off_env(cx))
+            .chain(self.hand_off_launch_env(cx))
             .collect();
         let canvas = self.canvas.clone();
         // The backend chosen when the tab first started: a restart resumes
@@ -1256,6 +1256,8 @@ async fn serve_here(
         && this.update(cx, |_, cx| server_refuses(cx)).ok()?
         && without_variables(&mut launch.env)
     {
+        this.update(cx, |this, _| this.hand_off_launched_without())
+            .ok()?;
         say_hand_offs_wait(this, cx);
     }
     let offered = launch
@@ -1268,7 +1270,11 @@ async fn serve_here(
         && refuses_variables(why)
         && without_variables(&mut launch.env)
     {
-        this.update(cx, |_, cx| set_server_refuses(true, cx)).ok()?;
+        this.update(cx, |this, cx| {
+            this.hand_off_launched_without();
+            set_server_refuses(true, cx);
+        })
+        .ok()?;
         say_hand_offs_wait(this, cx);
         started =
             ask_to_start(this, served.as_deref(), attach, folder, &launch, resume, cx).await?;

@@ -86,6 +86,9 @@ pub(super) struct HandOff {
     mode: Option<PermissionMode>,
     /// That mode was asked of a Gentle Shell backend already.
     mode_asked: bool,
+    /// This tab's agent was launched with the hand-off variables: only then
+    /// are its hand-off requests taken (another tool's are refused).
+    launched_with_tool: bool,
 }
 
 impl HandOff {
@@ -763,12 +766,27 @@ impl SessionView {
         agent_hand_off::launch_env(&setting, child, &when)
     }
 
+    /// The variables this launch gives the agent for its hand-off
+    /// ([`Self::hand_off_env`]), remembered: only a tab launched with them
+    /// takes its agent's hand-off requests.
+    pub(crate) fn hand_off_launch_env(&mut self, cx: &App) -> Vec<(String, String)> {
+        let env = self.hand_off_env(cx);
+        self.hand_off.launched_with_tool = !env.is_empty();
+        env
+    }
+
+    /// The launch went without the hand-off variables after all (its
+    /// server refused them): the tab takes no hand-off request.
+    pub(super) fn hand_off_launched_without(&mut self) {
+        self.hand_off.launched_with_tool = false;
+    }
+
     /// `tool_execution_update`: the agent's running hand-off call asks for
     /// the other agent's tab, once per call; the window opens it and says so
     /// ([`Self::agent_hand_off_opened`]) or refuses it
     /// ([`Self::refuse_agent_hand_off`]), and the call hears which. A tab a
-    /// hand-off opened, or one whose user turned the setting off, refuses
-    /// at once. A call that gave up waiting has the window close the tab it
+    /// hand-off opened, one whose user turned the setting off, or one whose
+    /// agent was not launched with the hand-off tool, refuses at once. A call that gave up waiting has the window close the tab it
     /// opened for it, if any ([`SessionEvent::HandOffCancelled`]). Another
     /// machine's session is that machine's app's to answer.
     pub(super) fn hand_off_tool_asked(&mut self, event: &Value, cx: &mut Context<Self>) {
@@ -789,6 +807,8 @@ impl SessionView {
             Some("session.hand_off.child_refused")
         } else if !agent_hand_off::setting(cx).enabled {
             Some("session.hand_off.disabled")
+        } else if !self.hand_off.launched_with_tool {
+            Some("session.hand_off.not_launched")
         } else {
             None
         };
@@ -1474,6 +1494,10 @@ mod tests {
 
         view.update(cx, |view, cx| {
             agent_hand_off::set_for_test(Setting::default(), cx);
+            assert!(
+                view.hand_off_launch_env(cx).is_empty(),
+                "launched while off"
+            );
             view.hand_off_tool_asked(&hand_off_asked("c1", "h1"), cx);
             let off = language::text(cx, "session.hand_off.disabled")
                 .replace("{engine}", &engine_name(Claude, cx));
@@ -1495,14 +1519,31 @@ mod tests {
                 when: None,
             };
             agent_hand_off::set_for_test(on, cx);
+            // Its agent started without the hand-off variables: a request
+            // from it is not the hand-off tool's, and is refused.
+            view.hand_off_tool_asked(&hand_off_asked("c7", "h7"), cx);
+            let without = language::text(cx, "session.hand_off.not_launched")
+                .replace("{engine}", &engine_name(Claude, cx));
+            assert_eq!(
+                view.hand_off_answers_for_test().last(),
+                Some(&agent_hand_off::answer_command(
+                    "h7",
+                    &Answer::Refused {
+                        reason: without.clone()
+                    }
+                ))
+            );
+            assert_eq!(view.notices_for_test().last(), Some(&without));
+            // Restarted with them: its requests are taken.
+            assert!(!view.hand_off_launch_env(cx).is_empty());
             view.hand_off_tool_asked(&hand_off_asked("c2", "h2"), cx);
             view.hand_off_tool_asked(&hand_off_asked("c2", "h2"), cx);
             assert_eq!(
                 view.notices_for_test().len(),
-                1,
+                2,
                 "not said before it opened"
             );
-            assert_eq!(view.hand_off_answers_for_test().len(), 1, "nor answered");
+            assert_eq!(view.hand_off_answers_for_test().len(), 2, "nor answered");
         });
         assert_eq!(asked.get(), 1, "one tab per call");
 
@@ -1520,7 +1561,7 @@ mod tests {
             view.hand_off_tool_asked(&hand_off_asked("c4", "h4"), cx);
             assert_eq!(
                 view.hand_off_answers_for_test().len(),
-                1,
+                2,
                 "nothing answered"
             );
         });
@@ -2040,6 +2081,7 @@ mod tests {
                 "session.hand_off.agent_sent",
                 "session.hand_off.disabled",
                 "session.hand_off.child_refused",
+                "session.hand_off.not_launched",
             ] {
                 assert!(catalog.text(code, key).contains("{engine}"), "{code} {key}");
             }
