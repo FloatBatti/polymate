@@ -60,6 +60,7 @@ fn drop_unknown_panes(mut state: Value) -> Value {
         // Each saved position's new one, for the tabs that stay.
         let mut moved = vec![None; tabs.len()];
         let mut kept = Vec::with_capacity(tabs.len());
+        let mut pruned = false;
         for (old, mut tab) in std::mem::take(tabs).into_iter().enumerate() {
             let Some((layout, changed)) = tab.get_mut("layout").map(Value::take).and_then(prune)
             else {
@@ -68,6 +69,7 @@ fn drop_unknown_panes(mut state: Value) -> Value {
             tab["layout"] = layout;
             if changed {
                 tab["focused"] = 0.into();
+                pruned = true;
             }
             moved[old] = Some(kept.len());
             kept.push(tab);
@@ -85,6 +87,15 @@ fn drop_unknown_panes(mut state: Value) -> Value {
                             tab.remove("parent");
                         }
                     }
+                }
+            }
+        }
+        // Saved homes name tabs and panes by position: drop them all once
+        // any of those positions moved.
+        if dropped || pruned {
+            for tab in &mut kept {
+                if let Some(tab) = tab.as_object_mut() {
+                    tab.remove("homes");
                 }
             }
         }

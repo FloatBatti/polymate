@@ -368,6 +368,35 @@ fn split_homes_round_trip_and_are_optional() {
 /// Dropping an unreadable tab keeps every other tab's `parent` on the tab
 /// it named: positions after the dropped one shift down, and a tab forked
 /// from the dropped one goes under that one's own parent, else the top.
+/// A workspace that lost a tab or a pane it could not read drops its saved
+/// homes (their positions would name other tabs and panes); another
+/// workspace keeps its own.
+#[test]
+fn dropping_a_pane_drops_the_workspaces_saved_homes() {
+    let dir = std::env::temp_dir().join(format!("gentle-ws-homes-{}", std::process::id()));
+    let path = dir.join("workspaces.json");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut tab = serde_json::to_value(&sample().workspaces[0].tabs[0]).unwrap();
+    tab["homes"] = serde_json::json!([{"leaf": 0, "fork": true, "forks": [1]}]);
+    let mut unknown = serde_json::to_value(&sample().workspaces[0].tabs[0]).unwrap();
+    unknown["layout"]["leaf"]["kind"] = "from_a_newer_build".into();
+    let mut json = serde_json::to_value(sample()).unwrap();
+    json["workspaces"][0]["tabs"] = serde_json::json!([unknown, tab.clone()]);
+    json["workspaces"][1]["tabs"] = serde_json::json!([tab]);
+    std::fs::write(&path, json.to_string()).unwrap();
+    let state = load_from(&path).expect("loads despite the unknown tab");
+    assert!(
+        state.workspaces[0].tabs[0].homes.is_empty(),
+        "positions moved"
+    );
+    assert_eq!(
+        state.workspaces[1].tabs[0].homes.len(),
+        1,
+        "nothing dropped there"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn dropped_tabs_keep_the_saved_parents_on_their_tabs() {
     let dir = std::env::temp_dir().join(format!("gentle-ws-parents-{}", std::process::id()));
