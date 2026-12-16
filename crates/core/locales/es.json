@@ -914,7 +914,7 @@
   "settings.agents.hand_off.section": "Derivación por el agente",
   "settings.agents.hand_off.saved": "Lo siguen las pestañas que se inician o reinician después de un cambio; una pestaña abierta por una derivación nunca deriva. Se guarda en el settings.json de la app (agentHandOff).",
   "settings.agents.hand_off.enabled": "Dejar que el agente derive tareas",
-  "settings.agents.hand_off.enabled_hint": "El agente puede abrir Claude Code o Gentle Shell en una pestaña nueva con una tarea; la respuesta de ese agente vuelve a su pestaña. Como mucho 3 esperan a la vez.",
+  "settings.agents.hand_off.enabled_hint": "El agente puede abrir Claude Code o Gentle Shell en una pestaña nueva con una tarea; la respuesta de ese agente vuelve a su pestaña. Como mucho {} esperan a la vez.",
   "settings.agents.hand_off.warning": "Gasta tokens de ambos agentes sin preguntarte: el trabajo repartido entre agentes puede costar muchas veces lo que una conversación normal.",
   "settings.agents.hand_off.when": "Cuándo derivar",
   "settings.agents.hand_off.when_hint": "Lo que se le indica al agente, con tus palabras.",
