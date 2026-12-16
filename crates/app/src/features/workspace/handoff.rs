@@ -1,8 +1,9 @@
 //! Hand-off to another agent (`session::hand_off`): a tab hands a message
 //! off, and the window opens that engine's agent in a new tab under it, in
 //! the same folder, with the message as its first prompt. When that tab's
-//! first turn ends, its answer goes back to the session it came from, if
-//! that one is still open.
+//! first turn ends, its answer (or why it has none) goes back to the
+//! session it came from, if that one is still open; a tab closed before it
+//! answered tells that session itself (`SessionView::close_agent`).
 //!
 //! The agent hands off the same way (`session::agent_hand_off`), with at
 //! most `MAX_PENDING` of its hand-offs waiting per tab; its call waits for
@@ -56,7 +57,7 @@ impl Workspace {
         let pane = self.new_agent_pane(cwd, Some(prompt), None, engine, false, window, cx);
         let child = self.panes.get(&pane).and_then(|p| p.session.clone());
         if let Some(child) = &child {
-            let parent = session.entity_id();
+            let parent = session.downgrade();
             child.update(cx, |child, cx| {
                 child.report_hand_off_to(parent, agent);
                 // Not shown, so nothing else starts it.

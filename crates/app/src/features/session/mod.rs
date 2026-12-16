@@ -365,6 +365,9 @@ pub struct SessionView {
     /// Hand-off to another agent in a new tab: armed for the next message,
     /// or the session this tab reports back to (see [`hand_off`]).
     hand_off: hand_off::HandOff,
+    /// The tab a hand-off opened this one from, while this one owes it its
+    /// result: told when this tab closes first.
+    hand_off_parent: Option<WeakEntity<SessionView>>,
     active_shell: Option<usize>,
     banner: crate::shared::banner::BannerConfig,
     banner_reveal: f32,
@@ -681,6 +684,7 @@ impl SessionView {
             refine: composer_tools::Refine::Idle,
             handoff: composer_tools::Handoff::None,
             hand_off: Default::default(),
+            hand_off_parent: None,
             active_shell: None,
             credentials_reload: None,
             banner: crate::shared::banner::read_config(&pi_rpc::resolve_homes().config),
@@ -815,6 +819,8 @@ impl SessionView {
     ///
     /// [`UNDO_CLOSE_SECS`]: pi_rpc::remote::relay::UNDO_CLOSE_SECS
     pub fn close_agent(&mut self, cx: &mut App) {
+        // A hand-off's tab that owes its result says it won't come.
+        self.hand_off_closed(cx);
         // The tab leaves Gentle Tower with its close, whatever runs on.
         self.tower.close();
         if self.keep_running {

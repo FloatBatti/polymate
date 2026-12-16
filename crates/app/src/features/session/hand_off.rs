@@ -3,7 +3,10 @@
 //! window opens the other agent in a new tab under this one, in the same
 //! folder, with that message as its first prompt; when that agent's first
 //! turn ends, its answer comes back here as a prompt ([`result_message`]),
-//! once this tab's agent is idle.
+//! once this tab's agent is idle. A first turn that ends without one
+//! (stopped, failed, no text), or a tab closed before it answered, sends
+//! why instead ([`Ending`]), so nobody waits for a result that won't come.
+//! A result titles nothing.
 //!
 //! One level only: a tab a hand-off opened hands nothing off until its own
 //! answer has gone back.
@@ -64,6 +67,12 @@ pub(super) struct HandOff {
     /// What to title the conversation after when its first prompt went out
     /// behind a lead line: the task itself, without its leading `/` or `!`.
     title_text: Option<String>,
+    /// The tab closed: results for it go nowhere.
+    closed: bool,
+    /// How many results of tabs this one handed off to went to its agent.
+    results_sent: usize,
+    /// A result is going to the agent now (it titles nothing).
+    delivering: bool,
 }
 
 impl HandOff {
@@ -164,12 +173,27 @@ impl HandOff {
         Some(request)
     }
 
-    /// A turn of this tab ended: the session its answer goes back to, only
-    /// for the first turn and only when it was not stopped. Either way the
-    /// tab is a normal tab afterwards.
-    pub(super) fn settled(&mut self, aborted: bool) -> Option<EntityId> {
+    /// A turn of this tab ended, or the tab closed: the session it owes its
+    /// result to, only the first time. The tab is a normal tab afterwards.
+    pub(super) fn settled(&mut self) -> Option<EntityId> {
         self.by_agent = false;
-        self.reports_to.take().filter(|_| !aborted)
+        self.reports_to.take()
+    }
+
+    /// Whether the prompt going out, with `sent` messages of the user's
+    /// already in the conversation, may title it: never a result being
+    /// delivered, and only the first message of the user's own (the
+    /// results sent before it don't count).
+    pub(super) fn titles(&self, sent: usize) -> bool {
+        !self.delivering && sent <= self.results_sent
+    }
+
+    /// A result starts (`true`) or ends going to the agent.
+    pub(super) fn delivering(&mut self, on: bool) {
+        self.delivering = on;
+        if on {
+            self.results_sent += 1;
+        }
     }
 
     /// A result arrived: the one to send now when the agent is `idle` and
@@ -200,6 +224,53 @@ pub(super) enum FirstPrompt {
     /// command and the backend runs no slash command from it; the agent may
     /// still act on what it asks.
     Plain(String),
+}
+
+/// How a hand-off's first turn ended, or why it never did.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Ending {
+    /// Its answer, the text it goes back with.
+    Answer(String),
+    /// The turn was stopped.
+    Stopped,
+    /// The turn failed with the agent's error, on one line.
+    Failed(String),
+    /// The turn ended with no text answer.
+    NoAnswer,
+    /// The tab closed before it answered.
+    Closed,
+}
+
+/// The most characters of an agent's error a result quotes.
+const ERROR_CHARS: usize = 300;
+
+/// How the latest turn in `items` ended (`aborted`: stopped): its last
+/// answer, else stopped, failed or no answer. A stopped turn counts as
+/// stopped whatever it wrote.
+pub(super) fn turn_ending(items: &[Item], aborted: bool) -> Ending {
+    if aborted {
+        return Ending::Stopped;
+    }
+    if let Some(answer) = last_answer(items) {
+        return Ending::Answer(answer);
+    }
+    let error = items
+        .iter()
+        .rev()
+        .take_while(|item| !matches!(item, Item::User { .. }))
+        .find_map(|item| match item {
+            Item::Assistant {
+                error: Some(error), ..
+            } => Some(error),
+            _ => None,
+        });
+    match error {
+        Some(error) => {
+            let line = error.split_whitespace().collect::<Vec<_>>().join(" ");
+            Ending::Failed(line.chars().take(ERROR_CHARS).collect())
+        }
+        None => Ending::NoAnswer,
+    }
 }
 
 /// The engine that is not `engine`.
@@ -407,9 +478,10 @@ impl SessionView {
 
     /// This tab was opened by a hand-off from session `parent` (`agent`:
     /// its agent asked for it, with the id its call gave the task): its
-    /// first answer goes back there.
-    pub fn report_hand_off_to(&mut self, parent: EntityId, agent: Option<String>) {
-        self.hand_off.report_to(parent, agent);
+    /// first answer goes back there, or why none will.
+    pub fn report_hand_off_to(&mut self, parent: WeakEntity<SessionView>, agent: Option<String>) {
+        self.hand_off.report_to(parent.entity_id(), agent);
+        self.hand_off_parent = Some(parent);
     }
 
     /// What this tab, just opened by a hand-off, is titled as far as the
@@ -526,17 +598,53 @@ impl SessionView {
     }
 
     /// A turn ended (`aborted`: stopped): the first one of a tab a hand-off
-    /// opened sends its answer back to the session it came from.
+    /// opened sends its answer back to the session it came from, or why it
+    /// has none (stopped, failed, no text answer).
     pub(super) fn hand_off_settled(&mut self, aborted: bool, cx: &mut Context<Self>) {
         // A settle before the first prompt went out is not that turn.
         if self.backend.pending_prompt.is_some() {
             return;
         }
-        let Some(parent) = self.hand_off.settled(aborted) else {
+        let Some(parent) = self.hand_off.settled() else {
             return;
         };
-        let Some(answer) = last_answer(&self.transcript.items) else {
+        self.hand_off_parent = None;
+        let ending = turn_ending(&self.transcript.items, aborted);
+        let message = self.hand_off_result(ending, cx);
+        cx.emit(SessionEvent::HandOffResult { parent, message });
+    }
+
+    /// This tab is closing: results for it go nowhere, and when a hand-off
+    /// opened it and it still owes its result (it never answered, or its
+    /// agent never started), the tab it came from hears it closed.
+    pub(super) fn hand_off_closed(&mut self, cx: &mut App) {
+        self.hand_off.closed = true;
+        let parent = self.hand_off_parent.take();
+        if self.hand_off.settled().is_none() {
             return;
+        }
+        let Some(parent) = parent else {
+            return;
+        };
+        let message = self.hand_off_result(Ending::Closed, cx);
+        // After the close: the window may be updating that tab's pane.
+        cx.defer(move |cx| {
+            let _ = parent.update(cx, |parent, cx| parent.receive_hand_off_result(message, cx));
+        });
+    }
+
+    /// The result this tab sends back for how its first turn ended: the
+    /// answer, or why there is none, in the result block.
+    fn hand_off_result(&self, ending: Ending, cx: &App) -> String {
+        let reason = |key: &'static str| language::text(cx, key);
+        let body = match ending {
+            Ending::Answer(answer) => answer,
+            Ending::Stopped => reason("session.hand_off.ended_stopped"),
+            Ending::Failed(error) => {
+                reason("session.hand_off.ended_failed").replace("{error}", &error)
+            }
+            Ending::NoAnswer => reason("session.hand_off.ended_empty"),
+            Ending::Closed => reason("session.hand_off.ended_closed"),
         };
         let heading = language::text(cx, "session.hand_off.result");
         let cut = language::text(cx, "session.hand_off.cut");
@@ -545,9 +653,8 @@ impl SessionView {
             cut: &cut,
         };
         let engine = engine_name(self.engine, cx);
-        let id = self.hand_off.id.clone();
-        let message = result_message(&wording, id.as_deref(), &engine, &self.title(), &answer);
-        cx.emit(SessionEvent::HandOffResult { parent, message });
+        let id = self.hand_off.id.as_deref();
+        result_message(&wording, id, &engine, &self.title(), &body)
     }
 
     /// Whether a result can go to this tab's agent now: it is up, not in a
@@ -559,10 +666,27 @@ impl SessionView {
     /// A tab this one handed off to sent its result: it goes to the agent
     /// now if idle, else once the running turn ends.
     pub fn receive_hand_off_result(&mut self, message: String, cx: &mut Context<Self>) {
+        if self.hand_off.closed {
+            return;
+        }
         let idle = self.hand_off_idle();
         if let Some(message) = self.hand_off.receive(message, idle) {
-            self.run_prompt(message, cx);
+            self.send_hand_off_result(message, cx);
         }
+    }
+
+    /// A result goes to the agent as a message of the user's, which titles
+    /// nothing.
+    fn send_hand_off_result(&mut self, message: String, cx: &mut Context<Self>) {
+        self.hand_off.delivering(true);
+        self.run_prompt(message, cx);
+        self.hand_off.delivering(false);
+    }
+
+    /// Whether the prompt going out, with `sent` messages of the user's
+    /// already shown, may title the conversation ([`HandOff::titles`]).
+    pub(super) fn hand_off_titles(&self, sent: usize) -> bool {
+        self.hand_off.titles(sent)
     }
 
     /// The agent is idle again (a turn ended, the backend came up): the
@@ -570,7 +694,7 @@ impl SessionView {
     pub(super) fn flush_hand_off_results(&mut self, cx: &mut Context<Self>) {
         let idle = self.hand_off_idle();
         if let Some(message) = self.hand_off.next_result(idle) {
-            self.run_prompt(message, cx);
+            self.send_hand_off_result(message, cx);
         }
     }
 
@@ -596,7 +720,7 @@ impl SessionView {
     /// This tab's first turn ended, for tests.
     #[cfg(test)]
     pub(crate) fn settle_hand_off_for_test(&mut self) {
-        self.hand_off.settled(false);
+        self.hand_off.settled();
     }
 
     /// The results waiting for this tab's agent, for tests.
@@ -636,8 +760,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        FirstPrompt, HandOff, RESULT_CHARS, ResultWording, engine_name, last_answer, other_engine,
-        result_message,
+        Ending, FirstPrompt, HandOff, RESULT_CHARS, ResultWording, engine_name, last_answer,
+        other_engine, result_message, turn_ending,
     };
     use crate::features::session::agent_hand_off::{self, AgentTask, Answer, Request, Setting};
     use crate::features::session::{SessionEvent, SessionView};
@@ -685,29 +809,63 @@ mod tests {
         assert_eq!(other_engine(Claude), Gentle);
     }
 
-    /// Only the first turn of a handed-off tab reports back, and only when
-    /// it was not stopped; a tab nobody handed off to reports nothing.
-    /// Until it reported, it hands nothing off itself (one level).
+    /// Only the first turn of a handed-off tab reports back, stopped or
+    /// not (a stopped one says so); a tab nobody handed off to reports
+    /// nothing. Until it reported, it hands nothing off itself (one level).
     #[test]
     fn a_handed_off_tab_reports_its_first_turn_once() {
         let parent = EntityId::from(7u64);
         let mut hand_off = HandOff::default();
-        assert_eq!(hand_off.settled(false), None);
+        assert_eq!(hand_off.settled(), None);
         assert!(hand_off.can_hand_off());
         hand_off.report_to(parent, None);
         assert!(!hand_off.can_hand_off(), "one level only");
         hand_off.arm(Some(Claude));
         assert_eq!(hand_off.armed(), None);
-        assert_eq!(hand_off.settled(false), Some(parent));
-        assert_eq!(hand_off.settled(false), None, "only once");
+        assert_eq!(hand_off.settled(), Some(parent));
+        assert_eq!(hand_off.settled(), None, "only once");
         assert!(hand_off.can_hand_off(), "a normal tab afterwards");
-        hand_off.report_to(parent, None);
+    }
+
+    /// How a hand-off's first turn ended: its answer, else stopped (even
+    /// with text written), failed (the agent's error, on one line) or no
+    /// text answer at all.
+    #[test]
+    fn a_first_turn_ends_with_an_answer_or_says_why_not() {
+        let failed = Item::Assistant {
+            blocks: vec![Block::ToolCall],
+            streaming: false,
+            error: Some("rate limited\nretry later".into()),
+        };
+        let items = vec![user("task"), answer(&["Done."])];
+        assert_eq!(turn_ending(&items, false), Ending::Answer("Done.".into()));
+        assert_eq!(turn_ending(&items, true), Ending::Stopped);
+        let items = vec![user("task"), failed.clone()];
         assert_eq!(
-            hand_off.settled(true),
-            None,
-            "a stopped turn reports nothing"
+            turn_ending(&items, false),
+            Ending::Failed("rate limited retry later".into())
         );
-        assert_eq!(hand_off.settled(false), None, "and the tab is a normal one");
+        let items = vec![user("task"), answer(&["  "])];
+        assert_eq!(turn_ending(&items, false), Ending::NoAnswer);
+        assert_eq!(turn_ending(&[], false), Ending::NoAnswer);
+        // An error before the last message sent is not this turn's.
+        let items = vec![user("old"), failed, user("task")];
+        assert_eq!(turn_ending(&items, false), Ending::NoAnswer);
+    }
+
+    /// A delivered result never titles the conversation, and doesn't count
+    /// as the first message: the user's own first one still titles it.
+    #[test]
+    fn a_delivered_result_does_not_title_the_conversation() {
+        let mut hand_off = HandOff::default();
+        assert!(hand_off.titles(0), "the first message titles");
+        assert!(!hand_off.titles(1), "a later one does not");
+        hand_off.delivering(true);
+        assert!(!hand_off.titles(0), "a result being delivered");
+        hand_off.delivering(false);
+        assert!(hand_off.titles(0), "its echo not shown yet");
+        assert!(hand_off.titles(1), "the user's first own message");
+        assert!(!hand_off.titles(2));
     }
 
     /// The agent's running hand-off call asks for one tab: the same
@@ -778,7 +936,7 @@ mod tests {
         assert_eq!(child.id.as_deref(), Some("handoff-1-x"));
         assert!(child.agent_pending_for(parent));
         assert!(!child.agent_pending_for(other));
-        assert_eq!(child.settled(false), Some(parent));
+        assert_eq!(child.settled(), Some(parent));
         assert!(!child.agent_pending_for(parent), "its result went back");
         assert!(child.is_child(), "still a hand-off's tab");
         let mut by_user = HandOff::default();
@@ -1059,7 +1217,7 @@ mod tests {
         assert_eq!(asked.get(), 1, "one tab per call");
 
         view.update(cx, |view, cx| {
-            view.report_hand_off_to(EntityId::from(7u64), Some("h0".into()));
+            view.report_hand_off_to(cx.weak_entity(), Some("h0".into()));
             view.hand_off_tool_asked(&hand_off_asked("c3", "h3"), cx);
             let child = language::text(cx, "session.hand_off.child_refused")
                 .replace("{engine}", &engine_name(Claude, cx));
@@ -1073,6 +1231,114 @@ mod tests {
             );
         });
         assert_eq!(asked.get(), 1, "a hand-off's tab hands nothing off");
+    }
+
+    /// A hand-off's tab whose first turn ends without an answer (stopped,
+    /// failed, or no text) still tells the tab it came from, once, in the
+    /// result block, saying why. So does one closed before it answered,
+    /// its agent started or not; one that already answered says nothing
+    /// more when closed, and a closed tab takes no result.
+    #[gpui::test]
+    fn a_hand_off_that_ends_without_an_answer_says_why(cx: &mut gpui::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (parent, cx) = cx.add_window_view(|window, cx| {
+            SessionView::new(std::env::temp_dir(), None, window, cx, false)
+        });
+        let sent: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
+        let child = |cx: &mut gpui::VisualTestContext| {
+            let child = parent.update_in(cx, |_, window, cx| {
+                cx.new(|cx| SessionView::new(std::env::temp_dir(), None, window, cx, false))
+            });
+            let sent = sent.clone();
+            cx.update(|_, cx| {
+                cx.subscribe(&child, move |_, event: &SessionEvent, _| {
+                    if let SessionEvent::HandOffResult { message, .. } = event {
+                        sent.borrow_mut().push(message.clone());
+                    }
+                })
+                .detach();
+            });
+            let weak = parent.downgrade();
+            child.update(cx, |child, _| {
+                child.report_hand_off_to(weak, Some("handoff-1-x".into()))
+            });
+            child
+        };
+        let why = |key: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| language::text(cx, key))
+        };
+
+        let stopped = child(cx);
+        stopped.update(cx, |child, cx| {
+            child.transcript.items = vec![user("task"), answer(&["Half way"])];
+            child.hand_off_settled(true, cx);
+            child.hand_off_settled(true, cx);
+        });
+        cx.run_until_parked();
+        let text = why("session.hand_off.ended_stopped", cx);
+        assert_eq!(sent.borrow().len(), 1, "once");
+        let message = sent.borrow()[0].clone();
+        assert!(
+            message.contains(&format!("{text}\n</handoff-result>")),
+            "{message}"
+        );
+        assert!(message.contains("id=\"handoff-1-x\""), "{message}");
+        assert!(!message.contains("Half way"), "{message}");
+
+        let failed = child(cx);
+        failed.update(cx, |child, cx| {
+            child.transcript.items = vec![
+                user("task"),
+                Item::Assistant {
+                    blocks: Vec::new(),
+                    streaming: false,
+                    error: Some("quota exceeded".into()),
+                },
+            ];
+            child.hand_off_settled(false, cx);
+        });
+        let text = why("session.hand_off.ended_failed", cx).replace("{error}", "quota exceeded");
+        assert!(sent.borrow()[1].contains(&text), "{:?}", sent.borrow()[1]);
+
+        let empty = child(cx);
+        empty.update(cx, |child, cx| {
+            child.transcript.items = vec![user("task")];
+            child.hand_off_settled(false, cx);
+        });
+        let text = why("session.hand_off.ended_empty", cx);
+        assert!(sent.borrow()[2].contains(&text), "{:?}", sent.borrow()[2]);
+        assert_eq!(sent.borrow().len(), 3);
+
+        // Closed before it answered (its agent never started): the parent,
+        // not idle, keeps it for its agent.
+        let closed = child(cx);
+        closed.update(cx, |child, cx| child.close_agent(cx));
+        cx.run_until_parked();
+        let text = why("session.hand_off.ended_closed", cx);
+        let inbox = parent.read_with(cx, |parent, _| parent.hand_off_inbox());
+        assert_eq!(inbox.len(), 1, "{inbox:?}");
+        assert!(inbox[0].contains(&text), "{inbox:?}");
+        // Closed after it answered: nothing more.
+        stopped.update(cx, |child, cx| child.close_agent(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            parent.read_with(cx, |parent, _| parent.hand_off_inbox().len()),
+            1
+        );
+        // A closed tab takes no result.
+        let late = child(cx);
+        parent.update(cx, |parent, cx| parent.close_agent(cx));
+        late.update(cx, |child, cx| child.close_agent(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            parent.read_with(cx, |parent, _| parent.hand_off_inbox().len()),
+            1
+        );
+        assert_eq!(sent.borrow().len(), 3, "a close goes straight to the tab");
     }
 
     /// A long answer is cut to its first characters and says where the
@@ -1107,6 +1373,9 @@ mod tests {
                 "session.hand_off.child_first",
                 "session.hand_off.task_lead",
                 "session.hand_off.server_old",
+                "session.hand_off.ended_stopped",
+                "session.hand_off.ended_empty",
+                "session.hand_off.ended_closed",
                 "session.builtins.derivar",
                 "settings.agents.hand_off.section",
                 "settings.agents.hand_off.saved",
@@ -1124,6 +1393,8 @@ mod tests {
                 result.contains("{engine}") && result.contains("{title}"),
                 "{code}"
             );
+            let failed = catalog.text(code, "session.hand_off.ended_failed");
+            assert!(failed.contains("{error}"), "{code}");
             let cut = catalog.text(code, "session.hand_off.cut");
             assert!(cut.contains("{limit}") && cut.contains("{title}"), "{code}");
             let refused = catalog.text(code, "session.hand_off.refused");
