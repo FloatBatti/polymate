@@ -53,9 +53,13 @@ impl Workspace {
             .flat_map(|space| space.tabs.iter())
             .find(|tab| tab.state.contains(&from))
             .map(|tab| tab.id);
+        // The parent's mode, with the engine it means it for: the child
+        // makes its own of it (`session::hand_off::child_mode`).
         let (cwd, mode) = {
             let session = session.read(cx);
-            (session.cwd().clone(), session.permission_mode())
+            let engine = session.engine();
+            let mode = session.permission_mode().map(|mode| (engine, mode));
+            (session.cwd().clone(), mode)
         };
         let pane = self.new_agent_pane(cwd, Some(prompt), None, engine, false, window, cx);
         let child = self.panes.get(&pane).and_then(|p| p.session.clone());
@@ -245,8 +249,8 @@ mod tests {
                 assert_eq!(child.hand_off_reports_to(), Some(session.entity_id()));
                 assert_eq!(
                     child.hand_off_launch_mode(),
-                    Some("yolo"),
-                    "the parent's mode"
+                    None,
+                    "Gentle Shell's YOLO is not Claude Code's Accept edits"
                 );
             }
             assert_eq!(

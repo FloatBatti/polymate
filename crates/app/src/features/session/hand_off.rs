@@ -264,6 +264,52 @@ pub(super) fn mode_step(
     if asked { ModeStep::Done } else { ModeStep::Ask }
 }
 
+/// The mode a hand-off's tab on `child` starts in, from its parent's mode
+/// (`parent`: the engine it means it for, and the mode); `None`: the
+/// child's own default. `by_agent`: the parent's agent asked for it.
+/// `default`: the child's saved default, Gentle Shell's (Claude Code's is
+/// its own settings', unknown here).
+///
+/// A mode means something else on each engine (Claude Code's Accept edits
+/// still asks before commands, Gentle Shell's YOLO runs ordinary work
+/// freely), so the child is never looser than its parent nor than its
+/// own default:
+/// - same engine: the parent's mode, except that an agent's hand-off never
+///   passes on a mode that runs without asking ([`runs_without_asking`]);
+/// - across engines: the child's default, unless the parent asks before
+///   acting (Claude Code's Plan or Manual) and the child's engine has such
+///   a mode stricter than its default (Gentle Shell's Normal).
+pub(super) fn child_mode(
+    parent: Option<(pi_rpc::Engine, PermissionMode)>,
+    child: pi_rpc::Engine,
+    by_agent: bool,
+    default: Option<PermissionMode>,
+) -> Option<PermissionMode> {
+    let (engine, mode) = parent?;
+    if engine == child {
+        return (!(by_agent && runs_without_asking(mode, child))).then_some(mode);
+    }
+    if child == pi_rpc::Engine::Claude {
+        return None;
+    }
+    // Gentle Shell's Normal is its strictest mode; with no saved default,
+    // it starts in Normal anyway.
+    let asks = matches!(mode, PermissionMode::Plan | PermissionMode::Normal);
+    let default = default.unwrap_or(PermissionMode::Normal);
+    (asks && default != PermissionMode::Normal).then_some(PermissionMode::Normal)
+}
+
+/// Whether `mode` lets `engine`'s agent run without asking: Gentle Shell's
+/// Super YOLO (no prompts) and YOLO (ordinary work runs freely), and
+/// Claude Code's Bypass permissions (every command).
+fn runs_without_asking(mode: PermissionMode, engine: pi_rpc::Engine) -> bool {
+    match mode {
+        PermissionMode::SuperYolo => true,
+        PermissionMode::Yolo => engine == pi_rpc::Engine::Gentle,
+        _ => false,
+    }
+}
+
 /// How long a Gentle Shell child's first prompt waits for its parent's
 /// mode before it goes in the mode it has.
 const MODE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -521,17 +567,20 @@ impl SessionView {
     /// This tab was opened by a hand-off from session `parent` (`agent`:
     /// its agent asked for it, with the id its call gave the task): its
     /// first answer goes back there, or why none will.
-    /// It starts in `mode`, its parent's, when its engine has that mode and
-    /// it isn't the one it starts in anyway.
+    /// `mode` is its parent's, with the engine it means it for: the tab
+    /// starts in the mode [`child_mode`] makes of it, unless that is the
+    /// one it starts in anyway.
     pub fn report_hand_off_to(
         &mut self,
         parent: WeakEntity<SessionView>,
         agent: Option<String>,
-        mode: Option<PermissionMode>,
+        mode: Option<(pi_rpc::Engine, PermissionMode)>,
     ) {
+        let by_agent = agent.is_some();
         self.hand_off.report_to(parent.entity_id(), agent);
         self.hand_off_parent = Some(parent);
         let claude = self.claude();
+        let mode = child_mode(mode, self.engine, by_agent, self.default_mode);
         self.hand_off.mode = mode.filter(|mode| {
             PermissionMode::modes(claude).contains(mode)
                 && (claude || Some(*mode) != self.default_mode)
@@ -1569,13 +1618,113 @@ mod tests {
         assert_eq!(step(None, false, false, Some(false)), ModeStep::Done);
     }
 
-    /// A hand-off's tab starts in the mode its parent is in when its own
-    /// engine has that mode, else in the default for new tabs: a Claude
-    /// Code child launches in it, a Gentle Shell child switches to it
-    /// before its first prompt (not when it is the saved default anyway).
+    /// A hand-off's tab is never looser than its parent nor than its own
+    /// default: a mode passes on only to the same engine (an agent's
+    /// hand-off never passing on one that runs without asking), and across
+    /// engines only an ask-before-acting mode passes, where the child has
+    /// one stricter than its default.
+    #[test]
+    fn a_hand_off_child_is_never_looser_than_its_parent_or_its_default() {
+        use super::child_mode;
+        use gentle_core::gentle_state::PermissionMode::{Auto, Normal, Plan, SuperYolo, Yolo};
+        // Claude Code's Accept edits (commands still ask) is not Gentle
+        // Shell's YOLO (ordinary work runs freely).
+        for default in [None, Some(Normal), Some(Auto)] {
+            assert_eq!(
+                child_mode(Some((Claude, Yolo)), Gentle, false, default),
+                None
+            );
+            assert_eq!(
+                child_mode(Some((Claude, Yolo)), Gentle, true, default),
+                None
+            );
+        }
+        // Gentle Shell's Super YOLO never becomes Bypass permissions, nor
+        // its YOLO Accept edits.
+        for by_agent in [false, true] {
+            assert_eq!(
+                child_mode(Some((Gentle, SuperYolo)), Claude, by_agent, None),
+                None
+            );
+            assert_eq!(
+                child_mode(Some((Gentle, Yolo)), Claude, by_agent, None),
+                None
+            );
+            assert_eq!(
+                child_mode(Some((Claude, SuperYolo)), Gentle, by_agent, None),
+                None
+            );
+        }
+        // An agent's hand-off from a parent that runs without asking, same
+        // engine: the child's default.
+        assert_eq!(
+            child_mode(Some((Claude, SuperYolo)), Claude, true, None),
+            None
+        );
+        assert_eq!(
+            child_mode(Some((Gentle, SuperYolo)), Gentle, true, None),
+            None
+        );
+        assert_eq!(
+            child_mode(Some((Gentle, Yolo)), Gentle, true, Some(Normal)),
+            None
+        );
+        // Accept edits still asks before commands: it passes on.
+        assert_eq!(
+            child_mode(Some((Claude, Yolo)), Claude, true, None),
+            Some(Yolo)
+        );
+        assert_eq!(
+            child_mode(Some((Gentle, Auto)), Gentle, true, None),
+            Some(Auto)
+        );
+        // A strict parent passes its strictness on where the meaning matches.
+        assert_eq!(
+            child_mode(Some((Claude, Plan)), Claude, true, None),
+            Some(Plan)
+        );
+        assert_eq!(
+            child_mode(Some((Claude, Normal)), Gentle, true, Some(Yolo)),
+            Some(Normal)
+        );
+        assert_eq!(
+            child_mode(Some((Claude, Plan)), Gentle, false, Some(SuperYolo)),
+            Some(Normal)
+        );
+        assert_eq!(
+            child_mode(Some((Claude, Normal)), Gentle, false, Some(Normal)),
+            None,
+            "its default already"
+        );
+        // Claude Code's default is its own settings': nothing to compare.
+        assert_eq!(
+            child_mode(Some((Gentle, Normal)), Claude, false, None),
+            None
+        );
+        // The user's own hand-off to the same engine keeps the parent's mode.
+        for mode in [Normal, Auto, Yolo, SuperYolo] {
+            assert_eq!(
+                child_mode(Some((Gentle, mode)), Gentle, false, None),
+                Some(mode)
+            );
+        }
+        for mode in [Normal, Auto, Yolo, Plan, SuperYolo] {
+            assert_eq!(
+                child_mode(Some((Claude, mode)), Claude, false, None),
+                Some(mode)
+            );
+        }
+        assert_eq!(child_mode(None, Gentle, false, Some(Yolo)), None);
+    }
+
+    /// A hand-off's tab starts in the mode [`super::child_mode`] makes of
+    /// its parent's, else in the default for new tabs: a Claude Code child
+    /// launches in it, a Gentle Shell child switches to it before its first
+    /// prompt (not when it is the saved default anyway). An agent's
+    /// hand-off from a parent that skips approvals starts in the default.
     #[gpui::test]
     fn a_hand_off_child_starts_in_its_parents_mode(cx: &mut gpui::TestAppContext) {
-        use gentle_core::gentle_state::PermissionMode::{Auto, Plan, Yolo};
+        use gentle_core::gentle_state::PermissionMode::{Auto, Normal, Plan, SuperYolo, Yolo};
         use gpui_kit::AppContext as _;
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -1584,7 +1733,7 @@ mod tests {
         let (parent, cx) = cx.add_window_view(|window, cx| {
             SessionView::new(std::env::temp_dir(), None, window, cx, false)
         });
-        let child = |engine, mode, cx: &mut gpui::VisualTestContext| {
+        let child = |engine, agent: Option<&str>, mode, cx: &mut gpui::VisualTestContext| {
             let child = parent.update_in(cx, |_, window, cx| {
                 cx.new(|cx| {
                     let mut child = SessionView::new(
@@ -1599,33 +1748,50 @@ mod tests {
                 })
             });
             let weak = parent.downgrade();
-            child.update(cx, |child, _| child.report_hand_off_to(weak, None, mode));
+            let agent = agent.map(str::to_string);
+            child.update(cx, |child, _| child.report_hand_off_to(weak, agent, mode));
             child
         };
-        let claude = child(Claude, Some(Plan), cx);
+        let claude = child(Claude, None, Some((Claude, Plan)), cx);
         claude.read_with(cx, |child, _| {
             assert_eq!(child.hand_off_launch_mode(), Some("plan"));
             assert_eq!(child.hand_off_mode_for_test(), None, "nothing to switch");
         });
-        let none = child(Claude, None, cx);
+        let none = child(Claude, None, None, cx);
         none.read_with(cx, |child, _| {
             assert_eq!(child.hand_off_launch_mode(), None)
         });
-        // Gentle Shell has no Plan: the default.
-        let gentle = child(Gentle, Some(Plan), cx);
-        gentle.read_with(cx, |child, _| {
-            assert_eq!(child.hand_off_mode_for_test(), None);
-            assert_eq!(child.hand_off_launch_mode(), None);
+        // Gentle Shell's YOLO is not Claude Code's Accept edits.
+        let across = child(Claude, None, Some((Gentle, Yolo)), cx);
+        across.read_with(cx, |child, _| {
+            assert_eq!(child.hand_off_launch_mode(), None)
         });
+        // The user's own bypass passes on; the agent's does not.
+        let bypass = child(Claude, None, Some((Claude, SuperYolo)), cx);
+        bypass.read_with(cx, |child, _| {
+            assert_eq!(child.hand_off_launch_mode(), Some("super-yolo"))
+        });
+        let bypass = child(Claude, Some("h1"), Some((Claude, SuperYolo)), cx);
+        bypass.read_with(cx, |child, _| {
+            assert_eq!(child.hand_off_launch_mode(), None)
+        });
+        let gentle = child(Gentle, None, None, cx);
         let default = gentle.read_with(cx, |child, _| child.default_mode);
         let other = if default == Some(Yolo) { Auto } else { Yolo };
-        let gentle = child(Gentle, Some(other), cx);
+        let gentle = child(Gentle, None, Some((Gentle, other)), cx);
         gentle.read_with(cx, |child, _| {
             assert_eq!(child.hand_off_mode_for_test(), Some(other));
             assert_eq!(child.hand_off_launch_mode(), None, "switched, not launched");
         });
+        // Claude Code's Plan asks before acting: Gentle Shell's Normal,
+        // unless that is its default anyway.
+        let plan = child(Gentle, Some("h2"), Some((Claude, Plan)), cx);
+        plan.read_with(cx, |child, _| {
+            let wanted = default.filter(|d| *d != Normal).map(|_| Normal);
+            assert_eq!(child.hand_off_mode_for_test(), wanted);
+        });
         if let Some(default) = default {
-            let same = child(Gentle, Some(default), cx);
+            let same = child(Gentle, None, Some((Gentle, default)), cx);
             same.read_with(cx, |child, _| {
                 assert_eq!(child.hand_off_mode_for_test(), None, "the default already")
             });
