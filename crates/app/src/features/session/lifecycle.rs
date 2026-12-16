@@ -709,7 +709,7 @@ impl SessionView {
                     Ok(built) => built,
                     Err(error) => {
                         let _ = this.update(cx, |this, cx| {
-                            this.backend.status = BackendStatus::Failed(format!("{error:#}"));
+                            this.launch_failed(format!("{error:#}"), cx);
                             cx.notify();
                         });
                         return;
@@ -724,7 +724,7 @@ impl SessionView {
                 if let (Err(why), Some(_)) = (&up, &served) {
                     let why = why.clone();
                     let _ = this.update(cx, |this, cx| {
-                        this.backend.status = BackendStatus::Failed(why);
+                        this.launch_failed(why, cx);
                         cx.notify();
                     });
                     return;
@@ -779,7 +779,7 @@ impl SessionView {
                 let here = runs_in_server(&runs_on);
                 if here && let Err(why) = this_machine_up(&this, cx).await {
                     let _ = this.update(cx, |this, cx| {
-                        this.backend.status = BackendStatus::Failed(why);
+                        this.launch_failed(why, cx);
                         cx.notify();
                     });
                     return;
@@ -812,7 +812,7 @@ impl SessionView {
                     Ok(built) => built,
                     Err(error) => {
                         let _ = this.update(cx, |this, cx| {
-                            this.backend.status = BackendStatus::Failed(format!("{error:#}"));
+                            this.launch_failed(format!("{error:#}"), cx);
                             cx.notify();
                         });
                         return;
@@ -846,7 +846,7 @@ impl SessionView {
                 Ok(started) => started,
                 Err(error) => {
                     let _ = this.update(cx, |this, cx| {
-                        this.backend.status = BackendStatus::Failed(format!("{error:#}"));
+                        this.launch_failed(format!("{error:#}"), cx);
                         cx.notify();
                     });
                     return;
@@ -915,6 +915,14 @@ impl SessionView {
         });
         self.sync_chrome(cx);
         cx.notify();
+    }
+
+    /// The backend could not start, for `why`: the tab says so, and a tab a
+    /// hand-off opened that still owes its result tells the tab it came
+    /// from that its agent could not start.
+    pub(super) fn launch_failed(&mut self, why: String, cx: &mut Context<Self>) {
+        self.backend.status = BackendStatus::Failed(why);
+        self.hand_off_ended(super::hand_off::Ending::NotStarted, cx);
     }
 
     /// Follow the other machine's session instead of starting a backend:

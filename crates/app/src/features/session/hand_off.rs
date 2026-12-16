@@ -4,8 +4,9 @@
 //! folder, with that message as its first prompt; when that agent's first
 //! turn ends, its answer comes back here as a prompt ([`result_message`]),
 //! once this tab's agent is idle. A first turn that ends without one
-//! (stopped, failed, no text), or a tab closed before it answered, sends
-//! why instead ([`Ending`]), so nobody waits for a result that won't come.
+//! (stopped, failed, no text), a tab closed before it answered, or an
+//! agent that exited or could not start first, sends why instead
+//! ([`Ending`]), so nobody waits for a result that won't come.
 //! A result titles nothing.
 //!
 //! One level only: a tab a hand-off opened hands nothing off until its own
@@ -355,6 +356,10 @@ pub(super) enum Ending {
     NoAnswer,
     /// The tab closed before it answered.
     Closed,
+    /// Its agent exited before its first turn settled.
+    Exited,
+    /// Its agent could not start.
+    NotStarted,
 }
 
 /// The most characters of an agent's error a result quotes.
@@ -877,11 +882,19 @@ impl SessionView {
         if self.backend.pending_prompt.is_some() {
             return;
         }
+        let ending = turn_ending(&self.transcript.items, aborted);
+        self.hand_off_ended(ending, cx);
+    }
+
+    /// A tab a hand-off opened, still owing its result, sends the session
+    /// it came from how it ended (`ending`), once: its first turn settled,
+    /// or its agent exited or could not start first. Its slot under
+    /// `MAX_PENDING` is free afterwards.
+    pub(super) fn hand_off_ended(&mut self, ending: Ending, cx: &mut Context<Self>) {
         let Some(parent) = self.hand_off.settled() else {
             return;
         };
         self.hand_off_parent = None;
-        let ending = turn_ending(&self.transcript.items, aborted);
         let message = self.hand_off_result(ending, cx);
         cx.emit(SessionEvent::HandOffResult { parent, message });
     }
@@ -917,6 +930,8 @@ impl SessionView {
             }
             Ending::NoAnswer => reason("session.hand_off.ended_empty"),
             Ending::Closed => reason("session.hand_off.ended_closed"),
+            Ending::Exited => reason("session.hand_off.ended_exited"),
+            Ending::NotStarted => reason("session.hand_off.ended_not_started"),
         };
         let heading = language::text(cx, "session.hand_off.result");
         let cut = language::text(cx, "session.hand_off.cut");
@@ -1696,6 +1711,81 @@ mod tests {
         assert_eq!(step(None, false, false, Some(false)), ModeStep::Done);
     }
 
+    /// A hand-off's tab whose agent exits, or can't start, before its
+    /// first turn settled tells the tab it came from why, once, and frees
+    /// its slot; one that already answered says nothing more.
+    #[gpui::test]
+    fn a_hand_off_whose_agent_is_gone_says_so_once(cx: &mut gpui::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (parent, cx) = cx.add_window_view(|window, cx| {
+            SessionView::new(std::env::temp_dir(), None, window, cx, false)
+        });
+        let sent: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
+        let child = |cx: &mut gpui::VisualTestContext| {
+            let child = parent.update_in(cx, |_, window, cx| {
+                cx.new(|cx| {
+                    SessionView::new(std::env::temp_dir(), Some("task".into()), window, cx, false)
+                })
+            });
+            let sent = sent.clone();
+            cx.update(|_, cx| {
+                cx.subscribe(&child, move |_, event: &SessionEvent, _| {
+                    if let SessionEvent::HandOffResult { message, .. } = event {
+                        sent.borrow_mut().push(message.clone());
+                    }
+                })
+                .detach();
+            });
+            let weak = parent.downgrade();
+            child.update(cx, |child, _| {
+                child.report_hand_off_to(weak, Some("handoff-1-x".into()), None)
+            });
+            child
+        };
+        let parent_id = parent.entity_id();
+        let why = |key: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| language::text(cx, key))
+        };
+
+        // Its agent exits, its first prompt sent or not.
+        let exited = child(cx);
+        exited.update_in(cx, |child, window, cx| {
+            child.handle_batch([pi_rpc::Incoming::Exited(Some(1))], window, cx);
+            child.handle_batch([pi_rpc::Incoming::Exited(Some(1))], window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(sent.borrow().len(), 1, "once");
+        let text = why("session.hand_off.ended_exited", cx);
+        assert!(sent.borrow()[0].contains(&text), "{:?}", sent.borrow()[0]);
+        assert!(sent.borrow()[0].contains("id=\"handoff-1-x\""));
+        assert!(!exited.read_with(cx, |child, _| child.agent_hand_off_pending_for(parent_id)));
+
+        // Its agent could not start.
+        let failed = child(cx);
+        failed.update(cx, |child, cx| {
+            child.launch_failed("spawn failed".into(), cx);
+            child.launch_failed("spawn failed".into(), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(sent.borrow().len(), 2, "once");
+        let text = why("session.hand_off.ended_not_started", cx);
+        assert!(sent.borrow()[1].contains(&text), "{:?}", sent.borrow()[1]);
+        assert!(!failed.read_with(cx, |child, _| child.agent_hand_off_pending_for(parent_id)));
+
+        // One that already answered says nothing more when its agent exits.
+        let answered = child(cx);
+        answered.update_in(cx, |child, window, cx| {
+            child.settle_hand_off_for_test();
+            child.handle_batch([pi_rpc::Incoming::Exited(Some(0))], window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(sent.borrow().len(), 2);
+    }
+
     /// A hand-off's tab is never looser than its parent nor than its own
     /// default: a mode passes on only to the same engine (an agent's
     /// hand-off never passing on one that runs without asking), and across
@@ -1916,6 +2006,8 @@ mod tests {
                 "session.hand_off.ended_stopped",
                 "session.hand_off.ended_empty",
                 "session.hand_off.ended_closed",
+                "session.hand_off.ended_exited",
+                "session.hand_off.ended_not_started",
                 "session.builtins.derivar",
                 "settings.agents.hand_off.section",
                 "settings.agents.hand_off.saved",

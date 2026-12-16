@@ -71,6 +71,9 @@ impl SessionView {
                 self.desktop.reset();
                 self.permission.reset(self.desktop.session());
                 self.set_model_default(None, cx);
+                // A hand-off's tab still owing its result says its agent
+                // stopped, so nobody waits for it.
+                self.hand_off_ended(super::hand_off::Ending::Exited, cx);
             }
         }
     }

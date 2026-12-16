@@ -1346,6 +1346,8 @@
   "session.hand_off.ended_failed": "The hand-off ended without an answer: its turn failed ({error}).",
   "session.hand_off.ended_empty": "The hand-off ended without an answer: its agent wrote no text answer.",
   "session.hand_off.ended_closed": "The hand-off ended without an answer: its tab was closed before it answered.",
+  "session.hand_off.ended_exited": "The hand-off ended without an answer: its agent stopped before it answered.",
+  "session.hand_off.ended_not_started": "The hand-off ended without an answer: its agent could not start.",
   "session.permissions.tooltip": "Permission mode:",
   "session.permissions.mode_auto.claude": "Auto",
   "session.permissions.mode_auto_description.claude": "Runs what it judges low risk, blocks the rest and rarely asks",
