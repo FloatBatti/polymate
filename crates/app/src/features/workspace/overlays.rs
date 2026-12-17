@@ -1318,6 +1318,7 @@ impl Workspace {
                     this.open_setup_terminal(home, command, env, window, cx);
                 }
                 SettingsEvent::ProfileRemoved(id) => this.forget_profile(id, cx),
+                SettingsEvent::NewClaudeTab => this.new_claude_tab_from_settings(window, cx),
                 SettingsEvent::ShellCommand(text) => {
                     let view = view.downgrade();
                     let report = move |result: Result<(), String>, cx: &mut App| {
@@ -1798,6 +1799,33 @@ mod tests {
             assert!(!ws.focus.is_focused(window) && !pane.is_focused(window));
         });
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Configuration's **New Claude Code tab** (MCP servers added after the
+    /// tab started) closes Configuration and opens a Claude Code tab in the
+    /// same workspace, shown, whatever engine new tabs use.
+    #[gpui::test]
+    fn configuration_opens_a_new_claude_code_tab(cx: &mut TestAppContext) {
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            ws.new_agent_tab_on(pi_rpc::Engine::Gentle, window, cx);
+            let first = ws.focused_pane().unwrap();
+            ws.open_docs(window, cx);
+            assert!(ws.overlay.is_some());
+
+            ws.new_claude_tab_from_settings(window, cx);
+
+            assert!(ws.overlay.is_none(), "Configuration closed");
+            assert_eq!(ws.space().unwrap().tabs.len(), 2);
+            assert_eq!(ws.space().unwrap().active, 1, "the new tab is shown");
+            let new = ws.focused_pane().unwrap();
+            assert_ne!(new, first);
+            let session = ws.panes[&new].session.clone().unwrap();
+            assert!(session.read(cx).claude(), "a Claude Code tab");
+        });
     }
 
     /// A new session (⌘N, the palette's "New session") opens a new agent tab

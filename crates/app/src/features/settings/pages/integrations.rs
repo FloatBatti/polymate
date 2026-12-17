@@ -22,19 +22,21 @@ use std::path::PathBuf;
 const CLAUDE_CONNECTORS_URL: &str = "https://claude.ai/settings/connectors";
 
 /// When Configuration was opened from a Claude Code tab, that tab's MCP
-/// servers and claude.ai connectors with their status and the rules it
-/// allows; then both engines' configured servers and the add form
-/// (`servers`, [`super::super::mcp_servers`]).
+/// servers and claude.ai connectors with their status, the servers of its
+/// profile it has not loaded (`not_loaded`), and the rules it allows; then
+/// both engines' configured servers and the add form (`servers`,
+/// [`super::super::mcp_servers`]).
 pub(super) fn mcp(
     servers: Div,
     claude: Option<Vec<McpServer>>,
+    not_loaded: Vec<String>,
     signs_in: bool,
     rules: Option<Vec<(PathBuf, Vec<String>)>>,
     cx: &mut Context<SettingsView>,
 ) -> Div {
     v_flex()
         .gap_3()
-        .children(claude.map(|servers| claude_mcp(&servers, signs_in, cx)))
+        .children(claude.map(|servers| claude_mcp(&servers, &not_loaded, signs_in, cx)))
         .children(rules.map(|files| claude_rules(files, cx)))
         .child(servers)
 }
@@ -129,8 +131,16 @@ fn connects(server: &McpServer, signs_in: bool) -> Option<Connect> {
 }
 
 /// A Claude Code tab's MCP servers and claude.ai connectors, each with its
-/// status, why it failed, and a button to connect it again or sign in.
-fn claude_mcp(servers: &[McpServer], signs_in: bool, cx: &mut Context<SettingsView>) -> Div {
+/// status, why it failed, and a button to connect it again or sign in;
+/// then the servers of its profile it has not loaded (`not_loaded`: added
+/// after it started), with a button that opens a new Claude Code tab,
+/// which loads them.
+fn claude_mcp(
+    servers: &[McpServer],
+    not_loaded: &[String],
+    signs_in: bool,
+    cx: &mut Context<SettingsView>,
+) -> Div {
     let needs_auth = servers
         .iter()
         .any(|server| server.status == NEEDS_AUTH && server.name.starts_with("claude.ai "));
@@ -167,6 +177,10 @@ fn claude_mcp(servers: &[McpServer], signs_in: bool, cx: &mut Context<SettingsVi
         });
         status_row(server.name.clone(), tone, says).children(button)
     });
+    let absent = language::text(cx, "settings.integrations.claude_mcp.status.not_loaded");
+    let absent_rows = not_loaded
+        .iter()
+        .map(|name| status_row(name.clone(), Tone::Warning, absent.clone()));
     section(
         IconName::Bot,
         language::text(cx, "settings.integrations.claude_mcp.section"),
@@ -177,7 +191,33 @@ fn claude_mcp(servers: &[McpServer], signs_in: bool, cx: &mut Context<SettingsVi
             language::text(cx, "settings.integrations.claude_mcp.empty"),
         ))
     })
-    .child(v_flex().children(rows))
+    .child(v_flex().children(rows).children(absent_rows))
+    .when(!not_loaded.is_empty(), |d| {
+        d.child(
+            v_flex()
+                .pt_2()
+                .gap_2()
+                .child(note(
+                    Tone::Warning,
+                    language::text(cx, "settings.integrations.claude_mcp.not_loaded_note"),
+                ))
+                .child(
+                    h_flex().child(
+                        ActionButton::new("integrations-claude-new-tab")
+                            .primary()
+                            .small()
+                            .icon(Icon::new(IconName::Plus))
+                            .label(language::text(
+                                cx,
+                                "settings.integrations.claude_mcp.new_tab",
+                            ))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(super::super::SettingsEvent::NewClaudeTab)
+                            })),
+                    ),
+                ),
+        )
+    })
     .child(div().pt_2().child(note(
         Tone::Info,
         language::text(cx, "settings.integrations.claude_mcp.note"),
