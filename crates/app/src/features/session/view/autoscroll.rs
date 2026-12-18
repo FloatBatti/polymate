@@ -53,8 +53,13 @@ impl SessionView {
         }
         self.live.glide = None;
         let view = cx.weak_entity();
-        // Any key ends it; Esc does nothing else (it would stop the agent).
-        let keys = cx.intercept_keystrokes(move |event, _, cx| {
+        // Any key in its window ends it; Esc does nothing else (it would
+        // stop the agent). Another window's keys are that window's.
+        let own = self.window_handle;
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != own {
+                return;
+            }
             let _ = view.update(cx, |this, cx| this.end_autoscroll(cx));
             if event.keystroke.key == "escape" {
                 cx.stop_propagation();

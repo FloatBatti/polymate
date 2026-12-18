@@ -2659,7 +2659,8 @@ mod tests {
                 "{messages:?}"
             );
             workspace.update(cx, |ws, cx| {
-                super::super::leader::watch_leader_keys(cx.weak_entity(), cx).detach();
+                super::super::leader::watch_leader_keys(cx.weak_entity(), window.window_handle(), cx)
+                    .detach();
                 cx.set_global(crate::features::session::InertTestBackend(
                     Default::default(),
                 ));
@@ -2752,7 +2753,12 @@ mod tests {
                 KeyBinding::new("ctrl-space space", TogglePaneMode, None),
             ]);
             workspace.update(cx, |ws, cx| {
-                super::super::leader::watch_leader_keys(cx.weak_entity(), cx).detach();
+                super::super::leader::watch_leader_keys(
+                    cx.weak_entity(),
+                    window.window_handle(),
+                    cx,
+                )
+                .detach();
                 cx.set_global(crate::features::session::InertTestBackend(
                     Default::default(),
                 ));
@@ -3062,7 +3068,12 @@ mod tests {
             .unwrap();
             crate::app::bind_keys(cx);
             workspace.update(cx, |ws, cx| {
-                super::super::leader::watch_leader_keys(cx.weak_entity(), cx).detach();
+                super::super::leader::watch_leader_keys(
+                    cx.weak_entity(),
+                    window.window_handle(),
+                    cx,
+                )
+                .detach();
                 cx.set_global(crate::features::session::InertTestBackend(
                     Default::default(),
                 ));

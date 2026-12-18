@@ -25,9 +25,18 @@ pub(super) enum Choice {
 }
 
 /// The window's keystroke interceptor: a leader pressed with no overlay open
-/// and outside pane mode starts the guide, whatever has focus.
-pub(super) fn watch_leader_keys(weak: WeakEntity<Workspace>, cx: &mut App) -> Subscription {
+/// and outside pane mode starts the guide, whatever has focus. GPUI runs
+/// every interceptor for every window's keys: only `own`'s keys count here,
+/// so another window's leader never starts this one's guide.
+pub(super) fn watch_leader_keys(
+    weak: WeakEntity<Workspace>,
+    own: gpui_kit::AnyWindowHandle,
+    cx: &mut App,
+) -> Subscription {
     cx.intercept_keystrokes(move |event, window, cx| {
+        if window.window_handle() != own {
+            return;
+        }
         let _ = weak.update(cx, |this, cx| this.leader_key(&event.keystroke, window, cx));
     })
 }

@@ -881,7 +881,11 @@ impl Workspace {
                 cx.notify()
             }),
         );
-        lifecycle.push(leader::watch_leader_keys(cx.weak_entity(), cx));
+        lifecycle.push(leader::watch_leader_keys(
+            cx.weak_entity(),
+            window.window_handle(),
+            cx,
+        ));
         // The which-key panel follows the window's pending key sequence.
         lifecycle.push(cx.observe_pending_input(window, |this, window, cx| {
             let hint = which_key::pending_hint(window, cx);

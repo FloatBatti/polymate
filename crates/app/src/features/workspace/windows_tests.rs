@@ -415,3 +415,40 @@ fn recent_folders_are_shared_by_every_window(cx: &mut TestAppContext) {
         [workspaces::root_key(std::env::temp_dir()), y.0.clone()]
     );
 }
+
+/// GPUI hands every window's keys to every interceptor: the leader pressed
+/// in one window starts that window's guide only, and its choice resolves
+/// there; the other window's state doesn't change.
+#[gpui::test]
+fn a_leader_pressed_in_one_window_is_that_window_s(cx: &mut TestAppContext) {
+    let a = window(cx, vec![space_with("A", &[])]);
+    let b = window(cx, vec![space_with("B", &[])]);
+    for opened in [&a, &b] {
+        on(cx, opened, |_, window, cx| {
+            let own = window.window_handle();
+            super::leader::watch_leader_keys(cx.weak_entity(), own, cx).detach();
+        });
+    }
+    cx.update(|cx| {
+        cx.bind_keys([gpui_kit::KeyBinding::new(
+            "ctrl-space w",
+            super::BrowseTabs,
+            None,
+        )])
+    });
+    let b_focus = cx.read(|cx| b.0.read(cx).pane_mode_focus.clone());
+    cx.simulate_keystrokes(a.1, "ctrl-space");
+    cx.read(|cx| {
+        assert!(a.0.read(cx).leader.is_some(), "A's guide starts");
+        assert!(b.0.read(cx).leader.is_none(), "B's doesn't");
+    });
+    on(cx, &a, |ws, window, _| {
+        assert!(ws.pane_mode_focus.is_focused(window), "focus parks on A's");
+        assert!(!b_focus.is_focused(window));
+    });
+    cx.simulate_keystrokes(a.1, "w");
+    cx.read(|cx| {
+        assert!(a.0.read(cx).leader.is_none(), "A's choice resolved");
+        assert!(b.0.read(cx).leader.is_none());
+    });
+}
