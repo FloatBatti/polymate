@@ -24,8 +24,9 @@ use crate::features::workspaces::{self, SavedState, SavedWorkspace};
 mod tests;
 
 /// Opens a new window around a workspace restored from a state (its
-/// workspaces, the one shown and the settings); set by the app at startup.
-pub type Opener = Rc<dyn Fn(SavedState, &mut App)>;
+/// workspaces, the one shown and the settings), telling whether it opened;
+/// set by the app at startup.
+pub type Opener = Rc<dyn Fn(SavedState, &mut App) -> bool>;
 
 /// A window and the workspace it shows.
 #[derive(Clone)]
@@ -82,8 +83,8 @@ pub fn set_opener(opener: Opener, cx: &mut App) {
 }
 
 /// A new window showing `saved`'s workspaces (none: the explorer asks for
-/// a folder), with the settings every window shares.
-pub fn open(mut saved: SavedState, cx: &mut App) {
+/// a folder), with the settings every window shares. Whether it opened.
+pub fn open(mut saved: SavedState, cx: &mut App) -> bool {
     let settings = shared_settings(cx);
     if let Some(settings) = settings {
         let workspaces = std::mem::take(&mut saved.workspaces);
@@ -93,14 +94,62 @@ pub fn open(mut saved: SavedState, cx: &mut App) {
             ..settings
         };
     }
-    if let Some(opener) = cx.try_global::<Windows>().and_then(|w| w.opener.clone()) {
-        opener(saved, cx);
-    }
+    cx.try_global::<Windows>()
+        .and_then(|w| w.opener.clone())
+        .is_some_and(|opener| opener(saved, cx))
 }
 
 /// An empty new window (New window, ⌘⇧N / Ctrl+Shift+N).
 pub fn open_empty(cx: &mut App) {
     open(SavedState::default(), cx);
+}
+
+/// The windows saved, each opened by `open` (given its index and state;
+/// `None` when it failed to open). The workspaces of a window that failed
+/// go to the first window that opened, so none is lost (the next save
+/// would drop them otherwise). The windows opened, by index: none when
+/// every one failed.
+pub fn open_saved(
+    states: Vec<SavedState>,
+    mut open: impl FnMut(usize, SavedState, &mut App) -> Option<AnyWindowHandle>,
+    cx: &mut App,
+) -> Vec<(usize, AnyWindowHandle)> {
+    let mut opened = Vec::new();
+    let mut failed = Vec::new();
+    for (index, saved) in states.into_iter().enumerate() {
+        let workspaces = saved.workspaces.clone();
+        match open(index, saved, cx) {
+            Some(handle) => opened.push((index, handle)),
+            None => failed.extend(workspaces),
+        }
+    }
+    if let Some((_, heir)) = opened.first()
+        && !failed.is_empty()
+    {
+        hand_to(*heir, failed, cx);
+    }
+    opened
+}
+
+/// Window `to` takes `workspaces` after its own ([`Workspace::adopt`]).
+fn hand_to(to: AnyWindowHandle, workspaces: Vec<SavedWorkspace>, cx: &mut App) {
+    let Some(target) = target_of(to, cx) else {
+        return;
+    };
+    let _ = to.update(cx, |_, window, cx| {
+        let _ = target
+            .workspace
+            .update(cx, |workspace, cx| workspace.adopt(workspaces, window, cx));
+    });
+}
+
+/// Window `window` with its workspace, when it is one of the app's.
+pub fn target_of(window: AnyWindowHandle, cx: &App) -> Option<Target> {
+    cx.try_global::<Windows>()?
+        .entries
+        .iter()
+        .find(|entry| entry.target.window == window)
+        .map(|entry| entry.target.clone())
 }
 
 /// The settings every window shares now; `None` before any window.

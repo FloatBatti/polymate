@@ -178,15 +178,16 @@ pub fn run(
 
         integration::register(cx);
         windows::set_opener(
-            Rc::new(|saved, cx| {
-                open_window(saved, Launch::default(), Vec::new(), cx);
-            }),
+            Rc::new(|saved, cx| open_window(saved, Launch::default(), Vec::new(), cx).is_some()),
             cx,
         );
         // Every window saved comes back with its workspaces. The launch's
         // folder, prompt and page go to the window holding the folder, else
         // the first, which comes to the front; the first one reports the
-        // keymap's problems.
+        // keymap's problems. A window that fails to open hands its
+        // workspaces (and the launch) to the first that opened; with none
+        // open the app stops, as it always did, instead of running on
+        // without a window.
         let states = workspaces::load().into_windows();
         let holder = folder.as_ref().and_then(|folder| {
             let folder = workspaces::root_key(folder.clone());
@@ -195,28 +196,51 @@ pub fn run(
             })
         });
         let holder = holder.unwrap_or(0);
-        let mut launch = Some(Launch {
+        let launch = Launch {
             folder,
             prompt,
             url,
-        });
+        };
         let mut key_messages = Some(key_messages);
-        let mut front = None;
-        for (index, saved) in states.into_iter().enumerate() {
-            let args = if index == holder {
-                launch.take().unwrap_or_default()
-            } else {
-                Launch::default()
-            };
-            let messages = key_messages.take().unwrap_or_default();
-            let handle = open_window(saved, args, messages, cx);
-            if index == holder {
-                front = handle;
+        let given = launch.clone();
+        let opened = windows::open_saved(
+            states,
+            |index, saved, cx| {
+                let args = if index == holder {
+                    given.clone()
+                } else {
+                    Launch::default()
+                };
+                let messages = key_messages.take().unwrap_or_default();
+                open_window(saved, args, messages, cx)
+            },
+            cx,
+        );
+        let front = match opened.iter().find(|(index, _)| *index == holder) {
+            Some((_, front)) => *front,
+            None => {
+                let Some((_, first)) = opened.first() else {
+                    panic!("failed to open the Gentle Shell window");
+                };
+                // The launch's window didn't open: the first one shows it,
+                // with that window's workspaces it took.
+                let request = crate::platform::instance::OpenRequest {
+                    folder: launch.folder,
+                    prompt: launch.prompt,
+                    url: launch.url,
+                    device: None,
+                };
+                if let Some(target) = windows::target_of(*first, cx) {
+                    let _ = first.update(cx, |_, window, cx| {
+                        let _ = target
+                            .workspace
+                            .update(cx, |w, cx| w.open_request(request, window, cx));
+                    });
+                }
+                *first
             }
-        }
-        if let Some(front) = front {
-            let _ = front.update(cx, |_, window, _| window.activate_window());
-        }
+        };
+        let _ = front.update(cx, |_, window, _| window.activate_window());
         // ⌘Q / Ctrl+Q and the menu's Quit ask first too, in the window in
         // front, about every window's work. A key's action arrives while
         // the window is busy dispatching it: ask after.
@@ -328,7 +352,7 @@ pub fn run(
 }
 
 /// What a launch asks the window holding its folder to show.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Launch {
     folder: Option<PathBuf>,
     prompt: Option<String>,

@@ -579,7 +579,10 @@ impl Workspace {
     }
 
     /// "Open in new window": move workspace `index` to a window of its own,
-    /// asking first when work running in it would stop.
+    /// asking first when work running in it would stop or something in it
+    /// would be dropped (browser cards, other machines' tabs, hand-offs
+    /// waiting for their answer). The answer moves the workspace it was
+    /// asked about, wherever it is by then, or nothing when it is gone.
     pub(super) fn confirm_open_in_new_window(
         &mut self,
         index: usize,
@@ -589,26 +592,45 @@ impl Workspace {
         let Some(running) = self.space_running_work(index, cx) else {
             return;
         };
-        if !running.interrupts() {
+        let dropped = self.dropped_in(&self.space_panes(index), None, cx);
+        if !running.interrupts() && !dropped.any() {
             self.open_in_new_window(index, window, cx);
             return;
         }
+        let root = self.spaces[index].root.clone();
+        let description = dropped.describe(language::text(cx, "workspace.new_window.restarts"), cx);
         let this = cx.entity().downgrade();
         let cancel_label = language::text(cx, "dialog.cancel");
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let this = this.clone();
+            let root = root.clone();
             alert
                 .title(language::text(cx, "workspace.new_window.title"))
-                .description(language::text(cx, "workspace.new_window.restarts"))
+                .description(description.clone())
                 .ok_text(language::text(cx, "workspace.new_window.ok"))
                 .ok_variant(ButtonVariant::Danger)
                 .cancel_text(cancel_label.clone())
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| this.open_in_new_window(index, window, cx));
+                    let _ = this.update(cx, |this, cx| {
+                        this.open_root_in_new_window(&root, window, cx)
+                    });
                     true
                 })
         });
+    }
+
+    /// The confirmed move: the workspace rooted at `root`, wherever the
+    /// list has it now; nothing when it is gone.
+    pub(super) fn open_root_in_new_window(
+        &mut self,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self.spaces.iter().position(|s| s.root == root) {
+            self.open_in_new_window(index, window, cx);
+        }
     }
 
     /// Move workspace `index` to a new window: it leaves this one and opens
@@ -616,7 +638,9 @@ impl Workspace {
     /// another, so they open again): agents go on with their conversation,
     /// agents this machine's server runs keep running and are followed
     /// again, terminals start a new shell. Another machine's tabs and
-    /// browser cards, never saved, stay behind closed.
+    /// browser cards, never saved, stay behind closed. When the new window
+    /// doesn't open the workspace comes back here, as saved, and a notice
+    /// says so: it is never lost.
     pub(super) fn open_in_new_window(
         &mut self,
         index: usize,
@@ -631,10 +655,23 @@ impl Workspace {
         };
         self.remove_space(index, window, cx);
         let state = SavedState {
-            workspaces: vec![saved],
+            workspaces: vec![saved.clone()],
             ..SavedState::default()
         };
-        cx.defer(move |cx| crate::features::windows::open(state, cx));
+        let here = window.window_handle();
+        let this = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            if crate::features::windows::open(state, cx) {
+                return;
+            }
+            let _ = here.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.adopt(vec![saved], window, cx);
+                    let note = language::text(cx, "workspace.new_window.failed");
+                    window.push_notification(Notification::warning(note), cx);
+                });
+            });
+        });
     }
 
     /// Show the workspace rooted at `folder` and run `then` on the

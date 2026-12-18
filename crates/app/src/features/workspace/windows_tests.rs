@@ -292,7 +292,15 @@ fn a_closing_window_hands_its_workspaces_to_another(cx: &mut TestAppContext) {
 fn open_in_new_window_moves_the_workspace(cx: &mut TestAppContext) {
     let asked: Rc<RefCell<Vec<SavedState>>> = Rc::default();
     let seen = asked.clone();
-    cx.update(|cx| windows::set_opener(Rc::new(move |saved, _| seen.borrow_mut().push(saved)), cx));
+    cx.update(|cx| {
+        windows::set_opener(
+            Rc::new(move |saved, _| {
+                seen.borrow_mut().push(saved);
+                true
+            }),
+            cx,
+        )
+    });
     let a = window(cx, vec![space_with("A", &[1]), space_with("B", &[2, 3])]);
     on(cx, &a, |ws, window, cx| {
         ws.switch_workspace(1, window, cx);
@@ -327,7 +335,15 @@ fn open_in_new_window_moves_the_workspace(cx: &mut TestAppContext) {
 fn open_in_new_window_asks_when_work_would_stop(cx: &mut TestAppContext) {
     let asked: Rc<RefCell<usize>> = Rc::default();
     let seen = asked.clone();
-    cx.update(|cx| windows::set_opener(Rc::new(move |_, _| *seen.borrow_mut() += 1), cx));
+    cx.update(|cx| {
+        windows::set_opener(
+            Rc::new(move |_, _| {
+                *seen.borrow_mut() += 1;
+                true
+            }),
+            cx,
+        )
+    });
     let a = window(cx, vec![space_with("A", &[]), space_with("B", &[])]);
     on(cx, &a, |ws, window, cx| {
         ws.open_tab(
@@ -379,7 +395,15 @@ fn a_new_window_starts_empty_with_the_shared_settings(cx: &mut TestAppContext) {
     let _dir = write_to_scratch(cx);
     let asked: Rc<RefCell<Vec<SavedState>>> = Rc::default();
     let seen = asked.clone();
-    cx.update(|cx| windows::set_opener(Rc::new(move |saved, _| seen.borrow_mut().push(saved)), cx));
+    cx.update(|cx| {
+        windows::set_opener(
+            Rc::new(move |saved, _| {
+                seen.borrow_mut().push(saved);
+                true
+            }),
+            cx,
+        )
+    });
     let a = window(cx, vec![space_with("A", &[])]);
     on(cx, &a, |ws, _, cx| {
         ws.tabs_sidebar_width = 345.;
@@ -450,5 +474,166 @@ fn a_leader_pressed_in_one_window_is_that_window_s(cx: &mut TestAppContext) {
     cx.read(|cx| {
         assert!(a.0.read(cx).leader.is_none(), "A's choice resolved");
         assert!(b.0.read(cx).leader.is_none());
+    });
+}
+
+/// A saved workspace called `name`, rooted at `root`, with no tabs.
+fn saved_space(name: &str, root: &std::path::Path) -> workspaces::SavedWorkspace {
+    serde_json::from_value(serde_json::json!({"name": name, "root": root})).unwrap()
+}
+
+fn names(cx: &mut TestAppContext, opened: &Opened) -> Vec<String> {
+    cx.read(|cx| {
+        opened
+            .0
+            .read(cx)
+            .spaces
+            .iter()
+            .map(|s| s.name.clone())
+            .collect()
+    })
+}
+
+/// A new window that doesn't open leaves the workspace in this one, with
+/// its tabs, and says so: nothing is lost.
+#[gpui::test]
+fn a_move_whose_window_fails_keeps_the_workspace_here(cx: &mut TestAppContext) {
+    let _dir = write_to_scratch(cx);
+    cx.update(|cx| windows::set_opener(Rc::new(|_, _| false), cx));
+    let a = window(cx, vec![space_with("A", &[1]), space_with("B", &[2, 3])]);
+    on(cx, &a, |ws, window, cx| {
+        ws.confirm_open_in_new_window(1, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(names(cx, &a), ["A", "B"]);
+    cx.read(|cx| assert_eq!(a.0.read(cx).spaces[1].tabs.len(), 2, "with its tabs"));
+}
+
+/// At startup a saved window that fails to open hands its workspaces to
+/// the first window that opened; with none open, none is reported.
+#[gpui::test]
+fn a_saved_window_that_fails_to_open_hands_its_workspaces_over(cx: &mut TestAppContext) {
+    let _dir = write_to_scratch(cx);
+    let lost = Folder::new("startup-lost");
+    let a = window(cx, vec![space_with("A", &[])]);
+    let states = vec![
+        SavedState::default(),
+        SavedState {
+            workspaces: vec![saved_space("Lost", &lost.0)],
+            ..SavedState::default()
+        },
+    ];
+    let handle = a.1;
+    let opened = cx.update(|cx| {
+        windows::open_saved(
+            states,
+            move |index, _, _| (index == 0).then_some(handle),
+            cx,
+        )
+    });
+    assert_eq!(opened, [(0, a.1)]);
+    cx.run_until_parked();
+    assert_eq!(names(cx, &a), ["A", "Lost"]);
+    let none = cx.update(|cx| windows::open_saved(vec![SavedState::default()], |_, _, _| None, cx));
+    assert!(none.is_empty());
+}
+
+/// The confirmed move takes the workspace it asked about, though the list
+/// changed under the question; when that one is gone it moves nothing.
+#[gpui::test]
+fn a_confirmed_move_finds_its_workspace_by_identity(cx: &mut TestAppContext) {
+    let asked: Rc<RefCell<Vec<SavedState>>> = Rc::default();
+    let seen = asked.clone();
+    cx.update(|cx| {
+        windows::set_opener(
+            Rc::new(move |saved, _| {
+                seen.borrow_mut().push(saved);
+                true
+            }),
+            cx,
+        )
+    });
+    let (x, y, z) = (
+        Folder::new("identity-x"),
+        Folder::new("identity-y"),
+        Folder::new("identity-z"),
+    );
+    let a = window(
+        cx,
+        vec![
+            Space::new("X".into(), x.0.clone()),
+            Space::new("Y".into(), y.0.clone()),
+            Space::new("Z".into(), z.0.clone()),
+        ],
+    );
+    // Asked about Y (index 1); X went meanwhile, so Y is at 0 now.
+    let root = y.0.clone();
+    on(cx, &a, move |ws, window, cx| {
+        ws.delete_workspace(0, window, cx);
+        ws.open_root_in_new_window(&root, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(names(cx, &a), ["Z"]);
+    assert_eq!(asked.borrow()[0].workspaces[0].name, "Y");
+    // Gone: nothing moves.
+    let root = y.0.clone();
+    on(cx, &a, move |ws, window, cx| {
+        ws.open_root_in_new_window(&root, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(names(cx, &a), ["Z"]);
+    assert_eq!(asked.borrow().len(), 1);
+}
+
+/// Closing a window, not the last, asks when it would drop something for
+/// good, though no work stops: its browser cards. The question says what.
+#[gpui::test]
+fn closing_a_window_with_browser_cards_asks(cx: &mut TestAppContext) {
+    let _a = window(cx, vec![space_with("A", &[])]);
+    let b = window(cx, vec![space_with("B", &[])]);
+    on(cx, &b, |ws, window, cx| {
+        assert!(ws.may_close(window, cx), "nothing to lose: it closes");
+        let (reply, _answer) = std::sync::mpsc::channel();
+        let op = serde_json::json!({"op": "open", "url": "https://example.com/", "name": "docs"});
+        ws.browser_request(op, reply, window, cx);
+        assert!(!ws.may_close(window, cx));
+        assert!(window.has_active_dialog(cx));
+    });
+    cx.update(|cx| {
+        let dropped = super::quit::Dropped {
+            browser_cards: 2,
+            remote_tabs: 1,
+            hand_offs: 1,
+        };
+        let text = dropped.describe("Base.".into(), cx);
+        assert_eq!(
+            text,
+            "Base.\n2 browser cards close.\n1 tab of another machine closes.\n\
+             1 hand-off waiting for its answer ends without it."
+        );
+    });
+}
+
+/// One quit question for the whole app: asked again from another window,
+/// that window shows none and the one asking comes forward; Quit from the
+/// icon there changes the one already up.
+#[gpui::test]
+fn one_quit_question_for_every_window(cx: &mut TestAppContext) {
+    let a = window(cx, vec![space_with("A", &[])]);
+    let b = window(cx, vec![space_with("B", &[])]);
+    on(cx, &a, |ws, window, cx| {
+        let dirty = unsaved_pane(cx);
+        ws.panes.insert(1, dirty);
+        ws.request_quit(window, cx);
+        assert!(window.has_active_dialog(cx));
+    });
+    on(cx, &b, |ws, window, cx| {
+        ws.request_quit(window, cx);
+        assert!(!window.has_active_dialog(cx), "no second question");
+        ws.request_quit_all(window, cx);
+        assert!(!window.has_active_dialog(cx));
+    });
+    on(cx, &a, |_, window, cx| {
+        assert!(window.has_active_dialog(cx))
     });
 }

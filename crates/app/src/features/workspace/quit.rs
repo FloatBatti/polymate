@@ -21,10 +21,61 @@ use super::*;
 use crate::shared::language;
 
 /// The question, while it is `up`: another ⌘Q doesn't stack a second one,
-/// and Quit from the icon changes the one there.
+/// and Quit from the icon changes the one there. There is one for the
+/// whole app, in `window`: asked from another window, that one comes
+/// forward instead.
 struct Asking {
     up: bool,
     question: Question,
+    window: AnyWindowHandle,
+}
+
+/// What closing some panes drops for good, besides the work [`Running`]
+/// counts: browser cards and other machines' tabs (never saved), and
+/// hand-offs still waiting for their answer (a tab that closes sends
+/// "closed" instead, and one opened again owes nothing).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Dropped {
+    pub(super) browser_cards: usize,
+    pub(super) remote_tabs: usize,
+    pub(super) hand_offs: usize,
+}
+
+impl Dropped {
+    pub(super) fn any(&self) -> bool {
+        self.browser_cards + self.remote_tabs + self.hand_offs > 0
+    }
+
+    /// `description`, then a short line for each thing dropped.
+    pub(super) fn describe(&self, description: String, cx: &App) -> String {
+        let mut text = description;
+        for (n, one, many) in [
+            (
+                self.browser_cards,
+                "workspace.dropped.browser.one",
+                "workspace.dropped.browser.many",
+            ),
+            (
+                self.remote_tabs,
+                "workspace.dropped.remote.one",
+                "workspace.dropped.remote.many",
+            ),
+            (
+                self.hand_offs,
+                "workspace.dropped.hand_off.one",
+                "workspace.dropped.hand_off.many",
+            ),
+        ] {
+            let line = match n {
+                0 => continue,
+                1 => language::text(cx, one),
+                n => language::text(cx, many).replace("{}", &n.to_string()),
+            };
+            text.push('\n');
+            text.push_str(&line);
+        }
+        text
+    }
 }
 
 #[derive(Clone)]
@@ -59,6 +110,62 @@ impl Workspace {
         let space = self.spaces.get(index)?;
         let panes = space.tabs.iter().flat_map(Tab::leaves);
         Some(self.running_in(panes, cx))
+    }
+
+    /// The panes of workspace `index`'s tabs.
+    pub(super) fn space_panes(&self, index: usize) -> Vec<PaneId> {
+        self.spaces
+            .get(index)
+            .map(|space| space.tabs.iter().flat_map(Tab::leaves).collect())
+            .unwrap_or_default()
+    }
+
+    /// What closing `panes` drops for good ([`Dropped`]). `cards`: the
+    /// whole window closes, with its browser cards; otherwise only the
+    /// cards docked in those panes go.
+    pub(super) fn dropped_in(&self, panes: &[PaneId], cards: Option<usize>, cx: &App) -> Dropped {
+        let mut dropped = Dropped {
+            browser_cards: cards.unwrap_or_default(),
+            ..Dropped::default()
+        };
+        let mut closing = std::collections::HashSet::new();
+        for id in panes {
+            let Some(pane) = self.panes.get(id) else {
+                continue;
+            };
+            if pane.item.kind == PaneKind::Browser {
+                dropped.browser_cards += usize::from(cards.is_none());
+                continue;
+            }
+            let remote = pane
+                .terminal_view()
+                .is_some_and(|view| view.read(cx).is_remote())
+                || pane.machine_folder(cx).is_some()
+                || pane
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.read(cx).is_remote());
+            dropped.remote_tabs += usize::from(remote);
+            if let Some(session) = &pane.session {
+                closing.insert(session.entity_id());
+                // It owes its answer to a tab: that one hears "closed".
+                dropped.hand_offs += usize::from(session.read(cx).hand_off_reports_to().is_some());
+            }
+        }
+        // A tab that stays, waiting on one that closes.
+        for (id, pane) in &self.panes {
+            if panes.contains(id) {
+                continue;
+            }
+            let waits = pane.session.as_ref().is_some_and(|session| {
+                session
+                    .read(cx)
+                    .hand_off_reports_to()
+                    .is_some_and(|parent| closing.contains(&parent))
+            });
+            dropped.hand_offs += usize::from(waits);
+        }
+        dropped
     }
 
     /// What quitting now would interrupt or lose, in every window.
@@ -177,23 +284,38 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !running.interrupts() {
+        let panes: Vec<PaneId> = self.panes.keys().copied().collect();
+        let dropped = self.dropped_in(&panes, Some(self.stages.len()), cx);
+        if !running.interrupts() && !dropped.any() {
             return true;
         }
         if window.has_active_dialog(cx) {
             return false;
         }
+        let description =
+            dropped.describe(language::text(cx, "workspace.close_window.description"), cx);
+        let this = cx.entity().downgrade();
         let cancel_label = language::text(cx, "dialog.cancel");
         window.open_alert_dialog(cx, move |alert, _, cx| {
+            let this = this.clone();
             alert
                 .title(language::text(cx, "workspace.close_window.title"))
-                .description(language::text(cx, "workspace.close_window.description"))
+                .description(description.clone())
                 .ok_text(language::text(cx, "workspace.close_window.ok"))
                 .ok_variant(ButtonVariant::Danger)
                 .cancel_text(cancel_label.clone())
                 .show_cancel(true)
-                .on_ok(|_, window, _| {
-                    window.remove_window();
+                .on_ok(move |_, window, cx| {
+                    if crate::features::windows::count(cx) > 1 {
+                        window.remove_window();
+                        return true;
+                    }
+                    // The others closed meanwhile: this is the last window,
+                    // and closing it quits, asked as quitting asks.
+                    let this = this.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = this.update(cx, |this, cx| this.request_quit(window, cx));
+                    });
                     true
                 })
         });
@@ -224,17 +346,47 @@ impl Workspace {
             all,
         };
         // A question closed by something other than its buttons left it
-        // `up`: no dialog up means it isn't asking any more.
-        let asking = cx.try_global::<Asking>().is_some_and(|asking| asking.up)
-            && window.has_active_dialog(cx);
-        if asking && !all {
+        // `up`: no dialog up where it was means it isn't asking any more.
+        // One shows in another window: that one comes forward (with Quit
+        // from the icon, changed to stop the server too).
+        let here = window.window_handle();
+        let asking = cx
+            .try_global::<Asking>()
+            .filter(|asking| asking.up)
+            .map(|asking| asking.window)
+            .filter(|&there| {
+                if there == here {
+                    window.has_active_dialog(cx)
+                } else {
+                    there
+                        .update(cx, |_, window, cx| window.has_active_dialog(cx))
+                        .unwrap_or(false)
+                }
+            });
+        if let Some(there) = asking {
+            if all {
+                cx.set_global(Asking {
+                    up: true,
+                    question,
+                    window: there,
+                });
+            }
+            if there == here {
+                window.refresh();
+            } else {
+                let _ = there.update(cx, |_, window, _| {
+                    window.activate_window();
+                    window.refresh();
+                });
+                cx.activate(true);
+            }
             return false;
         }
-        cx.set_global(Asking { up: true, question });
-        if asking {
-            window.refresh();
-            return false;
-        }
+        cx.set_global(Asking {
+            up: true,
+            question,
+            window: here,
+        });
         let cancel_label = language::text(cx, "dialog.cancel");
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let question = cx.global::<Asking>().question.clone();
