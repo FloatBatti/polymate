@@ -101,6 +101,11 @@ pub(super) struct HandOff {
     /// from the session list, or a pane saved before it existed) does not,
     /// and goes by what this machine's server lists instead.
     launch_known: bool,
+    /// What its pane saves of how its agent was launched: the last launch
+    /// whose outcome the app knows (or the saved one it was restored
+    /// with). A start still underway, or one that failed, leaves it as it
+    /// was: the tab may still follow the agent launched before.
+    launch_record: Option<bool>,
     /// Its agent stopped, or could not start, before its task went out:
     /// the current wait for a new start ([`RETRY_WAIT`], then
     /// [`START_WAIT`] for a start still underway).
@@ -894,10 +899,11 @@ impl SessionView {
     }
 
     /// The launch is up: its agent got the hand-off variables
-    /// (`with_tool`) or not.
+    /// (`with_tool`) or not. Its pane saves that from now on.
     pub(super) fn hand_off_launched(&mut self, with_tool: bool) {
         self.hand_off.launched_with_tool = with_tool;
         self.hand_off.launch_known = true;
+        self.hand_off.launch_record = Some(with_tool);
     }
 
     /// Whether this tab's agent was launched with the hand-off variables,
@@ -909,11 +915,11 @@ impl SessionView {
 
     /// What the app knows of how this tab's agent was launched, saved with
     /// its pane: with the hand-off variables (`true`) or without (`false`);
-    /// `None` without a record.
+    /// `None` without a record. Only a launch that came up
+    /// ([`Self::hand_off_launched`]) changes it: while a start is underway,
+    /// or after it failed, it stays what it was before that start.
     pub fn hand_off_launch_record(&self) -> Option<bool> {
-        self.hand_off
-            .launch_known
-            .then_some(self.hand_off.launched_with_tool)
+        self.hand_off.launch_record
     }
 
     /// A tab restored from its saved pane: whether the agent it follows
@@ -923,10 +929,12 @@ impl SessionView {
     pub fn restore_hand_off_tool(&mut self, launched: Option<bool>) {
         self.hand_off.launched_with_tool = launched == Some(true);
         self.hand_off.launch_known = launched.is_some();
+        self.hand_off.launch_record = launched;
     }
 
-    /// The launch went without the hand-off variables after all (its
-    /// server refused them): the tab takes no hand-off request.
+    /// The launch goes without the hand-off variables after all (its
+    /// server refused them): the tab takes no hand-off request. Its pane
+    /// saves that once the start is up ([`Self::hand_off_launched`]).
     pub(super) fn hand_off_launched_without(&mut self) {
         self.hand_off.launched_with_tool = false;
         self.hand_off.launch_known = true;
@@ -1179,6 +1187,24 @@ impl SessionView {
         Some((parent, self.hand_off_result(ending, cx)))
     }
 
+    /// The session [`Self::hand_off_quit_report`] would report to if the
+    /// app quit now, settling nothing.
+    pub fn hand_off_quit_parent(&self) -> Option<EntityId> {
+        self.backend.pending_prompt.as_ref()?;
+        self.hand_off.waiting_ending()?;
+        self.hand_off.reports_to
+    }
+
+    /// Whether a hand-off's result sent now would start a turn of this
+    /// tab's agent that goes on after the app quits: it follows an idle
+    /// agent in this machine's server, with no result waiting before it.
+    pub fn hand_off_result_goes_on_after_quit(&self) -> bool {
+        self.served.is_some()
+            && !self.hand_off.closed
+            && self.hand_off_idle()
+            && self.hand_off.inbox.is_empty()
+    }
+
     /// Its agent exited before its task went out, for tests outside this
     /// module.
     #[cfg(test)]
@@ -1283,6 +1309,54 @@ impl SessionView {
     #[cfg(test)]
     pub(crate) fn hand_off_id_for_test(&self) -> Option<&str> {
         self.hand_off.id.as_deref()
+    }
+
+    /// Tests: how this tab's own launch ([`Self::hand_off_launch_env`])
+    /// ended: up with the hand-off variables or without them (`Some`), or
+    /// it could not start (`None`).
+    #[cfg(test)]
+    pub(crate) fn hand_off_launch_ended_for_test(
+        &mut self,
+        with_tool: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        match with_tool {
+            Some(with_tool) => self.hand_off_launched(with_tool),
+            None => self.launch_failed("spawn failed".into(), cx),
+        }
+    }
+
+    /// Tests: this tab's agent is up and idle, on a stand-in process that
+    /// never answers; in this machine's server session `served` when given
+    /// (it keeps running after the app quits), else run by the app. The
+    /// stand-in reads its input until the test binary exits and is never
+    /// stopped: a request still waiting when it ended would be woken from
+    /// its reader thread, which the test scheduler aborts on.
+    #[cfg(test)]
+    pub(crate) fn up_for_test(&mut self, served: Option<&str>) {
+        let (program, script) = if cfg!(windows) {
+            ("cmd.exe", ["/C", "more > NUL"])
+        } else {
+            ("/bin/sh", ["-c", "cat > /dev/null"])
+        };
+        let spec = pi_rpc::LaunchSpec {
+            program: program.into(),
+            args: script.into_iter().map(Into::into).collect(),
+            cwd: std::env::temp_dir(),
+            env: Vec::new(),
+            launcher: program.into(),
+            bundled: None,
+        };
+        let (process, _incoming) = pi_rpc::PiProcess::spawn(&spec).expect("spawn");
+        std::mem::forget(process.clone());
+        self.served = served.map(str::to_string);
+        self.backend.status = BackendStatus::Ready(super::state::Link::Local(process));
+    }
+
+    /// How many hand-off results went to this tab's agent, for tests.
+    #[cfg(test)]
+    pub(crate) fn hand_off_results_sent_for_test(&self) -> usize {
+        self.hand_off.results_sent
     }
 
     /// The answers sent to this tab's agent's hand-off calls, oldest
@@ -1925,14 +1999,20 @@ mod tests {
         });
         assert_eq!(asked.get(), 1, "only the agent launched with the tool");
         view.update(cx, |view, cx| {
-            // A new launch: nothing taken until it is up with them.
+            // A new launch: nothing taken until it is up with them, and
+            // its pane saves the last launch it knows of until then.
             view.hand_off_launch_env(false, cx);
             ask(view, cx);
+            assert_eq!(view.hand_off_launch_record(), Some(true));
             view.hand_off_launched(true);
             ask(view, cx);
-            // The server refused them.
+            // The server refused them: asked again without them, the
+            // start is not up yet.
             view.hand_off_launched_without();
             ask(view, cx);
+            assert_eq!(view.hand_off_launch_record(), Some(true));
+            view.hand_off_launched(false);
+            assert_eq!(view.hand_off_launch_record(), Some(false));
         });
         assert_eq!(asked.get(), 2);
     }
