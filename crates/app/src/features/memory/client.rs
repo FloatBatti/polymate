@@ -9,6 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use gentle_core::backend::Backend;
 use gentle_core::engram::{
     Observation, ProjectSummary, parse_observations, parse_projects, recent_page,
 };
@@ -254,22 +255,39 @@ pub(super) enum ChooseError {
     NoEngram,
     /// `engram init` failed: what it said (empty when nothing).
     Failed(String),
+    /// `engram init` ran past its limit.
+    TimedOut,
+    /// Git ran past its limit.
+    GitTimedOut,
 }
 
 /// Settle this computer's `folder` on Engram `project`, as Engram asks
 /// when its memories are under several: `engram init <project>` there,
 /// which writes `.engram/config.json` (Engram reads it from then on; the
 /// other projects' memories stay where they are), kept out of git
-/// ([`keep_out_of_git`]).
+/// ([`keep_out_of_git`]). It runs this computer's Engram, the one these
+/// reads ask, also for a folder in a WSL distro (through its share).
 pub(super) fn choose_project(folder: &Path, project: &str) -> Result<(), ChooseError> {
     let engram = engram_program().ok_or(ChooseError::NoEngram)?;
-    let output = pi_rpc::command(engram)
-        .arg("init")
-        .arg(project)
-        .current_dir(folder)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| ChooseError::Failed(error.to_string()))?;
+    let mut init = pi_rpc::command(engram);
+    init.arg("init").arg(project);
+    settle(init, folder, INIT_LIMIT)
+}
+
+/// How long `engram init` may take before it is stopped.
+pub(super) const INIT_LIMIT: Duration = Duration::from_secs(30);
+/// How long each git call may take: a stopped WSL distro boots first.
+pub(super) const GIT_LIMIT: Duration = Duration::from_secs(10);
+
+/// Run `init` (`engram init <project>`) in `folder`, stopped past `limit`,
+/// then keep its config out of git.
+fn settle(mut init: Command, folder: &Path, limit: Duration) -> Result<(), ChooseError> {
+    init.current_dir(folder);
+    let output = match run_within(&mut init, limit) {
+        Ran::Ended(output) => output,
+        Ran::Hung => return Err(ChooseError::TimedOut),
+        Ran::Unstarted(why) => return Err(ChooseError::Failed(why)),
+    };
     if !output.status.success() {
         let said = String::from_utf8_lossy(&output.stderr);
         let said = said.trim();
@@ -279,47 +297,166 @@ pub(super) fn choose_project(folder: &Path, project: &str) -> Result<(), ChooseE
             said.to_string()
         }));
     }
-    keep_out_of_git(folder);
-    Ok(())
+    keep_out_of_git(folder)
+}
+
+/// What a command run within a limit did.
+enum Ran {
+    /// It ended: its status and output.
+    Ended(std::process::Output),
+    /// It ran past the limit, and was stopped with what it started.
+    Hung,
+    /// It couldn't start: why.
+    Unstarted(String),
+}
+
+/// Run `command`, with no input, stopping it (and what it started) once it
+/// runs past `limit`. Its output is read on threads of their own, so a full
+/// pipe can't stall it, and a process it left behind holding the pipes
+/// can't keep the caller waiting.
+fn run_within(command: &mut Command, limit: Duration) -> Ran {
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    fn drained<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> mpsc::Receiver<Vec<u8>> {
+        let (sent, read) = mpsc::channel();
+        if let Some(mut pipe) = pipe {
+            std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                let _ = pipe.read_to_end(&mut bytes);
+                let _ = sent.send(bytes);
+            });
+        }
+        read
+    }
+
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => return Ran::Unstarted(error.to_string()),
+    };
+    pi_rpc::contain(&child);
+    let stdout = drained(child.stdout.take());
+    let stderr = drained(child.stderr.take());
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                pi_rpc::kill_tree(&mut child);
+                return Ran::Hung;
+            }
+            Err(error) => {
+                pi_rpc::kill_tree(&mut child);
+                return Ran::Unstarted(error.to_string());
+            }
+        }
+    };
+    let read = |pipe: mpsc::Receiver<Vec<u8>>| {
+        pipe.recv_timeout(Duration::from_millis(500))
+            .unwrap_or_default()
+    };
+    Ran::Ended(std::process::Output {
+        status,
+        stdout: read(stdout),
+        stderr: read(stderr),
+    })
+}
+
+/// The argv that runs git on `folder`'s repository (the git arguments
+/// follow): for a folder in a WSL distro (`\\wsl$\<distro>\…`,
+/// `\\wsl.localhost\<distro>\…`), that distro's git on its Linux path,
+/// as the Git panel's runs there; this computer's git trips over the
+/// share (its owner isn't this computer's user) and refuses it. Any other
+/// folder, this computer's git.
+fn git_argv(folder: &Path) -> Vec<String> {
+    let host = folder.to_string_lossy();
+    if let Some(wsl) = Backend::for_folder(&host)
+        && let (Backend::Wsl { distro }, Some(linux)) = (&wsl, wsl.distro_path(&host))
+    {
+        return ["wsl.exe", "-d", distro, "--exec", "git", "-C", &linux]
+            .map(str::to_string)
+            .to_vec();
+    }
+    vec!["git".into(), "-C".into(), host.into_owned()]
+}
+
+/// Git, as [`git_argv`] runs it on `folder`, within [`GIT_LIMIT`]: what it
+/// did, `None` when it couldn't start, and an error when it hung.
+fn git(folder: &Path, args: &[&str]) -> Result<Option<std::process::Output>, ChooseError> {
+    let argv = git_argv(folder);
+    let (program, rest) = argv.split_first().expect("git_argv names a program");
+    let mut command = pi_rpc::command(program);
+    command.args(rest).args(args);
+    match run_within(&mut command, GIT_LIMIT) {
+        Ran::Ended(output) => Ok(Some(output)),
+        Ran::Hung => Err(ChooseError::GitTimedOut),
+        Ran::Unstarted(_) => Ok(None),
+    }
+}
+
+/// Where this computer finds the exclude file git printed for `folder`'s
+/// repository: a Linux path in a WSL distro through its share, a relative
+/// one under `folder` (a part at a time: a verbatim `\\?\` folder takes
+/// no `/`).
+fn exclude_on_host(folder: &Path, printed: &str) -> PathBuf {
+    if printed.starts_with('/')
+        && let Some(wsl) = Backend::for_folder(&folder.to_string_lossy())
+    {
+        return PathBuf::from(wsl.host_path(printed));
+    }
+    let exclude = Path::new(printed);
+    if exclude.is_absolute() {
+        return exclude.to_path_buf();
+    }
+    printed
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .fold(folder.to_path_buf(), |path, part| path.join(part))
+}
+
+/// Whether `folder`'s repository tracks its `.engram/config.json`, which
+/// choosing a project rewrites for everyone who pulls it. Not outside a
+/// repository, or when git can't say.
+pub(super) fn config_tracked(folder: &Path) -> Result<bool, ChooseError> {
+    Ok(git(folder, &["ls-files", "--", ".engram/config.json"])?
+        .is_some_and(|out| out.status.success() && !out.stdout.trim_ascii().is_empty()))
 }
 
 /// Add `.engram/` to the repository's own `info/exclude` (never committed)
 /// when `folder` is in a git repository that doesn't ignore
-/// `.engram/config.json` yet; nothing outside one, or when git can't say.
-fn keep_out_of_git(folder: &Path) {
-    let git = |args: &[&str]| {
-        pi_rpc::command("git")
-            .arg("-C")
-            .arg(folder)
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .ok()
-    };
-    // 0: ignored; 1: not ignored; anything else: not a repository.
-    if git(&["check-ignore", "-q", ".engram/config.json"]).and_then(|out| out.status.code())
-        != Some(1)
-    {
-        return;
+/// `.engram/config.json` yet; nothing outside one, or when git can't say,
+/// and nothing when the repository tracks it (exclude rules don't apply to
+/// a tracked file: the choice is the repository's, as the card said). An
+/// error only when git hung.
+fn keep_out_of_git(folder: &Path) -> Result<(), ChooseError> {
+    if config_tracked(folder)? {
+        return Ok(());
     }
-    let Some(out) = git(&["rev-parse", "--git-path", "info/exclude"]) else {
-        return;
+    // 0: ignored; 1: not ignored; anything else: not a repository.
+    let ignored = git(folder, &["check-ignore", "-q", ".engram/config.json"])?;
+    if ignored.and_then(|out| out.status.code()) != Some(1) {
+        return Ok(());
+    }
+    let Some(out) = git(folder, &["rev-parse", "--git-path", "info/exclude"])? else {
+        return Ok(());
     };
     if !out.status.success() {
-        return;
+        return Ok(());
     }
-    let exclude = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    let exclude = if exclude.is_absolute() {
-        exclude
-    } else {
-        folder.join(exclude)
-    };
+    let exclude = exclude_on_host(folder, String::from_utf8_lossy(&out.stdout).trim());
     // Appended, never rewritten: the user's own rules stay as they are,
     // whatever their encoding. One that can't be read is left alone.
     let ends_open = match std::fs::read(&exclude) {
         Ok(bytes) => bytes.last().is_some_and(|last| *last != b'\n'),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(_) => return,
+        Err(_) => return Ok(()),
     };
     if let Some(dir) = exclude.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -337,6 +474,7 @@ fn keep_out_of_git(folder: &Path) {
         use std::io::Write as _;
         let _ = file.write_all(line.as_bytes());
     }
+    Ok(())
 }
 
 /// The `shown` newest observations for an empty search, else `/search`'s best
@@ -501,6 +639,132 @@ mod tests {
         assert_eq!(super::choices(200, Some(&answered)), None);
     }
 
+    /// A command that runs far past any limit the tests give it, whatever
+    /// arguments follow.
+    fn hanging() -> std::process::Command {
+        if cfg!(windows) {
+            let mut command = pi_rpc::command("ping");
+            command.args(["-n", "60", "127.0.0.1"]);
+            command
+        } else {
+            let mut command = pi_rpc::command("sleep");
+            command.arg("60");
+            command
+        }
+    }
+
+    /// An `engram init` that never ends is stopped at its limit, and the
+    /// choice says it timed out instead of waiting for ever.
+    #[test]
+    fn choosing_gives_up_on_an_engram_that_hangs() {
+        let folder = std::env::temp_dir();
+        let started = std::time::Instant::now();
+        let chosen = super::settle(hanging(), &folder, std::time::Duration::from_millis(300));
+        assert_eq!(chosen, Err(super::ChooseError::TimedOut));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "waited {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// A folder in a WSL distro runs git there, on its Linux path (Windows'
+    /// git trips over the share's ownership); any other folder runs this
+    /// computer's git. A path git prints there reads through the share.
+    #[test]
+    fn wsl_folders_run_git_in_their_distro() {
+        let wsl = |distro: &str| {
+            [
+                "wsl.exe",
+                "-d",
+                distro,
+                "--exec",
+                "git",
+                "-C",
+                "/home/ana/api",
+            ]
+            .map(str::to_string)
+            .to_vec()
+        };
+        for folder in [
+            r"\\wsl$\Ubuntu\home\ana\api",
+            r"\\wsl.localhost\Ubuntu\home\ana\api",
+            r"\\?\UNC\wsl.localhost\Ubuntu\home\ana\api",
+            "//wsl.localhost/Ubuntu/home/ana/api",
+        ] {
+            assert_eq!(
+                super::git_argv(std::path::Path::new(folder)),
+                wsl("Ubuntu"),
+                "{folder}"
+            );
+        }
+        assert_eq!(
+            super::git_argv(std::path::Path::new(r"\\wsl$\Debian\home\ana\api")),
+            wsl("Debian")
+        );
+        for folder in [r"C:\work\api", "/home/ana/api", r"\\server\share\api"] {
+            assert_eq!(
+                super::git_argv(std::path::Path::new(folder)),
+                ["git", "-C", folder].map(str::to_string).to_vec()
+            );
+        }
+
+        let api = std::path::Path::new(r"\\wsl$\Ubuntu\home\ana\api");
+        assert_eq!(
+            super::exclude_on_host(api, "/home/ana/api/.git/info/exclude"),
+            std::path::PathBuf::from(r"\\wsl.localhost\Ubuntu\home\ana\api\.git\info\exclude")
+        );
+        let here = std::env::temp_dir().join("api");
+        assert_eq!(
+            super::exclude_on_host(&here, ".git/info/exclude"),
+            here.join(".git").join("info").join("exclude")
+        );
+    }
+
+    /// A repository that tracks `.engram/config.json` shares it: Memory
+    /// says so before choosing, and choosing never adds it to the
+    /// repository's exclude file.
+    #[test]
+    fn a_tracked_engram_config_is_left_to_the_repository() {
+        let root =
+            std::env::temp_dir().join(format!("polymate-engram-tracked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        std::fs::create_dir_all(repo.join(".engram")).unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        assert!(git(&["init", "-q"]).status.success());
+        let none = root.join("no-excludes");
+        std::fs::write(&none, "").unwrap();
+        let none = none.to_string_lossy().into_owned();
+        assert!(
+            git(&["config", "core.excludesFile", &none])
+                .status
+                .success()
+        );
+        assert_eq!(super::config_tracked(&repo), Ok(false), "not yet");
+        std::fs::write(repo.join(".engram/config.json"), "{\"project\":\"shop\"}\n").unwrap();
+        assert_eq!(super::config_tracked(&repo), Ok(false), "only there");
+        assert!(git(&["add", ".engram/config.json"]).status.success());
+        assert_eq!(super::config_tracked(&repo), Ok(true));
+
+        let exclude = repo.join(".git/info/exclude");
+        std::fs::write(&exclude, "secret.txt\n").unwrap();
+        assert_eq!(super::keep_out_of_git(&repo), Ok(()));
+        assert_eq!(std::fs::read(&exclude).unwrap(), b"secret.txt\n");
+
+        let outside = root.join("plain");
+        std::fs::create_dir_all(&outside).unwrap();
+        assert_eq!(super::config_tracked(&outside), Ok(false));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Choosing a project keeps Engram's `.engram/` out of git through the
     /// repository's own exclude file, once; a folder outside a repository,
     /// or one that ignores it already, is left as it was.
@@ -538,17 +802,17 @@ mod tests {
         let exclude = repo.join(".git/info/exclude");
         std::fs::write(&exclude, b"# notas de Jos\xe9\nsecret.txt").unwrap();
 
-        super::keep_out_of_git(&repo);
+        assert_eq!(super::keep_out_of_git(&repo), Ok(()));
         assert!(ignored());
         let bytes = std::fs::read(&exclude).unwrap();
         assert_eq!(bytes, b"# notas de Jos\xe9\nsecret.txt\n.engram/\n");
-        super::keep_out_of_git(&repo);
+        assert_eq!(super::keep_out_of_git(&repo), Ok(()));
         assert_eq!(std::fs::read(&exclude).unwrap(), bytes, "once");
         assert!(git(&["status", "--porcelain"]).stdout.is_empty());
 
         let outside = root.join("plain");
         std::fs::create_dir_all(&outside).unwrap();
-        super::keep_out_of_git(&outside);
+        assert_eq!(super::keep_out_of_git(&outside), Ok(()));
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&root);
     }

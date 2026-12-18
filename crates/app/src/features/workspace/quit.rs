@@ -13,6 +13,15 @@
 //! others stay doesn't quit: its workspaces go to another window, where
 //! their tabs open again, so it asks only when work running in it would
 //! stop.
+//!
+//! Whichever way it quits from here, a tab a hand-off opened that still
+//! waits for a new start of its agent settles first
+//! ([`Workspace::report_hand_offs_on_quit`]). It tells the tab it came from
+//! why only when that tab follows an idle agent in this machine's server:
+//! the result starts a turn there that goes on without the app, so the
+//! question counts that agent among those that keep working and says it
+//! gets the result. An agent that stops with the app (or with the server,
+//! from the icon) gets nothing: the turn would be cut short.
 
 use crate::features::terminal::TerminalView;
 use gentle_core::quit::Running;
@@ -85,6 +94,9 @@ struct Question {
     variant: ButtonVariant,
     /// A yes stops this machine's server too.
     all: bool,
+    /// The tabs a waiting hand-off's result goes to on a yes
+    /// ([`Workspace::hand_off_parents_on_quit`]), as the question says.
+    told: Vec<EntityId>,
 }
 
 impl Global for Asking {}
@@ -101,6 +113,9 @@ impl Workspace {
         {
             running.terminals += 1;
         }
+        // An idle agent in the server that a waiting hand-off's result
+        // sets working: it goes on too.
+        running.continuing += self.hand_off_parents_on_quit(cx).len();
         running
     }
 
@@ -225,6 +240,26 @@ impl Workspace {
         running
     }
 
+    /// The tabs a waiting hand-off's result would go to if the app quit now
+    /// (each once): those following an idle agent in this machine's server,
+    /// whose turn on it goes on without the app. Any other tab it came from
+    /// gets nothing.
+    fn hand_off_parents_on_quit(&self, cx: &App) -> Vec<EntityId> {
+        let mut parents = Vec::new();
+        for session in self.sessions() {
+            let Some(parent) = session.read(cx).hand_off_quit_parent() else {
+                continue;
+            };
+            let goes_on = self
+                .open_session(parent)
+                .is_some_and(|parent| parent.read(cx).hand_off_result_goes_on_after_quit());
+            if goes_on && !parents.contains(&parent) {
+                parents.push(parent);
+            }
+        }
+        parents
+    }
+
     /// Quit now, or ask first when that would interrupt work in any window.
     pub fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let running = self.all_running_work(cx);
@@ -335,9 +370,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(description) = running.warning() else {
+        // Stopping the server stops those agents too: none gets a result.
+        let told = if all {
+            Vec::new()
+        } else {
+            self.all_hand_off_parents_on_quit(cx)
+        };
+        let Some(mut description) = running.warning() else {
+            self.report_hand_offs_everywhere(&told, cx);
             return true;
         };
+        if !told.is_empty() {
+            description.push(' ');
+            description.push_str(&language::text(cx, "workspace.quit.hand_off_result"));
+        }
         let (ok, variant) = if running.interrupts() {
             ("workspace.quit.ok", ButtonVariant::Danger)
         } else {
@@ -348,6 +394,7 @@ impl Workspace {
             ok,
             variant,
             all,
+            told,
         };
         // A question closed by something other than its buttons left it
         // `up`: no dialog up where it was means it isn't asking any more.
@@ -392,8 +439,10 @@ impl Workspace {
             window: here,
         });
         let cancel_label = language::text(cx, "dialog.cancel");
+        let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let question = cx.global::<Asking>().question.clone();
+            let this = this.clone();
             alert
                 .title(language::text(cx, "workspace.quit.title"))
                 .description(question.description)
@@ -401,7 +450,8 @@ impl Workspace {
                 .ok_variant(question.variant)
                 .cancel_text(cancel_label.clone())
                 .show_cancel(true)
-                .on_ok(|_, _, cx| {
+                .on_ok(move |_, _, cx| {
+                    let _ = this.update(cx, |this, cx| this.report_told_hand_offs(cx));
                     if cx.global::<Asking>().question.all {
                         quit_all(cx)
                     } else {
@@ -412,6 +462,70 @@ impl Workspace {
                 .on_close(|_, _, cx| cx.global_mut::<Asking>().up = false)
         });
         false
+    }
+
+    /// The question got a yes: the hand-offs' results it told of go out,
+    /// to the tabs it named that still keep working after the quit (one
+    /// that restarted through the app in the meantime gets nothing).
+    pub(super) fn report_told_hand_offs(&mut self, cx: &mut Context<Self>) {
+        let told = cx
+            .try_global::<Asking>()
+            .map(|asking| asking.question.told.clone())
+            .unwrap_or_default();
+        let still = self.all_hand_off_parents_on_quit(cx);
+        let told: Vec<EntityId> = told.into_iter().filter(|id| still.contains(id)).collect();
+        self.report_hand_offs_everywhere(&told, cx);
+    }
+
+    /// [`Self::hand_off_parents_on_quit`] for every window: quitting ends
+    /// them all.
+    fn all_hand_off_parents_on_quit(&self, cx: &Context<Self>) -> Vec<EntityId> {
+        let mut parents = self.hand_off_parents_on_quit(cx);
+        for other in crate::features::windows::others(cx.entity_id(), cx) {
+            if let Some(other) = other.upgrade() {
+                parents.extend(other.read(cx).hand_off_parents_on_quit(cx));
+            }
+        }
+        parents
+    }
+
+    /// [`Self::report_hand_offs_on_quit`] in every window, one result per
+    /// tab in all.
+    fn report_hand_offs_everywhere(&mut self, told: &[EntityId], cx: &mut Context<Self>) {
+        let mut sent = Vec::new();
+        self.report_hand_offs_on_quit(told, &mut sent, cx);
+        for other in crate::features::windows::others(cx.entity_id(), cx) {
+            if let Some(other) = other.upgrade() {
+                other.update(cx, |ws, cx| {
+                    ws.report_hand_offs_on_quit(told, &mut sent, cx)
+                });
+            }
+        }
+    }
+
+    /// The app quits now: every tab a hand-off opened that still waits for
+    /// a new start of its agent (whose wait would never run out) settles
+    /// once, dropping its task, and tells the tab it came from why at once
+    /// only when that tab is one the question `told` of
+    /// ([`Self::hand_off_parents_on_quit`], [`Self::deliver_hand_off`]).
+    /// Every other one gets nothing, and so does a second result for a
+    /// tab that already got one: the question named one result per agent.
+    pub(super) fn report_hand_offs_on_quit(
+        &mut self,
+        told: &[EntityId],
+        sent: &mut Vec<EntityId>,
+        cx: &mut Context<Self>,
+    ) {
+        for session in self.sessions() {
+            let report = session.update(cx, |session, cx| session.hand_off_quit_report(cx));
+            if let Some((parent, message)) = report
+                && told.contains(&parent)
+                && !sent.contains(&parent)
+            {
+                sent.push(parent);
+                self.deliver_hand_off(parent, message, cx);
+            }
+        }
     }
 }
 
@@ -436,4 +550,11 @@ fn sum(a: Running, b: Running) -> Running {
         unsaved: a.unsaved + b.unsaved,
         continuing: a.continuing + b.continuing,
     }
+}
+
+/// The quit question's text while it is set, for tests.
+#[cfg(test)]
+pub(super) fn question_for_test(cx: &App) -> Option<String> {
+    cx.try_global::<Asking>()
+        .map(|asking| asking.question.description.clone())
 }

@@ -152,13 +152,19 @@ impl MemoryView {
     /// This project when Engram holds the folder's memories under several
     /// projects and waits for one: what happened, and a button for each
     /// project that settles the folder on it (this computer's folder), or
-    /// the command to run there (another machine's).
+    /// the command to run there (another machine's). A repository that
+    /// tracks `.engram/config.json` is said to share the choice.
     fn choose_card(&self, cx: &mut Context<Self>) -> Div {
         let names = self.choices.join(", ");
         let title = language::text(cx, "memory.choose.title").replace("{}", &names);
         let remote = self.folder.is_remote();
+        // A repository that tracks the config shares the choice: said
+        // instead of "kept out of git", before anything is chosen.
+        let tracked = !remote && self.choose_tracked;
         let detail = if remote {
             language::text(cx, "memory.choose.remote")
+        } else if tracked {
+            language::text(cx, "memory.choose.tracked")
         } else {
             language::text(cx, "memory.choose.detail")
         };
@@ -195,7 +201,15 @@ impl MemoryView {
                         )
                         .child(div().flex_1().min_w_0().text_sm().child(title)),
                 )
-                .child(div().text_xs().text_color(ui::muted()).child(detail))
+                .child(
+                    div()
+                        .when(tracked, |d| {
+                            d.debug_selector(|| "memory-choose-tracked".into())
+                        })
+                        .text_xs()
+                        .text_color(if tracked { ui::warning() } else { ui::muted() })
+                        .child(detail),
+                )
                 .when(!remote, |d| {
                     d.child(
                         h_flex()
@@ -1207,6 +1221,30 @@ mod tests {
             view.follow(other, cx);
             assert!(view.choices.is_empty());
         });
+    }
+
+    /// A repository that tracks `.engram/config.json`: the choice's card
+    /// says choosing changes that shared file, and still offers the
+    /// choice; one that doesn't track it says nothing of it.
+    #[gpui_kit::test]
+    fn the_choice_card_says_a_tracked_config_is_shared(cx: &mut TestAppContext) {
+        init(cx);
+        let (memory, cx) = open(cx, false, 1000.);
+        for tracked in [true, false] {
+            memory.update(cx, |view, cx| {
+                view.items.clear();
+                view.choices = vec!["pixelhero".into(), "proyecthero".into()];
+                view.choose_tracked = tracked;
+                cx.notify();
+            });
+            draw(cx);
+            assert!(cx.debug_bounds("memory-choose-buttons").is_some());
+            assert_eq!(
+                cx.debug_bounds("memory-choose-tracked").is_some(),
+                tracked,
+                "tracked: {tracked}"
+            );
+        }
     }
 
     /// The project picker sits in the header, before Close, both in view

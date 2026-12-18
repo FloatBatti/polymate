@@ -807,3 +807,41 @@ fn a_session_followed_in_another_window_shows_there(cx: &mut TestAppContext) {
     assert!(follows(cx, &a));
     assert!(!follows(cx, &b));
 }
+
+/// A hand-off waiting in another window counts when quitting from this
+/// one, and on a yes it settles there and its result reaches its tab.
+#[gpui::test]
+fn quitting_settles_a_hand_off_waiting_in_another_window(cx: &mut TestAppContext) {
+    let a = window(cx, vec![space_with("A", &[])]);
+    let b = window(cx, vec![space_with("B", &[])]);
+    cx.update(|cx| {
+        cx.set_global(crate::features::session::InertTestBackend(
+            Default::default(),
+        ))
+    });
+    let (parent, child) = on(cx, &b, |ws, window, cx| {
+        ws.new_agent_tab_on(pi_rpc::Engine::Gentle, window, cx);
+        let from = ws.focused_pane().unwrap();
+        let parent = ws.panes[&from].session.clone().unwrap();
+        parent.update(cx, |session, _| session.up_for_test(Some("here-1")));
+        let hand_off = crate::features::session::SessionEvent::HandOff {
+            engine: pi_rpc::Engine::Claude,
+            prompt: "Review the parser".into(),
+        };
+        ws.on_session_event(from, &parent, &hand_off, window, cx);
+        let child_pane = ws.space().unwrap().tabs.last().unwrap().focused().unwrap();
+        let child = ws.panes[&child_pane].session.clone().unwrap();
+        child.update(cx, |child, cx| child.exit_before_task_for_test(cx));
+        assert!(child.read(cx).hand_off_reports_to().is_some(), "it waits");
+        (parent, child)
+    });
+    on(cx, &a, |ws, window, cx| {
+        ws.request_quit(window, cx);
+        assert!(window.has_active_dialog(cx), "it asks");
+        ws.report_told_hand_offs(cx);
+    });
+    cx.update(|cx| {
+        assert!(child.read(cx).hand_off_reports_to().is_none(), "settled");
+        assert_eq!(parent.read(cx).hand_off_results_sent_for_test(), 1);
+    });
+}

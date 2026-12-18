@@ -1698,26 +1698,35 @@ fn listed_folder(
 }
 
 /// Whether this machine's server, as it last listed its sessions, still
-/// runs `served`: listed, and its agent not stopped on a failure.
+/// runs `served`: listed, and its agent not stopped on a failure
+/// ([`Remote::served_session`]).
 pub fn serves(served: Option<&str>, cx: &App) -> bool {
-    let Some(served) = served else {
-        return false;
-    };
-    cx.try_global::<Remote>()
-        .and_then(|remote| {
-            remote
-                .machines
-                .list
-                .iter()
-                .find(|machine| machine.saved.is_this_machine())
+    served.is_some_and(|served| {
+        cx.try_global::<Remote>()
+            .and_then(|remote| remote.served_session(served))
+            .is_some()
+    })
+}
+
+impl Remote {
+    /// The session `served` as this machine's server (the first
+    /// this-machine entry) last listed it, while that list is current
+    /// (listed since it connected) and its agent not stopped on a failure:
+    /// the one definition of a session this machine's server runs, which
+    /// [`serves`] and the agent hand-off's guard share.
+    pub fn served_session(&self, served: &str) -> Option<&SessionInfo> {
+        let machine = self
+            .machines
+            .list
+            .iter()
+            .find(|machine| machine.saved.is_this_machine())?;
+        if !machine.listed {
+            return None;
+        }
+        machine.sessions.iter().find(|session| {
+            session.id == served && session.activity != Some(pi_rpc::remote::relay::Activity::Error)
         })
-        .is_some_and(|machine| {
-            machine.listed
-                && machine.sessions.iter().any(|session| {
-                    session.id == served
-                        && session.activity != Some(pi_rpc::remote::relay::Activity::Error)
-                })
-        })
+    }
 }
 
 /// Put this machine first in the list, connected over `connection` to the

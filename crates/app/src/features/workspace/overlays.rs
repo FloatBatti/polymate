@@ -1848,7 +1848,7 @@ mod tests {
         // A folder that's gone, so neither agent starts a backend.
         let saved = SavedPane {
             hand_off_child: false,
-            hand_off_tool: false,
+            hand_off_tool: None,
             claude_fork: None,
             engine: None,
             claude_transcript: None,
@@ -2082,7 +2082,7 @@ mod tests {
                     assert!(ws.active_machine(cx).is_some(), "the remote tab");
                     let saved = super::super::SavedPane {
                         hand_off_child: false,
-                        hand_off_tool: false,
+                        hand_off_tool: None,
                         claude_fork: None,
                         kind: super::super::PaneKind::Agent,
                         cwd: dir.0.join("gone"),
