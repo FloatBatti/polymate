@@ -213,9 +213,11 @@ pub fn report_spaces(spaces: Vec<(String, PathBuf)>, cx: &mut Context<Workspace>
     }
 }
 
-/// The calling window came to the front.
+/// The calling window came to the front: its workspaces' profiles win a
+/// folder another window's workspaces hold too.
 pub fn activated(cx: &mut Context<Workspace>) {
     let id = cx.entity_id();
+    crate::features::claude_profile::bring_forward(id.as_u64());
     let windows = registry(cx);
     windows.clock += 1;
     let now = windows.clock;
@@ -395,8 +397,9 @@ pub fn set_recent_folders(folders: Vec<PathBuf>, cx: &mut App) {
 }
 
 /// The settings `mine` changed since `reported`, over `shared`: each
-/// setting is the one changed last, whichever window changed it. The
-/// recent folders are kept apart ([`set_recent_folders`]).
+/// setting is the one changed last, whichever window changed it (each of
+/// the presentation's on its own). The recent folders are kept apart
+/// ([`set_recent_folders`]).
 fn merge_settings(shared: &mut SavedState, reported: &SavedState, mine: &SavedState) {
     macro_rules! changed {
         ($($field:ident),*) => {$(
@@ -411,9 +414,57 @@ fn merge_settings(shared: &mut SavedState, reported: &SavedState, mine: &SavedSt
         tabs_sidebar_width,
         files_sidebar_width,
         sidebar_compact,
-        tabs_sidebar_hidden,
-        presentation
+        tabs_sidebar_hidden
     );
+    merge_presentation(
+        &mut shared.presentation,
+        &reported.presentation,
+        &mine.presentation,
+    );
+}
+
+/// [`merge_settings`] for the presentation: the preset in use and each
+/// field of each preset's layout, one by one, so a window that changed one
+/// doesn't put back another window's change to another.
+fn merge_presentation(
+    shared: &mut Option<workspaces::LayoutProfiles>,
+    reported: &Option<workspaces::LayoutProfiles>,
+    mine: &Option<workspaces::LayoutProfiles>,
+) {
+    let (Some(shared), Some(reported), Some(mine)) = (shared.as_mut(), reported, mine) else {
+        if mine != reported {
+            *shared = mine.clone();
+        }
+        return;
+    };
+    if mine.active != reported.active {
+        shared.active = mine.active;
+    }
+    for (shared, reported, mine) in [
+        (&mut shared.minimal, &reported.minimal, &mine.minimal),
+        (&mut shared.expanded, &reported.expanded, &mine.expanded),
+    ] {
+        macro_rules! changed {
+            ($($field:ident),*) => {$(
+                if mine.$field != reported.$field {
+                    shared.$field = mine.$field.clone();
+                }
+            )*};
+        }
+        changed!(
+            shortcuts,
+            tabs_visible,
+            title_utilities,
+            original_controls,
+            tab_layout,
+            workspace_visible,
+            tabs_sidebar_hidden,
+            sidebar_visible,
+            dock,
+            tabs_width,
+            files_width
+        );
+    }
 }
 
 /// Save the calling window's workspaces (`saved`, its snapshot now) with
