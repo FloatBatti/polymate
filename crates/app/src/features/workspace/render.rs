@@ -645,6 +645,8 @@ impl Render for Workspace {
                                     // First in this group, which never shrinks: the
                                     // tabs to its left yield before it does.
                                     .children(self.render_host_chip(cx))
+                                    // Agents may use the user's own apps: which, and Stop.
+                                    .children(crate::features::screen::access::title_chip(cx))
                                     // Tern keeps pane layout in the title bar, so
                                     // panes carry no header: one menu acts on the
                                     // focused pane, each entry with its shortcut.

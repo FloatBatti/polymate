@@ -2,7 +2,9 @@
 //! with `--append-system-prompt`): pages open in the app's browser with
 //! `gentle-open`; with "Agents can use devices" on, simulators and
 //! emulators open in the device panel with `gentle-device` and are driven
-//! with `agent-device`; and app themes go in the app's themes folder. The
+//! with `agent-device`; desktop apps with `gentle-screen` (the user's own
+//! only after they allow each one); and app themes go in the app's themes
+//! folder. The
 //! point is that the user can watch the default workflow inside the app;
 //! browser validation can use alternatives when requested or needed.
 
@@ -35,7 +37,18 @@ instead of claiming the validation passed. The project's own test suites \
 `gentle-screen`: `gentle-screen launch -- <command>` starts it and prints its window, `screenshot \
 --window <id>` shows it to you, `click <id> <x> <y>` (pixels of that screenshot), `type <id> \"text\"`, \
 `key <id> cmd+s`, `scroll <id> 300`, then a screenshot again to check; `quit <pid>` when done. Input \
-only reaches apps you launched that way, never the user's. Run `gentle-screen` alone for every command.
+reaches only the process you launched and its child processes: launch the program's executable itself, \
+not a command that hands it off and exits (`open -a`, `cmd /c start`, a `.bat`). A browser is for \
+screenshots only, even one you launched. Run `gentle-screen` alone for every command.
+- The user's own desktop apps, only when they ask you to do something there: first run \
+`gentle-screen request --window <id> --reason \"<what you'll do>\"`. The user sees a dialog and may say \
+no (\"Agents can use your apps\" must also be on in their Configuration); a no means ask them, not \
+retry. They can press Stop (Ctrl+Alt+Esc on Windows) at any time, and input is refused from then on: \
+stop and tell them. Browsers, terminals and code editors are for screenshots only, because you have \
+`gentle-browser` and your own shell for those. Polymate itself, password managers and the system's \
+sign-in or permission prompts are never yours to use, so the user keeps control of them. Never type \
+passwords, card numbers or other secrets, even in an app you may use: hand that step to the user, \
+since what you type stays in your conversation.
 ";
 
 const DEVICES: &str = "\
@@ -162,5 +175,19 @@ mod tests {
         assert!(text.contains(&dir.join("GUIDE.md").display().to_string()));
         // Nothing of the commands only Gentle Shell's agents have.
         assert!(!text.contains("gentle-open") && !text.contains("gentle-device"));
+    }
+
+    #[test]
+    fn agents_learn_to_ask_before_using_the_user_s_apps() {
+        let text = super::PAGES;
+        assert!(text.contains("gentle-screen request --window"));
+        assert!(text.contains("may say no"));
+        assert!(text.contains("Stop (Ctrl+Alt+Esc on Windows)"));
+        assert!(text.contains("screenshots only") && text.contains("password managers"));
+        assert!(text.contains("Never type passwords, card numbers or other secrets"));
+        assert!(text.contains("launch the program's executable itself"));
+        assert!(text.contains("A browser is for screenshots only, even one you launched"));
+        // No shouting: each rule carries its reason instead.
+        assert!(!text.contains("NEVER") && !text.contains("MUST"));
     }
 }

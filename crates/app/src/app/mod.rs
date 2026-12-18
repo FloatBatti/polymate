@@ -152,6 +152,8 @@ pub fn run(
         crate::features::session::thinking_view::init(cx);
         crate::shared::vim_keys::init(cx);
         crate::shared::command_key::init(cx);
+        // Read once: afterwards only the switch in Configuration changes it.
+        crate::features::screen::access::init(cx);
         crate::features::backend::init(cx);
         workspace::last_tab::init(cx);
         workspace::tab_order::init(cx);
@@ -340,6 +342,30 @@ pub fn run(
                             let _ = reply.send(gentle_core::browser::error(
                                 "closed",
                                 "the window is closed",
+                            ));
+                        }
+                    }
+                    // Only the user's answer, in the window in front, lets an
+                    // agent use their apps (`screen::access`).
+                    instance::Incoming::Screen { ask, reply } => {
+                        let answered = cx.update(|cx| {
+                            let target = windows::active(cx)?;
+                            target
+                                .window
+                                .update(cx, |_, window, cx| {
+                                    crate::features::screen::access::answer(
+                                        ask,
+                                        reply.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                })
+                                .ok()
+                        });
+                        if answered.is_none() {
+                            let _ = reply.send(gentle_core::screen::error(
+                                "not_allowed",
+                                "the polymate window is closed",
                             ));
                         }
                     }

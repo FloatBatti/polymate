@@ -110,6 +110,9 @@ windows = { version = "0.62", features = [
     "Win32_System_Time",
     "Win32_System_Variant",
     "Win32_UI_HiDpi",
+    # gentle-screen: whether the focused field takes a password, before
+    # typing into the user's apps (UI Automation's IsPassword).
+    "Win32_UI_Accessibility",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

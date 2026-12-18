@@ -1,8 +1,8 @@
 // Gentle Shell GPUI: the `screen` tool. Agents launch desktop apps, look at
 // their windows and use them, through `gentle-screen` (the app's command);
-// a screenshot comes back as an image the conversation shows. Input only
-// reaches apps this tool launched. Written by the app; edits here are
-// overwritten.
+// a screenshot comes back as an image the conversation shows. Input reaches
+// apps this tool launched, and the user's own apps only after `request` and
+// their Allow. Written by the app; edits here are overwritten.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
@@ -12,7 +12,7 @@ import { promises as fs } from "node:fs";
 // The app's executable, filled in when the app writes this file.
 const APP = __GENTLE_APP__;
 
-const OPS = ["launch", "windows", "screenshot", "click", "type", "key", "scroll", "quit"];
+const OPS = ["launch", "windows", "screenshot", "click", "type", "key", "scroll", "quit", "request"];
 
 type Json = Record<string, unknown>;
 
@@ -37,10 +37,13 @@ export default function gentleScreen(pi: ExtensionAPI) {
 		label: "Screen",
 		description:
 			"Launch a desktop app, look at its windows and use it, to check what you built. " +
-			"launch {command: [program, ...args], app?, cwd?, wait?} starts it and answers its first window (app names the app when the command hands off, e.g. ['open', '-a', 'Calculator'] with app 'Calculator'). " +
+			"launch {command: [program, ...args], app?, cwd?, wait?} starts it and answers its first window (only the process started and its children are yours: launch the program's executable itself, not a command that hands it off and exits like open -a or cmd /c start; app, its exact name, picks its window when several show; a program that was already running is the user's, so use request for it). " +
 			"windows {app?, pid?} lists windows (frontmost first). screenshot {window | app | pid} shows you a window (or the whole screen with none). " +
 			"click {window, x, y, button?, count?}, type {window, text}, key {window, keys: 'enter', 'cmd+s', 'ctrl+shift+tab'}, scroll {window, dy, x?, y?}: x and y are pixels of that window's screenshot. " +
-			"quit {pid} stops an app you launched. Input only reaches apps launched with this tool, never the user's own. Take a screenshot after each step to check it.",
+			"quit {pid} stops an app you launched. Take a screenshot after each step to check it. " +
+			"Input reaches apps launched with this tool. The user's own apps, only when they ask you to work there: request {window | app | pid, reason} shows them a dialog first; they may say no, or press Stop later (then input is refused: stop and tell them, don't retry). " +
+			"Browsers are screenshots only, even one you launched; among the user's apps so are terminals, code editors and console windows (use the browser tool and your own shell); Polymate, password managers, sign-in or permission prompts and system settings are never yours to use. " +
+			"Never type passwords, card numbers or other secrets: hand that step to the user, since what you type stays in the conversation.",
 		parameters: Type.Object({
 			op: StringEnum(OPS, { description: "What to do" }),
 			command: Type.Optional(Type.Array(Type.String(), { description: "launch: the program and its arguments" })),
@@ -56,6 +59,7 @@ export default function gentleScreen(pi: ExtensionAPI) {
 			text: Type.Optional(Type.String()),
 			keys: Type.Optional(Type.String()),
 			dy: Type.Optional(Type.Number({ description: "scroll: pixels, positive is down" })),
+			reason: Type.Optional(Type.String({ description: "request: what you'll do in the app, shown to the user" })),
 		}),
 		async execute(_id, p, signal) {
 			const answer = await run({ ...p }, signal);

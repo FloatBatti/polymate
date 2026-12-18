@@ -125,20 +125,9 @@ fn screencapture(args: &[&str]) -> Result<Vec<u8>, String> {
     }
 }
 
-pub fn parent(pid: u32) -> Option<u32> {
-    let out = std::process::Command::new("/bin/ps")
-        .args(["-o", "ppid=", "-p", &pid.to_string()])
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
-}
-
-pub fn alive(pid: u32) -> bool {
-    std::process::Command::new("/bin/kill")
-        .args(["-0", &pid.to_string()])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+/// macOS has no console windows of their own: terminals show them.
+pub fn is_console(_: &Window) -> bool {
+    false
 }
 
 /// Posting events needs Accessibility; asking also shows macOS's prompt.
@@ -168,6 +157,24 @@ pub fn focus(w: &Window) -> Result<(), String> {
     app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
     std::thread::sleep(std::time::Duration::from_millis(300));
     Ok(())
+}
+
+/// Whether `w`'s app is the frontmost one now, as NSWorkspace says
+/// (`isActive` is cached until the run loop turns, which this command's
+/// never does).
+pub fn is_foreground(w: &Window) -> bool {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    // SAFETY: plain AppKit calls; `frontmostApplication` may be nil.
+    unsafe {
+        let workspace: Retained<AnyObject> = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let front: Option<Retained<AnyObject>> = msg_send![&*workspace, frontmostApplication];
+        front.is_some_and(|app| {
+            let pid: i32 = msg_send![&*app, processIdentifier];
+            pid == w.pid as i32
+        })
+    }
 }
 
 fn source() -> Result<CGEventSource, String> {
@@ -365,4 +372,24 @@ fn keycode(key: Key) -> Option<u16> {
             _ => return None,
         },
     })
+}
+
+/// Whether the focused field takes a password isn't checked on macOS yet
+/// (Windows asks UI Automation): agents are told never to type secrets.
+pub fn focused_is_password() -> Option<bool> {
+    None
+}
+
+/// `send`, then a moment for focus to move: there is no password check
+/// here to wait for.
+pub fn send_and_settle(send: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    send()?;
+    std::thread::sleep(gentle_core::screen::FOCUS_SETTLE);
+    Ok(())
+}
+
+/// What is on top at a point isn't looked up here (Windows only): a
+/// click goes where it is sent.
+pub fn pid_at(_: &Window, _: f64, _: f64) -> Option<u32> {
+    None
 }
