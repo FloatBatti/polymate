@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use gentle_core::screen::{Button, Chord, Key, Window};
 use image::RgbaImage;
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
@@ -35,11 +35,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VkKeyScanW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetShellWindow,
-    GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PW_RENDERFULLCONTENT, SM_CXSCREEN,
-    SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    SW_RESTORE, SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
+    BringWindowToTop, EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW,
+    GetForegroundWindow, GetShellWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    PW_RENDERFULLCONTENT, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    WS_EX_TOOLWINDOW, WindowFromPoint,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -335,26 +336,75 @@ pub fn is_foreground(w: &Window) -> bool {
     pid == w.pid
 }
 
-/// Whether the focused element takes a password, as UI Automation says
-/// (`IsPassword`); `None` when it can't tell (no focused element, an app
-/// that doesn't answer UI Automation).
-pub fn focused_is_password() -> Option<bool> {
+/// `work` with UI Automation (`None` when it can't be had), COM set up on
+/// this thread for the call.
+fn with_automation<T>(
+    work: impl FnOnce(Option<&windows::Win32::UI::Accessibility::IUIAutomation>) -> T,
+) -> T {
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
         CoUninitialize,
     };
     use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
     let started = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-    let answer = (|| {
-        let automation: IUIAutomation =
-            unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.ok()?;
-        let focused = unsafe { automation.GetFocusedElement() }.ok()?;
-        Some(unsafe { focused.CurrentIsPassword() }.ok()?.as_bool())
-    })();
+    let automation: Option<IUIAutomation> =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.ok();
+    let answer = work(automation.as_ref());
+    drop(automation);
     if started {
         unsafe { CoUninitialize() };
     }
     answer
+}
+
+/// Whether the focused element takes a password, as UI Automation says
+/// (`IsPassword`); `None` when it can't tell (no focused element, an app
+/// that doesn't answer UI Automation).
+pub fn focused_is_password() -> Option<bool> {
+    with_automation(|automation| {
+        let focused = unsafe { automation?.GetFocusedElement() }.ok()?;
+        Some(unsafe { focused.CurrentIsPassword() }.ok()?.as_bool())
+    })
+}
+
+/// `send` input that may move focus (Tab, Enter, arrows), then wait for
+/// focus to leave the element focused before it, and a moment more
+/// (`settle_focus`), so the next look at the focused field sees the new
+/// one.
+pub fn send_and_settle(send: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    with_automation(|automation| {
+        let focused = || automation.and_then(|a| unsafe { a.GetFocusedElement() }.ok());
+        let before = focused();
+        send()?;
+        let moved = || match (&before, focused(), automation) {
+            (Some(before), Some(now), Some(a)) => {
+                !unsafe { a.CompareElements(before, &now) }.is_ok_and(|same| same.as_bool())
+            }
+            (None, Some(_), _) => true,
+            _ => false,
+        };
+        gentle_core::screen::settle_focus(moved, std::thread::sleep);
+        Ok(())
+    })
+}
+
+/// The process whose window is on top at `x`, `y` of `w` (`None` when
+/// there is none).
+pub fn pid_at(w: &Window, x: f64, y: f64) -> Option<u32> {
+    dpi_aware();
+    let point = POINT {
+        x: (w.x + x).round() as i32,
+        y: (w.y + y).round() as i32,
+    };
+    let under = unsafe { WindowFromPoint(point) };
+    if under.0.is_null() {
+        return None;
+    }
+    let root = unsafe { GetAncestor(under, GA_ROOT) };
+    let top = if root.0.is_null() { under } else { root };
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(top, Some(&mut pid)) };
+    (pid != 0).then_some(pid)
 }
 
 /// Click `count` times at `x`, `y` in the window.

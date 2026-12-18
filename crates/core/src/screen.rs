@@ -112,6 +112,14 @@ impl Op {
     /// The op, checked: a request names exactly one window, app or
     /// process, and its reason fits in the approval dialog.
     pub fn validated(self) -> Result<Op, String> {
+        if let Op::Launch { app: Some(app), .. } = &self
+            && app.trim().is_empty()
+        {
+            return Err(
+                "--app names the program the command hands off to (its executable's name); it can't be empty"
+                    .into(),
+            );
+        }
         if let Op::Request {
             window,
             app,
@@ -188,36 +196,42 @@ pub struct Process {
 /// reused by a newer process isn't its parent). `process` reads the
 /// process table. Everything else is the user's.
 pub fn may_drive(pid: u32, launched: &[Started], process: impl Fn(u32) -> Option<Process>) -> bool {
+    launched_by(pid, launched, process).is_some()
+}
+
+/// The record in `launched` that lets input reach `pid` ([`may_drive`]):
+/// its own, or its nearest ancestor's.
+pub fn launched_by(
+    pid: u32,
+    launched: &[Started],
+    process: impl Fn(u32) -> Option<Process>,
+) -> Option<Started> {
     let (mut current, Some(mut info)) = (pid, process(pid)) else {
-        return false;
+        return None;
     };
     // A process tree is shallow; the bound only guards a cycle.
     for _ in 0..64 {
         if info.started == 0 {
-            return false;
+            return None;
         }
         let here = Started {
             pid: current,
             at: info.started,
         };
         if launched.contains(&here) {
-            return true;
+            return Some(here);
         }
         if current <= 1 {
-            return false;
+            return None;
         }
-        let Some(parent) = info.parent.filter(|parent| *parent != current) else {
-            return false;
-        };
-        let Some(above) = process(parent) else {
-            return false;
-        };
+        let parent = info.parent.filter(|parent| *parent != current)?;
+        let above = process(parent)?;
         if above.started > info.started {
-            return false;
+            return None;
         }
         (current, info) = (parent, above);
     }
-    false
+    None
 }
 
 /// What a window that showed up during `launch` is to it.
@@ -235,13 +249,18 @@ pub enum NewWindow {
 }
 
 /// What a new window of `pid` is to a launch that recorded `launched`;
-/// `named` when its app is the one `--app` names, `before` the processes
-/// running when the launch began, `process` the process table.
+/// `named` when its program is exactly the one `--app` names
+/// ([`names_program`]), `before` the processes running when the launch
+/// began at `began` (the process table's clock), `process` the table. A
+/// process is adopted only when it started at or after `began` and wasn't
+/// running before: a hand-off (`open -a`, `cmd /c start`, a launcher that
+/// exits at once) to a program that wasn't open.
 pub fn new_window(
     pid: u32,
     named: bool,
     launched: &[Started],
     before: &[Started],
+    began: u64,
     process: impl Fn(u32) -> Option<Process>,
 ) -> NewWindow {
     if may_drive(pid, launched, &process) {
@@ -257,11 +276,41 @@ pub fn new_window(
         pid,
         at: info.started,
     };
-    if before.contains(&here) {
+    if before.contains(&here) || here.at < began {
         NewWindow::AlreadyRunning
     } else {
         NewWindow::Adopt(here)
     }
+}
+
+/// Whether `app` (as `launch --app` takes it: an executable's name, with
+/// or without `.exe` or `.app`) is exactly the program of a window whose
+/// app is `window_app` and whose executable is at `path`, case aside;
+/// never a part of a name.
+pub fn names_program(app: &str, window_app: &str, path: Option<&str>) -> bool {
+    let app = app.trim().to_lowercase();
+    let app = app
+        .strip_suffix(".exe")
+        .or_else(|| app.strip_suffix(".app"))
+        .unwrap_or(&app);
+    !app.is_empty()
+        && (window_app.trim().to_lowercase() == app
+            || path.is_some_and(|path| program_names(path).iter().any(|n| n == app)))
+}
+
+/// Whether the executable at `path` sits inside `folder` (the folder a
+/// launch ran in): an app the agent built there. A folder that holds the
+/// user's home (`home`, or a drive's root) holds the user's programs too,
+/// so nothing counts as built in it.
+pub fn built_in(path: &str, folder: &str, home: Option<&str>) -> bool {
+    let (path, folder) = (normal(path), normal(folder));
+    let broad = folder.is_empty()
+        || !folder.contains('/')
+        || home.is_some_and(|home| {
+            let home = normal(home);
+            home == folder || home.starts_with(&format!("{folder}/"))
+        });
+    !broad && path.starts_with(&format!("{folder}/"))
 }
 
 /// The window `windows` names by app (case-insensitive substring of the
@@ -618,19 +667,23 @@ pub enum Route {
 
 /// Whether input may reach a window of the program at `path` (`None`
 /// when it can't be read) named `name`: an app `launch` started
-/// (`launched`, see [`may_drive`]) unless it is [`Program::never_driven`];
-/// one of the user's only when it is on no list and its window isn't a
-/// console (`console`: a command line's window is screenshots only, like a
-/// terminal's), and then only as the running app answers.
+/// (`launched`, see [`may_drive`]) unless it is [`Program::never_driven`]
+/// or a browser it didn't build (`built`, see [`built_in`]: a real browser
+/// holds the user's signed-in profile, so it is screenshots only however
+/// it started); one of the user's only when it is on no list and its
+/// window isn't a console (`console`: a command line's window is
+/// screenshots only, like a terminal's), and then only as the running app
+/// answers.
 pub fn route(
     launched: bool,
+    built: bool,
     path: Option<&str>,
     name: &str,
     own: Option<&str>,
     console: bool,
 ) -> Result<Route, String> {
     if let Some(kind) = path.map(|path| program_kind(path, own))
-        && (!launched || kind.never_driven())
+        && (!launched || kind.never_driven() || (kind == Program::Browser && !built))
         && let Some(why) = kind.refusal(name)
     {
         return Err(why);
@@ -710,6 +763,62 @@ pub fn types_text(chord: &Chord) -> bool {
 /// another field: the field is looked at again before the rest is typed.
 pub fn type_segments(text: &str) -> Vec<&str> {
     text.split_inclusive(['\t', '\n']).collect()
+}
+
+/// Whether `chord` may move focus to another field (Tab, Enter, the
+/// arrows), so the field is looked at again before what follows.
+pub fn moves_focus(chord: &Chord) -> bool {
+    matches!(
+        chord.key,
+        Key::Tab | Key::Enter | Key::Up | Key::Down | Key::Left | Key::Right
+    )
+}
+
+/// Whether a piece of `type` ([`type_segments`]) ends in a Tab or a line
+/// break, which may move focus.
+pub fn piece_moves_focus(piece: &str) -> bool {
+    piece.ends_with(['\t', '\n'])
+}
+
+/// How long to wait for focus to leave the field input was sent to.
+pub const FOCUS_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+/// How often to look meanwhile.
+pub const FOCUS_STEP: std::time::Duration = std::time::Duration::from_millis(25);
+/// How long the app gets after focus moved (or the wait ended), before the
+/// field is looked at: apps finish moving focus after they tell.
+pub const FOCUS_SETTLE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// After input that may move focus: look (`moved`) every [`FOCUS_STEP`]
+/// until focus left the field or [`FOCUS_WAIT`] passed, then wait
+/// [`FOCUS_SETTLE`] more (`sleep`). Whether it moved. Windows serves the
+/// input queued before it after any question about focus, and browsers
+/// and Electron apps tell UI Automation late, so looking at once would see
+/// the field before.
+pub fn settle_focus(
+    mut moved: impl FnMut() -> bool,
+    mut sleep: impl FnMut(std::time::Duration),
+) -> bool {
+    let mut waited = std::time::Duration::ZERO;
+    let mut left = moved();
+    while !left && waited < FOCUS_WAIT {
+        sleep(FOCUS_STEP);
+        waited += FOCUS_STEP;
+        left = moved();
+    }
+    sleep(FOCUS_SETTLE);
+    left
+}
+
+/// Whether a click at a point of the target window (process `target`,
+/// named `name`) lands on it: `under` is the process whose window is on
+/// top at that point (`None` when the system can't say, then it goes).
+pub fn click_lands(target: u32, under: Option<u32>, name: &str) -> Result<(), String> {
+    match under {
+        Some(pid) if pid != target => Err(format!(
+            "another window covers {name} at that point (process {pid}): nothing was clicked; take a screenshot, and bring {name} forward or ask the user"
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The longest window title a request shows the user.
@@ -941,12 +1050,13 @@ pub fn parse_args(args: &[String]) -> Result<Op, String> {
             if command.is_empty() {
                 return Err("launch needs a command after `--`".into());
             }
-            Ok(Op::Launch {
+            Op::Launch {
                 command,
                 cwd: flag("--cwd").map(str::to_string),
                 app: flag("--app").map(str::to_string),
                 wait: flag("--wait").map(|w| number(w, "--wait")).transpose()?,
-            })
+            }
+            .validated()
         }
         "screenshot" => Ok(Op::Screenshot {
             window: flag("--window")
@@ -1177,7 +1287,7 @@ mod tests {
         };
         let before = [Started { pid: 40, at: 5 }];
         let launched = [Started { pid: 100, at: 50 }];
-        let new = |pid, named| new_window(pid, named, &launched, &before, table);
+        let new = |pid, named| new_window(pid, named, &launched, &before, 50, table);
         assert_eq!(new(101, false), NewWindow::Launched);
         assert_eq!(
             new(120, true),
@@ -1188,7 +1298,7 @@ mod tests {
         assert_eq!(new(40, true), NewWindow::AlreadyRunning);
         // A process whose start can't be read is never adopted.
         assert_eq!(
-            new_window(9, true, &launched, &before, |_| process(1, 0)),
+            new_window(9, true, &launched, &before, 50, |_| process(1, 0)),
             NewWindow::Other
         );
     }
@@ -1201,10 +1311,9 @@ mod tests {
             "/home/a/src/terminal/target/debug/terminal",
             "/home/a/src/hyper/target/release/hyper",
             "/home/a/src/code/code",
-            "/usr/bin/firefox",
         ] {
             assert_eq!(
-                route(true, Some(path), "x", own, false),
+                route(true, false, Some(path), "x", own, false),
                 Ok(Route::Launched),
                 "{path}"
             );
@@ -1214,25 +1323,171 @@ mod tests {
             "/usr/bin/pinentry-qt",
             r"C:\Windows\System32\mmc.exe",
         ] {
-            assert!(route(true, Some(path), "x", own, false).is_err(), "{path}");
+            assert!(
+                route(true, false, Some(path), "x", own, false).is_err(),
+                "{path}"
+            );
         }
         // The user's: every list.
-        assert!(route(false, Some("/usr/bin/firefox"), "firefox", own, false).is_err());
-        assert!(route(false, Some("/usr/bin/kitty"), "kitty", own, false).is_err());
+        assert!(
+            route(
+                false,
+                false,
+                Some("/usr/bin/firefox"),
+                "firefox",
+                own,
+                false
+            )
+            .is_err()
+        );
+        assert!(route(false, false, Some("/usr/bin/kitty"), "kitty", own, false).is_err());
+    }
+
+    #[test]
+    fn a_launched_browser_is_screenshots_only_unless_the_agent_built_it() {
+        let own = None;
+        for path in [
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            "/usr/bin/firefox",
+        ] {
+            let refused = route(true, false, Some(path), "x", own, false).unwrap_err();
+            assert!(refused.contains("gentle-browser"), "{refused}");
+        }
+        // An app the agent built in its own folder, named like a browser.
+        assert_eq!(
+            route(
+                true,
+                true,
+                Some("/home/a/src/arc/target/debug/arc"),
+                "arc",
+                own,
+                false
+            ),
+            Ok(Route::Launched)
+        );
+        // Built or not, never-driven programs stay refused.
+        assert!(route(true, true, Some("/home/a/src/x/keepassxc"), "x", own, false).is_err());
+        // The user's browser stays refused even if it sits under the folder.
+        assert!(route(false, true, Some("/usr/bin/firefox"), "x", own, false).is_err());
+
+        let home = Some("/home/a");
+        assert!(built_in(
+            "/home/a/src/arc/target/debug/arc",
+            "/home/a/src/arc",
+            home
+        ));
+        assert!(built_in(
+            r"C:\src\Arc\target\debug\arc.exe",
+            "c:/src/arc/",
+            None
+        ));
+        assert!(!built_in("/home/a/src/arcade/arc", "/home/a/src/arc", home));
+        assert!(!built_in("/usr/bin/firefox", "/home/a/src/arc", home));
+        // A launch from the home folder (or above) builds nothing.
+        assert!(!built_in(
+            "/home/a/.local/share/firefox/firefox",
+            "/home/a",
+            home
+        ));
+        assert!(!built_in("/home/a/x/firefox", "/", home));
+        assert!(!built_in(r"C:\Users\a\x\chrome.exe", r"C:\", None));
+    }
+
+    #[test]
+    fn launch_adopts_a_hand_off_only_by_its_exact_name_and_after_it_began() {
+        assert!(parse_args(&args("launch --app  -- x")).is_err());
+        let blank = vec![
+            "--json".to_string(),
+            r#"{"op":"launch","command":["x"],"app":"  "}"#.to_string(),
+        ];
+        assert!(parse_args(&blank).is_err());
+
+        let calc = Some("/System/Applications/Calculator.app/Contents/MacOS/Calculator");
+        assert!(names_program("calculator", "Calculator", calc));
+        assert!(names_program("Calculator.app", "", calc));
+        assert!(names_program(
+            "notepad.exe",
+            "",
+            Some(r"C:\Windows\notepad.exe")
+        ));
+        assert!(names_program("notepad", "Notepad", None));
+        assert!(!names_program("calc", "Calculator", calc));
+        assert!(!names_program("", "Calculator", calc));
+        assert!(!names_program("  ", "", calc));
+
+        // The launch began at 50; 60 started meanwhile; 45 just before.
+        let table = |pid: u32| match pid {
+            60 => process(2, 60),
+            45 => process(2, 45),
+            _ => None,
+        };
+        let launched = [Started { pid: 100, at: 50 }];
+        assert_eq!(
+            new_window(60, true, &launched, &[], 50, table),
+            NewWindow::Adopt(Started { pid: 60, at: 60 })
+        );
+        assert_eq!(
+            new_window(45, true, &launched, &[], 50, table),
+            NewWindow::AlreadyRunning
+        );
+        assert_eq!(
+            new_window(60, false, &launched, &[], 50, table),
+            NewWindow::Other
+        );
+    }
+
+    #[test]
+    fn focus_is_given_time_to_move_before_the_next_look() {
+        let chord = |text: &str| parse_chord(text).unwrap();
+        for keys in ["tab", "shift+tab", "enter", "down", "left"] {
+            assert!(moves_focus(&chord(keys)), "{keys}");
+        }
+        for keys in ["a", "ctrl+s", "backspace"] {
+            assert!(!moves_focus(&chord(keys)), "{keys}");
+        }
+        assert!(piece_moves_focus("alice\t") && piece_moves_focus("go\n"));
+        assert!(!piece_moves_focus("alice"));
+
+        // Focus moves on the third look: waited for it, then a settle.
+        let mut slept = std::time::Duration::ZERO;
+        let mut looks = 0;
+        let moved = settle_focus(
+            || {
+                looks += 1;
+                looks >= 3
+            },
+            |d| slept += d,
+        );
+        assert!(moved);
+        assert_eq!(slept, FOCUS_STEP * 2 + FOCUS_SETTLE);
+        // It never moves: the whole wait, then the settle.
+        let mut slept = std::time::Duration::ZERO;
+        assert!(!settle_focus(|| false, |d| slept += d));
+        assert!(slept >= FOCUS_WAIT + FOCUS_SETTLE, "{slept:?}");
+        assert!(slept <= FOCUS_WAIT + FOCUS_SETTLE + FOCUS_STEP, "{slept:?}");
+    }
+
+    #[test]
+    fn a_click_goes_only_where_the_target_window_is_on_top() {
+        assert_eq!(click_lands(7, Some(7), "Notepad"), Ok(()));
+        let covered = click_lands(7, Some(9), "Notepad").unwrap_err();
+        assert!(covered.contains("Notepad"), "{covered}");
+        // The system can't say what is under the point: goes ahead.
+        assert_eq!(click_lands(7, None, "Notepad"), Ok(()));
     }
 
     #[test]
     fn a_console_window_of_the_user_s_is_screenshots_only() {
         let own = None;
         let python = r"C:\Python312\python.exe";
-        let refused = route(false, Some(python), "python", own, true).unwrap_err();
+        let refused = route(false, false, Some(python), "python", own, true).unwrap_err();
         assert!(refused.contains("screenshots only"), "{refused}");
         assert_eq!(
-            route(false, Some(python), "python", own, false),
+            route(false, false, Some(python), "python", own, false),
             Ok(Route::UserApp)
         );
         assert_eq!(
-            route(true, Some(python), "python", own, true),
+            route(true, false, Some(python), "python", own, true),
             Ok(Route::Launched)
         );
     }
@@ -1468,6 +1723,7 @@ mod tests {
         assert_eq!(
             route(
                 true,
+                false,
                 Some("/home/a/app/target/debug/app"),
                 "app",
                 own,
@@ -1475,21 +1731,35 @@ mod tests {
             ),
             Ok(Route::Launched)
         );
-        assert_eq!(route(true, None, "app", own, false), Ok(Route::Launched));
+        assert_eq!(
+            route(true, false, None, "app", own, false),
+            Ok(Route::Launched)
+        );
         // The user's: the running app decides.
         assert_eq!(
-            route(false, Some("/usr/bin/gedit"), "gedit", own, false),
+            route(false, false, Some("/usr/bin/gedit"), "gedit", own, false),
             Ok(Route::UserApp)
         );
         assert!(
-            route(false, None, "gedit", own, false)
+            route(false, false, None, "gedit", own, false)
                 .unwrap_err()
                 .contains("can't tell")
         );
         // Never-driven programs, launched or not.
-        assert!(route(true, Some("/usr/bin/keepassxc"), "keepassxc", own, false).is_err());
         assert!(
             route(
+                true,
+                false,
+                Some("/usr/bin/keepassxc"),
+                "keepassxc",
+                own,
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            route(
+                false,
                 false,
                 Some("/opt/polymate/polymate"),
                 "polymate",
@@ -1498,7 +1768,17 @@ mod tests {
             )
             .is_err()
         );
-        assert!(route(false, Some("/usr/bin/keepassxc"), "keepassxc", own, false).is_err());
+        assert!(
+            route(
+                false,
+                false,
+                Some("/usr/bin/keepassxc"),
+                "keepassxc",
+                own,
+                false
+            )
+            .is_err()
+        );
     }
 
     #[test]

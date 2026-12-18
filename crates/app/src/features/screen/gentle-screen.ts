@@ -37,7 +37,7 @@ export default function gentleScreen(pi: ExtensionAPI) {
 		label: "Screen",
 		description:
 			"Launch a desktop app, look at its windows and use it, to check what you built. " +
-			"launch {command: [program, ...args], app?, cwd?, wait?} starts it and answers its first window (app names the app when the command hands off, e.g. ['open', '-a', 'Calculator'] with app 'Calculator'; a program that was already running is the user's, so use request for it). " +
+			"launch {command: [program, ...args], app?, cwd?, wait?} starts it and answers its first window (app is the exact program name when the command hands off and exits, e.g. ['open', '-a', 'Calculator'] or ['cmd', '/c', 'start', '', 'app.exe'] with app 'Calculator' or 'app'; a program that was already running is the user's, so use request for it; a real browser stays screenshots only). " +
 			"windows {app?, pid?} lists windows (frontmost first). screenshot {window | app | pid} shows you a window (or the whole screen with none). " +
 			"click {window, x, y, button?, count?}, type {window, text}, key {window, keys: 'enter', 'cmd+s', 'ctrl+shift+tab'}, scroll {window, dy, x?, y?}: x and y are pixels of that window's screenshot. " +
 			"quit {pid} stops an app you launched. Take a screenshot after each step to check it. " +

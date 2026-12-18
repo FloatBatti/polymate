@@ -32,7 +32,13 @@ const SETTINGS_KEY: &str = "screen";
 
 /// How long Allow ignores clicks once the dialog shows: a click or key
 /// already on its way (the user's, or one an agent queued) can't land on it.
+/// It counts only while Polymate's window is in front with the dialog
+/// shown, and starts over whenever the window goes behind another: the
+/// click that brings Polymate forward can't land on Allow either.
 const ALLOW_DELAY: Duration = Duration::from_secs(1);
+
+/// How often the dialog's time in front is counted.
+const ALLOW_STEP: Duration = Duration::from_millis(100);
 
 /// How much sooner than the command stops waiting the app closes an
 /// unanswered dialog, so its "no" reaches the command.
@@ -60,8 +66,13 @@ struct Asking {
     /// On one line and cut to size, as received.
     reason: Option<String>,
     title: String,
-    /// Allow takes a pointer click (after [`ALLOW_DELAY`]).
+    /// How long the dialog has been in front without a break.
+    shown: Duration,
+    /// Allow takes a pointer click (after [`ALLOW_DELAY`] in front).
     ready: bool,
+    /// Starts `shown` over whenever Polymate's window goes behind another
+    /// or comes back, however briefly.
+    _activation: Option<(Entity<()>, Subscription)>,
     reply: Sender<Value>,
 }
 
@@ -114,6 +125,11 @@ pub fn grants(cx: &App) -> Vec<Grant> {
 /// Take back every app allowed: input to the user's apps is refused until
 /// they allow one again.
 pub fn stop(cx: &mut App) {
+    // Apps `launch --app` adopted (not started by the command) go too.
+    // Tests don't touch the machine's list.
+    if !cfg!(test) {
+        super::cli::forget_adopted();
+    }
     let access = cx.default_global::<Access>();
     if access.grants.is_empty() && access.hotkey.is_none() {
         return;
@@ -244,18 +260,32 @@ fn request(
             .map(|r| one_line(&r, REASON_MAX))
             .filter(|r| !r.is_empty()),
         title: one_line(&title, TITLE_MAX),
+        shown: Duration::ZERO,
         ready: false,
         reply,
+        _activation: None,
     });
+    let watcher = cx.new(|_| ());
+    let activation = watcher.update(cx, |_, cx| {
+        cx.observe_window_activation(window, move |_, _, cx| start_over(id, cx))
+    });
+    if let Some(asking) = cx.default_global::<Access>().asking.as_mut() {
+        asking._activation = Some((watcher, activation));
+    }
     window.activate_window();
     cx.activate(true);
+    let handle = window.window_handle();
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(ALLOW_DELAY).await;
-        cx.update(|cx| make_ready(id, cx));
+        loop {
+            cx.background_executor().timer(ALLOW_STEP).await;
+            let open = handle.update(cx, |_, window, cx| count_shown(id, window, cx));
+            if !matches!(open, Ok(true)) {
+                break;
+            }
+        }
     })
     .detach();
     // No late yes: the question closes before the command stops waiting.
-    let handle = window.window_handle();
     cx.spawn(async move |cx| {
         cx.background_executor()
             .timer(wait.saturating_sub(EXPIRY_MARGIN))
@@ -339,13 +369,42 @@ fn description(cx: &App) -> Vec<String> {
     lines
 }
 
-/// Allow takes a click now, if request `id` is still open.
-fn make_ready(id: u64, cx: &mut App) {
+/// Polymate's window went behind another, or came back: request `id`'s
+/// dialog starts its moment in front over.
+fn start_over(id: u64, cx: &mut App) {
     let access = cx.default_global::<Access>();
-    if let Some(asking) = access.asking.as_mut().filter(|a| a.id == id) {
-        asking.ready = true;
+    let Some(asking) = access.asking.as_mut().filter(|a| a.id == id) else {
+        return;
+    };
+    asking.shown = Duration::ZERO;
+    let was_ready = std::mem::replace(&mut asking.ready, false);
+    if was_ready {
         cx.refresh_windows();
     }
+}
+
+/// Count another [`ALLOW_STEP`] of request `id`'s dialog in front of the
+/// user (or start over when Polymate's window isn't the active one), and
+/// let Allow take clicks once it adds up to [`ALLOW_DELAY`]. False once
+/// the request is closed.
+fn count_shown(id: u64, window: &mut Window, cx: &mut App) -> bool {
+    let in_front = window.is_window_active() && window.has_active_dialog(cx);
+    let access = cx.default_global::<Access>();
+    let Some(asking) = access.asking.as_mut().filter(|a| a.id == id) else {
+        return false;
+    };
+    asking.shown = if in_front {
+        asking.shown + ALLOW_STEP
+    } else {
+        Duration::ZERO
+    };
+    let ready = asking.shown >= ALLOW_DELAY;
+    let changed = ready != asking.ready;
+    asking.ready = ready;
+    if changed {
+        cx.refresh_windows();
+    }
+    true
 }
 
 /// Request `id` went unanswered for as long as the command waits: closed,
@@ -615,6 +674,42 @@ mod tests {
             answer.try_recv().is_err(),
             "allowed before the moment passed"
         );
+        wait_for_allow(cx);
+        click_allow(cx);
+        assert_eq!(answer.try_recv().unwrap()["ok"]["granted"], true);
+    }
+
+    #[gpui::test]
+    fn allow_counts_its_moment_only_while_polymate_is_in_front(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let answer = ask(request(), NOTEPAD, cx);
+        // Windows refused to bring Polymate forward: the dialog waits
+        // behind other windows, and its moment doesn't count.
+        cx.deactivate_window();
+        cx.executor().advance_clock(Duration::from_secs(3));
+        cx.run_until_parked();
+        // The click that brings Polymate forward lands on Allow.
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        click_allow(cx);
+        assert!(
+            answer.try_recv().is_err(),
+            "the bringing-forward click allowed"
+        );
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        click_allow(cx);
+        assert!(
+            answer.try_recv().is_err(),
+            "allowed before a moment in front"
+        );
+        // Going behind another window starts it over.
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.run_until_parked();
+        click_allow(cx);
+        assert!(answer.try_recv().is_err(), "the moment didn't start over");
         wait_for_allow(cx);
         click_allow(cx);
         assert_eq!(answer.try_recv().unwrap()["ok"]["granted"], true);

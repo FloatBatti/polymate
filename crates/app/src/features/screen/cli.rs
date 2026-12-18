@@ -4,16 +4,18 @@
 //! approved its program (`access`, over the single-instance channel); no
 //! file here can say so.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use std::collections::HashMap;
 
 use gentle_core::screen::{
-    Ask, NewWindow, Op, Process, Route, Started, Window, error, leaves_app, matches, may_drive,
-    new_window, ok, parse_args, parse_keys, pastes, pick, route, type_segments, types_text,
+    Ask, NewWindow, Op, Process, Route, Started, Window, built_in, click_lands, error, launched_by,
+    leaves_app, matches, moves_focus, names_program, new_window, ok, parse_args, parse_keys,
+    pastes, pick, piece_moves_focus, route, type_segments, types_text,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::native;
@@ -76,14 +78,14 @@ fn answer(op: Op) -> Result<Value, Value> {
             save(&png, Some(found))
         }
         Op::Quit { pid } => {
-            if !launched.records.iter().any(|r| r.pid == pid) {
+            if !launched.records.iter().any(|r| r.started.pid == pid) {
                 return Err(error(
                     "not_allowed",
                     "gentle-screen only quits apps it launched",
                 ));
             }
             kill(pid);
-            launched.records.retain(|r| r.pid != pid);
+            launched.records.retain(|r| r.started.pid != pid);
             launched.save();
             Ok(ok(json!({ "quit": pid })))
         }
@@ -140,8 +142,17 @@ fn decide(launched: &Launched, w: &Window) -> Result<(Route, String), Value> {
         .map_or_else(|| w.app.clone(), |p| p.name.clone());
     let path = program.as_ref().map(|p| p.path.as_str());
     let own = super::own_path();
+    let launch = launched.launch_of(w.pid);
+    // A browser `launch` started is driven only when the agent built it in
+    // the folder it launched from.
+    let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
+    let built = launch
+        .and_then(|r| r.folder.as_deref())
+        .zip(path)
+        .is_some_and(|(folder, path)| built_in(path, folder, home.as_deref()));
     route(
-        launched.allows(w.pid),
+        launch.is_some(),
+        built,
         path,
         &name,
         own.as_deref(),
@@ -229,6 +240,10 @@ fn drive(launched: &Launched, op: Op) -> Result<Value, Value> {
         } => {
             inside(w, x, y)?;
             guard.in_front()?;
+            // Never onto another window over it (Polymate's dialog, a
+            // popup of another app), launched or not.
+            click_lands(w.pid, native::pid_at(w, x, y), &name)
+                .map_err(|why| error("not_allowed", why))?;
             sent(native::click(w, x, y, button, count))?;
         }
         // Each piece after a Tab or a line break may land in another field.
@@ -236,7 +251,12 @@ fn drive(launched: &Launched, op: Op) -> Result<Value, Value> {
             for piece in type_segments(&text) {
                 guard.no_password()?;
                 guard.in_front()?;
-                sent(native::type_text(w, piece))?;
+                let send = || native::type_text(w, piece);
+                sent(if user_app && piece_moves_focus(piece) {
+                    native::send_and_settle(send)
+                } else {
+                    send()
+                })?;
             }
         }
         Op::Key { keys, .. } => {
@@ -246,7 +266,12 @@ fn drive(launched: &Launched, op: Op) -> Result<Value, Value> {
                     guard.no_password()?;
                 }
                 guard.in_front()?;
-                sent(native::key(w, chord))?;
+                let send = || native::key(w, chord);
+                sent(if user_app && moves_focus(chord) {
+                    native::send_and_settle(send)
+                } else {
+                    send()
+                })?;
             }
         }
         Op::Scroll { x, y, dy, .. } => {
@@ -352,6 +377,11 @@ fn launch(
     wait: f64,
 ) -> Result<Value, Value> {
     let before_windows: Vec<Window> = windows().unwrap_or_default();
+    // When the launch began, in the process table's clock (seconds).
+    let began = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    launched.refresh();
     // Every process running now: none of them is the launch's.
     let before: Vec<Started> = launched
         .table
@@ -364,6 +394,12 @@ fn launch(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // Where an app the agent builds lives (`built_in`).
+    let folder = cwd
+        .as_deref()
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .map(|dir| super::real(&dir));
     if let Some(cwd) = cwd {
         process.current_dir(cwd);
     }
@@ -373,10 +409,16 @@ fn launch(
         .map_err(|e| error("failed", format!("couldn't start {}: {e}", command[0])))?;
     let pid = child.id();
     launched.refresh();
+    // A command that exits at once (`cmd /c start`, `open -a`, a `.bat`)
+    // isn't in the table any more: its app is found by `--app` instead.
     if let Some(record) = launched.table.get(&pid).map(|p| started(pid, p))
         && record.at != 0
     {
-        launched.records.push(record);
+        launched.records.push(Record {
+            started: record,
+            folder: folder.clone(),
+            adopted: false,
+        });
         launched.save();
     }
     let until = Instant::now() + Duration::from_secs_f64(wait.clamp(1., 120.));
@@ -388,22 +430,28 @@ fn launch(
         launched.refresh();
         // The app's first new window: from the process started or a
         // descendant of it, or (when the command hands off, `open -a`)
-        // from a process named `app` that started meanwhile.
+        // from a process whose program is exactly `app` and that started
+        // meanwhile.
         let mut running = None;
+        let records = launched.started();
         for w in list
             .iter()
             .filter(|w| !before_windows.iter().any(|b| b.id == w.id))
         {
-            let named = app.is_some_and(|app| matches(w, Some(app), None));
+            let named = app.is_some_and(|app| names(app, w));
             let table = &launched.table;
-            match new_window(w.pid, named, &launched.records, &before, |p| {
+            match new_window(w.pid, named, &records, &before, began, |p| {
                 table.get(&p).copied()
             }) {
                 NewWindow::Launched => {
                     return Ok(ok(json!({ "pid": pid, "window": describe(w, launched) })));
                 }
                 NewWindow::Adopt(record) => {
-                    launched.records.push(record);
+                    launched.records.push(Record {
+                        started: record,
+                        folder: folder.clone(),
+                        adopted: true,
+                    });
                     launched.save();
                     return Ok(ok(json!({ "pid": pid, "window": describe(w, launched) })));
                 }
@@ -416,17 +464,32 @@ fn launch(
         }
     }
     if let Some(app) = app
-        && let Some(w) = before_windows.iter().find(|w| matches(w, Some(app), None))
+        && let Some(w) = before_windows.iter().find(|w| names(app, w))
     {
         return Err(already_running(app, w.pid, Some(w.id)));
     }
+    let hint = if app.is_some() {
+        "`--app` takes the program's exact name (its executable without `.exe`, or its `.app`)"
+    } else {
+        "if the command hands its app off and exits (`open -a`, `cmd /c start`, a launcher), pass `--app` with that program's exact name"
+    };
     Err(error(
         "timeout",
         format!(
-            "{} started (pid {pid}) but showed no window in {wait} s; `gentle-screen windows` lists them",
+            "{} started (pid {pid}) but showed no window in {wait} s; {hint}; `gentle-screen windows` lists them",
             command[0]
         ),
     ))
+}
+
+/// `app` (from `launch --app`) is exactly `w`'s program.
+fn names(app: &str, w: &Window) -> bool {
+    names_program(app, &w.app, None)
+        || names_program(
+            app,
+            "",
+            super::program(w.pid).as_ref().map(|p| p.path.as_str()),
+        )
 }
 
 /// `launch --app` found `app` (process `pid`) running from before: it is
@@ -474,11 +537,24 @@ fn kill(pid: u32) {
         .status();
 }
 
-/// The processes `launch` started (`<data dir>/screen/launched.json`, each
-/// with its start, so a reused pid isn't one), the only ones input reaches
-/// without the user's approval; and the process table they're checked in.
+/// A process `launch` started, as `<data dir>/screen/launched.json` keeps
+/// it: its pid and start, the folder the launch ran in (where an app the
+/// agent built lives), and whether it was adopted by `--app` rather than
+/// started by the command (Stop forgets those).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Record {
+    #[serde(flatten)]
+    started: Started,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    adopted: bool,
+}
+
+/// The processes `launch` started, the only ones input reaches without
+/// the user's approval; and the process table they're checked in.
 struct Launched {
-    records: Vec<Started>,
+    records: Vec<Record>,
     table: HashMap<u32, Process>,
 }
 
@@ -495,19 +571,19 @@ impl Launched {
     /// process has now). A list from before starts were recorded reads as
     /// empty.
     fn load() -> Self {
-        let records: Vec<Started> = Self::path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
+        let records = Self::path().map(|p| read_records(&p)).unwrap_or_default();
         let mut launched = Self {
             records,
             table: HashMap::new(),
         };
         launched.refresh();
         let table = &launched.table;
-        launched
-            .records
-            .retain(|r| r.at != 0 && table.get(&r.pid).is_some_and(|p| p.started == r.at));
+        launched.records.retain(|r| {
+            r.started.at != 0
+                && table
+                    .get(&r.started.pid)
+                    .is_some_and(|p| p.started == r.started.at)
+        });
         launched
     }
 
@@ -517,17 +593,86 @@ impl Launched {
     }
 
     fn save(&self) {
-        let Some(path) = Self::path() else { return };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        if let Some(path) = Self::path() {
+            write_records(&path, &self.records);
         }
-        let _ = std::fs::write(
-            path,
-            serde_json::to_string(&self.records).unwrap_or_default(),
-        );
+    }
+
+    fn started(&self) -> Vec<Started> {
+        self.records.iter().map(|r| r.started).collect()
+    }
+
+    /// The record that lets input reach `pid`, if any (`launched_by`).
+    fn launch_of(&self, pid: u32) -> Option<&Record> {
+        let found = launched_by(pid, &self.started(), |p| self.table.get(&p).copied())?;
+        self.records.iter().find(|r| r.started == found)
     }
 
     fn allows(&self, pid: u32) -> bool {
-        may_drive(pid, &self.records, |p| self.table.get(&p).copied())
+        self.launch_of(pid).is_some()
+    }
+}
+
+fn read_records(path: &Path) -> Vec<Record> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn write_records(path: &Path, records: &[Record]) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, serde_json::to_string(records).unwrap_or_default());
+}
+
+/// Stop (or turning "Agents can use your apps" off): forget the apps
+/// `launch --app` adopted, which the command didn't start itself; input to
+/// them then needs the user's approval like any of theirs.
+pub fn forget_adopted() {
+    if let Some(path) = Launched::path() {
+        forget_adopted_at(&path);
+    }
+}
+
+fn forget_adopted_at(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    let mut records = read_records(path);
+    let before = records.len();
+    records.retain(|r| !r.adopted);
+    if records.len() != before {
+        write_records(path, &records);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Record, forget_adopted_at};
+
+    #[test]
+    fn stop_forgets_adopted_apps_and_keeps_launched_ones() {
+        let dir = std::env::temp_dir().join(format!("gs-screen-adopted-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("launched.json");
+        std::fs::write(
+            &path,
+            r#"[{"pid":1,"at":5},{"pid":2,"at":6,"folder":"/src/a","adopted":true},{"pid":3,"at":7,"folder":"/src/b"}]"#,
+        )
+        .unwrap();
+        forget_adopted_at(&path);
+        let kept: Vec<Record> =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let pids: Vec<u32> = kept.iter().map(|r| r.started.pid).collect();
+        assert_eq!(pids, [1, 3]);
+        assert_eq!(kept[1].folder.as_deref(), Some("/src/b"));
+        assert!(kept.iter().all(|r| !r.adopted));
+        // No file: nothing to forget, nothing written.
+        std::fs::remove_file(&path).unwrap();
+        forget_adopted_at(&path);
+        assert!(!path.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

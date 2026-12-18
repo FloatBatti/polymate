@@ -863,7 +863,7 @@
   "screen.access.window": "Ventana:",
   "screen.access.reason": "El agente dice:",
   "screen.access.host": "{} ejecuta muchas ventanas sin relación entre sí: si lo permites, los agentes pueden usar todas las ventanas de {}, no solo esta.",
-  "screen.access.warning": "Hasta que pulses Detener o cierres Polymate, la herramienta de pantalla de los agentes puede hacer clic y escribir en cada ventana de este programa. Se detiene en los campos de contraseña que Windows informa y deja los navegadores, las terminales y los editores de código solo para capturas. Esto guía a la herramienta de pantalla: la terminal propia de un agente no queda limitada por ello.",
+  "screen.access.warning": "Hasta que pulses Detener o cierres Polymate, la herramienta de pantalla de los agentes puede hacer clic y escribir en cada ventana de este programa. Se detiene en los campos de contraseña que Windows informa, y vuelve a comprobarlo después de cada Tab o Enter, pero no puede ver todos los campos; los navegadores, las terminales y los editores de código quedan solo para capturas. Esto guía a la herramienta de pantalla: la terminal propia de un agente no queda limitada por ello.",
   "screen.access.allow": "Permitir en esta sesión",
   "screen.access.deny": "Denegar",
   "screen.access.chip": "Los agentes usan: {}",

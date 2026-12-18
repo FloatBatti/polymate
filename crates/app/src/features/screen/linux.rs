@@ -495,3 +495,17 @@ impl Keyboard {
 pub fn focused_is_password() -> Option<bool> {
     None
 }
+
+/// `send`, then a moment for focus to move: there is no password check
+/// here to wait for.
+pub fn send_and_settle(send: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    send()?;
+    std::thread::sleep(gentle_core::screen::FOCUS_SETTLE);
+    Ok(())
+}
+
+/// What is on top at a point isn't looked up here (Windows only): a
+/// click goes where it is sent.
+pub fn pid_at(_: &Window, _: f64, _: f64) -> Option<u32> {
+    None
+}
