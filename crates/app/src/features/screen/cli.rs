@@ -549,13 +549,7 @@ impl Launched {
             table: HashMap::new(),
         };
         launched.refresh();
-        let table = &launched.table;
-        launched.records.retain(|r| {
-            r.started.at != 0
-                && table
-                    .get(&r.started.pid)
-                    .is_some_and(|p| p.started == r.started.at)
-        });
+        launched.records = live(std::mem::take(&mut launched.records), &launched.table);
         launched
     }
 
@@ -614,9 +608,45 @@ fn forget_adopted_at(path: &Path) {
     }
 }
 
+/// The `records` that still name a running process (`table`), the one
+/// they recorded. An app an earlier build adopted (one `launch --app`
+/// found rather than started) is dropped: nothing is adopted any more.
+fn live(mut records: Vec<Record>, table: &HashMap<u32, Process>) -> Vec<Record> {
+    records.retain(|r| {
+        !r.adopted
+            && r.started.at != 0
+            && table
+                .get(&r.started.pid)
+                .is_some_and(|p| p.started == r.started.at)
+    });
+    records
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Record, forget_adopted_at};
+    use super::{Record, forget_adopted_at, live};
+    use gentle_core::screen::Process;
+    use std::collections::HashMap;
+
+    /// Loading keeps a running launched app and drops an adopted one, an
+    /// ended one and one whose pid another process now has.
+    #[test]
+    fn loading_drops_adopted_and_ended_apps() {
+        let records: Vec<Record> = serde_json::from_str(
+            r#"[{"pid":1,"at":5},{"pid":2,"at":6,"adopted":true},{"pid":3,"at":7},{"pid":4,"at":8}]"#,
+        )
+        .unwrap();
+        let running = |started| Process {
+            parent: None,
+            started,
+        };
+        let table = HashMap::from([(1, running(5)), (2, running(6)), (4, running(9))]);
+        let pids: Vec<u32> = live(records, &table)
+            .iter()
+            .map(|r| r.started.pid)
+            .collect();
+        assert_eq!(pids, [1]);
+    }
 
     #[test]
     fn stop_forgets_adopted_apps_and_keeps_launched_ones() {
