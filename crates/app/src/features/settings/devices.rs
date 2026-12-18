@@ -1,5 +1,6 @@
 //! Devices: the two switches (Use devices, Agents can use devices) and what
-//! they need from this machine. Turning one on installs its package (the
+//! they need from this machine, and "Agents can use your apps" (the user's
+//! own desktop apps through `gentle-screen`, `screen::access`). Turning one on installs its package (the
 //! device hub, agent-device) into the app's folder; the work itself is
 //! `setup::devices`, the panel and the hub are `features::devices`.
 
@@ -199,6 +200,7 @@ impl SettingsView {
             Some(sdk) => sdk.display().to_string(),
             None => language::text(cx, "settings.devices.android_missing"),
         };
+        let user_apps = crate::features::screen::access::enabled(cx);
         let ffmpeg_missing = status.ffmpeg.is_none() && status.android_sdk.is_some();
         let met = |ok: bool| if ok { Tone::Success } else { Tone::Warning };
         section
@@ -225,6 +227,20 @@ impl SettingsView {
                 Switch::Agents,
                 prefs.agents,
                 cx,
+            ))
+            .child(setting(
+                language::text(cx, "settings.devices.user_apps"),
+                Some(language::text(cx, "settings.devices.user_apps_hint").into()),
+                layout::switch(
+                    "devices-user-apps",
+                    user_apps,
+                    cx.listener(|this, on: &bool, _, cx| {
+                        if let Err(error) = crate::features::screen::access::set_enabled(*on, cx) {
+                            this.devices.note = Some((error, false));
+                        }
+                        cx.notify();
+                    }),
+                ),
             ))
             .child(status_row("Node.js", met(status.node_ok()), node))
             .child(status_row(

@@ -6,7 +6,7 @@
 //! launch that cannot reach a live listener becomes the primary.
 //!
 //! The commands agents run (`gentle-browser`, `gentle-device`, `gentle-open`,
-//! `workspace`) reach the app that started the agent through the record it
+//! `gentle-screen`, `workspace`) reach the app that started the agent through the record it
 //! names in [`AGENT_ENV`], not through the data folder the agent's own
 //! environment implies: an agent home may have its own (Windows'
 //! `%APPDATA%`).
@@ -17,6 +17,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use gentle_core::screen::Ask as ScreenAsk;
 use gentle_core::workspace_commands::{Command as WorkspaceCommand, Reply as WorkspaceReply};
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +52,10 @@ struct Message {
     browser: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace: Option<WorkspaceCommand>,
+    /// `gentle-screen` asking about the user's own apps; answered with one
+    /// JSON line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    screen: Option<ScreenAsk>,
 }
 
 /// What reaches the running app from a later launch or a command.
@@ -63,6 +68,12 @@ pub enum Incoming {
     /// A `gentle-browser` operation and where its answer goes.
     Browser {
         op: serde_json::Value,
+        reply: std::sync::mpsc::Sender<serde_json::Value>,
+    },
+    /// `gentle-screen` asking whether the user lets agents use one of their
+    /// apps, or asking the user; `{"ok": …}` or `{"error": …}` goes back.
+    Screen {
+        ask: ScreenAsk,
         reply: std::sync::mpsc::Sender<serde_json::Value>,
     },
 }
@@ -168,6 +179,7 @@ fn forward(path: &Path, request: &OpenRequest) -> bool {
         request: request.clone(),
         browser: None,
         workspace: None,
+        screen: None,
     };
     let Ok(mut line) = serde_json::to_vec(&message) else {
         return false;
@@ -207,6 +219,7 @@ fn browser_at(
         request: OpenRequest::default(),
         browser: Some(op.clone()),
         workspace: None,
+        screen: None,
     };
     let mut line = serde_json::to_vec(&message).map_err(|e| e.to_string())?;
     line.push(b'\n');
@@ -216,6 +229,40 @@ fn browser_at(
         .read_line(&mut reply)
         .map_err(|_| "the app didn't answer in time".to_string())?;
     serde_json::from_str(reply.trim()).map_err(|_| "the app didn't answer".to_string())
+}
+
+/// Ask the running app about the user's apps (`gentle-screen`) and wait
+/// for its answer; an error says why no answer came (no app, no record).
+pub fn screen(ask: &ScreenAsk) -> Result<serde_json::Value, String> {
+    let path = running_record().ok_or_else(|| {
+        "this system has no data folder to find the polymate app in; \
+         set POLYMATE_DATA_DIR to the app's data folder"
+            .to_string()
+    })?;
+    screen_at(&path, ask)
+}
+
+fn screen_at(path: &Path, ask: &ScreenAsk) -> Result<serde_json::Value, String> {
+    let record = read_record(path)?;
+    let addr = SocketAddr::from(([127, 0, 0, 1], record.port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(400))
+        .map_err(|_| "the polymate app isn't running".to_string())?;
+    let _ = stream.set_read_timeout(Some(gentle_core::screen::answer_within(ask)));
+    let message = Message {
+        token: record.token,
+        request: OpenRequest::default(),
+        browser: None,
+        workspace: None,
+        screen: Some(ask.clone()),
+    };
+    let mut line = serde_json::to_vec(&message).map_err(|e| e.to_string())?;
+    line.push(b'\n');
+    stream.write_all(&line).map_err(|e| e.to_string())?;
+    let mut reply = String::new();
+    BufReader::new(stream)
+        .read_line(&mut reply)
+        .map_err(|_| "the polymate app didn't answer in time".to_string())?;
+    serde_json::from_str(reply.trim()).map_err(|_| "the polymate app didn't answer".to_string())
 }
 
 /// None means no connection was made; an error after connecting must not be retried.
@@ -254,6 +301,7 @@ fn workspace_at(path: &Path, command: &WorkspaceCommand) -> Result<Option<Worksp
         request: OpenRequest::default(),
         browser: None,
         workspace: Some(command.clone()),
+        screen: None,
     };
     let mut line = serde_json::to_vec(&message).map_err(|e| e.to_string())?;
     line.push(b'\n');
@@ -331,6 +379,14 @@ fn listen(path: &Path) -> std::io::Result<async_channel::Receiver<Incoming>> {
                         .spawn(move || answer_workspace(stream, command, &tx));
                     continue;
                 }
+                if let Some(ask) = message.screen {
+                    // A request waits for the user: a thread of its own.
+                    let tx = tx.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("screen-ask".into())
+                        .spawn(move || answer_screen(stream, ask, &tx));
+                    continue;
+                }
                 if let Some(op) = message.browser {
                     // An operation may wait (for the page, or for the user to
                     // pick an element): answered on a thread of its own.
@@ -386,6 +442,23 @@ fn answer_browser(
     } else {
         answer.recv_timeout(wait).unwrap_or_else(|_| {
             gentle_core::browser::error("timeout", "the app didn't answer in time")
+        })
+    };
+    let mut line = answer.to_string();
+    line.push('\n');
+    let _ = stream.write_all(line.as_bytes());
+}
+
+/// Hand `ask` to the app and write its answer back as one JSON line. No
+/// answer in time is a refusal: input waits for a yes.
+fn answer_screen(mut stream: TcpStream, ask: ScreenAsk, tx: &async_channel::Sender<Incoming>) {
+    let (reply, answer) = std::sync::mpsc::channel();
+    let wait = gentle_core::screen::answer_within(&ask);
+    let answer = if tx.send_blocking(Incoming::Screen { ask, reply }).is_err() {
+        gentle_core::screen::error("not_allowed", "the polymate app is closing")
+    } else {
+        answer.recv_timeout(wait).unwrap_or_else(|_| {
+            gentle_core::screen::error("not_allowed", "the polymate app didn't answer in time")
         })
     };
     let mut line = answer.to_string();
@@ -466,7 +539,7 @@ mod tests {
         assert!(forward(&path, &request), "a live primary accepts");
         match rx.recv_blocking().unwrap() {
             Incoming::Open(received) => assert_eq!(received, request),
-            Incoming::Browser { .. } | Incoming::Workspace { .. } => {
+            Incoming::Browser { .. } | Incoming::Workspace { .. } | Incoming::Screen { .. } => {
                 panic!("an open request arrives as Open")
             }
         }
@@ -519,5 +592,43 @@ mod tests {
         assert_eq!(reached_record(true, app, own.clone()), own);
         assert_eq!(reached_record(false, Some("".into()), own.clone()), own);
         assert_eq!(reached_record(false, None, own.clone()), own);
+    }
+
+    #[test]
+    fn screen_asks_get_the_app_s_answer_or_say_it_is_not_running() {
+        use gentle_core::screen::{Ask, error, ok};
+        let dir = std::env::temp_dir().join(format!("gs-screen-ipc-test-{}", std::process::id()));
+        let path = dir.join("instance.json");
+        let rx = listen(&path).unwrap();
+        // The app answers each ask: granted for 7, not for 8.
+        let app = std::thread::spawn(move || {
+            for _ in 0..2 {
+                match rx.recv_blocking().unwrap() {
+                    Incoming::Screen {
+                        ask: Ask::Check { pid },
+                        reply,
+                    } => {
+                        let answer = if pid == 7 {
+                            ok(serde_json::json!({ "granted": true }))
+                        } else {
+                            error("not_allowed", "the user hasn't let agents use it")
+                        };
+                        reply.send(answer).unwrap();
+                    }
+                    _ => panic!("expected a screen check"),
+                }
+            }
+        });
+        let granted = super::screen_at(&path, &Ask::Check { pid: 7 }).unwrap();
+        assert_eq!(granted["ok"]["granted"], true);
+        let refused = super::screen_at(&path, &Ask::Check { pid: 8 }).unwrap();
+        assert_eq!(refused["error"]["kind"], "not_allowed");
+        app.join().unwrap();
+
+        // Nothing listening at the record: the app isn't running.
+        std::fs::write(&path, r#"{"port":1,"token":"x","pid":1}"#).unwrap();
+        let gone = super::screen_at(&path, &Ask::Check { pid: 7 }).unwrap_err();
+        assert_eq!(gone, "the polymate app isn't running");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

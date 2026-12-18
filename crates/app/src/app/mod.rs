@@ -287,6 +287,20 @@ pub fn run(
                         }
                         continue;
                     }
+                    // Only the user's answer in this window lets an agent use
+                    // their apps (`screen::access`).
+                    instance::Incoming::Screen { ask, reply } => {
+                        let answered = handle.update(cx, |_, window, cx| {
+                            crate::features::screen::access::answer(ask, reply.clone(), window, cx)
+                        });
+                        if answered.is_err() {
+                            let _ = reply.send(gentle_core::screen::error(
+                                "not_allowed",
+                                "the polymate window is closed",
+                            ));
+                        }
+                        continue;
+                    }
                 };
                 // An agent's `gentle-device` doesn't pull the window forward.
                 let activate = request.device.is_none();

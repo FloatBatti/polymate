@@ -1,16 +1,21 @@
 //! Running one `gentle-screen` op: the launched-apps list, finding windows,
-//! scaling captures, the input rule, and the JSON answer.
+//! scaling captures, the input rule, and the JSON answer. Input to a window
+//! of the user's own apps goes only once the running app says the user
+//! approved its program (`access`, over the single-instance channel); no
+//! file here can say so.
 
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use gentle_core::screen::{
-    Op, Window, error, matches, may_drive, ok, parse_args, parse_keys, pick,
+    Ask, Op, Route, Window, error, leaves_app, matches, may_drive, ok, parse_args, parse_keys,
+    pick, route,
 };
 use serde_json::{Value, json};
 
 use super::native;
+use crate::platform::instance;
 
 /// `polymate --screen <args>`: the exit code (1 for an error, 2
 /// for bad arguments, 124 for a timeout).
@@ -80,7 +85,79 @@ fn answer(op: Op) -> Result<Value, Value> {
             launched.save();
             Ok(ok(json!({ "quit": pid })))
         }
+        Op::Request {
+            window,
+            app,
+            pid,
+            reason,
+        } => request(&launched, window, app.as_deref(), pid, reason),
         input => drive(&launched, input),
+    }
+}
+
+/// Ask the user, through the running app, to let agents use the program of
+/// a window of theirs (by id, app or process).
+fn request(
+    launched: &Launched,
+    window: Option<u64>,
+    app: Option<&str>,
+    pid: Option<u32>,
+    reason: Option<String>,
+) -> Result<Value, Value> {
+    let list = windows()?;
+    let found = match window {
+        Some(id) => list.iter().find(|w| w.id == id),
+        None => pick(&list, app, pid),
+    }
+    .ok_or_else(|| error("not_found", "no such window (see `gentle-screen windows`)"))?;
+    match decide(launched, found)? {
+        (Route::Launched, _) => Ok(ok(json!({
+            "granted": true,
+            "launched": true,
+            "window": found.id,
+        }))),
+        (Route::UserApp, _) => {
+            let mut answer = ask_app(&Ask::Request {
+                pid: found.pid,
+                title: found.title.clone(),
+                reason,
+            })?;
+            if let Some(granted) = answer.get_mut("ok").and_then(Value::as_object_mut) {
+                granted.insert("window".into(), json!(found.id));
+            }
+            Ok(answer)
+        }
+    }
+}
+
+/// Who decides about input to `w` (`route`), and its program's name.
+fn decide(launched: &Launched, w: &Window) -> Result<(Route, String), Value> {
+    let program = super::program(w.pid);
+    let name = program
+        .as_ref()
+        .map_or_else(|| w.app.clone(), |p| p.name.clone());
+    let path = program.as_ref().map(|p| p.path.as_str());
+    let own = super::own_path();
+    route(launched.allows(w.pid), path, &name, own.as_deref())
+        .map(|route| (route, name))
+        .map_err(|why| error("not_allowed", why))
+}
+
+/// The running app's answer to `ask`; an error when it refuses or can't be
+/// reached (then nothing confirms the user said yes).
+fn ask_app(ask: &Ask) -> Result<Value, Value> {
+    let answer = instance::screen(ask).map_err(|why| {
+        error(
+            "not_allowed",
+            format!(
+                "{why}; only the running Polymate app can say the user let agents use their apps"
+            ),
+        )
+    })?;
+    if answer.get("error").is_some_and(|e| !e.is_null()) {
+        Err(answer)
+    } else {
+        Ok(answer)
     }
 }
 
@@ -99,7 +176,8 @@ fn describe(w: &Window, launched: &Launched) -> Value {
     })
 }
 
-/// Click, type, key or scroll in a window of an app `launch` started.
+/// Click, type, key or scroll in a window of an app `launch` started, or
+/// of one of the user's apps the running app says they approved.
 fn drive(launched: &Launched, op: Op) -> Result<Value, Value> {
     let id = op.input_window().unwrap_or_default();
     let list = windows()?;
@@ -107,14 +185,23 @@ fn drive(launched: &Launched, op: Op) -> Result<Value, Value> {
         .iter()
         .find(|w| w.id == id)
         .ok_or_else(|| error("not_found", "no such window (see `gentle-screen windows`)"))?;
-    if !launched.allows(w.pid) {
-        return Err(error(
-            "not_allowed",
-            format!(
-                "{} wasn't started by `gentle-screen launch`; input only reaches apps it launched, never one you're using",
-                w.app
-            ),
-        ));
+    let (route, name) = decide(launched, w)?;
+    let user_app = route == Route::UserApp;
+    if user_app {
+        ask_app(&Ask::Check { pid: w.pid })?;
+        if let Op::Key { keys, .. } = &op
+            && parse_keys(keys)
+                .unwrap_or_default()
+                .iter()
+                .any(|c| leaves_app(c, cfg!(target_os = "macos")))
+        {
+            return Err(error(
+                "not_allowed",
+                format!(
+                    "{keys} reaches past {name} (the system's app switcher, launcher or shortcuts); keys sent to the user's apps stay in that app"
+                ),
+            ));
+        }
     }
     native::input_ready().map_err(|e| error("permission", e))?;
     native::focus(w).map_err(|e| error("failed", e))?;
