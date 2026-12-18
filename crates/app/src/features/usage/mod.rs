@@ -77,6 +77,9 @@ enum UsageEmpty {
     SignedIn,
     /// RPC path: the server reported no subscription usage/providers yet.
     Reported,
+    /// A Claude Code tab: Claude Code reports its plan's windows with each
+    /// reply, and none came yet.
+    ClaudeReply,
 }
 
 impl UsageEmpty {
@@ -85,6 +88,7 @@ impl UsageEmpty {
         match self {
             UsageEmpty::SignedIn => "usage.empty.signed_in",
             UsageEmpty::Reported => "usage.empty.reported",
+            UsageEmpty::ClaudeReply => "usage.empty.claude_reply",
         }
     }
 }
@@ -138,6 +142,8 @@ struct ShellStats {
 enum UsageMode {
     Rpc,
     Legacy,
+    /// A Claude Code tab: the windows its Claude Code reported.
+    Claude,
 }
 
 /// The provider ids the subscription RPC wire speaks, mapped to the same
@@ -246,6 +252,8 @@ enum UsageAction {
     SwitchLegacy,
     /// Already on the legacy path: it is self-contained, so do nothing more.
     StayLegacy,
+    /// A Claude Code tab: show what its Claude Code reported now.
+    Claude,
 }
 
 fn usage_action(current: UsageMode, legacy: bool) -> UsageAction {
@@ -253,6 +261,22 @@ fn usage_action(current: UsageMode, legacy: bool) -> UsageAction {
         (UsageMode::Rpc, true) => UsageAction::SwitchLegacy,
         (UsageMode::Rpc, false) => UsageAction::Rpc,
         (UsageMode::Legacy, _) => UsageAction::StayLegacy,
+        (UsageMode::Claude, _) => UsageAction::Claude,
+    }
+}
+
+/// A Claude Code tab's Subscription tab: the plan windows its Claude Code
+/// reported with its replies (`providers`, the same the plan-limits chip
+/// shows), the card in use; before any reply, a note that says so.
+fn claude_usage_state(providers: &[RpcProviderUsage], now: i64) -> UsageState {
+    UsageState::Loaded {
+        cards: rpc_cards(providers, &["claude".to_string()], now),
+        others: Vec::new(),
+        empty: if providers.is_empty() {
+            UsageEmpty::ClaudeReply
+        } else {
+            UsageEmpty::Reported
+        },
     }
 }
 
@@ -347,6 +371,7 @@ impl UsageView {
     /// subscription RPC slice, or the legacy `auth.json` path.
     fn usage_mode(&self, cx: &App) -> UsageMode {
         match &self.session {
+            Some(session) if session.read(cx).claude() => UsageMode::Claude,
             Some(session) => {
                 if session.read(cx).subscription_snapshot(cx).legacy {
                     UsageMode::Legacy
@@ -362,7 +387,9 @@ impl UsageView {
     /// known): decide RPC vs legacy, then load once.
     fn refresh_usage(&mut self, cx: &mut Context<Self>) {
         self.mode = self.usage_mode(cx);
-        if self.mode == UsageMode::Rpc {
+        if self.mode == UsageMode::Claude {
+            self.apply_claude_plan(cx);
+        } else if self.mode == UsageMode::Rpc {
             if let Some(session) = self.session.clone() {
                 session.update(cx, |session, cx| session.subscription_seed(cx));
             }
@@ -372,11 +399,24 @@ impl UsageView {
         }
     }
 
+    /// A Claude Code tab's windows, as its Claude Code last reported them
+    /// (no request: they come with its replies).
+    fn apply_claude_plan(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let (providers, _) = session.read(cx).plan_providers(cx);
+        self.usage = claude_usage_state(&providers, now_ms());
+        cx.notify();
+    }
+
     /// The refresh button: RPC refreshes over `refresh_subscription_usage`;
     /// the legacy path re-fetches directly.
     fn reload_usage(&mut self, cx: &mut Context<Self>) {
         self.mode = self.usage_mode(cx);
-        if self.mode == UsageMode::Rpc {
+        if self.mode == UsageMode::Claude {
+            self.apply_claude_plan(cx);
+        } else if self.mode == UsageMode::Rpc {
             if let Some(session) = self.session.clone() {
                 session.update(cx, |session, cx| session.subscription_refresh(cx));
             }
@@ -411,6 +451,7 @@ impl UsageView {
                 self.apply_rpc_snapshot(cx);
             }
             UsageAction::StayLegacy => {}
+            UsageAction::Claude => self.apply_claude_plan(cx),
         }
     }
 
@@ -733,8 +774,8 @@ mod tests {
     use pi_rpc::desktop_rpc::{UsageRefresh, UsageStatus};
 
     use super::{
-        UsageAction, UsageEmpty, UsageMode, UsageState, rpc_cards, rpc_provider_card,
-        rpc_provider_title, rpc_usage_state, usage_action,
+        UsageAction, UsageEmpty, UsageMode, UsageState, claude_usage_state, rpc_cards,
+        rpc_provider_card, rpc_provider_title, rpc_usage_state, usage_action,
     };
     use crate::features::usage::credentials::CardState;
 
@@ -831,6 +872,37 @@ mod tests {
             NOW,
         );
         assert!(matches!(unavailable.state, CardState::Unavailable));
+    }
+
+    /// A Claude Code tab has no Gentle Shell to ask: the Subscription tab
+    /// shows the plan windows Claude Code reported with its replies (the
+    /// card in use), and before any reply says so, never "loading".
+    #[test]
+    fn a_claude_code_tab_shows_the_windows_claude_code_reported() {
+        let usage = usage_with(serde_json::json!({
+            "provider": "claude",
+            "status": "ok",
+            "fetchedAt": 1788600000000u64,
+            "limits": [{"name": "Claude", "limitReached": false, "windows": [
+                {"label": "5h", "usedPercent": 72.0, "windowSeconds": 18000,
+                 "resetAt": 1788601000000u64},
+            ]}],
+        }));
+        let UsageState::Loaded { cards, empty, .. } = claude_usage_state(&usage.providers, NOW)
+        else {
+            panic!("expected the windows");
+        };
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].title, "Anthropic · Claude");
+        assert!(cards[0].in_use);
+        assert_eq!(empty, UsageEmpty::Reported);
+
+        let UsageState::Loaded { cards, empty, .. } = claude_usage_state(&[], NOW) else {
+            panic!("expected the note, not loading");
+        };
+        assert!(cards.is_empty());
+        assert_eq!(empty, UsageEmpty::ClaudeReply);
+        assert_eq!(empty.key(), "usage.empty.claude_reply");
     }
 
     #[test]
