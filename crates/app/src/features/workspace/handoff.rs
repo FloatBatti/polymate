@@ -773,6 +773,39 @@ mod tests {
         });
     }
 
+    /// Two hand-offs of one tab in this machine's server wait for a new
+    /// start at quit: after a yes its agent gets one result, not two, and
+    /// both hand-offs settle (their slots free).
+    #[gpui::test]
+    fn quitting_sends_one_result_per_agent(cx: &mut TestAppContext) {
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            ws.new_agent_tab_on(pi_rpc::Engine::Gentle, window, cx);
+            let from = ws.focused_pane().unwrap();
+            let session = ws.panes[&from].session.clone().unwrap();
+            session.update(cx, |session, _| session.up_for_test(Some("here-1")));
+            let first = waiting_hand_off(ws, from, window, cx);
+            ws.focus_pane(from, window, cx);
+            let hand_off = SessionEvent::HandOff {
+                engine: pi_rpc::Engine::Claude,
+                prompt: "Review the tests".into(),
+            };
+            ws.on_session_event(from, &session, &hand_off, window, cx);
+            let second_pane = ws.space().unwrap().tabs.last().unwrap().focused().unwrap();
+            let second = ws.panes[&second_pane].session.clone().unwrap();
+            second.update(cx, |child, cx| child.exit_before_task_for_test(cx));
+
+            assert!(!ws.may_close(window, cx), "it asks");
+            ws.report_told_hand_offs(cx);
+            assert_eq!(session.read(cx).hand_off_results_sent_for_test(), 1, "one");
+            assert!(first.read(cx).hand_off_reports_to().is_none(), "settled");
+            assert!(second.read(cx).hand_off_reports_to().is_none(), "settled");
+        });
+    }
+
     /// The original agent in this machine's server is running a `!`
     /// command of the user's: it already counts as working, once, and gets
     /// no result at quit (it would land in the middle of that command).
