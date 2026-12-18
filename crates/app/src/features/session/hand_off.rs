@@ -89,6 +89,9 @@ pub(super) struct HandOff {
     mode: Option<PermissionMode>,
     /// That mode was asked of a Gentle Shell backend already.
     mode_asked: bool,
+    /// How many waits for that mode began, one per start that reached
+    /// Ready ([`MODE_WAIT`]): only the latest one's running out counts.
+    mode_waits: u64,
     /// This tab's agent was launched with the hand-off variables: only then
     /// are its hand-off requests taken (another tool's are refused).
     launched_with_tool: bool,
@@ -718,9 +721,16 @@ impl SessionView {
             return false;
         }
         self.hand_off.mode_asked = false;
+        self.hand_off.mode_waits += 1;
+        let wait = self.hand_off.mode_waits;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(MODE_WAIT).await;
-            let _ = this.update(cx, |this, cx| this.hand_off_mode_done(cx));
+            let _ = this.update(cx, |this, cx| {
+                // An earlier start's wait: the current one decides.
+                if this.hand_off.mode_waits == wait {
+                    this.hand_off_mode_done(cx);
+                }
+            });
         })
         .detach();
         true
@@ -772,11 +782,13 @@ impl SessionView {
     }
 
     /// Stop waiting for the parent's mode: the first prompt goes now, if
-    /// the backend is up and it still waits.
+    /// the backend is up and it still waits. With the backend down the
+    /// mode stays, for the next start's Ready to wait for again.
     fn hand_off_mode_done(&mut self, cx: &mut Context<Self>) {
-        if self.hand_off.mode.take().is_none() || self.link().is_none() {
+        if self.hand_off.mode.is_none() || self.link().is_none() {
             return;
         }
+        self.hand_off.mode = None;
         if let Some(prompt) = self.backend.pending_prompt.take() {
             self.run_first_prompt(prompt, cx);
         }
@@ -2295,6 +2307,165 @@ mod tests {
             sent.borrow()
         );
         assert!(!child.read_with(cx, |child, _| child.agent_hand_off_pending_for(parent_id)));
+    }
+
+    /// A Gentle Shell tab a hand-off opened from a Gentle Shell parent in
+    /// Normal, its task not sent yet, for the mode-wait tests.
+    fn gentle_child_waiting_for_its_mode(
+        cx: &mut gpui::TestAppContext,
+    ) -> (gpui::Entity<SessionView>, &mut gpui::VisualTestContext) {
+        use gentle_core::gentle_state::PermissionMode::Normal;
+        use gpui_kit::AppContext as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        cx.executor().allow_parking();
+        let (parent, cx) = cx.add_window_view(|window, cx| {
+            SessionView::new(std::env::temp_dir(), None, window, cx, false)
+        });
+        let child = parent.update_in(cx, |_, window, cx| {
+            cx.new(|cx| {
+                let mut child =
+                    SessionView::new(std::env::temp_dir(), Some("task".into()), window, cx, false);
+                child.set_engine(Gentle);
+                child.backend.started = true;
+                child
+            })
+        });
+        let weak = parent.downgrade();
+        child.update(cx, |child, _| {
+            child.report_hand_off_to(weak, Some("handoff-1-x".into()), Some((Gentle, Normal)));
+            assert_eq!(child.hand_off_mode_for_test(), Some(Normal));
+        });
+        (child, cx)
+    }
+
+    /// `child`'s agent is up, as a start's Ready leaves it (on a stand-in
+    /// process that never answers): its task waits for its mode.
+    fn mode_wait_up(child: &gpui::Entity<SessionView>, cx: &mut gpui::VisualTestContext) {
+        use super::super::state::{BackendStatus, Link};
+        let (program, script) = if cfg!(windows) {
+            ("cmd.exe", ["/C", "ping -n 30 127.0.0.1 > NUL"])
+        } else {
+            ("/bin/sh", ["-c", "sleep 30"])
+        };
+        let spec = pi_rpc::LaunchSpec {
+            program: program.into(),
+            args: script.into_iter().map(Into::into).collect(),
+            cwd: std::env::temp_dir(),
+            env: Vec::new(),
+            launcher: program.into(),
+            bundled: None,
+        };
+        let (process, _incoming) = pi_rpc::PiProcess::spawn(&spec).expect("spawn");
+        child.update(cx, |child, cx| {
+            child.backend.status = BackendStatus::Ready(Link::Local(process));
+            assert!(child.hand_off_waits_for_mode(cx), "waits for its mode");
+        });
+    }
+
+    /// `child`'s agent exits.
+    fn mode_wait_exit(child: &gpui::Entity<SessionView>, cx: &mut gpui::VisualTestContext) {
+        child.update_in(cx, |child, window, cx| {
+            child.handle_batch([pi_rpc::Incoming::Exited(Some(1))], window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// `seconds` pass.
+    fn mode_wait_after(seconds: u64, cx: &mut gpui::VisualTestContext) {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(seconds));
+        cx.run_until_parked();
+    }
+
+    /// The mode `child` still waits for, and its task not sent yet.
+    fn mode_waiting(
+        child: &gpui::Entity<SessionView>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (
+        Option<gentle_core::gentle_state::PermissionMode>,
+        Option<String>,
+    ) {
+        child.read_with(cx, |child, _| {
+            (
+                child.hand_off_mode_for_test(),
+                child.pending_prompt_for_test().map(str::to_string),
+            )
+        })
+    }
+
+    /// A Gentle Shell hand-off's tab whose agent exits while its task
+    /// waits for its parent's mode keeps that mode for its next start: the
+    /// earlier run's [`super::MODE_WAIT`] running out with the tab down
+    /// does not drop it (the next start would send the task in its default
+    /// mode). The next run waits for it again, until its own wait runs out.
+    #[gpui::test]
+    fn a_mode_wait_running_out_while_down_keeps_the_childs_mode(cx: &mut gpui::TestAppContext) {
+        use gentle_core::gentle_state::PermissionMode::Normal;
+        let (child, cx) = gentle_child_waiting_for_its_mode(cx);
+        let wait = super::MODE_WAIT.as_secs();
+        mode_wait_up(&child, cx);
+        mode_wait_after(3, cx);
+        mode_wait_exit(&child, cx);
+        mode_wait_after(wait, cx);
+        assert_eq!(
+            mode_waiting(&child, cx),
+            (Some(Normal), Some("task".into())),
+            "kept for the next start"
+        );
+        mode_wait_up(&child, cx);
+        mode_wait_after(wait - 1, cx);
+        assert_eq!(
+            mode_waiting(&child, cx),
+            (Some(Normal), Some("task".into()))
+        );
+        mode_wait_after(1, cx);
+        assert_eq!(
+            mode_waiting(&child, cx),
+            (None, None),
+            "its own wait ran out"
+        );
+        child.update(cx, |child, _| {
+            child.shutdown_backend();
+        });
+    }
+
+    /// A Gentle Shell hand-off's tab whose agent exits while its task
+    /// waits for its parent's mode, and starts again before that wait ran
+    /// out: the earlier run's [`super::MODE_WAIT`] does not send the task
+    /// during the next run, which waits for its own switch, or its own wait.
+    #[gpui::test]
+    fn an_earlier_runs_mode_wait_never_sends_the_childs_task(cx: &mut gpui::TestAppContext) {
+        use gentle_core::gentle_state::PermissionMode::Normal;
+        let (child, cx) = gentle_child_waiting_for_its_mode(cx);
+        let wait = super::MODE_WAIT.as_secs();
+        mode_wait_up(&child, cx);
+        mode_wait_after(3, cx);
+        mode_wait_exit(&child, cx);
+        mode_wait_after(2, cx);
+        mode_wait_up(&child, cx);
+        mode_wait_after(wait - 5, cx);
+        assert_eq!(
+            mode_waiting(&child, cx),
+            (Some(Normal), Some("task".into())),
+            "not the earlier run's wait"
+        );
+        mode_wait_after(4, cx);
+        assert_eq!(
+            mode_waiting(&child, cx),
+            (Some(Normal), Some("task".into()))
+        );
+        mode_wait_after(1, cx);
+        assert_eq!(
+            mode_waiting(&child, cx),
+            (None, None),
+            "its own wait ran out"
+        );
+        child.update(cx, |child, _| {
+            child.shutdown_backend();
+        });
     }
 
     /// A hand-off's tab whose agent exits, or can't start, before its
