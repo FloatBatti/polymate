@@ -93,6 +93,9 @@ pub struct MemoryView {
     choosing: bool,
     /// Why the last choice failed, shown on the choice's card.
     choose_error: Option<String>,
+    /// The folder's repository tracks `.engram/config.json`, which a
+    /// choice rewrites for everyone who pulls it.
+    choose_tracked: bool,
     _choose: Task<()>,
     /// Why it shows nothing for the focused tab (docked, while that tab
     /// follows another machine's session whose server doesn't read its
@@ -154,6 +157,7 @@ impl MemoryView {
             choices: Vec::new(),
             choosing: false,
             choose_error: None,
+            choose_tracked: false,
             _choose: Task::ready(()),
             unavailable: None,
             engram: client::base_url(),
@@ -238,6 +242,7 @@ impl MemoryView {
         // The last folder's projects are not this one's to choose from.
         self.choices.clear();
         self.choose_error = None;
+        self.choose_tracked = false;
         self.refresh(cx);
     }
 
@@ -374,6 +379,14 @@ impl MemoryView {
                             client::ChooseError::Failed(why) => {
                                 language::text(cx, "memory.choose.failed").replace("{}", &why)
                             }
+                            client::ChooseError::TimedOut => {
+                                language::text(cx, "memory.choose.timed_out")
+                                    .replace("{}", &client::INIT_LIMIT.as_secs().to_string())
+                            }
+                            client::ChooseError::GitTimedOut => {
+                                language::text(cx, "memory.choose.git_timed_out")
+                                    .replace("{}", &client::GIT_LIMIT.as_secs().to_string())
+                            }
                         };
                         this.choose_error = Some(said);
                     }
@@ -441,6 +454,7 @@ impl MemoryView {
                     // Only "This project" needs the folder's project, so
                     // only it fails when Engram can't say which it is.
                     let mut choices = Vec::new();
+                    let mut tracked = false;
                     let (project, page) = match scope {
                         MemoryScope::AllProjects => {
                             (known, client::load(&folder, None, &query, shown, &reader))
@@ -460,6 +474,10 @@ impl MemoryView {
                                 client::Current::One(project) => Some(project),
                                 client::Current::None => None,
                                 client::Current::Choose(projects) => {
+                                    // Said on the card before choosing: a
+                                    // choice rewrites a file shared there.
+                                    tracked = !folder.is_remote()
+                                        && client::config_tracked(folder.path()).unwrap_or(false);
                                     choices = projects;
                                     None
                                 }
@@ -507,13 +525,14 @@ impl MemoryView {
                         }
                         (items, more, extra_id)
                     });
-                    (project, page, choices)
+                    (project, page, choices, tracked)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 this.project = result.0;
                 this.choices = result.2;
+                this.choose_tracked = result.3;
                 // The picker's list was asked for before Engram was up.
                 if up && tries > 0 {
                     this.load_projects(cx);
