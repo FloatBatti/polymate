@@ -62,12 +62,16 @@ pub struct SavedPane {
     /// to is not kept.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hand_off_child: bool,
-    /// The agent an agent pane ran was launched with the agent's hand-off
-    /// tool (`session::agent_hand_off`): a pane that follows it again in
-    /// this machine's server, whose launch variables don't apply then,
-    /// takes its hand-off requests only if so.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub hand_off_tool: bool,
+    /// Whether the agent an agent pane ran was launched with the agent's
+    /// hand-off tool (`session::agent_hand_off`), when the app knows: a
+    /// pane that follows it again in this machine's server, whose launch
+    /// variables don't apply then, takes its hand-off requests only if
+    /// `true`, and says it was not started with it if `false`. Absent (no
+    /// record, or a pane saved before the field) it asks that server.
+    /// Written as `false` only when known, so builds that read the field as
+    /// a plain flag still read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand_off_tool: Option<bool>,
 }
 
 /// Where a Claude Code fork goes on from: conversation `session`, up to

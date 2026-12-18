@@ -2690,7 +2690,7 @@ mod tests {
                 fork: false,
                 layout: PaneTree::Leaf(SavedPane {
                     hand_off_child: false,
-                    hand_off_tool: false,
+                    hand_off_tool: None,
                     engine: None,
                     claude_transcript: None,
                     kind: PaneKind::Agent,
@@ -3075,7 +3075,7 @@ mod tests {
                 fork: false,
                 layout: PaneTree::Leaf(SavedPane {
                     hand_off_child: false,
-                    hand_off_tool: false,
+                    hand_off_tool: None,
                     engine: None,
                     claude_transcript: None,
                     kind: PaneKind::Agent,
@@ -3784,7 +3784,7 @@ mod tests {
                 fork: false,
                 layout: PaneTree::Leaf(SavedPane {
                     hand_off_child: false,
-                    hand_off_tool: false,
+                    hand_off_tool: None,
                     kind: PaneKind::Agent,
                     cwd: root.clone(),
                     path: None,
@@ -4189,7 +4189,7 @@ mod tests {
                 fork: false,
                 layout: PaneTree::Leaf(SavedPane {
                     hand_off_child: false,
-                    hand_off_tool: false,
+                    hand_off_tool: None,
                     kind: PaneKind::Agent,
                     cwd: root.clone(),
                     path: None,
@@ -4304,7 +4304,7 @@ mod tests {
         let agent = || {
             PaneTree::Leaf(SavedPane {
                 hand_off_child: false,
-                hand_off_tool: false,
+                hand_off_tool: None,
                 kind: PaneKind::Agent,
                 cwd: root.clone(),
                 path: None,
@@ -4619,7 +4619,7 @@ mod tests {
                 fork: false,
                 layout: PaneTree::Leaf(SavedPane {
                     hand_off_child: false,
-                    hand_off_tool: false,
+                    hand_off_tool: None,
                     kind: PaneKind::Agent,
                     cwd: root.clone(),
                     path: None,

@@ -96,7 +96,7 @@ pub(super) struct HandOff {
     /// are its hand-off requests taken (another tool's are refused).
     launched_with_tool: bool,
     /// The app knows how this tab's agent was launched: it launched it, or
-    /// the pane it was restored from saved that it got the tool. A tab that
+    /// the pane it was restored from saved whether it got the tool. A tab that
     /// follows an agent the server already runs without that record (opened
     /// from the session list, or a pane saved before it existed) does not,
     /// and goes by what this machine's server lists instead.
@@ -873,18 +873,28 @@ impl SessionView {
     }
 
     /// Whether this tab's agent was launched with the hand-off variables,
-    /// saved with its pane.
-    pub fn launched_with_hand_off_tool(&self) -> bool {
+    /// for tests ([`Self::hand_off_launch_record`] is what its pane saves).
+    #[cfg(test)]
+    pub(crate) fn launched_with_hand_off_tool(&self) -> bool {
         self.hand_off.launched_with_tool
     }
 
+    /// What the app knows of how this tab's agent was launched, saved with
+    /// its pane: with the hand-off variables (`true`) or without (`false`);
+    /// `None` without a record.
+    pub fn hand_off_launch_record(&self) -> Option<bool> {
+        self.hand_off
+            .launch_known
+            .then_some(self.hand_off.launched_with_tool)
+    }
+
     /// A tab restored from its saved pane: whether the agent it follows
-    /// again was launched with the hand-off variables. Saved without them
-    /// is no record either way (panes saved before the record existed read
-    /// the same), until the tab launches its agent itself.
-    pub fn restore_hand_off_tool(&mut self, launched: bool) {
-        self.hand_off.launched_with_tool = launched;
-        self.hand_off.launch_known = launched;
+    /// again was launched with the hand-off variables. `None` is no record
+    /// either way (panes saved before the record existed read the same),
+    /// until the tab launches its agent itself.
+    pub fn restore_hand_off_tool(&mut self, launched: Option<bool>) {
+        self.hand_off.launched_with_tool = launched == Some(true);
+        self.hand_off.launch_known = launched.is_some();
     }
 
     /// The launch went without the hand-off variables after all (its
@@ -1837,12 +1847,12 @@ mod tests {
             agent_hand_off::set_for_test(on, cx);
             // Saved without the tool, followed again with the setting on:
             // still refused.
-            view.restore_hand_off_tool(false);
+            view.restore_hand_off_tool(Some(false));
             assert!(!view.hand_off_launch_env(true, cx).is_empty());
             ask(view, cx);
             assert!(!view.launched_with_hand_off_tool());
             // Saved with it: still taken.
-            view.restore_hand_off_tool(true);
+            view.restore_hand_off_tool(Some(true));
             view.hand_off_launch_env(true, cx);
             ask(view, cx);
         });
@@ -1911,11 +1921,19 @@ mod tests {
                 .replace("{engine}", &engine_name(Claude, cx));
             assert_eq!(view.notices_for_test(), vec![shown], "the user sees it");
             // A pane saved without the record, followed again: the same.
-            view.restore_hand_off_tool(false);
+            view.restore_hand_off_tool(None);
             view.hand_off_launch_env(true, cx);
             view.hand_off_tool_asked(&hand_off_asked("c2", "h2"), cx);
             let unknown = refusal("session.hand_off.launch_unknown", "h2", cx);
             assert_eq!(view.hand_off_answers_for_test().last(), Some(&unknown));
+            // A pane saved after its own launch went without the tool,
+            // followed again: it was not started with it.
+            view.restore_hand_off_tool(Some(false));
+            view.hand_off_launch_env(true, cx);
+            view.hand_off_tool_asked(&hand_off_asked("c5", "h5"), cx);
+            let without = refusal("session.hand_off.not_launched", "h5", cx);
+            assert_eq!(view.hand_off_answers_for_test().last(), Some(&without));
+            view.restore_hand_off_tool(None);
             // Its own launch went without the tool: it says so.
             view.hand_off_launch_env(false, cx);
             view.hand_off_launched(false);

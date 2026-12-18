@@ -345,7 +345,7 @@ mod tests {
             claude_transcript: claude.then(|| file.to_path_buf()),
             served: None,
             hand_off_child: false,
-            hand_off_tool: false,
+            hand_off_tool: None,
             claude_fork: None,
         }
     }

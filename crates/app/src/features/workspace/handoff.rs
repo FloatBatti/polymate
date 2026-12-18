@@ -504,7 +504,7 @@ mod tests {
     }
 
     /// Whether an agent pane's agent was launched with the hand-off tool is
-    /// saved with the pane (nothing when not), and a pane restored to
+    /// saved with the pane (nothing without a record), and a pane restored to
     /// follow its server session again keeps it, whatever the setting says
     /// when it reattaches.
     #[gpui::test]
@@ -525,17 +525,17 @@ mod tests {
             let session = ws.panes[&pane].session.clone().unwrap();
 
             let saved = ws.saved_pane(pane, cx).unwrap();
-            assert!(!saved.hand_off_tool);
+            assert_eq!(saved.hand_off_tool, None);
             let json = serde_json::to_value(&saved).unwrap();
             assert!(json.get("hand_off_tool").is_none(), "{json}");
-            session.update(cx, |session, _| session.restore_hand_off_tool(true));
+            session.update(cx, |session, _| session.restore_hand_off_tool(Some(true)));
             let json = serde_json::to_value(ws.saved_pane(pane, cx).unwrap()).unwrap();
             assert_eq!(json["hand_off_tool"], true);
 
             for tool in [false, true] {
                 let saved = crate::features::workspaces::SavedPane {
                     served: Some("here-1".into()),
-                    hand_off_tool: tool,
+                    hand_off_tool: Some(tool),
                     ..saved.clone()
                 };
                 let json = serde_json::to_value(&saved).unwrap();
@@ -548,6 +548,57 @@ mod tests {
                     assert_eq!(restored.launched_with_hand_off_tool(), tool);
                 });
             }
+        });
+    }
+
+    /// A pane whose own launch went without the hand-off tool saves that
+    /// (`"hand_off_tool": false`), so the tab restored from it still knows,
+    /// and saves it again; a pane with no record of its agent's launch (a
+    /// new tab not launched yet, or a layout saved before the record)
+    /// saves nothing, and restores as not knowing.
+    #[gpui::test]
+    fn a_pane_launched_without_the_hand_off_tool_still_knows_after_a_restart(
+        cx: &mut TestAppContext,
+    ) {
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            ws.new_agent_tab_on(pi_rpc::Engine::Claude, window, cx);
+            let pane = ws.focused_pane().unwrap();
+            let session = ws.panes[&pane].session.clone().unwrap();
+            let json = serde_json::to_value(ws.saved_pane(pane, cx).unwrap()).unwrap();
+            assert!(json.get("hand_off_tool").is_none(), "no record: {json}");
+
+            // Its own launch, without the tool.
+            session.update(cx, |session, cx| {
+                session.hand_off_launch_env(false, cx);
+            });
+            let json = serde_json::to_value(ws.saved_pane(pane, cx).unwrap()).unwrap();
+            assert_eq!(json["hand_off_tool"], false, "{json}");
+
+            let restore =
+                |json: serde_json::Value,
+                 ws: &mut super::super::Workspace,
+                 window: &mut gpui_kit::Window,
+                 cx: &mut gpui_kit::Context<super::super::Workspace>| {
+                    let mut json = json;
+                    json["served"] = serde_json::json!("here-1");
+                    let saved: crate::features::workspaces::SavedPane =
+                        serde_json::from_value(json).unwrap();
+                    let restored = ws.restore_pane_in_space(0, &saved, window, cx).unwrap();
+                    serde_json::to_value(ws.saved_pane(restored, cx).unwrap()).unwrap()
+                };
+            let again = restore(json.clone(), ws, window, cx);
+            assert_eq!(again["hand_off_tool"], false, "still known: {again}");
+            let mut older = json;
+            older.as_object_mut().unwrap().remove("hand_off_tool");
+            let again = restore(older, ws, window, cx);
+            assert!(
+                again.get("hand_off_tool").is_none(),
+                "still unknown: {again}"
+            );
         });
     }
 
