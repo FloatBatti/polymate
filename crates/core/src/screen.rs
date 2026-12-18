@@ -165,25 +165,103 @@ pub fn error(kind: &str, message: impl Into<String>) -> Value {
     json!({ "error": { "kind": kind, "message": message.into() } })
 }
 
+/// A process `launch` started: its pid and when it started, so a process
+/// that later gets the same pid isn't taken for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Started {
+    pub pid: u32,
+    /// When it started, in the system's own clock (0: the system won't say).
+    pub at: u64,
+}
+
+/// What the system says about a running process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Process {
+    pub parent: Option<u32>,
+    /// When it started, in the same clock as [`Started::at`] (0: unknown).
+    pub started: u64,
+}
+
 /// Whether input may reach a window of `pid`: it is a process `launch`
-/// started, or one of their children (`parent` names a process's parent).
-/// Everything else is the user's.
-pub fn may_drive(pid: u32, launched: &[u32], parent: impl Fn(u32) -> Option<u32>) -> bool {
-    let mut current = Some(pid);
+/// started (the same pid and start), or a descendant of one through
+/// parents that started no later than their children (a parent's pid
+/// reused by a newer process isn't its parent). `process` reads the
+/// process table. Everything else is the user's.
+pub fn may_drive(pid: u32, launched: &[Started], process: impl Fn(u32) -> Option<Process>) -> bool {
+    let (mut current, Some(mut info)) = (pid, process(pid)) else {
+        return false;
+    };
     // A process tree is shallow; the bound only guards a cycle.
     for _ in 0..64 {
-        let Some(p) = current else {
+        if info.started == 0 {
             return false;
+        }
+        let here = Started {
+            pid: current,
+            at: info.started,
         };
-        if launched.contains(&p) {
+        if launched.contains(&here) {
             return true;
         }
-        if p <= 1 {
+        if current <= 1 {
             return false;
         }
-        current = parent(p).filter(|parent| *parent != p);
+        let Some(parent) = info.parent.filter(|parent| *parent != current) else {
+            return false;
+        };
+        let Some(above) = process(parent) else {
+            return false;
+        };
+        if above.started > info.started {
+            return false;
+        }
+        (current, info) = (parent, above);
     }
     false
+}
+
+/// What a window that showed up during `launch` is to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewWindow {
+    /// From the process started, or a descendant of it.
+    Launched,
+    /// From a process named by `--app` that started during the wait (the
+    /// command handed off to it): recorded as launched.
+    Adopt(Started),
+    /// From a program named by `--app` that was running before: the user's,
+    /// never adopted.
+    AlreadyRunning,
+    Other,
+}
+
+/// What a new window of `pid` is to a launch that recorded `launched`;
+/// `named` when its app is the one `--app` names, `before` the processes
+/// running when the launch began, `process` the process table.
+pub fn new_window(
+    pid: u32,
+    named: bool,
+    launched: &[Started],
+    before: &[Started],
+    process: impl Fn(u32) -> Option<Process>,
+) -> NewWindow {
+    if may_drive(pid, launched, &process) {
+        return NewWindow::Launched;
+    }
+    if !named {
+        return NewWindow::Other;
+    }
+    let Some(info) = process(pid).filter(|p| p.started != 0) else {
+        return NewWindow::Other;
+    };
+    let here = Started {
+        pid,
+        at: info.started,
+    };
+    if before.contains(&here) {
+        NewWindow::AlreadyRunning
+    } else {
+        NewWindow::Adopt(here)
+    }
 }
 
 /// The window `windows` names by app (case-insensitive substring of the
@@ -213,6 +291,8 @@ pub enum Program {
     Browser,
     /// Terminals and code editors, read only: agents have their own shell.
     Terminal,
+    /// Windows' hosts of Settings, Windows Security and the admin consoles.
+    Settings,
     Other,
 }
 
@@ -228,17 +308,23 @@ pub fn program_kind(path: &str, own: Option<&str>) -> Program {
     let any = |test: &dyn Fn(&str) -> bool| names.iter().any(|n| test(n));
     let named = |list: &[&str]| any(&|n| list.contains(&n));
     let prefixed = |list: &[&str]| any(&|n| list.iter().any(|p| n.starts_with(p)));
-    let containing = |list: &[&str]| any(&|n| list.iter().any(|p| n.contains(p)));
-    if named(SECURITY) || containing(&["polkit", "policykit", "askpass"]) || prefixed(&["pinentry"])
-    {
+    let worded = |list: &[&str]| any(&|n| spells(n, list));
+    let full = normal(path);
+    if named(SECURITY) || worded(SECURITY_WORDS) {
         Program::Security
-    } else if containing(PASSWORD_MANAGERS) {
+    } else if named(SYSTEM_CONSOLES) {
+        Program::Settings
+    } else if worded(PASSWORD_MANAGERS) {
         Program::PasswordManager
-    } else if named(BROWSERS) || prefixed(BROWSER_FAMILIES) {
+    } else if named(BROWSERS)
+        || prefixed(BROWSER_FAMILIES)
+        // Yandex Browser's executable is `browser.exe`.
+        || (named(&["browser"]) && full.contains("/yandex/"))
+    {
         Program::Browser
     } else if named(TERMINALS)
         || prefixed(&["intellij idea", "visual studio code"])
-        || normal(path).contains("/jetbrains/")
+        || full.contains("/jetbrains/")
     {
         Program::Terminal
     } else {
@@ -246,10 +332,46 @@ pub fn program_kind(path: &str, own: Option<&str>) -> Program {
     }
 }
 
+/// Whether some run of `name`'s words (split at anything but a letter or
+/// a digit) spells one of `list`, written without spaces: `Proton Pass`,
+/// `proton-pass` and `ProtonPass` all spell `protonpass`; `taskpass`
+/// doesn't spell `askpass`.
+fn spells(name: &str, list: &[&str]) -> bool {
+    let words: Vec<&str> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    (0..words.len()).any(|from| {
+        (from + 1..=words.len()).any(|to| list.contains(&words[from..to].concat().as_str()))
+    })
+}
+
+/// Linux's polkit agents, pinentry and askpass helpers, as whole words of
+/// the executable's name (see [`spells`]).
+const SECURITY_WORDS: &[&str] = &[
+    "polkit",
+    "policykit",
+    "lxpolkit",
+    "hyprpolkitagent",
+    "pinentry",
+    "askpass",
+    "ksshaskpass",
+];
+
+/// Windows' hosts of Settings, Windows Security and the admin consoles
+/// (`mmc` runs Computer Management, Services, Group Policy…); the packaged
+/// apps' shared host, `ApplicationFrameHost`, also shows Settings.
+const SYSTEM_CONSOLES: &[&str] = &[
+    "applicationframehost",
+    "systemsettings",
+    "sechealthui",
+    "mmc",
+];
+
 /// The system's sign-in, permission and credential prompts (Windows'
 /// UAC and credential dialogs and its sign-in screen, macOS's
 /// authorization and keychain prompts), by executable name. Linux's polkit
-/// agents, pinentry and askpass helpers are matched in [`program_kind`].
+/// agents, pinentry and askpass helpers are [`SECURITY_WORDS`].
 const SECURITY: &[&str] = &[
     "consent",
     "credentialuibroker",
@@ -265,17 +387,26 @@ const SECURITY: &[&str] = &[
     "gcr-prompter",
 ];
 
-/// Part of a password manager's executable name.
+/// Password managers, as whole words of the executable's name written
+/// without spaces (see [`spells`]).
 const PASSWORD_MANAGERS: &[&str] = &[
     "1password",
     "bitwarden",
     "keepass",
+    "keepassx",
+    "keepassxc",
     "lastpass",
     "dashlane",
     "enpass",
     "nordpass",
     "roboform",
-    "proton pass",
+    "protonpass",
+    "keeper",
+    "keeperpasswordmanager",
+    "authy",
+    "keeweb",
+    "psono",
+    "zohovault",
 ];
 
 const BROWSERS: &[&str] = &[
@@ -300,6 +431,12 @@ const BROWSERS: &[&str] = &[
     "librewolf",
     "waterfox",
     "zen",
+    "yandex",
+    "yandex-browser",
+    "yandex_browser",
+    "floorp",
+    "thorium",
+    "thorium-browser",
 ];
 
 /// A browser's other editions (`Google Chrome Canary`, `Firefox Nightly`).
@@ -402,7 +539,34 @@ fn program_names(path: &str) -> Vec<String> {
     names
 }
 
+/// Programs that run many unrelated windows (the Windows shell and its
+/// helpers, script and runtime hosts): allowing one allows them all.
+pub fn hosts_many(path: &str) -> bool {
+    program_names(path).iter().any(|n| {
+        [
+            "explorer", "dllhost", "rundll32", "javaw", "java", "node", "wscript", "cscript",
+        ]
+        .contains(&n.as_str())
+            || n.strip_prefix("python").is_some_and(|version| {
+                version
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == '.' || c == 'w')
+            })
+    })
+}
+
 impl Program {
+    /// Never driven, not even when `launch` started it: Polymate, the
+    /// system's prompts and consoles, password managers. (Browsers and
+    /// terminals are screenshots only among the user's apps; one an agent
+    /// launched, or built, is its own.)
+    pub fn never_driven(self) -> bool {
+        matches!(
+            self,
+            Program::Own | Program::Security | Program::PasswordManager | Program::Settings
+        )
+    }
+
     /// Why input never reaches a window of this program (`name`); `None`
     /// when it may, with the user's approval.
     pub fn refusal(self, name: &str) -> Option<String> {
@@ -422,6 +586,9 @@ impl Program {
             ),
             Program::Terminal => format!(
                 "{name} is a terminal or code editor: screenshots only; run commands in your own shell and edit files with your tools"
+            ),
+            Program::Settings => format!(
+                "{name} hosts the system's settings, security or admin consoles: only the user changes those"
             ),
         })
     }
@@ -450,21 +617,29 @@ pub enum Route {
 }
 
 /// Whether input may reach a window of the program at `path` (`None`
-/// when it can't be read) named `name`: never for the programs
-/// [`Program::refusal`] names, launched or not (`launch --app` can adopt a
-/// window of a program already running); as before for an app `launch`
-/// started (`launched`); otherwise only as the running app answers.
+/// when it can't be read) named `name`: an app `launch` started
+/// (`launched`, see [`may_drive`]) unless it is [`Program::never_driven`];
+/// one of the user's only when it is on no list and its window isn't a
+/// console (`console`: a command line's window is screenshots only, like a
+/// terminal's), and then only as the running app answers.
 pub fn route(
     launched: bool,
     path: Option<&str>,
     name: &str,
     own: Option<&str>,
+    console: bool,
 ) -> Result<Route, String> {
-    if let Some(why) = path.and_then(|path| program_kind(path, own).refusal(name)) {
+    if let Some(kind) = path.map(|path| program_kind(path, own))
+        && (!launched || kind.never_driven())
+        && let Some(why) = kind.refusal(name)
+    {
         return Err(why);
     }
     match (launched, path) {
         (true, _) => Ok(Route::Launched),
+        (false, _) if console => Err(format!(
+            "{name} runs in a console window: screenshots only; run commands in your own shell"
+        )),
         (false, Some(_)) => Ok(Route::UserApp),
         (false, None) => Err(format!(
             "can't tell which program {name} is, so it can't be approved"
@@ -490,21 +665,30 @@ pub fn user_app(enabled: bool, grants: &[Grant], path: &str, name: &str) -> Resu
 }
 
 /// Whether `chord` reaches past the app it's sent to: the system's app
-/// switcher, launcher, Start menu or Spotlight, Task Manager, log out. On
-/// Windows and Linux any chord with the Windows key; `mac` for macOS's.
+/// switcher, launcher, Start menu or Spotlight, Task Manager, log out or
+/// lock. On Windows and Linux any chord with the Windows key, Ctrl+Alt
+/// with a letter, a digit, Delete or an F key (Windows' shortcuts on Start
+/// menu items, Ctrl+Alt+Del; Linux's new terminal and virtual consoles)
+/// and Alt+F2 (Linux's run dialog); `mac` for macOS's.
 pub fn leaves_app(chord: &Chord, mac: bool) -> bool {
     let m = chord.modifiers;
     let key = chord.key;
     if mac {
         (m.cmd && matches!(key, Key::Tab | Key::Space | Key::Escape))
-            || (m.cmd && m.shift && key == Key::Char('q'))
+            || (m.cmd && (m.shift || m.ctrl) && key == Key::Char('q'))
             || (m.ctrl
                 && matches!(
                     key,
                     Key::Space | Key::Up | Key::Down | Key::Left | Key::Right
                 ))
     } else {
-        m.cmd || (m.alt && matches!(key, Key::Tab | Key::Escape)) || (m.ctrl && key == Key::Escape)
+        m.cmd
+            || (m.alt && matches!(key, Key::Tab | Key::Escape | Key::F(2)))
+            || (m.ctrl && key == Key::Escape)
+            || (m.ctrl
+                && m.alt
+                && (matches!(key, Key::Delete | Key::F(_))
+                    || matches!(key, Key::Char(c) if c.is_alphanumeric())))
     }
 }
 
@@ -512,6 +696,43 @@ pub fn leaves_app(chord: &Chord, mac: bool) -> bool {
 /// clipboard holds.
 pub fn pastes(chord: &Chord) -> bool {
     (chord.modifiers.ctrl || chord.modifiers.cmd) && chord.key == Key::Char('v')
+}
+
+/// Whether `chord` types a character into the focused field, as `type`
+/// does: a printable key alone, with Shift or Alt, or with Ctrl+Alt (AltGr
+/// on Windows).
+pub fn types_text(chord: &Chord) -> bool {
+    let m = chord.modifiers;
+    matches!(chord.key, Key::Char(_) | Key::Space) && !m.cmd && (!m.ctrl || m.alt)
+}
+
+/// `text` cut after each Tab and line break, where focus may move to
+/// another field: the field is looked at again before the rest is typed.
+pub fn type_segments(text: &str) -> Vec<&str> {
+    text.split_inclusive(['\t', '\n']).collect()
+}
+
+/// The longest window title a request shows the user.
+pub const TITLE_MAX: usize = 120;
+
+/// `text`, as a dialog shows what an agent sent: on one line (control and
+/// direction-changing characters read as spaces, runs of spaces as one)
+/// and at most `max` characters, the last an ellipsis when cut.
+pub fn one_line(text: &str, max: usize) -> String {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+    };
+    let spaced: String = text
+        .chars()
+        .map(|c| if hidden(c) { ' ' } else { c })
+        .collect();
+    let line = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= max {
+        return line;
+    }
+    let cut: String = line.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
 }
 
 /// What `gentle-screen` asks the running app about the user's apps.
@@ -654,9 +875,11 @@ gentle-screen: launch desktop apps, look at their windows and use them
   gentle-screen --json '<op>'
 
 x and y are pixels of that window's screenshot. Input reaches apps `launch`
-started, and an app of the user's only after `request` and their Allow
-(never Polymate, password managers or sign-in prompts; browsers, terminals
-and code editors only for screenshots). Answers {\"ok\": …} or {\"error\": {\"kind\", \"message\"}} (exit 1).";
+started (`--app` names one the command hands off to, never one already
+running), and an app of the user's only after `request` and their Allow
+(never Polymate, password managers, sign-in prompts or system settings;
+the user's browsers, terminals, code editors and console windows only for
+screenshots). Answers {\"ok\": …} or {\"error\": {\"kind\", \"message\"}} (exit 1).";
 
 /// The op in `gentle-screen`'s arguments.
 pub fn parse_args(args: &[String]) -> Result<Op, String> {
@@ -892,21 +1115,173 @@ mod tests {
         assert!(parse_keys("  ").is_err());
     }
 
+    fn process(parent: u32, started: u64) -> Option<Process> {
+        Some(Process {
+            parent: Some(parent),
+            started,
+        })
+    }
+
     #[test]
     fn input_reaches_launched_apps_and_their_children_only() {
-        // 100 launched 200, which started 300; 500 is the user's.
-        let parent = |pid: u32| match pid {
-            300 => Some(200),
-            200 => Some(100),
-            100 | 500 => Some(1),
+        // 100 (started at 50) launched 200, which started 300; 500 is the
+        // user's.
+        let table = |pid: u32| match pid {
+            300 => process(200, 70),
+            200 => process(100, 60),
+            100 => process(1, 50),
+            500 => process(1, 10),
             _ => None,
         };
-        assert!(may_drive(100, &[100], parent));
-        assert!(may_drive(300, &[100], parent));
-        assert!(!may_drive(500, &[100], parent));
-        assert!(!may_drive(500, &[], parent));
+        let launched = [Started { pid: 100, at: 50 }];
+        assert!(may_drive(100, &launched, table));
+        assert!(may_drive(300, &launched, table));
+        assert!(!may_drive(500, &launched, table));
+        assert!(!may_drive(500, &[], table));
         // A loop in a broken process table ends.
-        assert!(!may_drive(7, &[100], |p| Some(p + 1)));
+        assert!(!may_drive(7, &launched, |p| process(p + 1, 1)));
+    }
+
+    #[test]
+    fn a_reused_pid_is_not_the_process_launch_started() {
+        // The launched 100 ended and its pid now runs another program.
+        let reused = |pid: u32| (pid == 100).then(|| process(1, 90)).flatten();
+        assert!(!may_drive(100, &[Started { pid: 100, at: 50 }], reused));
+        // The user's 500 (started at 10) names a parent, 77, that ended long
+        // ago; a process launch started later got that pid: 500 isn't its
+        // child.
+        let table = |pid: u32| match pid {
+            500 => process(77, 10),
+            77 => process(1, 80),
+            _ => None,
+        };
+        assert!(!may_drive(500, &[Started { pid: 77, at: 80 }], table));
+        // A process whose start the system won't say is never one.
+        assert!(!may_drive(
+            100,
+            &[Started { pid: 100, at: 0 }],
+            |_| process(1, 0)
+        ));
+    }
+
+    #[test]
+    fn launch_adopts_only_processes_it_started() {
+        // Before the launch: the user's explorer, 40. Launch started 100,
+        // which started 101; 120 showed up during the wait (a hand-off).
+        let table = |pid: u32| match pid {
+            40 => process(1, 5),
+            100 => process(1, 50),
+            101 => process(100, 51),
+            120 => process(2, 55),
+            _ => None,
+        };
+        let before = [Started { pid: 40, at: 5 }];
+        let launched = [Started { pid: 100, at: 50 }];
+        let new = |pid, named| new_window(pid, named, &launched, &before, table);
+        assert_eq!(new(101, false), NewWindow::Launched);
+        assert_eq!(
+            new(120, true),
+            NewWindow::Adopt(Started { pid: 120, at: 55 })
+        );
+        assert_eq!(new(120, false), NewWindow::Other);
+        // `launch --app explorer -- explorer.exe .`: the user's explorer.
+        assert_eq!(new(40, true), NewWindow::AlreadyRunning);
+        // A process whose start can't be read is never adopted.
+        assert_eq!(
+            new_window(9, true, &launched, &before, |_| process(1, 0)),
+            NewWindow::Other
+        );
+    }
+
+    #[test]
+    fn launched_apps_meet_only_the_never_driven_list() {
+        let own = Some("/opt/polymate/polymate");
+        // An app an agent built, named like a terminal or a browser.
+        for path in [
+            "/home/a/src/terminal/target/debug/terminal",
+            "/home/a/src/hyper/target/release/hyper",
+            "/home/a/src/code/code",
+            "/usr/bin/firefox",
+        ] {
+            assert_eq!(
+                route(true, Some(path), "x", own, false),
+                Ok(Route::Launched),
+                "{path}"
+            );
+        }
+        for path in [
+            "/usr/bin/keepassxc",
+            "/usr/bin/pinentry-qt",
+            r"C:\Windows\System32\mmc.exe",
+        ] {
+            assert!(route(true, Some(path), "x", own, false).is_err(), "{path}");
+        }
+        // The user's: every list.
+        assert!(route(false, Some("/usr/bin/firefox"), "firefox", own, false).is_err());
+        assert!(route(false, Some("/usr/bin/kitty"), "kitty", own, false).is_err());
+    }
+
+    #[test]
+    fn a_console_window_of_the_user_s_is_screenshots_only() {
+        let own = None;
+        let python = r"C:\Python312\python.exe";
+        let refused = route(false, Some(python), "python", own, true).unwrap_err();
+        assert!(refused.contains("screenshots only"), "{refused}");
+        assert_eq!(
+            route(false, Some(python), "python", own, false),
+            Ok(Route::UserApp)
+        );
+        assert_eq!(
+            route(true, Some(python), "python", own, true),
+            Ok(Route::Launched)
+        );
+    }
+
+    #[test]
+    fn programs_that_host_many_windows_are_known() {
+        for path in [
+            r"C:\Windows\explorer.exe",
+            r"C:\Windows\System32\dllhost.exe",
+            r"C:\Windows\System32\rundll32.exe",
+            r"C:\Program Files\Java\jdk-21\bin\javaw.exe",
+            "/usr/bin/java",
+            r"C:\Python312\pythonw.exe",
+            "/usr/bin/python3.12",
+            r"C:\Program Files\nodejs\node.exe",
+            r"C:\Windows\System32\wscript.exe",
+            r"C:\Windows\System32\cscript.exe",
+        ] {
+            assert!(hosts_many(path), "{path}");
+        }
+        for path in [r"C:\Windows\System32\notepad.exe", "/usr/bin/pythonista"] {
+            assert!(!hosts_many(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn what_an_agent_sends_the_dialog_is_one_short_line() {
+        assert_eq!(
+            one_line("Untitled\n\n- Notepad\u{202E}txt.exe\t", 120),
+            "Untitled - Notepad txt.exe"
+        );
+        let long = one_line(&"word ".repeat(100), TITLE_MAX);
+        assert!(long.chars().count() <= TITLE_MAX, "{long}");
+        assert!(long.ends_with('…'), "{long}");
+        assert_eq!(one_line("  ", 10), "");
+    }
+
+    #[test]
+    fn typing_is_checked_again_wherever_focus_may_move() {
+        assert_eq!(type_segments("alice\thunter2\n"), ["alice\t", "hunter2\n"]);
+        assert_eq!(type_segments("abc"), ["abc"]);
+        assert_eq!(type_segments("a\r\nb"), ["a\r\n", "b"]);
+        let chord = |text: &str| parse_chord(text).unwrap();
+        for keys in ["h", "shift+h", "space", "ctrl+alt+e", "alt+2"] {
+            assert!(types_text(&chord(keys)), "{keys}");
+        }
+        for keys in ["ctrl+a", "cmd+v", "enter", "tab", "f5", "ctrl+shift+s"] {
+            assert!(!types_text(&chord(keys)), "{keys}");
+        }
     }
 
     #[test]
@@ -1072,6 +1447,7 @@ mod tests {
             Program::PasswordManager,
             Program::Browser,
             Program::Terminal,
+            Program::Settings,
         ] {
             let why = kind.refusal("X").expect("refused");
             assert!(why.starts_with("X"), "{why}");
@@ -1090,24 +1466,39 @@ mod tests {
         let own = Some("/opt/polymate/polymate");
         // Launched apps: as before, even when the program can't be read.
         assert_eq!(
-            route(true, Some("/home/a/app/target/debug/app"), "app", own),
+            route(
+                true,
+                Some("/home/a/app/target/debug/app"),
+                "app",
+                own,
+                false
+            ),
             Ok(Route::Launched)
         );
-        assert_eq!(route(true, None, "app", own), Ok(Route::Launched));
+        assert_eq!(route(true, None, "app", own, false), Ok(Route::Launched));
         // The user's: the running app decides.
         assert_eq!(
-            route(false, Some("/usr/bin/gedit"), "gedit", own),
+            route(false, Some("/usr/bin/gedit"), "gedit", own, false),
             Ok(Route::UserApp)
         );
         assert!(
-            route(false, None, "gedit", own)
+            route(false, None, "gedit", own, false)
                 .unwrap_err()
                 .contains("can't tell")
         );
         // Never-driven programs, launched or not.
-        assert!(route(true, Some("/usr/bin/firefox"), "firefox", own).is_err());
-        assert!(route(false, Some("/opt/polymate/polymate"), "polymate", own).is_err());
-        assert!(route(false, Some("/usr/bin/keepassxc"), "keepassxc", own).is_err());
+        assert!(route(true, Some("/usr/bin/keepassxc"), "keepassxc", own, false).is_err());
+        assert!(
+            route(
+                false,
+                Some("/opt/polymate/polymate"),
+                "polymate",
+                own,
+                false
+            )
+            .is_err()
+        );
+        assert!(route(false, Some("/usr/bin/keepassxc"), "keepassxc", own, false).is_err());
     }
 
     #[test]
@@ -1160,6 +1551,80 @@ mod tests {
             pastes(&chord("ctrl+v")) && pastes(&chord("cmd+v")) && pastes(&chord("ctrl+shift+v"))
         );
         assert!(!pastes(&chord("v")) && !pastes(&chord("ctrl+c")));
+    }
+
+    #[test]
+    fn system_shortcuts_past_the_app_are_refused_on_every_system() {
+        let chord = |text: &str| parse_chord(text).unwrap();
+        // Linux: a new terminal, the run dialog, Ctrl+Alt+Del, the virtual
+        // consoles; Windows: shortcuts set on Start menu items.
+        for keys in [
+            "ctrl+alt+t",
+            "alt+f2",
+            "ctrl+alt+delete",
+            "ctrl+alt+f1",
+            "ctrl+alt+f12",
+            "ctrl+alt+a",
+        ] {
+            assert!(leaves_app(&chord(keys), false), "{keys}");
+        }
+        // macOS: lock the screen.
+        assert!(leaves_app(&chord("ctrl+cmd+q"), true));
+        for keys in ["alt+f4", "ctrl+shift+t", "alt+f", "ctrl+f2", "f2"] {
+            assert!(!leaves_app(&chord(keys), false), "{keys}");
+        }
+    }
+
+    #[test]
+    fn hosts_of_system_consoles_and_more_password_managers_and_browsers_are_known() {
+        let kind = |path: &str| program_kind(path, None);
+        for path in [
+            r"C:\Windows\System32\ApplicationFrameHost.exe",
+            r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe",
+            r"C:\Windows\SystemApps\Microsoft.Windows.SecHealthUI_cw5n1h2txyewy\SecHealthUI.exe",
+            r"C:\Windows\System32\mmc.exe",
+        ] {
+            assert_eq!(kind(path), Program::Settings, "{path}");
+        }
+        for path in [
+            r"C:\Program Files\Proton\Pass\ProtonPass.exe",
+            "/Applications/Proton Pass.app/Contents/MacOS/Proton Pass",
+            "/usr/bin/proton-pass",
+            r"C:\Users\a\AppData\Local\keeperpasswordmanager\keeperpasswordmanager.exe",
+            "/Applications/Keeper Password Manager.app/Contents/MacOS/Keeper Password Manager",
+            r"C:\Users\a\AppData\Local\authy-electron\Authy Desktop.exe",
+            r"C:\Program Files\KeeWeb\KeeWeb.exe",
+            "/opt/Psono/psono",
+            r"C:\Program Files\Zoho Vault\Zoho Vault.exe",
+        ] {
+            assert_eq!(kind(path), Program::PasswordManager, "{path}");
+        }
+        for path in [
+            r"C:\Users\a\AppData\Local\Yandex\YandexBrowser\Application\browser.exe",
+            "/Applications/Yandex.app/Contents/MacOS/Yandex",
+            "/usr/bin/yandex-browser",
+            r"C:\Program Files\Ablaze Floorp\floorp.exe",
+            r"C:\Users\a\AppData\Local\Thorium\Application\thorium.exe",
+        ] {
+            assert_eq!(kind(path), Program::Browser, "{path}");
+        }
+        for path in [
+            "/usr/lib/ssh/ssh-askpass",
+            "/usr/bin/ksshaskpass",
+            "/usr/bin/pinentry-gtk-2",
+        ] {
+            assert_eq!(kind(path), Program::Security, "{path}");
+        }
+        // Whole words only: these are someone's own programs.
+        for path in [
+            "/home/a/src/taskpass/target/debug/taskpass",
+            "/home/a/src/goalkeeper/goalkeeper",
+            "/home/a/src/polkitty/polkitty",
+            "/home/a/src/lastpassage/lastpassage",
+            r"D:\tools\browser.exe",
+        ] {
+            assert_eq!(kind(path), Program::Other, "{path}");
+        }
     }
 
     #[test]

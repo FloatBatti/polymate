@@ -247,16 +247,9 @@ pub fn capture_screen() -> Result<Vec<u8>, String> {
     d.capture(0., 0., f64::from(d.width), f64::from(d.height))
 }
 
-/// A process's parent, from `/proc/<pid>/stat`.
-pub fn parent(pid: u32) -> Option<u32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // "pid (comm) state ppid …"; comm may hold spaces and parentheses.
-    let rest = &stat[stat.rfind(')')? + 1..];
-    rest.split_whitespace().nth(1)?.parse().ok()
-}
-
-pub fn alive(pid: u32) -> bool {
-    std::path::Path::new(&format!("/proc/{pid}")).exists()
+/// X11 has no console windows of their own: terminals show them.
+pub fn is_console(_: &Window) -> bool {
+    false
 }
 
 /// Ok when the X server takes fake input (XTEST).
@@ -293,6 +286,27 @@ pub fn focus(w: &Window) -> Result<(), String> {
     d.sync()?;
     std::thread::sleep(Duration::from_millis(100));
     Ok(())
+}
+
+/// Whether the window manager's active window is `w`, or another of its
+/// process's (a dialog it opened).
+pub fn is_foreground(w: &Window) -> bool {
+    let Ok(d) = connect() else {
+        return false;
+    };
+    let (Ok(active), Ok(pid)) = (d.atom("_NET_ACTIVE_WINDOW"), d.atom("_NET_WM_PID")) else {
+        return false;
+    };
+    let Some(id) = d
+        .property(d.root, active, AtomEnum::WINDOW)
+        .and_then(|p| p.value32()?.next())
+    else {
+        return false;
+    };
+    u64::from(id) == w.id
+        || d.property(id, pid, AtomEnum::CARDINAL)
+            .and_then(|p| p.value32()?.next())
+            .is_some_and(|p| p != 0 && p == w.pid)
 }
 
 pub fn click(w: &Window, x_: f64, y: f64, button: Button, count: u8) -> Result<(), String> {

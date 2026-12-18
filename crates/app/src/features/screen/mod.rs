@@ -8,10 +8,11 @@
 //!   uses (points on macOS, pixels on Windows and Linux), top-left origin.
 //! - `capture_window(&Window)` / `capture_screen()`: PNG bytes, any scale
 //!   (`cli` scales a window's to its size, so its pixels are click points).
-//! - `parent(pid)`: a process's parent, for `may_drive`; `alive(pid)`.
+//! - `is_console(&Window)`: a command line's console window (Windows).
 //! - `input_ready()`: Ok, or why input can't be sent (a permission).
 //! - `focus(&Window)`, then `click`, `type_text`, `key`, `scroll` with
-//!   window-relative coordinates.
+//!   window-relative coordinates; `is_foreground(&Window)` before each
+//!   batch sent to one of the user's apps.
 //! - `focused_is_password()`: whether the focused field takes a password,
 //!   when the OS says (Windows' UI Automation; `None` elsewhere).
 //!
@@ -46,6 +47,28 @@ pub fn program(pid: u32) -> Option<Program> {
         path: real(exe),
         name,
     })
+}
+
+/// Every running process, for `may_drive`: its parent and when it started
+/// (seconds since the epoch, as `sysinfo` reads it; 0 when the system
+/// won't say).
+pub fn processes() -> std::collections::HashMap<u32, gentle_core::screen::Process> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new());
+    system
+        .processes()
+        .iter()
+        .map(|(pid, process)| {
+            (
+                pid.as_u32(),
+                gentle_core::screen::Process {
+                    parent: process.parent().map(|parent| parent.as_u32()),
+                    started: process.start_time(),
+                },
+            )
+        })
+        .collect()
 }
 
 /// Polymate's own executable (the command runs the same one).

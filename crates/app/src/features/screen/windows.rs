@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use gentle_core::screen::{Button, Chord, Key, Window};
 use image::RgbaImage;
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, STILL_ACTIVE};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
@@ -18,11 +18,8 @@ use windows::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC, HDC, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
 use windows::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentThreadId, GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32,
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::HiDpi::{
@@ -38,7 +35,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VkKeyScanW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetForegroundWindow, GetShellWindow,
+    BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetShellWindow,
     GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, PW_RENDERFULLCONTENT, SM_CXSCREEN,
     SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
@@ -286,38 +283,12 @@ fn png(picture: &RgbaImage) -> Result<Vec<u8>, String> {
     Ok(out.into_inner())
 }
 
-// ── Processes ───────────────────────────────────────────────────────────────
-
-/// The process that started `pid`.
-pub fn parent(pid: u32) -> Option<u32> {
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
-    let mut entry = PROCESSENTRY32W {
-        dwSize: size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
-    };
-    let mut found = None;
-    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok();
-    while more {
-        if entry.th32ProcessID == pid {
-            found = Some(entry.th32ParentProcessID);
-            break;
-        }
-        more = unsafe { Process32NextW(snapshot, &mut entry) }.is_ok();
-    }
-    let _ = unsafe { CloseHandle(snapshot) };
-    found
-}
-
-/// Whether `pid` is still running.
-pub fn alive(pid: u32) -> bool {
-    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
-    else {
-        return false;
-    };
-    let mut code = 0u32;
-    let read = unsafe { GetExitCodeProcess(process, &mut code) };
-    let _ = unsafe { CloseHandle(process) };
-    read.is_ok() && code == STILL_ACTIVE.0 as u32
+/// Whether `w` is a console window (`conhost`'s, which Windows reports as
+/// the command line program's own).
+pub fn is_console(w: &Window) -> bool {
+    let mut class = [0u16; 64];
+    let len = unsafe { GetClassNameW(hwnd(w), &mut class) };
+    String::from_utf16_lossy(&class[..len.max(0) as usize]) == "ConsoleWindowClass"
 }
 
 // ── Input ───────────────────────────────────────────────────────────────────
@@ -351,12 +322,17 @@ pub fn focus(w: &Window) -> Result<(), String> {
         }
     }
     std::thread::sleep(Duration::from_millis(100));
-    let mut pid = 0u32;
-    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
-    if pid != w.pid {
+    if !is_foreground(w) {
         return Err(format!("couldn't bring {} to the front", w.app));
     }
     Ok(())
+}
+
+/// Whether `w`'s process owns the foreground window now.
+pub fn is_foreground(w: &Window) -> bool {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+    pid == w.pid
 }
 
 /// Whether the focused element takes a password, as UI Automation says

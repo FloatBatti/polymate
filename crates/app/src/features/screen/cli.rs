@@ -8,9 +8,11 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use std::collections::HashMap;
+
 use gentle_core::screen::{
-    Ask, Op, Route, Window, error, leaves_app, matches, may_drive, ok, parse_args, parse_keys,
-    pastes, pick, route,
+    Ask, NewWindow, Op, Process, Route, Started, Window, error, leaves_app, matches, may_drive,
+    new_window, ok, parse_args, parse_keys, pastes, pick, route, type_segments, types_text,
 };
 use serde_json::{Value, json};
 
@@ -74,14 +76,14 @@ fn answer(op: Op) -> Result<Value, Value> {
             save(&png, Some(found))
         }
         Op::Quit { pid } => {
-            if !launched.pids.contains(&pid) {
+            if !launched.records.iter().any(|r| r.pid == pid) {
                 return Err(error(
                     "not_allowed",
                     "gentle-screen only quits apps it launched",
                 ));
             }
             kill(pid);
-            launched.pids.retain(|p| *p != pid);
+            launched.records.retain(|r| r.pid != pid);
             launched.save();
             Ok(ok(json!({ "quit": pid })))
         }
@@ -138,9 +140,15 @@ fn decide(launched: &Launched, w: &Window) -> Result<(Route, String), Value> {
         .map_or_else(|| w.app.clone(), |p| p.name.clone());
     let path = program.as_ref().map(|p| p.path.as_str());
     let own = super::own_path();
-    route(launched.allows(w.pid), path, &name, own.as_deref())
-        .map(|route| (route, name))
-        .map_err(|why| error("not_allowed", why))
+    route(
+        launched.allows(w.pid),
+        path,
+        &name,
+        own.as_deref(),
+        native::is_console(w),
+    )
+    .map(|route| (route, name))
+    .map_err(|why| error("not_allowed", why))
 }
 
 /// The running app's answer to `ask`; an error when it refuses or can't be
@@ -205,21 +213,13 @@ fn drive(launched: &Launched, op: Op) -> Result<Value, Value> {
     }
     native::input_ready().map_err(|e| error("permission", e))?;
     native::focus(w).map_err(|e| error("failed", e))?;
-    // Never type a secret for the user: a password field is theirs to fill.
-    let secret = match &op {
-        Op::Type { .. } => true,
-        Op::Key { keys, .. } => parse_keys(keys).unwrap_or_default().iter().any(pastes),
-        _ => false,
+    let guard = Guard {
+        w,
+        name: &name,
+        user_app,
     };
-    if user_app && secret && native::focused_is_password() == Some(true) {
-        return Err(error(
-            "not_allowed",
-            format!(
-                "the focused field in {name} takes a password: ask the user to type it themselves"
-            ),
-        ));
-    }
-    let done = match op {
+    let sent = |done: Result<(), String>| done.map_err(|e| error("failed", e));
+    match op {
         Op::Click {
             x,
             y,
@@ -228,23 +228,78 @@ fn drive(launched: &Launched, op: Op) -> Result<Value, Value> {
             ..
         } => {
             inside(w, x, y)?;
-            native::click(w, x, y, button, count)
+            guard.in_front()?;
+            sent(native::click(w, x, y, button, count))?;
         }
-        Op::Type { text, .. } => native::type_text(w, &text),
-        Op::Key { keys, .. } => parse_keys(&keys)
-            .map_err(|e| e.to_string())
-            .and_then(|chords| chords.iter().try_for_each(|c| native::key(w, c))),
+        // Each piece after a Tab or a line break may land in another field.
+        Op::Type { text, .. } => {
+            for piece in type_segments(&text) {
+                guard.no_password()?;
+                guard.in_front()?;
+                sent(native::type_text(w, piece))?;
+            }
+        }
+        Op::Key { keys, .. } => {
+            let chords = parse_keys(&keys).map_err(|e| error("failed", e))?;
+            for chord in &chords {
+                if types_text(chord) || pastes(chord) {
+                    guard.no_password()?;
+                }
+                guard.in_front()?;
+                sent(native::key(w, chord))?;
+            }
+        }
         Op::Scroll { x, y, dy, .. } => {
             let (x, y) = (x.unwrap_or(w.width / 2.), y.unwrap_or(w.height / 2.));
             inside(w, x, y)?;
-            native::scroll(w, x, y, dy)
+            guard.in_front()?;
+            sent(native::scroll(w, x, y, dy))?;
         }
-        _ => Ok(()),
-    };
-    done.map_err(|e| error("failed", e))?;
+        _ => {}
+    }
     // Let the app react before the agent looks again.
     std::thread::sleep(Duration::from_millis(200));
     Ok(ok(json!({ "done": true })))
+}
+
+/// The checks made right before each batch of input to one of the user's
+/// apps (none for an app `launch` started).
+struct Guard<'a> {
+    w: &'a Window,
+    name: &'a str,
+    user_app: bool,
+}
+
+impl Guard<'_> {
+    /// Never type a secret for the user: a password field is theirs to
+    /// fill. A "can't tell" goes ahead.
+    fn no_password(&self) -> Result<(), Value> {
+        if self.user_app && native::focused_is_password() == Some(true) {
+            return Err(error(
+                "not_allowed",
+                format!(
+                    "the focused field in {} takes a password: ask the user to type it themselves (nothing more was sent)",
+                    self.name
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The window is still in front: the user (or another app) may have
+    /// moved on since the last batch, and input would land there.
+    fn in_front(&self) -> Result<(), Value> {
+        if self.user_app && !native::is_foreground(self.w) {
+            return Err(error(
+                "not_allowed",
+                format!(
+                    "{} is no longer in front (the user or another window took it): nothing more was sent; look again before going on",
+                    self.name
+                ),
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn inside(w: &Window, x: f64, y: f64) -> Result<(), Value> {
@@ -296,7 +351,13 @@ fn launch(
     app: Option<&str>,
     wait: f64,
 ) -> Result<Value, Value> {
-    let before: Vec<u64> = windows().unwrap_or_default().iter().map(|w| w.id).collect();
+    let before_windows: Vec<Window> = windows().unwrap_or_default();
+    // Every process running now: none of them is the launch's.
+    let before: Vec<Started> = launched
+        .table
+        .iter()
+        .map(|(pid, p)| started(*pid, p))
+        .collect();
     let mut process = std::process::Command::new(&command[0]);
     process
         .args(&command[1..])
@@ -311,27 +372,53 @@ fn launch(
         .spawn()
         .map_err(|e| error("failed", format!("couldn't start {}: {e}", command[0])))?;
     let pid = child.id();
-    launched.pids.push(pid);
-    launched.save();
+    launched.refresh();
+    if let Some(record) = launched.table.get(&pid).map(|p| started(pid, p))
+        && record.at != 0
+    {
+        launched.records.push(record);
+        launched.save();
+    }
     let until = Instant::now() + Duration::from_secs_f64(wait.clamp(1., 120.));
     while Instant::now() < until {
         std::thread::sleep(Duration::from_millis(250));
         let Ok(list) = native::windows() else {
             continue;
         };
-        // The app's first new window: from the process started or a child
-        // of it, or (when the command hands off, `open -a`) from `app`.
-        let found = list.into_iter().find(|w| {
-            !before.contains(&w.id)
-                && (launched.allows(w.pid) || app.is_some_and(|app| matches(w, Some(app), None)))
-        });
-        if let Some(w) = found {
-            if !launched.allows(w.pid) {
-                launched.pids.push(w.pid);
-                launched.save();
+        launched.refresh();
+        // The app's first new window: from the process started or a
+        // descendant of it, or (when the command hands off, `open -a`)
+        // from a process named `app` that started meanwhile.
+        let mut running = None;
+        for w in list
+            .iter()
+            .filter(|w| !before_windows.iter().any(|b| b.id == w.id))
+        {
+            let named = app.is_some_and(|app| matches(w, Some(app), None));
+            let table = &launched.table;
+            match new_window(w.pid, named, &launched.records, &before, |p| {
+                table.get(&p).copied()
+            }) {
+                NewWindow::Launched => {
+                    return Ok(ok(json!({ "pid": pid, "window": describe(w, launched) })));
+                }
+                NewWindow::Adopt(record) => {
+                    launched.records.push(record);
+                    launched.save();
+                    return Ok(ok(json!({ "pid": pid, "window": describe(w, launched) })));
+                }
+                NewWindow::AlreadyRunning => running = running.or(Some(w)),
+                NewWindow::Other => {}
             }
-            return Ok(ok(json!({ "pid": pid, "window": describe(&w, launched) })));
         }
+        if let Some(w) = running {
+            return Err(already_running(&w.app, w.pid, Some(w.id)));
+        }
+    }
+    if let Some(app) = app
+        && let Some(w) = before_windows.iter().find(|w| matches(w, Some(app), None))
+    {
+        return Err(already_running(app, w.pid, Some(w.id)));
     }
     Err(error(
         "timeout",
@@ -340,6 +427,25 @@ fn launch(
             command[0]
         ),
     ))
+}
+
+/// `launch --app` found `app` (process `pid`) running from before: it is
+/// the user's, never taken over.
+fn already_running(app: &str, pid: u32, window: Option<u64>) -> Value {
+    let id = window.map_or_else(|| "<id>".to_string(), |id| id.to_string());
+    error(
+        "not_allowed",
+        format!(
+            "{app} was already running (pid {pid}) before this launch, so it is the user's: `launch` only uses programs it starts. To use it, run `gentle-screen request --window {id} --reason \"…\"`; the user may say no"
+        ),
+    )
+}
+
+fn started(pid: u32, process: &Process) -> Started {
+    Started {
+        pid,
+        at: process.started,
+    }
 }
 
 #[cfg(unix)]
@@ -368,10 +474,12 @@ fn kill(pid: u32) {
         .status();
 }
 
-/// The processes `launch` started (`<data dir>/screen/launched.json`),
-/// the only ones input may reach.
+/// The processes `launch` started (`<data dir>/screen/launched.json`, each
+/// with its start, so a reused pid isn't one), the only ones input reaches
+/// without the user's approval; and the process table they're checked in.
 struct Launched {
-    pids: Vec<u32>,
+    records: Vec<Started>,
+    table: HashMap<u32, Process>,
 }
 
 impl Launched {
@@ -383,15 +491,29 @@ impl Launched {
         )
     }
 
-    /// The list, without processes that ended.
+    /// The list, without processes that ended (or whose pid another
+    /// process has now). A list from before starts were recorded reads as
+    /// empty.
     fn load() -> Self {
-        let pids: Vec<u32> = Self::path()
+        let records: Vec<Started> = Self::path()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
-        Self {
-            pids: pids.into_iter().filter(|p| native::alive(*p)).collect(),
-        }
+        let mut launched = Self {
+            records,
+            table: HashMap::new(),
+        };
+        launched.refresh();
+        let table = &launched.table;
+        launched
+            .records
+            .retain(|r| r.at != 0 && table.get(&r.pid).is_some_and(|p| p.started == r.at));
+        launched
+    }
+
+    /// Read the process table again.
+    fn refresh(&mut self) {
+        self.table = super::processes();
     }
 
     fn save(&self) {
@@ -399,10 +521,13 @@ impl Launched {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(path, serde_json::to_string(&self.pids).unwrap_or_default());
+        let _ = std::fs::write(
+            path,
+            serde_json::to_string(&self.records).unwrap_or_default(),
+        );
     }
 
     fn allows(&self, pid: u32) -> bool {
-        may_drive(pid, &self.pids, native::parent)
+        may_drive(pid, &self.records, |p| self.table.get(&p).copied())
     }
 }

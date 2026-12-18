@@ -125,20 +125,9 @@ fn screencapture(args: &[&str]) -> Result<Vec<u8>, String> {
     }
 }
 
-pub fn parent(pid: u32) -> Option<u32> {
-    let out = std::process::Command::new("/bin/ps")
-        .args(["-o", "ppid=", "-p", &pid.to_string()])
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
-}
-
-pub fn alive(pid: u32) -> bool {
-    std::process::Command::new("/bin/kill")
-        .args(["-0", &pid.to_string()])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+/// macOS has no console windows of their own: terminals show them.
+pub fn is_console(_: &Window) -> bool {
+    false
 }
 
 /// Posting events needs Accessibility; asking also shows macOS's prompt.
@@ -168,6 +157,13 @@ pub fn focus(w: &Window) -> Result<(), String> {
     app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
     std::thread::sleep(std::time::Duration::from_millis(300));
     Ok(())
+}
+
+/// Whether `w`'s app is the active one now.
+pub fn is_foreground(w: &Window) -> bool {
+    use objc2_app_kit::NSRunningApplication;
+    NSRunningApplication::runningApplicationWithProcessIdentifier(w.pid as i32)
+        .is_some_and(|app| app.isActive())
 }
 
 fn source() -> Result<CGEventSource, String> {
