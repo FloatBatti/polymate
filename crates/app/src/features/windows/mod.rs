@@ -287,9 +287,10 @@ pub fn find(
         .map(|entry| entry.target.clone())
 }
 
-/// The window a `gentle-browser` operation goes to: the one showing the
-/// page it names (by the name it was opened with; a page's number is the
-/// window's own), else the one in front.
+/// The window a `gentle-browser` operation goes to: the one in front when
+/// it shows the page named (by the name it was opened with), else another
+/// window showing it, else the one in front. A page's number is its
+/// window's own, so an operation by number goes to the window in front.
 pub fn target_for_browser(op: &serde_json::Value, cx: &App) -> Option<Target> {
     use gentle_core::browser::Op;
     let named = serde_json::from_value::<Op>(op.clone())
@@ -298,9 +299,21 @@ pub fn target_for_browser(op: &serde_json::Value, cx: &App) -> Option<Target> {
             Op::Open { name, .. } => name,
             other => other.tab().map(str::to_string),
         });
-    named
-        .and_then(|name| find(None, |workspace, cx| workspace.holds_page(&name, cx), cx))
-        .or_else(|| active(cx))
+    let front = active(cx);
+    let Some(name) = named else {
+        return front;
+    };
+    let holds = |workspace: &Workspace, cx: &App| workspace.holds_page(&name, cx);
+    front
+        .clone()
+        .filter(|target| {
+            target
+                .workspace
+                .upgrade()
+                .is_some_and(|workspace| holds(workspace.read(cx), cx))
+        })
+        .or_else(|| find(None, holds, cx))
+        .or(front)
 }
 
 /// The window holding a workspace called `name` (any case).

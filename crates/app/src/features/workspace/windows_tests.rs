@@ -636,6 +636,9 @@ fn one_quit_question_for_every_window(cx: &mut TestAppContext) {
     on(cx, &a, |_, window, cx| {
         assert!(window.has_active_dialog(cx))
     });
+    // Quit from the icon in B leaves A, where the question is, in front.
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(windows::active(cx).map(|t| t.window), Some(a.1)));
 }
 
 /// A workspace's name is unique in the whole app: a new one, a rename and
@@ -746,6 +749,21 @@ fn browser_requests_go_to_the_window_showing_their_page(cx: &mut TestAppContext)
         let unknown = serde_json::json!({"op": "state", "tab": "nowhere"});
         let target = windows::target_for_browser(&unknown, cx).map(|t| t.window);
         assert_eq!(target, Some(a.1));
+    });
+    // Both show a "docs": the one in front, B (not the first one
+    // registered), gets it.
+    on(cx, &a, |ws, window, cx| {
+        let (reply, _answer) = std::sync::mpsc::channel();
+        let op = serde_json::json!({"op": "open", "url": "https://example.com/", "name": "docs"});
+        ws.browser_request(op, reply, window, cx);
+    });
+    on(cx, &b, |_, window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(windows::active(cx).map(|t| t.window), Some(b.1));
+        let state = serde_json::json!({"op": "state", "tab": "docs"});
+        let target = windows::target_for_browser(&state, cx).map(|t| t.window);
+        assert_eq!(target, Some(b.1), "the front window's page");
     });
 }
 

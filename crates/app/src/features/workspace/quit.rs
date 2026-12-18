@@ -256,7 +256,11 @@ impl Workspace {
         };
         if self.may_lose(running, true, window, cx) {
             quit_all(cx);
-        } else {
+        } else if cx
+            .try_global::<Asking>()
+            .is_none_or(|asking| asking.window == window.window_handle())
+        {
+            // The question is here (another window's brought itself forward).
             window.activate_window();
             cx.activate(true);
         }
