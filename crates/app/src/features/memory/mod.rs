@@ -86,6 +86,14 @@ pub struct MemoryView {
     list_scroll: ScrollHandle,
     detail_scroll: ScrollHandle,
     error: Option<String>,
+    /// The projects Engram holds this folder's memories under, when it
+    /// waits for one to be chosen (This project, [`client::Current::Choose`]).
+    choices: Vec<String>,
+    /// [`client::choose_project`] runs.
+    choosing: bool,
+    /// Why the last choice failed, shown on the choice's card.
+    choose_error: Option<String>,
+    _choose: Task<()>,
     /// Why it shows nothing for the focused tab (docked, while that tab
     /// follows another machine's session whose server doesn't read its
     /// Engram): this computer's Engram isn't that machine's.
@@ -143,6 +151,10 @@ impl MemoryView {
             list_scroll: ScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
             error: None,
+            choices: Vec::new(),
+            choosing: false,
+            choose_error: None,
+            _choose: Task::ready(()),
             unavailable: None,
             engram: client::base_url(),
             loading: false,
@@ -223,6 +235,9 @@ impl MemoryView {
         self.selected = None;
         self.extra = None;
         self.items.clear();
+        // The last folder's projects are not this one's to choose from.
+        self.choices.clear();
+        self.choose_error = None;
         self.refresh(cx);
     }
 
@@ -318,6 +333,57 @@ impl MemoryView {
         cx.notify();
     }
 
+    /// Settle this computer's folder on Engram `project`
+    /// ([`client::choose_project`]), then read This project again: its
+    /// memories now. Another machine's folder is settled there.
+    fn choose_project(&mut self, project: String, cx: &mut Context<Self>) {
+        if self.choosing || self.folder.is_remote() {
+            return;
+        }
+        self.choosing = true;
+        self.choose_error = None;
+        let folder = self.folder.path().to_path_buf();
+        let asked = folder.clone();
+        self._choose = cx.spawn(async move |this, cx| {
+            let chosen = cx
+                .background_executor()
+                .spawn(async move { client::choose_project(&asked, &project) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.choosing = false;
+                // The panel followed another folder meanwhile: its own
+                // load says what that one needs.
+                if this.folder.path() != folder {
+                    return;
+                }
+                match chosen {
+                    Ok(()) => {
+                        this.project = None;
+                        this.choices.clear();
+                        this.load_projects(cx);
+                        this.reload(cx);
+                    }
+                    Err(why) => {
+                        let said = match why {
+                            client::ChooseError::NoEngram => {
+                                language::text(cx, "memory.choose.no_engram")
+                            }
+                            client::ChooseError::Failed(why) if why.is_empty() => {
+                                language::text(cx, "memory.choose.failed_silent")
+                            }
+                            client::ChooseError::Failed(why) => {
+                                language::text(cx, "memory.choose.failed").replace("{}", &why)
+                            }
+                        };
+                        this.choose_error = Some(said);
+                    }
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
     /// The scope and search from the start: the newest page, or the matches.
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.listed = self.query.read(cx).value().to_string();
@@ -374,6 +440,7 @@ impl MemoryView {
                 .spawn(async move {
                     // Only "This project" needs the folder's project, so
                     // only it fails when Engram can't say which it is.
+                    let mut choices = Vec::new();
                     let (project, page) = match scope {
                         MemoryScope::AllProjects => {
                             (known, client::load(&folder, None, &query, shown, &reader))
@@ -384,9 +451,19 @@ impl MemoryView {
                         }
                         MemoryScope::ThisProject => {
                             let project = match known {
-                                Some(known) => Ok(Some(known)),
+                                Some(known) => Ok(client::Current::One(known)),
                                 None => client::current_project(&folder, &reader),
                             };
+                            // Several projects hold its memories: none is
+                            // this folder's until one is chosen.
+                            let project = project.map(|current| match current {
+                                client::Current::One(project) => Some(project),
+                                client::Current::None => None,
+                                client::Current::Choose(projects) => {
+                                    choices = projects;
+                                    None
+                                }
+                            });
                             // This computer's Engram failing to name the
                             // project leaves "This project" empty; not
                             // running, or another machine's, says why.
@@ -430,12 +507,13 @@ impl MemoryView {
                         }
                         (items, more, extra_id)
                     });
-                    (project, page)
+                    (project, page, choices)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 this.project = result.0;
+                this.choices = result.2;
                 // The picker's list was asked for before Engram was up.
                 if up && tries > 0 {
                     this.load_projects(cx);

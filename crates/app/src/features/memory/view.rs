@@ -148,6 +148,73 @@ impl MemoryView {
     }
 }
 
+impl MemoryView {
+    /// This project when Engram holds the folder's memories under several
+    /// projects and waits for one: what happened, and a button for each
+    /// project that settles the folder on it (this computer's folder), or
+    /// the command to run there (another machine's).
+    fn choose_card(&self, cx: &mut Context<Self>) -> Div {
+        let names = self.choices.join(", ");
+        let title = language::text(cx, "memory.choose.title").replace("{}", &names);
+        let remote = self.folder.is_remote();
+        let detail = if remote {
+            language::text(cx, "memory.choose.remote")
+        } else {
+            language::text(cx, "memory.choose.detail")
+        };
+        let buttons = self.choices.iter().enumerate().map(|(at, project)| {
+            let chosen = project.clone();
+            ActionButton::new(("memory-choose", at))
+                .secondary()
+                .small()
+                .label(language::text(cx, "memory.choose.use").replace("{}", project))
+                .disabled(self.choosing)
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.choose_project(chosen.clone(), cx)),
+                )
+        });
+        v_flex().p_4().child(
+            v_flex()
+                .debug_selector(|| "memory-choose".into())
+                .gap_2()
+                .px_3()
+                .py_2()
+                .rounded_lg()
+                .bg(ui::warning().opacity(0.08))
+                .border_1()
+                .border_color(ui::warning().opacity(0.22))
+                .child(
+                    h_flex()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .small()
+                                .text_color(ui::warning())
+                                .mt_0p5(),
+                        )
+                        .child(div().flex_1().min_w_0().text_sm().child(title)),
+                )
+                .child(div().text_xs().text_color(ui::muted()).child(detail))
+                .when(!remote, |d| {
+                    d.child(
+                        h_flex()
+                            .debug_selector(|| "memory-choose-buttons".into())
+                            .flex_wrap()
+                            .gap_2()
+                            .children(buttons),
+                    )
+                })
+                .when(self.choosing, |d| {
+                    d.child(Spinner::new().xsmall().color(ui::accent()))
+                })
+                .when_some(self.choose_error.clone(), |d, why| {
+                    d.child(div().text_xs().text_color(ui::danger()).child(why))
+                }),
+        )
+    }
+}
+
 impl Render for MemoryView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let machines = self.machine_choices(cx);
@@ -263,6 +330,8 @@ impl Render for MemoryView {
                         ),
                 )
                 .into_any_element()
+        } else if !self.choices.is_empty() && self.scope == MemoryScope::ThisProject {
+            self.choose_card(cx).into_any_element()
         } else if self.items.is_empty() && !self.loading {
             v_flex()
                 .size_full()
@@ -1084,6 +1153,60 @@ mod tests {
         });
         let reads: Vec<_> = reads.try_iter().collect();
         assert_eq!(reads, [serde_json::json!({"kind": "recent", "limit": 61})]);
+    }
+
+    /// A folder whose memories Engram holds under several projects: This
+    /// project names them and asks to choose, rather than an error or an
+    /// empty list; another machine's folder gets the command to run there.
+    #[gpui_kit::test]
+    fn this_project_asks_to_choose_when_engram_lists_several(cx: &mut TestAppContext) {
+        init(cx);
+        let (studio, _reads) = machine(|read| {
+            Ok(match read["kind"].as_str() {
+                Some("project") => serde_json::json!({"status": 409, "body": {
+                    "available_projects": ["pixelhero", "proyecthero"],
+                    "code": "project_transition_conflict",
+                    "error": "project resolution failed"}}),
+                _ => serde_json::json!({"status": 200, "body": []}),
+            })
+        });
+        let folder = crate::features::backend::Folder::on(studio, "/home/me/hero");
+        let (memory, cx) = loaded(cx, folder);
+        until(cx, &memory, |view| !view.choices.is_empty());
+        memory.read_with(cx, |view, _| {
+            assert_eq!(view.error, None);
+            assert_eq!(view.project, None);
+            assert_eq!(view.choices, ["pixelhero", "proyecthero"]);
+            assert!(view.items.is_empty());
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("memory-choose").is_some());
+        assert!(
+            cx.debug_bounds("memory-choose-buttons").is_none(),
+            "no button there"
+        );
+
+        memory.update(cx, |view, cx| {
+            view.choose(super::super::MemoryScope::AllProjects, cx)
+        });
+        until(cx, &memory, |_| true);
+        draw(cx);
+        assert!(
+            cx.debug_bounds("memory-choose").is_none(),
+            "This project only"
+        );
+
+        // Following another folder lets go of this one's projects at once:
+        // none of them is that folder's to choose.
+        memory.update(cx, |view, cx| {
+            view.choose(super::super::MemoryScope::ThisProject, cx)
+        });
+        until(cx, &memory, |view| !view.choices.is_empty());
+        memory.update(cx, |view, cx| {
+            let other = view.folder.clone();
+            view.follow(other, cx);
+            assert!(view.choices.is_empty());
+        });
     }
 
     /// The project picker sits in the header, before Close, both in view
