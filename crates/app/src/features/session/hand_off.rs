@@ -6,7 +6,9 @@
 //! once this tab's agent is idle. A first turn that ends without one
 //! (stopped, failed, no text), a tab closed before it answered, or an
 //! agent that exited or could not start first, sends why instead
-//! ([`Ending`]), so nobody waits for a result that won't come.
+//! ([`Ending`]), so nobody waits for a result that won't come. An agent
+//! gone before the task even went out leaves the task for a new start
+//! within [`RETRY_WAIT`] first: only one outcome ever goes back.
 //! A result titles nothing.
 //!
 //! One level only: a tab a hand-off opened hands nothing off until its own
@@ -34,6 +36,7 @@ use gentle_core::transcript::{Block, Item};
 use gpui_kit::*;
 
 use super::agent_hand_off::{self, Answer, Request};
+use super::state::BackendStatus;
 use super::{SessionEvent, SessionView};
 use crate::shared::language;
 
@@ -86,9 +89,24 @@ pub(super) struct HandOff {
     mode: Option<PermissionMode>,
     /// That mode was asked of a Gentle Shell backend already.
     mode_asked: bool,
+    /// How many waits for that mode began, one per start that reached
+    /// Ready ([`MODE_WAIT`]): only the latest one's running out counts.
+    mode_waits: u64,
     /// This tab's agent was launched with the hand-off variables: only then
     /// are its hand-off requests taken (another tool's are refused).
     launched_with_tool: bool,
+    /// The app knows how this tab's agent was launched: it launched it, or
+    /// the pane it was restored from saved that it got the tool. A tab that
+    /// follows an agent the server already runs without that record (opened
+    /// from the session list, or a pane saved before it existed) does not,
+    /// and goes by what this machine's server lists instead.
+    launch_known: bool,
+    /// Its agent stopped, or could not start, before its task went out:
+    /// the wait numbered so, and how it ended. The task waits for a new
+    /// start until that wait runs out ([`RETRY_WAIT`]).
+    waiting: Option<(u64, Ending)>,
+    /// How many such waits began, numbering them.
+    waits: u64,
 }
 
 impl HandOff {
@@ -216,7 +234,29 @@ impl HandOff {
     pub(super) fn settled(&mut self) -> Option<EntityId> {
         self.by_agent = false;
         self.mode = None;
+        self.waiting = None;
         self.reports_to.take()
+    }
+
+    /// Its agent ended (`ending`) before its task went out: a new wait for
+    /// a new start begins, numbered; `None` when it owes no result.
+    pub(super) fn wait_for_start(&mut self, ending: Ending) -> Option<u64> {
+        self.reports_to?;
+        self.waits += 1;
+        self.waiting = Some((self.waits, ending));
+        Some(self.waits)
+    }
+
+    /// Wait `wait` ran out: how its agent had ended, if that wait is still
+    /// the current one; it is over either way.
+    pub(super) fn wait_over(&mut self, wait: u64) -> Option<Ending> {
+        match self.waiting.take() {
+            Some((current, ending)) if current == wait => Some(ending),
+            other => {
+                self.waiting = other;
+                None
+            }
+        }
     }
 
     /// Whether the prompt going out, with `sent` messages of the user's
@@ -378,6 +418,11 @@ pub(super) fn child_mode(
 /// How long a Gentle Shell child's first prompt waits for its parent's
 /// mode before it goes in the mode it has.
 const MODE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long a hand-off's tab whose agent stopped, or could not start,
+/// before its task went out keeps that task for a new start (the automatic
+/// retry, Try again or Restart) before it tells the tab it came from why.
+pub(super) const RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 /// How a hand-off's first turn ended, or why it never did.
 #[derive(Debug, Clone, PartialEq)]
@@ -676,9 +721,16 @@ impl SessionView {
             return false;
         }
         self.hand_off.mode_asked = false;
+        self.hand_off.mode_waits += 1;
+        let wait = self.hand_off.mode_waits;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(MODE_WAIT).await;
-            let _ = this.update(cx, |this, cx| this.hand_off_mode_done(cx));
+            let _ = this.update(cx, |this, cx| {
+                // An earlier start's wait: the current one decides.
+                if this.hand_off.mode_waits == wait {
+                    this.hand_off_mode_done(cx);
+                }
+            });
         })
         .detach();
         true
@@ -730,11 +782,13 @@ impl SessionView {
     }
 
     /// Stop waiting for the parent's mode: the first prompt goes now, if
-    /// the backend is up and it still waits.
+    /// the backend is up and it still waits. With the backend down the
+    /// mode stays, for the next start's Ready to wait for again.
     fn hand_off_mode_done(&mut self, cx: &mut Context<Self>) {
-        if self.hand_off.mode.take().is_none() || self.link().is_none() {
+        if self.hand_off.mode.is_none() || self.link().is_none() {
             return;
         }
+        self.hand_off.mode = None;
         if let Some(prompt) = self.backend.pending_prompt.take() {
             self.run_first_prompt(prompt, cx);
         }
@@ -806,6 +860,7 @@ impl SessionView {
     pub(crate) fn hand_off_launch_env(&mut self, attach: bool, cx: &App) -> Vec<(String, String)> {
         if !attach {
             self.hand_off.launched_with_tool = false;
+            self.hand_off.launch_known = true;
         }
         self.hand_off_env(cx)
     }
@@ -814,6 +869,7 @@ impl SessionView {
     /// (`with_tool`) or not.
     pub(super) fn hand_off_launched(&mut self, with_tool: bool) {
         self.hand_off.launched_with_tool = with_tool;
+        self.hand_off.launch_known = true;
     }
 
     /// Whether this tab's agent was launched with the hand-off variables,
@@ -823,15 +879,19 @@ impl SessionView {
     }
 
     /// A tab restored from its saved pane: whether the agent it follows
-    /// again was launched with the hand-off variables.
+    /// again was launched with the hand-off variables. Saved without them
+    /// is no record either way (panes saved before the record existed read
+    /// the same), until the tab launches its agent itself.
     pub fn restore_hand_off_tool(&mut self, launched: bool) {
         self.hand_off.launched_with_tool = launched;
+        self.hand_off.launch_known = launched;
     }
 
     /// The launch went without the hand-off variables after all (its
     /// server refused them): the tab takes no hand-off request.
     pub(super) fn hand_off_launched_without(&mut self) {
         self.hand_off.launched_with_tool = false;
+        self.hand_off.launch_known = true;
     }
 
     /// `tool_execution_update`: the agent's running hand-off call asks for
@@ -839,8 +899,13 @@ impl SessionView {
     /// ([`Self::agent_hand_off_opened`]) or refuses it
     /// ([`Self::refuse_agent_hand_off`]), and the call hears which. A tab a
     /// hand-off opened, one whose user turned the setting off, or one whose
-    /// agent was not launched with the hand-off tool, refuses at once. A call that gave up waiting has the window close the tab it
-    /// opened for it, if any ([`SessionEvent::HandOffCancelled`]). Another
+    /// agent was not launched with the hand-off tool, refuses at once. One
+    /// that follows an agent it has no launch record of asks this machine's
+    /// server ([`Self::served_with_hand_off_tool`]), and refuses unless it
+    /// lists that session with the tool, saying it can't tell
+    /// (`session.hand_off.launch_unknown`). A call that gave up waiting has
+    /// the window close the tab it opened for it, if any
+    /// ([`SessionEvent::HandOffCancelled`]). Another
     /// machine's session is that machine's app's to answer.
     pub(super) fn hand_off_tool_asked(&mut self, event: &Value, cx: &mut Context<Self>) {
         if self.is_remote() {
@@ -860,8 +925,14 @@ impl SessionView {
             Some("session.hand_off.child_refused")
         } else if !agent_hand_off::setting(cx).enabled {
             Some("session.hand_off.disabled")
-        } else if !self.hand_off.launched_with_tool {
-            Some("session.hand_off.not_launched")
+        } else if !self.hand_off.launched_with_tool
+            && (self.hand_off.launch_known || !self.served_with_hand_off_tool(cx))
+        {
+            Some(if self.hand_off.launch_known {
+                "session.hand_off.not_launched"
+            } else {
+                "session.hand_off.launch_unknown"
+            })
         } else {
             None
         };
@@ -872,6 +943,24 @@ impl SessionView {
             return;
         }
         cx.emit(SessionEvent::AgentHandOff { engine, task });
+    }
+
+    /// Whether this machine's server lists the session this tab follows as
+    /// launched with the agent's hand-off tool. Only this machine's server
+    /// vouches: the guard protects this machine, and `served` is always one
+    /// of its sessions; another machine's list never counts.
+    fn served_with_hand_off_tool(&self, cx: &App) -> bool {
+        let Some(served) = self.served.as_deref() else {
+            return false;
+        };
+        crate::features::remote::get(cx).is_some_and(|remote| {
+            remote
+                .machines()
+                .iter()
+                .filter(|machine| machine.saved.is_this_machine())
+                .flat_map(|machine| &machine.sessions)
+                .any(|session| session.id == served && session.hand_off)
+        })
     }
 
     /// The window opened the tab, titled `tab` for now, that this tab's
@@ -966,11 +1055,49 @@ impl SessionView {
 
     /// A tab a hand-off opened, still owing its result, sends the session
     /// it came from how it ended (`ending`), once: its first turn settled,
-    /// or its agent exited or could not start first. Its slot under
-    /// `MAX_PENDING` is free afterwards, and a task it had not sent yet
-    /// never runs: it is dropped (Try again starts the tab empty), and the
-    /// tab says so.
+    /// or its agent exited or could not start first.
+    ///
+    /// An agent gone before the task went out leaves the task waiting for a
+    /// new start ([`RETRY_WAIT`]): the automatic retry, Try again or Restart
+    /// runs it, and only that run's outcome goes back. Once the wait runs out
+    /// with the tab still down, why goes back instead.
+    ///
+    /// Its slot under `MAX_PENDING` is free once it sent its result, and a
+    /// task it had not sent yet never runs then: it is dropped (Try again
+    /// starts the tab empty), and the tab says so.
     pub(super) fn hand_off_ended(&mut self, ending: Ending, cx: &mut Context<Self>) {
+        if self.backend.pending_prompt.is_some() {
+            if let Some(wait) = self.hand_off.wait_for_start(ending) {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(RETRY_WAIT).await;
+                    let _ = this.update(cx, |this, cx| this.hand_off_wait_over(wait, cx));
+                })
+                .detach();
+            }
+            return;
+        }
+        self.hand_off_report(ending, cx);
+    }
+
+    /// The wait `wait` for a new start ran out: a tab still down, still
+    /// owing its result, sends why its agent ended. One starting again (or
+    /// up) waits for that run's own outcome instead.
+    fn hand_off_wait_over(&mut self, wait: u64, cx: &mut Context<Self>) {
+        let Some(ending) = self.hand_off.wait_over(wait) else {
+            return;
+        };
+        let down = matches!(
+            self.backend.status,
+            BackendStatus::Exited(_) | BackendStatus::Failed(_) | BackendStatus::FolderMissing
+        );
+        if down {
+            self.hand_off_report(ending, cx);
+        }
+    }
+
+    /// Send the session this tab came from how it ended, once, dropping a
+    /// task it had not sent yet (and saying so here).
+    fn hand_off_report(&mut self, ending: Ending, cx: &mut Context<Self>) {
         let Some(parent) = self.hand_off.settled() else {
             return;
         };
@@ -1733,6 +1860,202 @@ mod tests {
         assert_eq!(asked.get(), 2);
     }
 
+    /// A tab that follows an agent this machine's server already runs with
+    /// no record of how it was launched (opened from the session list, or
+    /// restored from a pane saved before the record existed) still refuses
+    /// its agent's hand-off requests, saying the app can't tell whether that
+    /// agent got the tool, not that it didn't. A tab whose own launch went
+    /// without the tool still says it was not started with it.
+    #[gpui::test]
+    fn a_tab_with_no_launch_record_refuses_saying_it_cannot_tell(cx: &mut gpui::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            SessionView::new(std::env::temp_dir(), None, window, cx, false)
+        });
+        // Not drawn, so it never starts: only what it was told counts.
+        let served = root.update_in(cx, |_, window, cx| {
+            cx.new(|cx| {
+                SessionView::new_served(std::env::temp_dir(), "served-1".into(), Gentle, window, cx)
+            })
+        });
+        let asked = Rc::new(Cell::new(0));
+        cx.update(|_, cx| {
+            let asked = asked.clone();
+            cx.subscribe(&served, move |_, event: &SessionEvent, _| {
+                if let SessionEvent::AgentHandOff { .. } = event {
+                    asked.set(asked.get() + 1);
+                }
+            })
+            .detach();
+        });
+        let on = Setting {
+            enabled: true,
+            when: None,
+        };
+        let refusal = |key: &'static str, id: &str, cx: &mut gpui_kit::Context<SessionView>| {
+            let reason = language::text(cx, key).replace("{engine}", &engine_name(Claude, cx));
+            agent_hand_off::answer_command(id, &Answer::Refused { reason })
+        };
+        served.update(cx, |view, cx| {
+            agent_hand_off::set_for_test(on, cx);
+            // Opened from the session list: it follows the agent as it runs.
+            view.hand_off_launch_env(true, cx);
+            view.hand_off_tool_asked(&hand_off_asked("c1", "h1"), cx);
+            let unknown = refusal("session.hand_off.launch_unknown", "h1", cx);
+            assert_eq!(view.hand_off_answers_for_test(), vec![unknown]);
+            let shown = language::text(cx, "session.hand_off.launch_unknown")
+                .replace("{engine}", &engine_name(Claude, cx));
+            assert_eq!(view.notices_for_test(), vec![shown], "the user sees it");
+            // A pane saved without the record, followed again: the same.
+            view.restore_hand_off_tool(false);
+            view.hand_off_launch_env(true, cx);
+            view.hand_off_tool_asked(&hand_off_asked("c2", "h2"), cx);
+            let unknown = refusal("session.hand_off.launch_unknown", "h2", cx);
+            assert_eq!(view.hand_off_answers_for_test().last(), Some(&unknown));
+            // Its own launch went without the tool: it says so.
+            view.hand_off_launch_env(false, cx);
+            view.hand_off_launched(false);
+            view.hand_off_tool_asked(&hand_off_asked("c3", "h3"), cx);
+            let without = refusal("session.hand_off.not_launched", "h3", cx);
+            assert_eq!(view.hand_off_answers_for_test().last(), Some(&without));
+            // Followed again after that launch, it still knows.
+            view.hand_off_launch_env(true, cx);
+            view.hand_off_tool_asked(&hand_off_asked("c4", "h4"), cx);
+            let without = refusal("session.hand_off.not_launched", "h4", cx);
+            assert_eq!(view.hand_off_answers_for_test().last(), Some(&without));
+        });
+        assert_eq!(asked.get(), 0, "never taken without the tool");
+    }
+
+    /// A tab that follows a session of this machine's server with no launch
+    /// record of its own takes its agent's hand-off requests when that
+    /// server lists the session as launched with the hand-off tool. One the
+    /// server lists without it (a server older than the flag lists none) is
+    /// refused saying the app can't tell, and so is one only another
+    /// machine's server lists with the tool. A tab whose own launch went
+    /// without the tool goes by that, whatever the list says.
+    #[gpui::test]
+    fn a_followed_session_hands_off_only_if_this_machines_server_lists_the_tool(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::features::remote::{self, SavedMachine};
+        use gentle_core::remote_machines::SshAddress;
+        use gpui_kit::AppContext as _;
+        use pi_rpc::remote::relay::SessionInfo;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            SessionView::new(std::env::temp_dir(), None, window, cx, false)
+        });
+        let scratch = std::env::temp_dir().join(format!(
+            "gentle-hand-off-served-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let mut peers = Vec::new();
+        let mut connection = |name: &str| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let ours = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            peers.push(listener.accept().unwrap().0);
+            pi_rpc::remote::Connection::plain(pi_rpc::remote::Stream::Tcp(ours), name.into())
+                .unwrap()
+        };
+        let (here, far) = (connection("this machine"), connection("far"));
+        cx.update(|_, cx| {
+            remote::load(
+                Some(scratch.join("settings.json")),
+                Some(scratch.join("remote")),
+                false,
+                cx,
+            );
+            let with_tool = SessionInfo {
+                hand_off: true,
+                ..SessionInfo::named("with-tool", "with-tool")
+            };
+            let older = SessionInfo::named("older", "older");
+            remote::serve_this_machine(here, vec![with_tool, older], cx);
+            let saved = SavedMachine::over_ssh(&SshAddress::parse("me@far").unwrap());
+            let far_tool = SessionInfo {
+                hand_off: true,
+                ..SessionInfo::named("far-tool", "far-tool")
+            };
+            let hello = json!({"type": "hello", "version": 1});
+            remote::serve_machine(saved, far, &hello, vec![far_tool], cx);
+            agent_hand_off::set_for_test(
+                Setting {
+                    enabled: true,
+                    when: None,
+                },
+                cx,
+            );
+        });
+        let asked = Rc::new(Cell::new(0));
+        let tab = |served: &str, cx: &mut gpui::VisualTestContext| {
+            let tab = root.update_in(cx, |_, window, cx| {
+                cx.new(|cx| {
+                    SessionView::new_served(std::env::temp_dir(), served.into(), Gentle, window, cx)
+                })
+            });
+            let asked = asked.clone();
+            cx.update(|_, cx| {
+                cx.subscribe(&tab, move |_, event: &SessionEvent, _| {
+                    if let SessionEvent::AgentHandOff { .. } = event {
+                        asked.set(asked.get() + 1);
+                    }
+                })
+                .detach();
+            });
+            // It follows the agent as the server runs it.
+            tab.update(cx, |view, cx| {
+                view.hand_off_launch_env(true, cx);
+            });
+            tab
+        };
+        let refusal = |key: &'static str, id: &str, cx: &mut gpui_kit::Context<SessionView>| {
+            let reason = language::text(cx, key).replace("{engine}", &engine_name(Claude, cx));
+            agent_hand_off::answer_command(id, &Answer::Refused { reason })
+        };
+
+        let with_tool = tab("with-tool", cx);
+        with_tool.update(cx, |view, cx| {
+            view.hand_off_tool_asked(&hand_off_asked("c1", "h1"), cx);
+            assert!(view.hand_off_answers_for_test().is_empty(), "taken");
+        });
+        assert_eq!(asked.get(), 1, "this machine's server vouches for it");
+
+        let older = tab("older", cx);
+        older.update(cx, |view, cx| {
+            view.hand_off_tool_asked(&hand_off_asked("c2", "h2"), cx);
+            let unknown = refusal("session.hand_off.launch_unknown", "h2", cx);
+            assert_eq!(view.hand_off_answers_for_test(), vec![unknown]);
+        });
+
+        let far_tool = tab("far-tool", cx);
+        far_tool.update(cx, |view, cx| {
+            view.hand_off_tool_asked(&hand_off_asked("c3", "h3"), cx);
+            let unknown = refusal("session.hand_off.launch_unknown", "h3", cx);
+            assert_eq!(view.hand_off_answers_for_test(), vec![unknown]);
+        });
+
+        // Launched again by the tab itself, without the tool: it knows.
+        with_tool.update(cx, |view, cx| {
+            view.hand_off_launch_env(false, cx);
+            view.hand_off_launched(false);
+            view.hand_off_tool_asked(&hand_off_asked("c4", "h4"), cx);
+            let without = refusal("session.hand_off.not_launched", "h4", cx);
+            assert_eq!(view.hand_off_answers_for_test(), vec![without]);
+        });
+        assert_eq!(asked.get(), 1, "nothing else taken");
+        drop(peers);
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
     /// A hand-off's tab whose first turn ends without an answer (stopped,
     /// failed, or no text) still tells the tab it came from, once, in the
     /// result block, saying why. So does one closed before it answered,
@@ -1883,13 +2206,279 @@ mod tests {
         assert_eq!(step(None, false, false, Some(false)), ModeStep::Done);
     }
 
+    /// A hand-off's tab whose agent exits, or can't start, before its task
+    /// went out keeps the task and still owes its result (its slot stays
+    /// taken) for [`super::RETRY_WAIT`]: started again in that time, by the
+    /// automatic retry (`retry_start`, which counts it as never run), the
+    /// task waits for the new agent, and only the result of its turn goes
+    /// back, once. A retry that fails again waits again.
+    #[gpui::test]
+    fn the_automatic_retry_runs_a_hand_offs_task_and_reports_once(cx: &mut gpui::TestAppContext) {
+        use super::super::state::BackendStatus;
+        use gpui_kit::AppContext as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        cx.executor().allow_parking();
+        let (parent, cx) = cx.add_window_view(|window, cx| {
+            SessionView::new(std::env::temp_dir(), None, window, cx, false)
+        });
+        let sent: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
+        let child = parent.update_in(cx, |_, window, cx| {
+            cx.new(|cx| {
+                let mut child =
+                    SessionView::new(std::env::temp_dir(), Some("task".into()), window, cx, false);
+                // A launcher that isn't there: each start fails at once.
+                let missing = std::env::temp_dir().join("no-such-launcher");
+                child.runs_on = Some(gentle_core::backend::Backend::Command {
+                    prefix: vec![missing.to_string_lossy().into_owned()],
+                });
+                child.backend.started = true;
+                child
+            })
+        });
+        cx.update(|_, cx| {
+            let sent = sent.clone();
+            cx.subscribe(&child, move |_, event: &SessionEvent, _| {
+                if let SessionEvent::HandOffResult { message, .. } = event {
+                    sent.borrow_mut().push(message.clone());
+                }
+            })
+            .detach();
+        });
+        let weak = parent.downgrade();
+        child.update(cx, |child, _| {
+            child.report_hand_off_to(weak, Some("handoff-1-x".into()), None)
+        });
+        let parent_id = parent.entity_id();
+
+        // Its agent exits before the task went out: nothing goes back yet.
+        child.update_in(cx, |child, window, cx| {
+            child.handle_batch([pi_rpc::Incoming::Exited(Some(1))], window, cx);
+        });
+        cx.run_until_parked();
+        assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+        child.read_with(cx, |child, _| {
+            assert_eq!(child.pending_prompt_for_test(), Some("task"), "kept");
+            assert!(child.agent_hand_off_pending_for(parent_id), "still owed");
+            assert!(child.notices_for_test().is_empty());
+        });
+
+        // The automatic retry starts it again, the task still waiting for
+        // the new agent; this start fails too, and it waits again.
+        child.update_in(cx, |child, window, cx| {
+            child.retry_start(window, cx);
+            assert!(matches!(child.backend.status, BackendStatus::Starting));
+            assert_eq!(child.pending_prompt_for_test(), Some("task"));
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            let failed = child.read_with(cx, |child, _| {
+                matches!(child.backend.status, BackendStatus::Failed(_))
+            });
+            if failed {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "it did not fail");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+        child.read_with(cx, |child, _| {
+            assert_eq!(child.pending_prompt_for_test(), Some("task"));
+            assert!(child.agent_hand_off_pending_for(parent_id));
+        });
+
+        // Its next start is up: the task goes out, and its turn's answer is
+        // the one result, even once the waits run out.
+        child.update(cx, |child, cx| {
+            let task = child.backend.pending_prompt.take();
+            assert_eq!(task.as_deref(), Some("task"));
+            child.transcript.items = vec![user("task"), answer(&["All green."])];
+            child.hand_off_settled(false, cx);
+        });
+        cx.executor().advance_clock(super::RETRY_WAIT * 2);
+        cx.run_until_parked();
+        assert_eq!(sent.borrow().len(), 1, "{:?}", sent.borrow());
+        assert!(
+            sent.borrow()[0].contains("All green."),
+            "{:?}",
+            sent.borrow()
+        );
+        assert!(!child.read_with(cx, |child, _| child.agent_hand_off_pending_for(parent_id)));
+    }
+
+    /// A Gentle Shell tab a hand-off opened from a Gentle Shell parent in
+    /// Normal, its task not sent yet, for the mode-wait tests.
+    fn gentle_child_waiting_for_its_mode(
+        cx: &mut gpui::TestAppContext,
+    ) -> (gpui::Entity<SessionView>, &mut gpui::VisualTestContext) {
+        use gentle_core::gentle_state::PermissionMode::Normal;
+        use gpui_kit::AppContext as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        cx.executor().allow_parking();
+        let (parent, cx) = cx.add_window_view(|window, cx| {
+            SessionView::new(std::env::temp_dir(), None, window, cx, false)
+        });
+        let child = parent.update_in(cx, |_, window, cx| {
+            cx.new(|cx| {
+                let mut child =
+                    SessionView::new(std::env::temp_dir(), Some("task".into()), window, cx, false);
+                child.set_engine(Gentle);
+                child.backend.started = true;
+                child
+            })
+        });
+        let weak = parent.downgrade();
+        child.update(cx, |child, _| {
+            child.report_hand_off_to(weak, Some("handoff-1-x".into()), Some((Gentle, Normal)));
+            assert_eq!(child.hand_off_mode_for_test(), Some(Normal));
+        });
+        (child, cx)
+    }
+
+    /// `child`'s agent is up, as a start's Ready leaves it (on a stand-in
+    /// process that never answers): its task waits for its mode.
+    fn mode_wait_up(child: &gpui::Entity<SessionView>, cx: &mut gpui::VisualTestContext) {
+        use super::super::state::{BackendStatus, Link};
+        let (program, script) = if cfg!(windows) {
+            ("cmd.exe", ["/C", "ping -n 30 127.0.0.1 > NUL"])
+        } else {
+            ("/bin/sh", ["-c", "sleep 30"])
+        };
+        let spec = pi_rpc::LaunchSpec {
+            program: program.into(),
+            args: script.into_iter().map(Into::into).collect(),
+            cwd: std::env::temp_dir(),
+            env: Vec::new(),
+            launcher: program.into(),
+            bundled: None,
+        };
+        let (process, _incoming) = pi_rpc::PiProcess::spawn(&spec).expect("spawn");
+        child.update(cx, |child, cx| {
+            child.backend.status = BackendStatus::Ready(Link::Local(process));
+            assert!(child.hand_off_waits_for_mode(cx), "waits for its mode");
+        });
+    }
+
+    /// `child`'s agent exits.
+    fn mode_wait_exit(child: &gpui::Entity<SessionView>, cx: &mut gpui::VisualTestContext) {
+        child.update_in(cx, |child, window, cx| {
+            child.handle_batch([pi_rpc::Incoming::Exited(Some(1))], window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// `seconds` pass.
+    fn mode_wait_after(seconds: u64, cx: &mut gpui::VisualTestContext) {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(seconds));
+        cx.run_until_parked();
+    }
+
+    /// The mode `child` still waits for, and its task not sent yet.
+    fn mode_waiting(
+        child: &gpui::Entity<SessionView>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (
+        Option<gentle_core::gentle_state::PermissionMode>,
+        Option<String>,
+    ) {
+        child.read_with(cx, |child, _| {
+            (
+                child.hand_off_mode_for_test(),
+                child.pending_prompt_for_test().map(str::to_string),
+            )
+        })
+    }
+
+    /// A Gentle Shell hand-off's tab whose agent exits while its task
+    /// waits for its parent's mode keeps that mode for its next start: the
+    /// earlier run's [`super::MODE_WAIT`] running out with the tab down
+    /// does not drop it (the next start would send the task in its default
+    /// mode). The next run waits for it again, until its own wait runs out.
+    #[gpui::test]
+    fn a_mode_wait_running_out_while_down_keeps_the_childs_mode(cx: &mut gpui::TestAppContext) {
+        use gentle_core::gentle_state::PermissionMode::Normal;
+        let (child, cx) = gentle_child_waiting_for_its_mode(cx);
+        let wait = super::MODE_WAIT.as_secs();
+        mode_wait_up(&child, cx);
+        mode_wait_after(3, cx);
+        mode_wait_exit(&child, cx);
+        mode_wait_after(wait, cx);
+        assert_eq!(
+            mode_waiting(&child, cx),
+            (Some(Normal), Some("task".into())),
+            "kept for the next start"
+        );
+        mode_wait_up(&child, cx);
+        mode_wait_after(wait - 1, cx);
+        assert_eq!(
+            mode_waiting(&child, cx),
+            (Some(Normal), Some("task".into()))
+        );
+        mode_wait_after(1, cx);
+        assert_eq!(
+            mode_waiting(&child, cx),
+            (None, None),
+            "its own wait ran out"
+        );
+        child.update(cx, |child, _| {
+            child.shutdown_backend();
+        });
+    }
+
+    /// A Gentle Shell hand-off's tab whose agent exits while its task
+    /// waits for its parent's mode, and starts again before that wait ran
+    /// out: the earlier run's [`super::MODE_WAIT`] does not send the task
+    /// during the next run, which waits for its own switch, or its own wait.
+    #[gpui::test]
+    fn an_earlier_runs_mode_wait_never_sends_the_childs_task(cx: &mut gpui::TestAppContext) {
+        use gentle_core::gentle_state::PermissionMode::Normal;
+        let (child, cx) = gentle_child_waiting_for_its_mode(cx);
+        let wait = super::MODE_WAIT.as_secs();
+        mode_wait_up(&child, cx);
+        mode_wait_after(3, cx);
+        mode_wait_exit(&child, cx);
+        mode_wait_after(2, cx);
+        mode_wait_up(&child, cx);
+        mode_wait_after(wait - 5, cx);
+        assert_eq!(
+            mode_waiting(&child, cx),
+            (Some(Normal), Some("task".into())),
+            "not the earlier run's wait"
+        );
+        mode_wait_after(4, cx);
+        assert_eq!(
+            mode_waiting(&child, cx),
+            (Some(Normal), Some("task".into()))
+        );
+        mode_wait_after(1, cx);
+        assert_eq!(
+            mode_waiting(&child, cx),
+            (None, None),
+            "its own wait ran out"
+        );
+        child.update(cx, |child, _| {
+            child.shutdown_backend();
+        });
+    }
+
     /// A hand-off's tab whose agent exits, or can't start, before its
     /// first turn settled tells the tab it came from why, once, and frees
-    /// its slot; one that already answered says nothing more. Having told
-    /// it so, the tab never runs the task (its Try again starts it empty),
-    /// and says so in the tab.
+    /// its slot: at once when its task had gone out, else once
+    /// [`super::RETRY_WAIT`] passed with the tab still down (a tab starting
+    /// again then waits for its own outcome). One that already answered
+    /// says nothing more, and one closed while it waits says it closed.
+    /// Having told it so, the tab never runs the task (its Try again
+    /// starts it empty), and says so in the tab.
     #[gpui::test]
     fn a_hand_off_whose_agent_is_gone_says_so_once(cx: &mut gpui::TestAppContext) {
+        use super::super::state::BackendStatus;
         use gpui_kit::AppContext as _;
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -1925,12 +2514,17 @@ mod tests {
             cx.update(|_, cx| language::text(cx, key))
         };
 
-        // Its agent exits, its first prompt sent or not.
+        // Its agent exits before its task went out: the parent hears why
+        // only once the wait for a new start ran out, the tab still down.
         let exited = child(cx);
         exited.update_in(cx, |child, window, cx| {
             child.handle_batch([pi_rpc::Incoming::Exited(Some(1))], window, cx);
             child.handle_batch([pi_rpc::Incoming::Exited(Some(1))], window, cx);
         });
+        cx.run_until_parked();
+        assert!(sent.borrow().is_empty(), "waits for a new start");
+        assert!(exited.read_with(cx, |child, _| child.agent_hand_off_pending_for(parent_id)));
+        cx.executor().advance_clock(super::RETRY_WAIT);
         cx.run_until_parked();
         assert_eq!(sent.borrow().len(), 1, "once");
         let text = why("session.hand_off.ended_exited", cx);
@@ -1950,6 +2544,9 @@ mod tests {
             child.launch_failed("spawn failed".into(), cx);
         });
         cx.run_until_parked();
+        assert_eq!(sent.borrow().len(), 1, "waits for a new start");
+        cx.executor().advance_clock(super::RETRY_WAIT);
+        cx.run_until_parked();
         assert_eq!(sent.borrow().len(), 2, "once");
         let text = why("session.hand_off.ended_not_started", cx);
         assert!(sent.borrow()[1].contains(&text), "{:?}", sent.borrow()[1]);
@@ -1963,14 +2560,54 @@ mod tests {
             assert_eq!(child.notices_for_test(), vec![dropped.clone()]);
         });
 
+        // Starting again when the wait runs out: its own outcome reports.
+        let starting = child(cx);
+        starting.update(cx, |child, cx| {
+            child.launch_failed("spawn failed".into(), cx);
+            child.backend.status = BackendStatus::Starting;
+        });
+        cx.executor().advance_clock(super::RETRY_WAIT);
+        cx.run_until_parked();
+        assert_eq!(sent.borrow().len(), 2);
+        starting.read_with(cx, |child, _| {
+            assert_eq!(child.pending_prompt_for_test(), Some("task"));
+            assert!(child.agent_hand_off_pending_for(parent_id));
+        });
+
+        // Its agent exits after its task went out: why goes back at once.
+        let running = child(cx);
+        running.update_in(cx, |child, window, cx| {
+            child.backend.pending_prompt = None;
+            child.handle_batch([pi_rpc::Incoming::Exited(Some(1))], window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(sent.borrow().len(), 3, "at once");
+        let text = why("session.hand_off.ended_exited", cx);
+        assert!(sent.borrow()[2].contains(&text), "{:?}", sent.borrow()[2]);
+
+        // Closed while it waits: the parent hears it closed, once.
+        let closed = child(cx);
+        closed.update_in(cx, |child, window, cx| {
+            child.handle_batch([pi_rpc::Incoming::Exited(Some(1))], window, cx);
+            child.close_agent(cx);
+        });
+        cx.executor().advance_clock(super::RETRY_WAIT);
+        cx.run_until_parked();
+        assert_eq!(sent.borrow().len(), 3, "a close goes straight to the tab");
+        let inbox = parent.read_with(cx, |parent, _| parent.hand_off_inbox());
+        let text = why("session.hand_off.ended_closed", cx);
+        assert_eq!(inbox.len(), 1, "{inbox:?}");
+        assert!(inbox[0].contains(&text), "{inbox:?}");
+
         // One that already answered says nothing more when its agent exits.
         let answered = child(cx);
         answered.update_in(cx, |child, window, cx| {
             child.settle_hand_off_for_test();
             child.handle_batch([pi_rpc::Incoming::Exited(Some(0))], window, cx);
         });
+        cx.executor().advance_clock(super::RETRY_WAIT);
         cx.run_until_parked();
-        assert_eq!(sent.borrow().len(), 2);
+        assert_eq!(sent.borrow().len(), 3);
         answered.read_with(cx, |child, _| assert!(child.notices_for_test().is_empty()));
     }
 
@@ -2296,6 +2933,7 @@ mod tests {
                 "session.hand_off.disabled",
                 "session.hand_off.child_refused",
                 "session.hand_off.not_launched",
+                "session.hand_off.launch_unknown",
             ] {
                 assert!(catalog.text(code, key).contains("{engine}"), "{code} {key}");
             }

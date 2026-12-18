@@ -2179,6 +2179,11 @@ pub struct SessionInfo {
     pub closed: bool,
     /// Its agent is Claude Code (a launch with `claude`), not Gentle Shell.
     pub claude: bool,
+    /// Its agent was launched with the agent's hand-off tool (`launch.env`
+    /// names `POLYMATE_HANDOFF=1`), so its hand-off requests are the tool's.
+    /// Sent only when true (`"handoff": true`): a server older than the
+    /// field lists none, and a client older than it ignores it.
+    pub hand_off: bool,
 }
 
 impl SessionInfo {
@@ -2194,6 +2199,7 @@ impl SessionInfo {
             restored: false,
             closed: false,
             claude: false,
+            hand_off: false,
         }
     }
 
@@ -2219,6 +2225,9 @@ impl SessionInfo {
         }
         if self.claude {
             entry["claude"] = json!(true);
+        }
+        if self.hand_off {
+            entry["handoff"] = json!(true);
         }
         entry
     }
@@ -2249,6 +2258,7 @@ pub fn parse_sessions(message: &Value) -> Vec<SessionInfo> {
                 restored: entry["restored"] == true,
                 closed: entry["closed"] == true,
                 claude: entry["claude"] == true,
+                hand_off: entry["handoff"] == true,
             })
         })
         .collect()
@@ -3832,9 +3842,17 @@ mod tests {
                 restored: true,
                 closed: true,
                 claude: true,
+                hand_off: true,
             },
         ];
         assert_eq!(parse_sessions(&sessions(&list)), list);
+        // Only a session launched with the hand-off tool says so; a server
+        // older than the field says nothing, read as not launched with it.
+        let wire = sessions(&list);
+        assert_eq!(wire["sessions"][1]["handoff"], true);
+        assert!(wire["sessions"][0].get("handoff").is_none(), "{wire}");
+        let older = json!({"type": "sessions", "sessions": [{"id": "d", "title": "t"}]});
+        assert!(!parse_sessions(&older)[0].hand_off);
         let odd = json!({"type": "sessions", "sessions": [
             {"id": "c", "title": "t", "state": "dreaming", "since": "soon"},
             {"id": 3, "title": "no text id"},

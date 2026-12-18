@@ -891,6 +891,7 @@ impl State {
                 restored: s.restored,
                 closed: s.closed.is_some(),
                 claude: s.launch.as_ref().is_some_and(|l| l.claude.is_some()),
+                hand_off: launched_with_hand_off(s.launch.as_ref()),
             })
             .collect();
         wire::sessions(&list)
@@ -3267,8 +3268,45 @@ fn claude_start(
     }
 }
 
+/// Whether an agent started by `launch` got the agent's hand-off tool:
+/// its variables set `POLYMATE_HANDOFF` to `1`, the only value the tool
+/// registers on. The app trusts this for its own server's sessions only.
+fn launched_with_hand_off(launch: Option<&Launch>) -> bool {
+    launch.is_some_and(|launch| {
+        launch
+            .env
+            .iter()
+            .any(|(key, value)| key == pi_rpc::genui::HANDOFF_ENV && value == "1")
+    })
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// A session is listed as launched with the agent's hand-off tool only
+    /// when its launch set `POLYMATE_HANDOFF=1`: not without a launch, not
+    /// without the variable, not with another value.
+    #[test]
+    fn only_a_launch_with_the_hand_off_variable_lists_the_tool() {
+        use pi_rpc::remote::relay::Launch;
+        let with = |env: &[(&str, &str)]| Launch {
+            env: env
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect(),
+            ..Launch::default()
+        };
+        let on = with(&[("GENTLE_UI_MODE", "full"), ("POLYMATE_HANDOFF", "1")]);
+        assert!(super::launched_with_hand_off(Some(&on)));
+        assert!(!super::launched_with_hand_off(None));
+        assert!(!super::launched_with_hand_off(Some(&with(&[]))));
+        for value in ["0", "", "true", " 1"] {
+            let other = with(&[("POLYMATE_HANDOFF", value)]);
+            assert!(!super::launched_with_hand_off(Some(&other)), "{value:?}");
+        }
+        let when_only = with(&[("POLYMATE_HANDOFF_WHEN", "1")]);
+        assert!(!super::launched_with_hand_off(Some(&when_only)));
+    }
 
     /// Only this machine's clients may choose how an agent starts, so the
     /// `hello` paired devices get says nothing of Claude Code.
