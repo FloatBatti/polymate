@@ -308,7 +308,11 @@ pub fn title_chip(cx: &App) -> Option<AnyElement> {
     }
     let names: Vec<&str> = grants.iter().map(|g| g.name.as_str()).collect();
     let label = language::text(cx, "screen.access.chip").replace("{}", &names.join(", "));
-    let tip = match hotkey::LABEL {
+    // The key only when it's held: another program may own it.
+    let held = cx
+        .try_global::<Access>()
+        .is_some_and(|access| access.hotkey.is_some());
+    let tip = match hotkey::LABEL.filter(|_| held) {
         Some(key) => format!("{} ({key})", language::text(cx, "screen.access.stop_hint")),
         None => language::text(cx, "screen.access.stop_hint"),
     };

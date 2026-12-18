@@ -475,3 +475,9 @@ impl Keyboard {
         d.sync()
     }
 }
+
+/// X11 doesn't say whether the focused field takes a password, so the
+/// check isn't made: agents are told never to type secrets.
+pub fn focused_is_password() -> Option<bool> {
+    None
+}

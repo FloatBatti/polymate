@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use gentle_core::screen::{
     Ask, Op, Route, Window, error, leaves_app, matches, may_drive, ok, parse_args, parse_keys,
-    pick, route,
+    pastes, pick, route,
 };
 use serde_json::{Value, json};
 
@@ -205,6 +205,20 @@ fn drive(launched: &Launched, op: Op) -> Result<Value, Value> {
     }
     native::input_ready().map_err(|e| error("permission", e))?;
     native::focus(w).map_err(|e| error("failed", e))?;
+    // Never type a secret for the user: a password field is theirs to fill.
+    let secret = match &op {
+        Op::Type { .. } => true,
+        Op::Key { keys, .. } => parse_keys(keys).unwrap_or_default().iter().any(pastes),
+        _ => false,
+    };
+    if user_app && secret && native::focused_is_password() == Some(true) {
+        return Err(error(
+            "not_allowed",
+            format!(
+                "the focused field in {name} takes a password: ask the user to type it themselves"
+            ),
+        ));
+    }
     let done = match op {
         Op::Click {
             x,

@@ -359,6 +359,28 @@ pub fn focus(w: &Window) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the focused element takes a password, as UI Automation says
+/// (`IsPassword`); `None` when it can't tell (no focused element, an app
+/// that doesn't answer UI Automation).
+pub fn focused_is_password() -> Option<bool> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+        CoUninitialize,
+    };
+    use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+    let started = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    let answer = (|| {
+        let automation: IUIAutomation =
+            unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.ok()?;
+        let focused = unsafe { automation.GetFocusedElement() }.ok()?;
+        Some(unsafe { focused.CurrentIsPassword() }.ok()?.as_bool())
+    })();
+    if started {
+        unsafe { CoUninitialize() };
+    }
+    answer
+}
+
 /// Click `count` times at `x`, `y` in the window.
 pub fn click(w: &Window, x: f64, y: f64, button: Button, count: u8) -> Result<(), String> {
     let (down, up) = match button {

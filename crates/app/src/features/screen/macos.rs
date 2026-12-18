@@ -366,3 +366,9 @@ fn keycode(key: Key) -> Option<u16> {
         },
     })
 }
+
+/// Whether the focused field takes a password isn't checked on macOS yet
+/// (Windows asks UI Automation): agents are told never to type secrets.
+pub fn focused_is_password() -> Option<bool> {
+    None
+}

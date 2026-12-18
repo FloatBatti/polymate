@@ -12,6 +12,8 @@
 //! - `input_ready()`: Ok, or why input can't be sent (a permission).
 //! - `focus(&Window)`, then `click`, `type_text`, `key`, `scroll` with
 //!   window-relative coordinates.
+//! - `focused_is_password()`: whether the focused field takes a password,
+//!   when the OS says (Windows' UI Automation; `None` elsewhere).
 //!
 //! The user's own apps: input reaches one only while the running app says
 //! the user approved it (`access`, asked over the single-instance channel);
