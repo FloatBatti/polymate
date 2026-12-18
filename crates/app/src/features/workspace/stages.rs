@@ -672,6 +672,15 @@ impl Workspace {
             .map(|stage| (stage.id, stage.panel.clone()))
     }
 
+    /// Whether a page opened with the name `name` is open in this window:
+    /// `gentle-browser` sends what names it here.
+    pub(crate) fn holds_page(&self, name: &str, cx: &App) -> bool {
+        let name = name.trim();
+        self.stages
+            .iter()
+            .any(|stage| stage.panel.read(cx).name() == Some(name))
+    }
+
     /// What `gentle-browser` calls a page: its name, or its number.
     fn tab_label(&self, id: u64, cx: &App) -> String {
         let Some(index) = self.stages.iter().position(|stage| stage.id == id) else {
@@ -2659,7 +2668,8 @@ mod tests {
                 "{messages:?}"
             );
             workspace.update(cx, |ws, cx| {
-                super::super::leader::watch_leader_keys(cx.weak_entity(), cx).detach();
+                super::super::leader::watch_leader_keys(cx.weak_entity(), window.window_handle(), cx)
+                    .detach();
                 cx.set_global(crate::features::session::InertTestBackend(
                     Default::default(),
                 ));
@@ -2752,7 +2762,12 @@ mod tests {
                 KeyBinding::new("ctrl-space space", TogglePaneMode, None),
             ]);
             workspace.update(cx, |ws, cx| {
-                super::super::leader::watch_leader_keys(cx.weak_entity(), cx).detach();
+                super::super::leader::watch_leader_keys(
+                    cx.weak_entity(),
+                    window.window_handle(),
+                    cx,
+                )
+                .detach();
                 cx.set_global(crate::features::session::InertTestBackend(
                     Default::default(),
                 ));
@@ -3062,7 +3077,12 @@ mod tests {
             .unwrap();
             crate::app::bind_keys(cx);
             workspace.update(cx, |ws, cx| {
-                super::super::leader::watch_leader_keys(cx.weak_entity(), cx).detach();
+                super::super::leader::watch_leader_keys(
+                    cx.weak_entity(),
+                    window.window_handle(),
+                    cx,
+                )
+                .detach();
                 cx.set_global(crate::features::session::InertTestBackend(
                     Default::default(),
                 ));

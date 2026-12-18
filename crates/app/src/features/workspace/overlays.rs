@@ -73,7 +73,7 @@ impl Workspace {
             tabs: self.palette_tabs(cx),
             commands,
             workspaces,
-            recent: self.recent_folders_without_workspace(),
+            recent: self.recent_folders_without_workspace(cx),
             root: self.root(),
             category,
             tab_layout: self.tab_layout,
@@ -359,7 +359,7 @@ impl Workspace {
                 let root = self.active_cwd(cx);
                 self.create_workspace(Some(name), root, window, cx);
             }
-            PaletteAction::OpenFolder(folder) => self.show_folder(folder, window, cx),
+            PaletteAction::OpenFolder(folder) => self.open_folder(folder, |_, _, _| {}, window, cx),
             PaletteAction::SelectMachine(fingerprint) => {
                 self.selected_machine = Some(fingerprint);
                 cx.notify();
@@ -412,7 +412,7 @@ impl Workspace {
             return;
         }
         let dir = self.active_cwd(cx);
-        let recent = self.recent_folders();
+        let recent = self.recent_folders(cx);
         let backend = crate::features::backend::saved();
         let view = cx.new(|cx| ExplorerView::new(dir, recent, backend, window, cx));
         let subscription = cx.subscribe_in(
@@ -422,16 +422,25 @@ impl Workspace {
                 this.close_overlay(window, cx);
                 match event {
                     ExplorerEvent::OpenAgent(folder) => {
-                        this.show_folder(folder.clone(), window, cx);
                         // "Open Gentle Shell in this folder": a workspace that
-                        // has no agent yet gets one; one that has is shown.
-                        if !this.agent_tabs().contains(&true) {
-                            this.open_tab(PaneKind::Agent, folder.clone(), None, None, window, cx);
-                        }
+                        // has no agent yet gets one; one that has is shown,
+                        // in the window that holds it.
+                        let at = folder.clone();
+                        let open =
+                            move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                                if !this.agent_tabs().contains(&true) {
+                                    this.open_tab(PaneKind::Agent, at, None, None, window, cx);
+                                }
+                            };
+                        this.open_folder(folder.clone(), open, window, cx);
                     }
                     ExplorerEvent::OpenTerminal(folder) => {
-                        this.show_folder(folder.clone(), window, cx);
-                        this.open_tab(PaneKind::Terminal, folder.clone(), None, None, window, cx);
+                        let at = folder.clone();
+                        let open =
+                            move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                                this.open_tab(PaneKind::Terminal, at, None, None, window, cx);
+                            };
+                        this.open_folder(folder.clone(), open, window, cx);
                     }
                     ExplorerEvent::OpenFile(path) => this.open_file(path.clone(), window, cx),
                     // Only another machine's explorer offers it.
@@ -604,7 +613,8 @@ impl Workspace {
 
     /// Show the workspace rooted at `folder`, creating it empty when there's
     /// none: the caller opens the tab it wants. `gsd <folder>` and the
-    /// explorer both land here.
+    /// explorer both land here, in the window that holds the folder
+    /// ([`Self::open_folder`] and `app::run`'s requests find it).
     pub(super) fn show_folder(
         &mut self,
         folder: PathBuf,

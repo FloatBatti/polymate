@@ -305,7 +305,12 @@ impl SettingsView {
             _capture_keys: {
                 let owner = workspace.downgrade();
                 let settings = cx.weak_entity();
+                // Keys typed in another window are that window's.
+                let own = window.window_handle();
                 cx.intercept_keystrokes(move |event, window, cx| {
+                    if window.window_handle() != own {
+                        return;
+                    }
                     if owner
                         .upgrade()
                         .is_none_or(|ws| ws.read(cx).floating_terminal_visible())

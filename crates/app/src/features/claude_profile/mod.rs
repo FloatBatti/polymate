@@ -175,12 +175,67 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Record the profile chosen for each workspace folder (see `bindings`); a
-/// folder under none of them uses the default profile.
-pub fn bind(bindings: Vec<(PathBuf, String)>) {
+/// Each window's bindings, the window in front first.
+type ByWindow = Vec<(u64, Vec<(PathBuf, String)>)>;
+
+static BY_WINDOW: RwLock<ByWindow> = RwLock::new(Vec::new());
+
+/// Record the profile chosen for each workspace folder of `window` (see
+/// `bindings`), next to every other window's: the window in front comes
+/// first (a new window is in front; [`bring_forward`] follows the others),
+/// so the workspace shown where you work wins a folder another window
+/// holds too. Binding again (a save in the background) keeps the window
+/// where it is. A folder under none of them uses the default profile.
+pub fn bind(window: u64, bindings: Vec<(PathBuf, String)>) {
     #[cfg(test)]
     BOUND_HERE.with(|bound| *bound.borrow_mut() = Some(bindings.clone()));
-    *BINDINGS.write().unwrap_or_else(|e| e.into_inner()) = bindings;
+    rebind_windows(window, Bound::Set(bindings));
+}
+
+/// `window` closed: its folders are no longer bound.
+pub fn unbind(window: u64) {
+    rebind_windows(window, Bound::Gone);
+}
+
+/// `window` came to the front: its bindings come first.
+pub fn bring_forward(window: u64) {
+    rebind_windows(window, Bound::Front);
+}
+
+/// What changed for a window's bindings.
+enum Bound {
+    Set(Vec<(PathBuf, String)>),
+    Gone,
+    Front,
+}
+
+fn rebind_windows(window: u64, change: Bound) {
+    let mut by_window = BY_WINDOW.write().unwrap_or_else(|e| e.into_inner());
+    let all = merge(&mut by_window, window, change);
+    *BINDINGS.write().unwrap_or_else(|e| e.into_inner()) = all;
+}
+
+/// `by_window` with `window`'s bindings replaced where they are (a new
+/// window's put first), taken out, or brought first; then every window's,
+/// in that order.
+fn merge(by_window: &mut ByWindow, window: u64, change: Bound) -> Vec<(PathBuf, String)> {
+    let at = by_window.iter().position(|(id, _)| *id == window);
+    match (change, at) {
+        (Bound::Set(bindings), Some(at)) => by_window[at].1 = bindings,
+        (Bound::Set(bindings), None) => by_window.insert(0, (window, bindings)),
+        (Bound::Gone, Some(at)) => {
+            by_window.remove(at);
+        }
+        (Bound::Front, Some(at)) => {
+            let entry = by_window.remove(at);
+            by_window.insert(0, entry);
+        }
+        (Bound::Gone | Bound::Front, None) => {}
+    }
+    by_window
+        .iter()
+        .flat_map(|(_, bindings)| bindings.iter().cloned())
+        .collect()
 }
 
 /// What `bind` last recorded from this thread.
@@ -314,6 +369,30 @@ pub fn default_env() -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every window's folders are bound together, the window in front
+    /// first (its shown workspace wins a folder two windows hold); a window
+    /// that binds again (a save in the background) replaces only its own,
+    /// where it is; one that comes to the front comes first; one that
+    /// closes takes only its own away.
+    #[test]
+    fn every_window_s_folders_are_bound_together() {
+        let a = vec![(PathBuf::from("/a"), "unity".to_string())];
+        let b = vec![
+            (PathBuf::from("/b"), DEFAULT.to_string()),
+            (PathBuf::from("/a"), "unreal".to_string()),
+        ];
+        let mut windows = Vec::new();
+        assert_eq!(merge(&mut windows, 1, Bound::Set(a.clone())), a);
+        let both = merge(&mut windows, 2, Bound::Set(b.clone()));
+        assert_eq!(both, [b.clone(), a.clone()].concat(), "a new window first");
+        let rebound = merge(&mut windows, 1, Bound::Set(a.clone()));
+        assert_eq!(rebound, [b.clone(), a.clone()].concat(), "stays behind");
+        let front = merge(&mut windows, 1, Bound::Front);
+        assert_eq!(front, [a.clone(), b.clone()].concat(), "in front, first");
+        assert_eq!(merge(&mut windows, 1, Bound::Gone), b);
+        assert!(merge(&mut windows, 2, Bound::Gone).is_empty());
+    }
 
     #[test]
     fn an_id_is_a_plain_folder_name() {

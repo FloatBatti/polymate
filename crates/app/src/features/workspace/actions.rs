@@ -112,6 +112,30 @@ impl Workspace {
             self.reveal_pane(pane, window, cx);
             return;
         }
+        // Followed by a tab of another window: that window comes forward
+        // and shows it. A second tab would end the agent with either one.
+        let (machine, session) = (action.0.machine.clone(), action.0.session.clone());
+        let followed = crate::features::windows::find(
+            Some(cx.entity_id()),
+            |other, cx| other.remote_session_pane(&machine, &session, cx).is_some(),
+            cx,
+        );
+        if let Some(owner) = followed {
+            self.close_overlay(window, cx);
+            cx.defer(move |cx| {
+                crate::features::windows::show(
+                    owner,
+                    move |this, window, cx| {
+                        if let Some(pane) = this.remote_session_pane(&machine, &session, cx) {
+                            this.close_overlay(window, cx);
+                            this.reveal_pane(pane, window, cx);
+                        }
+                    },
+                    cx,
+                )
+            });
+            return;
+        }
         let at = action.0.clone();
         let here = at.machine == gentle_core::remote_machines::THIS_MACHINE;
         let listed = here
@@ -132,6 +156,15 @@ impl Workspace {
             Some(_) => {}
             None => {
                 if let Some(cwd) = &listed_cwd {
+                    // Its folder's workspace is in another window: open it there.
+                    let again = action.clone();
+                    let there =
+                        move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                            this.on_open_remote_session(&again, window, cx)
+                        };
+                    if self.send_to_owner(Path::new(cwd), there, cx).is_none() {
+                        return;
+                    }
                     self.show_folder(PathBuf::from(cwd), window, cx);
                 }
             }

@@ -39,5 +39,6 @@ pub mod updates;
 pub mod usage;
 pub mod voice;
 pub mod welcome;
+pub mod windows;
 pub mod workspace;
 pub mod workspaces;

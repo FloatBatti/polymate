@@ -28,7 +28,7 @@ pub fn load() -> SavedState {
 /// build, say) are dropped, keeping every workspace and tab around them. A
 /// file that still doesn't read is copied aside before the list starts
 /// empty, since the next save replaces it.
-pub(super) fn load_from(path: &Path) -> Option<SavedState> {
+pub(crate) fn load_from(path: &Path) -> Option<SavedState> {
     let text = std::fs::read_to_string(path).ok()?;
     if let Ok(state) = serde_json::from_str(&text) {
         return Some(state);
@@ -163,7 +163,7 @@ pub fn save(state: &SavedState) -> std::io::Result<()> {
 }
 
 /// Written to a sibling and renamed over, so a crash mid-write keeps the old list.
-pub(super) fn save_to(path: &Path, state: &SavedState) -> std::io::Result<()> {
+pub(crate) fn save_to(path: &Path, state: &SavedState) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
