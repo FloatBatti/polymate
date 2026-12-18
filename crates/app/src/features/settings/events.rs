@@ -37,4 +37,7 @@ pub enum SettingsEvent {
     /// Claude profile `id` was removed: the workspaces that used it go
     /// back to the default profile.
     ProfileRemoved(String),
+    /// Open a new Claude Code tab in the active tab's folder: it loads the
+    /// MCP servers added to its profile after the active tab started.
+    NewClaudeTab,
 }

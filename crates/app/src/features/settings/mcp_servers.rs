@@ -33,6 +33,7 @@ use super::SettingsView;
 use super::layout::{Tone, note, section_described, setting, stacked};
 use crate::features::backend;
 use crate::features::claude_profile::{self, DEFAULT, Profile, store::Listed};
+use crate::features::session::mcp::McpServer;
 use crate::shared::{language, ui};
 
 /// How long `gentle-shell` or `claude` may take to add or remove a server.
@@ -50,6 +51,12 @@ pub(super) struct McpUi {
     profiles: Vec<Listed>,
     /// The Claude profile shown, and the one the form adds to.
     profile: String,
+    /// The Claude profile of the Claude Code tab Configuration was opened
+    /// from, read on first opening the page (which then shows it); `None`
+    /// from any other tab.
+    tab_profile: Option<String>,
+    /// The page was opened once: the tab's profile was chosen.
+    seeded: bool,
     gentle: Option<Result<Vec<Server>, ReadError>>,
     claude: Option<Result<Vec<Server>, ReadError>>,
     /// The engine the form adds to.
@@ -112,6 +119,8 @@ impl McpUi {
         Self {
             profiles: Vec::new(),
             profile: DEFAULT.to_string(),
+            tab_profile: None,
+            seeded: false,
             gentle: None,
             claude: None,
             target: Engine::Gentle,
@@ -226,6 +235,20 @@ fn read_gentle() -> Result<Vec<Server>, ReadError> {
         }
     };
     parse(text.as_deref())
+}
+
+/// The names of `saved` servers missing from a tab's `live` list, in
+/// `saved`'s order; none while the tab has listed nothing yet (its Claude
+/// Code has not said).
+fn not_loaded(saved: &[Server], live: &[McpServer]) -> Vec<String> {
+    if live.is_empty() {
+        return Vec::new();
+    }
+    saved
+        .iter()
+        .filter(|server| !live.iter().any(|loaded| loaded.name == server.name))
+        .map(|server| server.name.clone())
+        .collect()
 }
 
 /// A Claude profile's servers, from `.claude.json` in its folder (what
@@ -619,6 +642,20 @@ impl SettingsView {
         self.mcp.profiles = claude_profile::profiles_dir()
             .map(|profiles| claude_profile::store::list(&profiles))
             .unwrap_or_default();
+        if !self.mcp.seeded {
+            self.mcp.seeded = true;
+            let claude_tab = self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.read(cx).claude());
+            self.mcp.tab_profile = claude_tab
+                .then(|| claude_profile::for_folder(&self.cwd))
+                .flatten()
+                .map(|profile| profile.id().to_string());
+            if let Some(id) = &self.mcp.tab_profile {
+                self.mcp.profile = id.clone();
+            }
+        }
         if !self
             .mcp
             .profiles
@@ -633,6 +670,16 @@ impl SettingsView {
         // list it gave on starting predates its first message.
         if let Some(session) = self.session.clone() {
             session.update(cx, |session, cx| session.refresh_mcp_servers(cx));
+        }
+    }
+
+    /// The servers of the tab's profile that its Claude Code did not list
+    /// (`live`): added after the tab started, so only a new tab loads them.
+    /// Empty while another profile is shown, or before its list is read.
+    pub(super) fn claude_mcp_not_loaded(&self, live: &[McpServer]) -> Vec<String> {
+        match (&self.mcp.tab_profile, &self.mcp.claude) {
+            (Some(tab), Some(Ok(saved))) if *tab == self.mcp.profile => not_loaded(saved, live),
+            _ => Vec::new(),
         }
     }
 
@@ -1420,11 +1467,48 @@ mod tests {
 
     use super::{
         Brought, Failure, ReadError, bring, bring_with, claude_file, failure_key, invalid_key,
-        needs_cmd_in, parse, read_bring_from, state_key, unreadable_key,
+        needs_cmd_in, not_loaded, parse, read_bring_from, state_key, unreadable_key,
     };
     use crate::features::claude_profile::Profile;
+    use crate::features::session::mcp::McpServer;
     use gentle_core::claude_code::config_import::{self, Scope, State, Unreadable};
     use gentle_core::mcp_servers::Invalid;
+
+    /// A profile's server the tab's Claude Code did not list was added
+    /// after the tab started: it is named, in the profile's order. Nothing
+    /// is named while the tab has listed nothing yet, and a server the tab
+    /// lists under any status (failed, waiting for sign-in) is loaded.
+    #[test]
+    fn a_saved_server_the_tab_did_not_list_is_not_loaded() {
+        let saved = |name: &str| gentle_core::mcp_servers::Server {
+            name: name.into(),
+            transport: gentle_core::mcp_servers::Transport::Http,
+            target: String::new(),
+            env: Vec::new(),
+            headers: Vec::new(),
+            enabled: true,
+        };
+        let live = |name: &str, status: &str| McpServer {
+            name: name.into(),
+            status: status.into(),
+            error: None,
+        };
+        let profile = [
+            saved("Blender"),
+            saved("klingai"),
+            saved("pixellab"),
+            saved("zeta"),
+        ];
+        let tab = [
+            live("Blender", "connected"),
+            live("pixellab", "failed"),
+            live("plugin:design:figma", "needs-auth"),
+            live("claude.ai Gmail", "connected"),
+        ];
+        assert_eq!(not_loaded(&profile, &tab), vec!["klingai", "zeta"]);
+        assert_eq!(not_loaded(&profile, &[]), Vec::<String>::new());
+        assert_eq!(not_loaded(&[], &tab), Vec::<String>::new());
+    }
 
     /// Only a batch file starts through cmd.exe: by its extension, or by the
     /// first match on PATH (in PATHEXT order); a name not found keeps it.

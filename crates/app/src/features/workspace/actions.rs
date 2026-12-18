@@ -69,6 +69,18 @@ impl Workspace {
         self.next_engine = None;
     }
 
+    /// Configuration's **New tab** on the MCP servers page: it closes, and
+    /// a new Claude Code tab opens in the active tab's folder, loading the
+    /// servers its profile has now.
+    pub(super) fn new_claude_tab_from_settings(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_overlay(window, cx);
+        self.new_agent_tab_on(pi_rpc::Engine::Claude, window, cx);
+    }
+
     pub(super) fn on_new_terminal_tab(
         &mut self,
         _: &NewTerminalTab,
