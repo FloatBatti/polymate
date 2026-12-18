@@ -332,7 +332,8 @@ fn every_entry_opens_an_artifacts_tab(cx: &mut TestAppContext) {
     assert_eq!(tabs(cx), 2, "title bar's +");
 
     // The workspace's own menus: counted from the end, where Gentle Tower
-    // (and, in the second, New workspace and Delete) comes after it.
+    // (and, in the second, New workspace, Open in new window and Delete)
+    // comes after it.
     let at = gpui_kit::point(gpui_kit::px(200.), gpui_kit::px(200.));
     act(&workspace, cx, |ws, window, cx| {
         ws.open_workspace_add_menu(0, at, window, cx)
@@ -343,7 +344,7 @@ fn every_entry_opens_an_artifacts_tab(cx: &mut TestAppContext) {
     act(&workspace, cx, |ws, window, cx| {
         ws.open_workspace_menu(0, super::menu::WorkspaceMenuSource::Chip, at, window, cx)
     });
-    cx.simulate_keystrokes("up up up up enter");
+    cx.simulate_keystrokes("up up up up up enter");
     settle(cx);
     assert_eq!(tabs(cx), 4, "workspace's right-click menu");
 }
