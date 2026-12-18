@@ -91,6 +91,8 @@ pub struct MemoryView {
     choices: Vec<String>,
     /// [`client::choose_project`] runs.
     choosing: bool,
+    /// Why the last choice failed, shown on the choice's card.
+    choose_error: Option<String>,
     _choose: Task<()>,
     /// Why it shows nothing for the focused tab (docked, while that tab
     /// follows another machine's session whose server doesn't read its
@@ -151,6 +153,7 @@ impl MemoryView {
             error: None,
             choices: Vec::new(),
             choosing: false,
+            choose_error: None,
             _choose: Task::ready(()),
             unavailable: None,
             engram: client::base_url(),
@@ -232,6 +235,9 @@ impl MemoryView {
         self.selected = None;
         self.extra = None;
         self.items.clear();
+        // The last folder's projects are not this one's to choose from.
+        self.choices.clear();
+        self.choose_error = None;
         self.refresh(cx);
     }
 
@@ -327,7 +333,6 @@ impl MemoryView {
         cx.notify();
     }
 
-    /// The scope and search from the start: the newest page, or the matches.
     /// Settle this computer's folder on Engram `project`
     /// ([`client::choose_project`]), then read This project again: its
     /// memories now. Another machine's folder is settled there.
@@ -336,14 +341,21 @@ impl MemoryView {
             return;
         }
         self.choosing = true;
+        self.choose_error = None;
         let folder = self.folder.path().to_path_buf();
+        let asked = folder.clone();
         self._choose = cx.spawn(async move |this, cx| {
             let chosen = cx
                 .background_executor()
-                .spawn(async move { client::choose_project(&folder, &project) })
+                .spawn(async move { client::choose_project(&asked, &project) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.choosing = false;
+                // The panel followed another folder meanwhile: its own
+                // load says what that one needs.
+                if this.folder.path() != folder {
+                    return;
+                }
                 match chosen {
                     Ok(()) => {
                         this.project = None;
@@ -351,7 +363,20 @@ impl MemoryView {
                         this.load_projects(cx);
                         this.reload(cx);
                     }
-                    Err(error) => this.error = Some(error),
+                    Err(why) => {
+                        let said = match why {
+                            client::ChooseError::NoEngram => {
+                                language::text(cx, "memory.choose.no_engram")
+                            }
+                            client::ChooseError::Failed(why) if why.is_empty() => {
+                                language::text(cx, "memory.choose.failed_silent")
+                            }
+                            client::ChooseError::Failed(why) => {
+                                language::text(cx, "memory.choose.failed").replace("{}", &why)
+                            }
+                        };
+                        this.choose_error = Some(said);
+                    }
                 }
                 cx.notify();
             });
@@ -359,6 +384,7 @@ impl MemoryView {
         cx.notify();
     }
 
+    /// The scope and search from the start: the newest page, or the matches.
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.listed = self.query.read(cx).value().to_string();
         self.shown = RECENT_PAGE;

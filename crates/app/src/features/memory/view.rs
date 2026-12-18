@@ -207,6 +207,9 @@ impl MemoryView {
                 })
                 .when(self.choosing, |d| {
                     d.child(Spinner::new().xsmall().color(ui::accent()))
+                })
+                .when_some(self.choose_error.clone(), |d, why| {
+                    d.child(div().text_xs().text_color(ui::danger()).child(why))
                 }),
         )
     }
@@ -1192,6 +1195,18 @@ mod tests {
             cx.debug_bounds("memory-choose").is_none(),
             "This project only"
         );
+
+        // Following another folder lets go of this one's projects at once:
+        // none of them is that folder's to choose.
+        memory.update(cx, |view, cx| {
+            view.choose(super::super::MemoryScope::ThisProject, cx)
+        });
+        until(cx, &memory, |view| !view.choices.is_empty());
+        memory.update(cx, |view, cx| {
+            let other = view.folder.clone();
+            view.follow(other, cx);
+            assert!(view.choices.is_empty());
+        });
     }
 
     /// The project picker sits in the header, before Close, both in view

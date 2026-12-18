@@ -247,28 +247,37 @@ fn choices(status: u16, body: Option<&Value>) -> Option<Vec<String>> {
     (!projects.is_empty()).then_some(projects)
 }
 
+/// Why [`choose_project`] couldn't settle a folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ChooseError {
+    /// No Engram to run here.
+    NoEngram,
+    /// `engram init` failed: what it said (empty when nothing).
+    Failed(String),
+}
+
 /// Settle this computer's `folder` on Engram `project`, as Engram asks
 /// when its memories are under several: `engram init <project>` there,
 /// which writes `.engram/config.json` (Engram reads it from then on; the
 /// other projects' memories stay where they are), kept out of git
 /// ([`keep_out_of_git`]).
-pub(super) fn choose_project(folder: &Path, project: &str) -> Result<(), String> {
-    let engram = engram_program().ok_or_else(|| "engram".to_string())?;
+pub(super) fn choose_project(folder: &Path, project: &str) -> Result<(), ChooseError> {
+    let engram = engram_program().ok_or(ChooseError::NoEngram)?;
     let output = pi_rpc::command(engram)
         .arg("init")
         .arg(project)
         .current_dir(folder)
         .stdin(Stdio::null())
         .output()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| ChooseError::Failed(error.to_string()))?;
     if !output.status.success() {
         let said = String::from_utf8_lossy(&output.stderr);
         let said = said.trim();
-        return Err(if said.is_empty() {
+        return Err(ChooseError::Failed(if said.is_empty() {
             String::from_utf8_lossy(&output.stdout).trim().to_string()
         } else {
             said.to_string()
-        });
+        }));
     }
     keep_out_of_git(folder);
     Ok(())
@@ -305,15 +314,29 @@ fn keep_out_of_git(folder: &Path) {
     } else {
         folder.join(exclude)
     };
-    let mut text = std::fs::read_to_string(&exclude).unwrap_or_default();
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
-    }
-    text.push_str(".engram/\n");
+    // Appended, never rewritten: the user's own rules stay as they are,
+    // whatever their encoding. One that can't be read is left alone.
+    let ends_open = match std::fs::read(&exclude) {
+        Ok(bytes) => bytes.last().is_some_and(|last| *last != b'\n'),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return,
+    };
     if let Some(dir) = exclude.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(&exclude, text);
+    let line = if ends_open {
+        "\n.engram/\n"
+    } else {
+        ".engram/\n"
+    };
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&exclude)
+    {
+        use std::io::Write as _;
+        let _ = file.write_all(line.as_bytes());
+    }
 }
 
 /// The `shown` newest observations for an empty search, else `/search`'s best
@@ -496,20 +519,31 @@ mod tests {
                 .unwrap()
         };
         assert!(git(&["init", "-q"]).status.success());
+        // Not the developer's own global excludes.
+        let none = root.join("no-excludes");
+        std::fs::write(&none, "").unwrap();
+        let none = none.to_string_lossy().into_owned();
+        assert!(
+            git(&["config", "core.excludesFile", &none])
+                .status
+                .success()
+        );
         let ignored = || {
             git(&["check-ignore", "-q", ".engram/config.json"])
                 .status
                 .success()
         };
         assert!(!ignored());
+        // The user's own rules, not UTF-8 and without a last newline.
+        let exclude = repo.join(".git/info/exclude");
+        std::fs::write(&exclude, b"# notas de Jos\xe9\nsecret.txt").unwrap();
 
         super::keep_out_of_git(&repo);
         assert!(ignored());
-        let exclude = repo.join(".git/info/exclude");
-        let text = std::fs::read_to_string(&exclude).unwrap();
+        let bytes = std::fs::read(&exclude).unwrap();
+        assert_eq!(bytes, b"# notas de Jos\xe9\nsecret.txt\n.engram/\n");
         super::keep_out_of_git(&repo);
-        assert_eq!(std::fs::read_to_string(&exclude).unwrap(), text, "once");
-        assert_eq!(text.matches(".engram/").count(), 1);
+        assert_eq!(std::fs::read(&exclude).unwrap(), bytes, "once");
         assert!(git(&["status", "--porcelain"]).stdout.is_empty());
 
         let outside = root.join("plain");
