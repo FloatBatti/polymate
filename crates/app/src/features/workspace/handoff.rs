@@ -773,6 +773,41 @@ mod tests {
         });
     }
 
+    /// The original agent in this machine's server is running a `!`
+    /// command of the user's: it already counts as working, once, and gets
+    /// no result at quit (it would land in the middle of that command).
+    #[gpui::test]
+    fn quitting_sends_no_result_to_an_agent_running_a_shell_command(cx: &mut TestAppContext) {
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            ws.new_agent_tab_on(pi_rpc::Engine::Gentle, window, cx);
+            let from = ws.focused_pane().unwrap();
+            let session = ws.panes[&from].session.clone().unwrap();
+            session.update(cx, |session, _| session.up_for_test(Some("here-1")));
+            let child = waiting_hand_off(ws, from, window, cx);
+            session.update(cx, |session, _| session.shell_running_for_test(true));
+
+            assert!(!ws.may_close(window, cx), "a busy agent: it asks");
+            let asked = super::super::quit::question_for_test(cx).unwrap();
+            let once = gentle_core::quit::Running {
+                continuing: 1,
+                ..Default::default()
+            }
+            .warning()
+            .unwrap();
+            assert!(asked.contains(&once), "counted once: {asked}");
+            let gets = crate::shared::language::text(cx, "workspace.quit.hand_off_result");
+            assert!(!asked.contains(&gets), "no result named: {asked}");
+
+            ws.report_told_hand_offs(cx);
+            assert_eq!(session.read(cx).hand_off_results_sent_for_test(), 0);
+            assert!(child.read(cx).hand_off_reports_to().is_none(), "settled");
+        });
+    }
+
     /// A tab a hand-off opened stays one across a restart and in its forks:
     /// its saved pane says so (a normal tab's saves nothing), the tab
     /// restored from it never gets the hand-off tool, and neither does a

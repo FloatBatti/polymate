@@ -1202,6 +1202,8 @@ impl SessionView {
         self.served.is_some()
             && !self.hand_off.closed
             && self.hand_off_idle()
+            && !self.is_running_shell()
+            && !self.needs_you()
             && self.hand_off.inbox.is_empty()
     }
 
@@ -1324,6 +1326,13 @@ impl SessionView {
             Some(with_tool) => self.hand_off_launched(with_tool),
             None => self.launch_failed("spawn failed".into(), cx),
         }
+    }
+
+    /// A `!` command of the user's runs in it, for tests outside this
+    /// module.
+    #[cfg(test)]
+    pub(crate) fn shell_running_for_test(&mut self, running: bool) {
+        self.active_shell = running.then_some(0);
     }
 
     /// Tests: this tab's agent is up and idle, on a stand-in process that

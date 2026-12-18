@@ -223,12 +223,16 @@ impl Workspace {
         false
     }
 
-    /// The question got a yes: the hand-offs' results it told of go out.
+    /// The question got a yes: the hand-offs' results it told of go out,
+    /// to the tabs it named that still keep working after the quit (one
+    /// that restarted through the app in the meantime gets nothing).
     pub(super) fn report_told_hand_offs(&mut self, cx: &mut Context<Self>) {
         let told = cx
             .try_global::<Asking>()
             .map(|asking| asking.question.told.clone())
             .unwrap_or_default();
+        let still = self.hand_off_parents_on_quit(cx);
+        let told: Vec<EntityId> = told.into_iter().filter(|id| still.contains(id)).collect();
         self.report_hand_offs_on_quit(&told, cx);
     }
 
@@ -237,14 +241,17 @@ impl Workspace {
     /// once, dropping its task, and tells the tab it came from why at once
     /// only when that tab is one the question `told` of
     /// ([`Self::hand_off_parents_on_quit`], [`Self::deliver_hand_off`]).
-    /// Every other one gets nothing. A second result for the same tab
-    /// waits there for its agent to be idle and is lost with the app.
+    /// Every other one gets nothing, and so does a second result for a
+    /// tab that already got one: the question named one result per agent.
     pub(super) fn report_hand_offs_on_quit(&mut self, told: &[EntityId], cx: &mut Context<Self>) {
+        let mut sent = Vec::new();
         for session in self.sessions() {
             let report = session.update(cx, |session, cx| session.hand_off_quit_report(cx));
             if let Some((parent, message)) = report
                 && told.contains(&parent)
+                && !sent.contains(&parent)
             {
+                sent.push(parent);
                 self.deliver_hand_off(parent, message, cx);
             }
         }
