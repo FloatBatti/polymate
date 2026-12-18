@@ -8,6 +8,11 @@
 //! Quitting from the server's icon (`remote::QuitAll`) stops the server too:
 //! the icon already said which agents stop, so the app asks only about the
 //! rest. A "no" leaves both as they are.
+//!
+//! Quitting counts the work of every window. Closing one window while
+//! others stay doesn't quit: its workspaces go to another window, where
+//! their tabs open again, so it asks only when work running in it would
+//! stop.
 
 use crate::features::terminal::TerminalView;
 use gentle_core::quit::Running;
@@ -34,9 +39,10 @@ struct Question {
 impl Global for Asking {}
 
 impl Workspace {
-    /// What quitting now would interrupt or lose, in every workspace.
+    /// What quitting now would interrupt or lose, in every workspace of
+    /// this window.
     fn running_work(&self, cx: &App) -> Running {
-        let mut running = Running::default();
+        let mut running = self.running_in(self.panes.keys().copied(), cx);
         if self
             .floating_terminal
             .as_ref()
@@ -44,7 +50,35 @@ impl Workspace {
         {
             running.terminals += 1;
         }
-        for (id, pane) in &self.panes {
+        running
+    }
+
+    /// What moving workspace `index` away would interrupt or lose (its
+    /// tabs open again elsewhere); `None` when there is no such workspace.
+    pub(super) fn space_running_work(&self, index: usize, cx: &App) -> Option<Running> {
+        let space = self.spaces.get(index)?;
+        let panes = space.tabs.iter().flat_map(Tab::leaves);
+        Some(self.running_in(panes, cx))
+    }
+
+    /// What quitting now would interrupt or lose, in every window.
+    fn all_running_work(&self, cx: &Context<Self>) -> Running {
+        let mut running = self.running_work(cx);
+        for other in crate::features::windows::others(cx.entity_id(), cx) {
+            if let Some(other) = other.upgrade() {
+                running = sum(running, other.read(cx).running_work(cx));
+            }
+        }
+        running
+    }
+
+    /// What closing `panes` would interrupt or lose.
+    fn running_in(&self, panes: impl IntoIterator<Item = PaneId>, cx: &App) -> Running {
+        let mut running = Running::default();
+        for id in panes {
+            let Some(pane) = self.panes.get(&id) else {
+                continue;
+            };
             if pane
                 .item
                 .unsaved
@@ -60,7 +94,7 @@ impl Workspace {
             }
             // A canvas's agent floats in it instead of being the pane's.
             let agent = pane.session.clone().or_else(|| {
-                self.canvas_view(*id)
+                self.canvas_view(id)
                     .and_then(|canvas| canvas.read(cx).agent_session())
             });
             if let Some(agent) = agent {
@@ -84,9 +118,24 @@ impl Workspace {
         running
     }
 
-    /// Quit now, or ask first when that would interrupt work.
+    /// Quit now, or ask first when that would interrupt work in any window.
     pub fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.may_close(window, cx) {
+        let running = self.all_running_work(cx);
+        if self.may_lose(running, false, window, cx) {
+            cx.quit();
+        }
+    }
+
+    /// The window's own close button where the app draws it (Linux): close
+    /// this window, or quit when it is the last one, asking first as the
+    /// platform's close button does ([`Self::may_close`]).
+    pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_close(window, cx) {
+            return;
+        }
+        if crate::features::windows::count(cx) > 1 {
+            window.remove_window();
+        } else {
             cx.quit();
         }
     }
@@ -96,7 +145,7 @@ impl Workspace {
     pub fn request_quit_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let running = Running {
             continuing: 0,
-            ..self.running_work(cx)
+            ..self.all_running_work(cx)
         };
         if self.may_lose(running, true, window, cx) {
             quit_all(cx);
@@ -106,13 +155,49 @@ impl Workspace {
         }
     }
 
-    /// The window's close button: whether it may close now (and the app
-    /// quit). When work would stop it asks instead, and quits on
-    /// "Quit anyway"; when only agents in the server go on, it says so and
-    /// quits on "Quit".
+    /// The window's close button: whether it may close now (and, for the
+    /// last window, the app quit). When work would stop it asks instead,
+    /// and quits on "Quit anyway"; when only agents in the server go on, it
+    /// says so and quits on "Quit". With other windows open, closing hands
+    /// this one's workspaces to them: it asks only when work running here
+    /// would stop, and closes on "Close anyway".
     pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let running = self.running_work(cx);
+        if crate::features::windows::count(cx) > 1 {
+            return self.may_close_window(running, window, cx);
+        }
         self.may_lose(running, false, window, cx)
+    }
+
+    /// Whether this window, not the last, may close with `running` at
+    /// stake, or it asks.
+    fn may_close_window(
+        &mut self,
+        running: Running,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !running.interrupts() {
+            return true;
+        }
+        if window.has_active_dialog(cx) {
+            return false;
+        }
+        let cancel_label = language::text(cx, "dialog.cancel");
+        window.open_alert_dialog(cx, move |alert, _, cx| {
+            alert
+                .title(language::text(cx, "workspace.close_window.title"))
+                .description(language::text(cx, "workspace.close_window.description"))
+                .ok_text(language::text(cx, "workspace.close_window.ok"))
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text(cancel_label.clone())
+                .show_cancel(true)
+                .on_ok(|_, window, _| {
+                    window.remove_window();
+                    true
+                })
+        });
+        false
     }
 
     /// Whether the app may quit with `running` at stake, or it asks; with
@@ -182,4 +267,17 @@ fn quit_all(cx: &mut App) {
         cx.update(|cx| cx.quit());
     })
     .detach();
+}
+
+/// Two counts of running work as one.
+fn sum(a: Running, b: Running) -> Running {
+    Running {
+        agents_working: a.agents_working + b.agents_working,
+        agents_waiting: a.agents_waiting + b.agents_waiting,
+        subagents: a.subagents + b.subagents,
+        jobs: a.jobs + b.jobs,
+        terminals: a.terminals + b.terminals,
+        unsaved: a.unsaved + b.unsaved,
+        continuing: a.continuing + b.continuing,
+    }
 }

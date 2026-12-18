@@ -85,6 +85,8 @@ mod tabs;
 mod view;
 mod which_key;
 #[cfg(test)]
+mod windows_tests;
+#[cfg(test)]
 pub(crate) use view::tests::isolated as isolate_test_homes;
 #[cfg(all(test, unix))]
 pub(crate) use view::tests::{isolated_with_shell, settings_capture_window};
@@ -476,6 +478,23 @@ struct Space {
 }
 
 impl Space {
+    /// A saved workspace, its tabs and the one shown set apart to restore
+    /// ([`Workspace::restore_tabs`]).
+    fn from_saved(saved: SavedWorkspace) -> (Self, (Vec<SavedTab>, usize)) {
+        let space = Self {
+            name: saved.name,
+            root: saved.root,
+            last_active: saved.last_active,
+            tabs: Vec::new(),
+            active: 0,
+            previous: None,
+            badge: saved.badge,
+            sidebar_expanded: saved.sidebar_expanded,
+            claude_profile: saved.claude_profile,
+        };
+        (space, (saved.tabs, saved.active_tab))
+    }
+
     fn new(name: String, root: PathBuf) -> Self {
         Self {
             name,
@@ -752,52 +771,42 @@ pub struct Workspace {
 impl EventEmitter<WorkspaceEvent> for Workspace {}
 
 impl Workspace {
-    /// Restores the saved workspaces. `folder` (the command-line argument)
-    /// selects the workspace rooted there, creating it when new; `prompt`
-    /// opens in a new agent tab.
+    /// Restores `saved`'s workspaces (this window's share of
+    /// `workspaces.json`, [`SavedState::into_windows`]). `folder` (the
+    /// command-line argument) selects the workspace rooted there, creating
+    /// it when new; `prompt` opens in a new agent tab. The first window of
+    /// the app runs the launch's one-time checks.
     pub fn new(
+        saved: SavedState,
         folder: Option<PathBuf>,
         prompt: Option<String>,
         url: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let saved = workspaces::load();
+        let first_window = crate::features::windows::is_empty(cx);
         let layout_profiles = LayoutProfiles::from_saved(&saved);
         let presentation = layout_profiles.current().clone();
-        let mut restored = Vec::new();
-        let spaces: Vec<Space> = saved
-            .workspaces
-            .into_iter()
-            .map(|w| {
-                restored.push((w.tabs, w.active_tab));
-                Space {
-                    name: w.name,
-                    root: w.root,
-                    last_active: w.last_active,
-                    tabs: Vec::new(),
-                    active: 0,
-                    previous: None,
-                    badge: w.badge,
-                    sidebar_expanded: w.sidebar_expanded,
-                    claude_profile: w.claude_profile,
-                }
-            })
-            .collect();
-        crate::features::claude_profile::bind(profile_bindings(
-            &spaces,
-            saved.current.min(spaces.len().saturating_sub(1)),
-        ));
+        let (spaces, restored): (Vec<Space>, Vec<_>) =
+            saved.workspaces.into_iter().map(Space::from_saved).unzip();
+        crate::features::claude_profile::bind(
+            cx.entity_id().as_u64(),
+            profile_bindings(&spaces, saved.current.min(spaces.len().saturating_sub(1))),
+        );
         let tab_search = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(language::text(cx, "workspace.tabs.search_placeholder"))
         });
         let music = cx.new(|cx| Music::new(window, cx));
         let devices = cx.new(DevicePanel::new);
+        let id = cx.entity_id();
         let mut lifecycle = vec![
             cx.on_app_quit(|this, cx| {
                 this.music.read(cx).shutdown();
                 this.save_now(cx);
+                // Every window saves here; one released after that must
+                // not write the file without the windows released before.
+                crate::features::windows::quitting(cx);
                 // The app exits before any tab is released: ask every backend
                 // to stop now. A moment's wait lets the launchers pass SIGTERM
                 // on to Pi before the exit closes its stdin (GPUI caps it).
@@ -813,7 +822,7 @@ impl Workspace {
                     }
                 }
             }),
-            cx.on_release(|this, cx| this.save_now(cx)),
+            cx.on_release(move |this, cx| this.release(id, cx)),
             // The title-bar update pill follows this app's own update state.
             cx.observe_global::<crate::features::app_update::AppUpdate>(|_, cx| cx.notify()),
             // The water reminder paints over the window while it shows.
@@ -860,6 +869,12 @@ impl Workspace {
             ),
             // Back from a terminal where Gentle Shell may have been updated.
             cx.observe_window_activation(window, |this, window, cx| this.check_shell(window, cx)),
+            // Requests with no folder of their own go to the window in front.
+            cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    crate::features::windows::activated(cx);
+                }
+            }),
         ];
         lifecycle.push(
             cx.subscribe_in(&tab_search, window, |_, _, _: &InputEvent, _, cx| {
@@ -956,7 +971,9 @@ impl Workspace {
             _lifecycle: lifecycle,
         };
         this.shell_check.watch = Some(Self::watch_shell(window, cx));
-        this._claude_offer = Self::offer_claude_import(this.root(), window, cx);
+        if first_window {
+            this._claude_offer = Self::offer_claude_import(this.root(), window, cx);
+        }
         // Restore every workspace's tab list as cheap unbuilt placeholders now,
         // so the sidebar, counts, search and menus see one model everywhere.
         this.restore_tabs(restored);
@@ -964,14 +981,16 @@ impl Workspace {
         if let Some(url) = url {
             this.open_agent_page(url, None, false, window, cx);
         }
+        crate::features::windows::register(this.snapshot(cx), window, cx);
         this.schedule_save(cx);
         // First run: the welcome screen, from the very first frame (it looks
         // at the machine itself while its banner writes in), so the chat
         // never flashes underneath. Later, something required missing: the
         // onboarding screen, once the checks (blocking; PATH probes) return.
-        if crate::features::setup::first_run() {
+        // Only the app's first window: a later one finds them done.
+        if first_window && crate::features::setup::first_run() {
             this.open_welcome(None, window, cx);
-        } else {
+        } else if first_window {
             let words = crate::features::setup::Words::read(cx);
             cx.spawn_in(window, async move |this, cx| {
                 // Not while the first agent's backend boots: on a cold disk the

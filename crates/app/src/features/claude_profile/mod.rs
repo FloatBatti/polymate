@@ -175,12 +175,47 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Record the profile chosen for each workspace folder (see `bindings`); a
-/// folder under none of them uses the default profile.
-pub fn bind(bindings: Vec<(PathBuf, String)>) {
+/// Each window's bindings, the window bound last first.
+type ByWindow = Vec<(u64, Vec<(PathBuf, String)>)>;
+
+static BY_WINDOW: RwLock<ByWindow> = RwLock::new(Vec::new());
+
+/// Record the profile chosen for each workspace folder of `window` (see
+/// `bindings`), next to every other window's: the window bound last comes
+/// first, so the workspace shown where you work wins a folder another window
+/// holds too. A folder under none of them uses the default profile.
+pub fn bind(window: u64, bindings: Vec<(PathBuf, String)>) {
     #[cfg(test)]
     BOUND_HERE.with(|bound| *bound.borrow_mut() = Some(bindings.clone()));
-    *BINDINGS.write().unwrap_or_else(|e| e.into_inner()) = bindings;
+    rebind_windows(window, Some(bindings));
+}
+
+/// `window` closed: its folders are no longer bound.
+pub fn unbind(window: u64) {
+    rebind_windows(window, None);
+}
+
+fn rebind_windows(window: u64, bindings: Option<Vec<(PathBuf, String)>>) {
+    let mut by_window = BY_WINDOW.write().unwrap_or_else(|e| e.into_inner());
+    let all = merge(&mut by_window, window, bindings);
+    *BINDINGS.write().unwrap_or_else(|e| e.into_inner()) = all;
+}
+
+/// `by_window` with `window`'s bindings replaced by `bindings` (and put
+/// first) or, with none, taken out; then every window's, in that order.
+fn merge(
+    by_window: &mut ByWindow,
+    window: u64,
+    bindings: Option<Vec<(PathBuf, String)>>,
+) -> Vec<(PathBuf, String)> {
+    by_window.retain(|(id, _)| *id != window);
+    if let Some(bindings) = bindings {
+        by_window.insert(0, (window, bindings));
+    }
+    by_window
+        .iter()
+        .flat_map(|(_, bindings)| bindings.iter().cloned())
+        .collect()
 }
 
 /// What `bind` last recorded from this thread.
@@ -314,6 +349,27 @@ pub fn default_env() -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every window's folders are bound together, the window bound last
+    /// first (its shown workspace wins a folder two windows hold); a window
+    /// that binds again replaces only its own, and one that closes takes
+    /// only its own away.
+    #[test]
+    fn every_window_s_folders_are_bound_together() {
+        let a = vec![(PathBuf::from("/a"), "unity".to_string())];
+        let b = vec![
+            (PathBuf::from("/b"), DEFAULT.to_string()),
+            (PathBuf::from("/a"), "unreal".to_string()),
+        ];
+        let mut windows = Vec::new();
+        assert_eq!(merge(&mut windows, 1, Some(a.clone())), a);
+        let both = merge(&mut windows, 2, Some(b.clone()));
+        assert_eq!(both, [b.clone(), a.clone()].concat());
+        let rebound = merge(&mut windows, 1, Some(a.clone()));
+        assert_eq!(rebound, [a.clone(), b.clone()].concat());
+        assert_eq!(merge(&mut windows, 1, None), b);
+        assert!(merge(&mut windows, 2, None).is_empty());
+    }
 
     #[test]
     fn an_id_is_a_plain_folder_name() {

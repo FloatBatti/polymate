@@ -132,6 +132,15 @@ impl Workspace {
             Some(_) => {}
             None => {
                 if let Some(cwd) = &listed_cwd {
+                    // Its folder's workspace is in another window: open it there.
+                    let again = action.clone();
+                    let there =
+                        move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                            this.on_open_remote_session(&again, window, cx)
+                        };
+                    if self.send_to_owner(Path::new(cwd), there, cx).is_none() {
+                        return;
+                    }
                     self.show_folder(PathBuf::from(cwd), window, cx);
                 }
             }

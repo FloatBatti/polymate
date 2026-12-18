@@ -102,12 +102,14 @@ impl Workspace {
                 self.delete_workspace(index, window, cx);
                 format!("Removed workspace '{name}' (files and conversations kept)")
             }
-            Command::List => return protocol::select(self.workspace_infos(), false),
+            Command::List => return protocol::select(self.all_workspace_infos(cx), false),
             Command::Current => return protocol::select(self.workspace_infos(), true),
         };
-        // Acknowledge only after the mutation and its snapshot have been saved.
-        // The existing debounce may save the same (or newer) state later.
-        workspaces::save(&self.snapshot(cx))
+        // Acknowledge only after the mutation and its snapshot have been saved
+        // (with every other window's workspaces). The existing debounce may
+        // save the same (or newer) state later.
+        let snapshot = self.snapshot(cx);
+        crate::features::windows::save(snapshot, cx)
             .map_err(|error| format!("Change applied in Desktop, but saving failed: {error}"))?;
         Ok(Output::Message(message))
     }
@@ -123,6 +125,23 @@ impl Workspace {
                 tabs: space.tabs.len(),
             })
             .collect()
+    }
+
+    /// This window's workspaces, then every other window's (none of those
+    /// the current one).
+    fn all_workspace_infos(&self, cx: &Context<Self>) -> Vec<WorkspaceInfo> {
+        let mut infos = self.workspace_infos();
+        for other in crate::features::windows::others(cx.entity_id(), cx) {
+            if let Some(other) = other.upgrade() {
+                infos.extend(other.read(cx).workspace_infos().into_iter().map(|info| {
+                    WorkspaceInfo {
+                        active: false,
+                        ..info
+                    }
+                }));
+            }
+        }
+        infos
     }
 
     fn workspace_index(&self, name: &str) -> Result<usize, String> {

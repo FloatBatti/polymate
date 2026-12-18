@@ -22,6 +22,8 @@ mod tests;
 
 pub use gentle_core::workspaces::{TabStamps, unique_name};
 pub use store::{load, save};
+#[cfg(test)]
+pub(crate) use store::{load_from, save_to};
 
 /// One pane as saved: enough to build it again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

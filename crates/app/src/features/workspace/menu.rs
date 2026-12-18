@@ -435,6 +435,7 @@ impl Workspace {
         let artifacts = weak.clone();
         let tower = weak.clone();
         let new_space = weak.clone();
+        let new_window = weak.clone();
         let delete = weak;
         let menu = menu
             .min_w(rems(220. / 16.).to_pixels(window.rem_size()))
@@ -564,6 +565,15 @@ impl Workspace {
                     .on_click(move |_, window, cx| {
                         let _ = new_space
                             .update(cx, |this, cx| this.open_workspace_switcher(window, cx));
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(language::text(cx, "workspace.menu.open_in_new_window"))
+                    .icon(Icon::new(IconName::ExternalLink))
+                    .on_click(move |_, window, cx| {
+                        let _ = new_window.update(cx, |this, cx| {
+                            this.confirm_open_in_new_window(index, window, cx)
+                        });
                     }),
             )
             .separator()

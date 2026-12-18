@@ -1,0 +1,443 @@
+//! The app's windows. Each window holds its own workspaces, and a workspace
+//! lives in one window only: opening a folder another window holds brings
+//! that window forward and shows it there instead of opening it twice.
+//!
+//! This registry knows every window's workspaces (their roots and names,
+//! kept as they change, and the snapshot each last saved), so it also
+//! writes `workspaces.json` for all of them at once: whichever window saves,
+//! the file keeps every other window's workspaces too
+//! ([`SavedState::join`]). The settings the windows share (layout,
+//! presentation, recent folders) are one value: the one changed last.
+//!
+//! A window that closes while others stay hands its workspaces to the first
+//! of them, so nothing is lost; closing the last one quits.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use gpui_kit::{AnyWindowHandle, App, Context, EntityId, Global, WeakEntity, Window};
+
+use crate::features::workspace::Workspace;
+use crate::features::workspaces::{self, SavedState, SavedWorkspace};
+
+#[cfg(test)]
+mod tests;
+
+/// Opens a new window around a workspace restored from a state (its
+/// workspaces, the one shown and the settings); set by the app at startup.
+pub type Opener = Rc<dyn Fn(SavedState, &mut App)>;
+
+/// A window and the workspace it shows.
+#[derive(Clone)]
+pub struct Target {
+    pub window: AnyWindowHandle,
+    pub workspace: WeakEntity<Workspace>,
+}
+
+struct Entry {
+    id: EntityId,
+    target: Target,
+    /// Its workspaces as it last saved them.
+    saved: SavedState,
+    /// Its workspaces' names and roots now, kept as they change.
+    spaces: Vec<(String, PathBuf)>,
+    /// The settings it last reported, to tell which it changes.
+    reported: SavedState,
+    /// When it was last the active window (a counter).
+    activated: u64,
+}
+
+#[derive(Default)]
+struct Windows {
+    entries: Vec<Entry>,
+    /// The settings every window shares, each as changed last.
+    settings: Option<SavedState>,
+    /// The app is quitting: every window saved on the way out, so a window
+    /// released after that writes nothing (it would leave out the windows
+    /// released before it).
+    quitting: bool,
+    /// A window registered once: from then on a window the registry doesn't
+    /// know (closed already) never writes the file alone.
+    used: bool,
+    clock: u64,
+    opener: Option<Opener>,
+    /// Where tests write instead of the user's `workspaces.json`.
+    #[cfg(test)]
+    file: Option<PathBuf>,
+}
+
+impl Global for Windows {}
+
+fn registry(cx: &mut App) -> &mut Windows {
+    cx.default_global::<Windows>()
+}
+
+fn entry(windows: &mut Windows, id: EntityId) -> Option<&mut Entry> {
+    windows.entries.iter_mut().find(|entry| entry.id == id)
+}
+
+/// How the app opens a window (`open_window` in the composition root).
+pub fn set_opener(opener: Opener, cx: &mut App) {
+    registry(cx).opener = Some(opener);
+}
+
+/// A new window showing `saved`'s workspaces (none: the explorer asks for
+/// a folder), with the settings every window shares.
+pub fn open(mut saved: SavedState, cx: &mut App) {
+    let settings = shared_settings(cx);
+    if let Some(settings) = settings {
+        let workspaces = std::mem::take(&mut saved.workspaces);
+        saved = SavedState {
+            current: saved.current,
+            workspaces,
+            ..settings
+        };
+    }
+    if let Some(opener) = cx.try_global::<Windows>().and_then(|w| w.opener.clone()) {
+        opener(saved, cx);
+    }
+}
+
+/// An empty new window (New window, ⌘⇧N / Ctrl+Shift+N).
+pub fn open_empty(cx: &mut App) {
+    open(SavedState::default(), cx);
+}
+
+/// The settings every window shares now; `None` before any window.
+fn shared_settings(cx: &App) -> Option<SavedState> {
+    cx.try_global::<Windows>()?.settings.clone()
+}
+
+/// Whether no window has registered yet: the first one runs the launch's
+/// one-time checks (welcome, onboarding, the Claude Code offer).
+pub fn is_empty(cx: &App) -> bool {
+    cx.try_global::<Windows>()
+        .is_none_or(|windows| windows.entries.is_empty())
+}
+
+/// How many windows are open.
+pub fn count(cx: &App) -> usize {
+    cx.try_global::<Windows>()
+        .map_or(0, |windows| windows.entries.len())
+}
+
+/// Add the workspace being built in `window`, restored from `saved`.
+pub fn register(saved: SavedState, window: &Window, cx: &mut Context<Workspace>) {
+    let id = cx.entity_id();
+    let target = Target {
+        window: window.window_handle(),
+        workspace: cx.weak_entity(),
+    };
+    let windows = registry(cx);
+    windows.clock += 1;
+    windows.used = true;
+    let settings = saved.settings();
+    if windows.settings.is_none() {
+        windows.settings = Some(settings.clone());
+    }
+    let spaces = names_and_roots(&saved.workspaces);
+    let activated = windows.clock;
+    windows.entries.retain(|entry| entry.id != id);
+    windows.entries.push(Entry {
+        id,
+        target,
+        saved,
+        spaces,
+        reported: settings,
+        activated,
+    });
+}
+
+fn names_and_roots(workspaces: &[SavedWorkspace]) -> Vec<(String, PathBuf)> {
+    workspaces
+        .iter()
+        .map(|space| (space.name.clone(), space.root.clone()))
+        .collect()
+}
+
+/// The workspaces the calling window holds now (names and roots), told on
+/// every change so the windows find each other's at once.
+pub fn report_spaces(spaces: Vec<(String, PathBuf)>, cx: &mut Context<Workspace>) {
+    let id = cx.entity_id();
+    if let Some(entry) = entry(registry(cx), id) {
+        entry.spaces = spaces;
+    }
+}
+
+/// The calling window came to the front.
+pub fn activated(cx: &mut Context<Workspace>) {
+    let id = cx.entity_id();
+    let windows = registry(cx);
+    windows.clock += 1;
+    let now = windows.clock;
+    if let Some(entry) = entry(windows, id) {
+        entry.activated = now;
+    }
+}
+
+/// The window in front: the active one, else the one active last.
+pub fn active(cx: &App) -> Option<Target> {
+    let windows = cx.try_global::<Windows>()?;
+    let front = cx.active_window();
+    windows
+        .entries
+        .iter()
+        .find(|entry| Some(entry.target.window) == front)
+        .or_else(|| windows.entries.iter().max_by_key(|entry| entry.activated))
+        .map(|entry| entry.target.clone())
+}
+
+/// The window, other than `except`'s, that holds a workspace rooted at
+/// `folder` (a [`workspaces::root_key`]).
+pub fn owner_of(folder: &Path, except: Option<EntityId>, cx: &App) -> Option<Target> {
+    let windows = cx.try_global::<Windows>()?;
+    windows
+        .entries
+        .iter()
+        .filter(|entry| Some(entry.id) != except)
+        .find(|entry| {
+            workspaces::find_root(entry.spaces.iter().map(|(_, root)| root), folder).is_some()
+        })
+        .map(|entry| entry.target.clone())
+}
+
+/// The window holding a workspace called `name` (any case).
+pub fn owner_of_name(name: &str, cx: &App) -> Option<Target> {
+    let windows = cx.try_global::<Windows>()?;
+    windows
+        .entries
+        .iter()
+        .find(|entry| {
+            entry
+                .spaces
+                .iter()
+                .any(|(space, _)| space.eq_ignore_ascii_case(name))
+        })
+        .map(|entry| entry.target.clone())
+}
+
+/// The window a `gsd workspace` command goes to: the one holding the
+/// workspace it names (a name taken is refused there) or the folder it
+/// opens, else the one in front.
+pub fn target_for(command: &gentle_core::workspace_commands::Command, cx: &App) -> Option<Target> {
+    use gentle_core::workspace_commands::Command;
+    let held = match command {
+        Command::OpenTab { root, .. } => owner_of(&workspaces::root_key(root.clone()), None, cx),
+        Command::Create { name, root } => owner_of_name(name, cx)
+            .or_else(|| owner_of(&workspaces::root_key(root.clone()), None, cx)),
+        Command::Switch { name }
+        | Command::Rename { name, .. }
+        | Command::SetRoot { name, .. }
+        | Command::Remove { name, .. } => owner_of_name(name, cx),
+        Command::List | Command::Current => None,
+    };
+    held.or_else(|| active(cx))
+}
+
+/// The window a later launch's request goes to: the one holding `folder`,
+/// else the one in front.
+pub fn target_for_folder(folder: Option<&Path>, cx: &App) -> Option<Target> {
+    folder
+        .and_then(|folder| owner_of(&workspaces::root_key(folder.to_path_buf()), None, cx))
+        .or_else(|| active(cx))
+}
+
+/// Every window's workspace but `except`'s (the one asking, which may be
+/// in the middle of an update).
+pub fn others(except: EntityId, cx: &App) -> Vec<WeakEntity<Workspace>> {
+    cx.try_global::<Windows>().map_or_else(Vec::new, |windows| {
+        windows
+            .entries
+            .iter()
+            .filter(|entry| entry.id != except)
+            .map(|entry| entry.target.workspace.clone())
+            .collect()
+    })
+}
+
+/// Bring `target`'s window forward and run `then` on its workspace there.
+pub fn show(
+    target: Target,
+    then: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    cx: &mut App,
+) {
+    let _ = target.window.update(cx, |_, window, cx| {
+        window.activate_window();
+        let _ = target
+            .workspace
+            .update(cx, |workspace, cx| then(workspace, window, cx));
+    });
+    cx.activate(true);
+}
+
+/// The recent folders every window shares; `None` while no window is
+/// registered (each workspace keeps its own then).
+pub fn recent_folders(cx: &App) -> Option<Vec<PathBuf>> {
+    let windows = cx.try_global::<Windows>()?;
+    if windows.entries.is_empty() {
+        return None;
+    }
+    windows
+        .settings
+        .as_ref()
+        .map(|settings| settings.recent_folders.clone())
+}
+
+/// A window opened or closed a folder: the recent folders every window
+/// shares are now `folders`.
+pub fn set_recent_folders(folders: Vec<PathBuf>, cx: &mut App) {
+    if is_empty(cx) {
+        return;
+    }
+    if let Some(settings) = registry(cx).settings.as_mut() {
+        settings.recent_folders = folders;
+    }
+}
+
+/// The settings `mine` changed since `reported`, over `shared`: each
+/// setting is the one changed last, whichever window changed it. The
+/// recent folders are kept apart ([`set_recent_folders`]).
+fn merge_settings(shared: &mut SavedState, reported: &SavedState, mine: &SavedState) {
+    macro_rules! changed {
+        ($($field:ident),*) => {$(
+            if mine.$field != reported.$field {
+                shared.$field = mine.$field.clone();
+            }
+        )*};
+    }
+    changed!(
+        sidebar,
+        tab_layout,
+        tabs_sidebar_width,
+        files_sidebar_width,
+        sidebar_compact,
+        tabs_sidebar_hidden,
+        presentation
+    );
+}
+
+/// Save the calling window's workspaces (`saved`, its snapshot now) with
+/// every other window's: the file never loses another window's. A window
+/// that isn't registered saves alone, as one window always did.
+pub fn save(saved: SavedState, cx: &mut Context<Workspace>) -> std::io::Result<()> {
+    let id = cx.entity_id();
+    let windows = registry(cx);
+    let Some(entry) = windows.entries.iter_mut().find(|entry| entry.id == id) else {
+        // A window closed already handed its workspaces over.
+        if windows.used {
+            return Ok(());
+        }
+        return write(&saved, cx);
+    };
+    let mine = saved.settings();
+    let shared = windows.settings.get_or_insert_with(|| mine.clone());
+    merge_settings(shared, &entry.reported, &mine);
+    entry.reported = mine;
+    entry.spaces = names_and_roots(&saved.workspaces);
+    entry.saved = saved;
+    let all = joined(windows);
+    write(&all, cx)
+}
+
+/// Every window's last snapshot as one state, with the shared settings.
+fn joined(windows: &Windows) -> SavedState {
+    let all = windows
+        .entries
+        .iter()
+        .map(|entry| entry.saved.clone())
+        .collect();
+    let settings = windows.settings.clone().unwrap_or_default();
+    SavedState::join(all, &settings)
+}
+
+/// The app is quitting and the calling window saved: windows released
+/// from now on write nothing.
+pub fn quitting(cx: &mut App) {
+    registry(cx).quitting = true;
+}
+
+/// The calling window closed (its workspace is released), its workspaces
+/// last as `saved`. With other windows left they go to the first of them,
+/// in the file at once and then live; when it was the last one it saves
+/// as before. After the app began quitting it writes nothing.
+pub fn release(id: EntityId, saved: SavedState, cx: &mut App) {
+    let Some(windows) = cx.try_global::<Windows>() else {
+        let _ = write(&saved, cx);
+        return;
+    };
+    let quitting = windows.quitting;
+    let used = windows.used;
+    let known = windows.entries.iter().any(|entry| entry.id == id);
+    crate::features::claude_profile::unbind(id.as_u64());
+    let windows = registry(cx);
+    windows.entries.retain(|entry| entry.id != id);
+    if quitting || (used && !known) {
+        return;
+    }
+    if !known {
+        let _ = write(&saved, cx);
+        return;
+    }
+    let Some(heir) = windows.entries.first_mut() else {
+        // The last window: what it held is what the file keeps.
+        let settings = windows.settings.clone().unwrap_or_else(|| saved.settings());
+        let joined = SavedState::join(vec![saved], &settings);
+        let _ = write(&joined, cx);
+        return;
+    };
+    let handed = saved.workspaces;
+    if handed.is_empty() {
+        let all = joined(windows);
+        let _ = write(&all, cx);
+        return;
+    }
+    heir.saved.workspaces.extend(handed.iter().cloned());
+    heir.spaces.extend(names_and_roots(&handed));
+    let target = heir.target.clone();
+    let all = joined(windows);
+    let _ = write(&all, cx);
+    cx.defer(move |cx| {
+        let _ = target.window.update(cx, |_, window, cx| {
+            let _ = target
+                .workspace
+                .update(cx, |workspace, cx| workspace.adopt(handed, window, cx));
+        });
+    });
+}
+
+/// Window `closed` is gone: its workspaces go where [`release`] sends them,
+/// as it last had them, before its views are released.
+pub fn closed(closed: gpui_kit::WindowId, cx: &mut App) {
+    let Some((id, workspace, saved)) = cx.try_global::<Windows>().and_then(|windows| {
+        let entry = windows
+            .entries
+            .iter()
+            .find(|entry| entry.target.window.window_id() == closed)?;
+        Some((
+            entry.id,
+            entry.target.workspace.clone(),
+            entry.saved.clone(),
+        ))
+    }) else {
+        return;
+    };
+    let saved = workspace
+        .upgrade()
+        .map_or(saved, |workspace| workspace.read(cx).snapshot(cx));
+    release(id, saved, cx);
+}
+
+fn write(state: &SavedState, cx: &App) -> std::io::Result<()> {
+    #[cfg(test)]
+    if let Some(file) = cx.try_global::<Windows>().and_then(|w| w.file.clone()) {
+        return workspaces::save_to(&file, state);
+    }
+    let _ = cx;
+    workspaces::save(state)
+}
+
+/// Tests write to `file` instead of the user's `workspaces.json`.
+#[cfg(test)]
+pub fn write_to(file: PathBuf, cx: &mut App) {
+    registry(cx).file = Some(file);
+}

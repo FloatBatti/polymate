@@ -344,12 +344,22 @@ impl Workspace {
     /// workspace added, removed or shown, a profile chosen) gets its
     /// workspace's profile. Every change that is saved passes here through
     /// `schedule_save` or `save_now`; a change that starts an agent itself
-    /// calls it before starting it.
-    pub(super) fn rebind(&self) {
-        crate::features::claude_profile::bind(super::profile_bindings(&self.spaces, self.current));
+    /// calls it before starting it. The other windows hear of this one's
+    /// workspaces here too, so none opens one of them again.
+    pub(super) fn rebind(&self, cx: &mut Context<Self>) {
+        crate::features::claude_profile::bind(
+            cx.entity_id().as_u64(),
+            super::profile_bindings(&self.spaces, self.current),
+        );
+        let spaces = self
+            .spaces
+            .iter()
+            .map(|space| (space.name.clone(), space.root.clone()))
+            .collect();
+        crate::features::windows::report_spaces(spaces, cx);
     }
 
-    pub(super) fn snapshot(&self, cx: &App) -> SavedState {
+    pub(crate) fn snapshot(&self, cx: &App) -> SavedState {
         let workspaces = self
             .spaces
             .iter()
@@ -530,7 +540,12 @@ impl Workspace {
     /// under their tabs, and the tabs merged into a split kept for its
     /// panes (with new ids), their forks under them.
     pub(super) fn restore_tabs(&mut self, restored: Vec<(Vec<SavedTab>, usize)>) {
-        for (index, (tabs, active)) in restored.into_iter().enumerate() {
+        self.restore_tabs_at(0, restored);
+    }
+
+    /// [`Self::restore_tabs`] for the workspaces from position `first` on.
+    pub(super) fn restore_tabs_at(&mut self, first: usize, restored: Vec<(Vec<SavedTab>, usize)>) {
+        for (index, (tabs, active)) in (first..).zip(restored) {
             let mut tabs: Vec<Tab> = tabs
                 .into_iter()
                 .map(|mut saved| {
@@ -642,18 +657,30 @@ impl Workspace {
         }
     }
 
-    pub(super) fn save_now(&mut self, cx: &App) {
+    /// Save now, with every other window's workspaces
+    /// ([`crate::features::windows::save`]).
+    pub(super) fn save_now(&mut self, cx: &mut Context<Self>) {
         self.save_task = None;
-        self.rebind();
-        if let Err(err) = workspaces::save(&self.snapshot(cx)) {
+        self.rebind(cx);
+        let snapshot = self.snapshot(cx);
+        if let Err(err) = crate::features::windows::save(snapshot, cx) {
             eprintln!("polymate: could not save workspaces: {err}");
         }
+    }
+
+    /// The window closed: its workspaces go to another window, or, from
+    /// the last one, into the file as they are
+    /// ([`crate::features::windows::release`]).
+    pub(super) fn release(&mut self, id: EntityId, cx: &mut App) {
+        self.save_task = None;
+        let snapshot = self.snapshot(cx);
+        crate::features::windows::release(id, snapshot, cx);
     }
 
     /// Save soon, at most once per half second.
     pub(super) fn schedule_save(&mut self, cx: &mut Context<Self>) {
         // Now, not when the save runs: the profiles must not wait for it.
-        self.rebind();
+        self.rebind(cx);
         if self.save_task.is_some() {
             return;
         }
