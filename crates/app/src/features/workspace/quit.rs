@@ -9,6 +9,11 @@
 //! the icon already said which agents stop, so the app asks only about the
 //! rest. A "no" leaves both as they are.
 //!
+//! Quitting counts the work of every window. Closing one window while
+//! others stay doesn't quit: its workspaces go to another window, where
+//! their tabs open again, so it asks only when work running in it would
+//! stop.
+//!
 //! Whichever way it quits from here, a tab a hand-off opened that still
 //! waits for a new start of its agent settles first
 //! ([`Workspace::report_hand_offs_on_quit`]). It tells the tab it came from
@@ -25,10 +30,61 @@ use super::*;
 use crate::shared::language;
 
 /// The question, while it is `up`: another ⌘Q doesn't stack a second one,
-/// and Quit from the icon changes the one there.
+/// and Quit from the icon changes the one there. There is one for the
+/// whole app, in `window`: asked from another window, that one comes
+/// forward instead.
 struct Asking {
     up: bool,
     question: Question,
+    window: AnyWindowHandle,
+}
+
+/// What closing some panes drops for good, besides the work [`Running`]
+/// counts: browser cards and other machines' tabs (never saved), and
+/// hand-offs still waiting for their answer (a tab that closes sends
+/// "closed" instead, and one opened again owes nothing).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Dropped {
+    pub(super) browser_cards: usize,
+    pub(super) remote_tabs: usize,
+    pub(super) hand_offs: usize,
+}
+
+impl Dropped {
+    pub(super) fn any(&self) -> bool {
+        self.browser_cards + self.remote_tabs + self.hand_offs > 0
+    }
+
+    /// `description`, then a short line for each thing dropped.
+    pub(super) fn describe(&self, description: String, cx: &App) -> String {
+        let mut text = description;
+        for (n, one, many) in [
+            (
+                self.browser_cards,
+                "workspace.dropped.browser.one",
+                "workspace.dropped.browser.many",
+            ),
+            (
+                self.remote_tabs,
+                "workspace.dropped.remote.one",
+                "workspace.dropped.remote.many",
+            ),
+            (
+                self.hand_offs,
+                "workspace.dropped.hand_off.one",
+                "workspace.dropped.hand_off.many",
+            ),
+        ] {
+            let line = match n {
+                0 => continue,
+                1 => language::text(cx, one),
+                n => language::text(cx, many).replace("{}", &n.to_string()),
+            };
+            text.push('\n');
+            text.push_str(&line);
+        }
+        text
+    }
 }
 
 #[derive(Clone)]
@@ -46,9 +102,10 @@ struct Question {
 impl Global for Asking {}
 
 impl Workspace {
-    /// What quitting now would interrupt or lose, in every workspace.
+    /// What quitting now would interrupt or lose, in every workspace of
+    /// this window.
     fn running_work(&self, cx: &App) -> Running {
-        let mut running = Running::default();
+        let mut running = self.running_in(self.panes.keys().copied(), cx);
         if self
             .floating_terminal
             .as_ref()
@@ -56,7 +113,94 @@ impl Workspace {
         {
             running.terminals += 1;
         }
+        // An idle agent in the server that a waiting hand-off's result
+        // sets working: it goes on too.
+        running.continuing += self.hand_off_parents_on_quit(cx).len();
+        running
+    }
+
+    /// What moving workspace `index` away would interrupt or lose (its
+    /// tabs open again elsewhere); `None` when there is no such workspace.
+    pub(super) fn space_running_work(&self, index: usize, cx: &App) -> Option<Running> {
+        let space = self.spaces.get(index)?;
+        let panes = space.tabs.iter().flat_map(Tab::leaves);
+        Some(self.running_in(panes, cx))
+    }
+
+    /// The panes of workspace `index`'s tabs.
+    pub(super) fn space_panes(&self, index: usize) -> Vec<PaneId> {
+        self.spaces
+            .get(index)
+            .map(|space| space.tabs.iter().flat_map(Tab::leaves).collect())
+            .unwrap_or_default()
+    }
+
+    /// What closing `panes` drops for good ([`Dropped`]). `cards`: the
+    /// whole window closes, with its browser cards; otherwise only the
+    /// cards docked in those panes go.
+    pub(super) fn dropped_in(&self, panes: &[PaneId], cards: Option<usize>, cx: &App) -> Dropped {
+        let mut dropped = Dropped {
+            browser_cards: cards.unwrap_or_default(),
+            ..Dropped::default()
+        };
+        let mut closing = std::collections::HashSet::new();
+        for id in panes {
+            let Some(pane) = self.panes.get(id) else {
+                continue;
+            };
+            if pane.item.kind == PaneKind::Browser {
+                dropped.browser_cards += usize::from(cards.is_none());
+                continue;
+            }
+            let remote = pane
+                .terminal_view()
+                .is_some_and(|view| view.read(cx).is_remote())
+                || pane.machine_folder(cx).is_some()
+                || pane
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.read(cx).is_remote());
+            dropped.remote_tabs += usize::from(remote);
+            if let Some(session) = &pane.session {
+                closing.insert(session.entity_id());
+                // It owes its answer to a tab: that one hears "closed".
+                dropped.hand_offs += usize::from(session.read(cx).hand_off_reports_to().is_some());
+            }
+        }
+        // A tab that stays, waiting on one that closes.
         for (id, pane) in &self.panes {
+            if panes.contains(id) {
+                continue;
+            }
+            let waits = pane.session.as_ref().is_some_and(|session| {
+                session
+                    .read(cx)
+                    .hand_off_reports_to()
+                    .is_some_and(|parent| closing.contains(&parent))
+            });
+            dropped.hand_offs += usize::from(waits);
+        }
+        dropped
+    }
+
+    /// What quitting now would interrupt or lose, in every window.
+    fn all_running_work(&self, cx: &Context<Self>) -> Running {
+        let mut running = self.running_work(cx);
+        for other in crate::features::windows::others(cx.entity_id(), cx) {
+            if let Some(other) = other.upgrade() {
+                running = sum(running, other.read(cx).running_work(cx));
+            }
+        }
+        running
+    }
+
+    /// What closing `panes` would interrupt or lose.
+    fn running_in(&self, panes: impl IntoIterator<Item = PaneId>, cx: &App) -> Running {
+        let mut running = Running::default();
+        for id in panes {
+            let Some(pane) = self.panes.get(&id) else {
+                continue;
+            };
             if pane
                 .item
                 .unsaved
@@ -72,7 +216,7 @@ impl Workspace {
             }
             // A canvas's agent floats in it instead of being the pane's.
             let agent = pane.session.clone().or_else(|| {
-                self.canvas_view(*id)
+                self.canvas_view(id)
                     .and_then(|canvas| canvas.read(cx).agent_session())
             });
             if let Some(agent) = agent {
@@ -93,9 +237,6 @@ impl Workspace {
                 }
             }
         }
-        // An idle agent in the server that a waiting hand-off's result
-        // sets working: it goes on too.
-        running.continuing += self.hand_off_parents_on_quit(cx).len();
         running
     }
 
@@ -119,9 +260,24 @@ impl Workspace {
         parents
     }
 
-    /// Quit now, or ask first when that would interrupt work.
+    /// Quit now, or ask first when that would interrupt work in any window.
     pub fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.may_close(window, cx) {
+        let running = self.all_running_work(cx);
+        if self.may_lose(running, false, window, cx) {
+            cx.quit();
+        }
+    }
+
+    /// The window's own close button where the app draws it (Linux): close
+    /// this window, or quit when it is the last one, asking first as the
+    /// platform's close button does ([`Self::may_close`]).
+    pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_close(window, cx) {
+            return;
+        }
+        if crate::features::windows::count(cx) > 1 {
+            window.remove_window();
+        } else {
             cx.quit();
         }
     }
@@ -131,23 +287,78 @@ impl Workspace {
     pub fn request_quit_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let running = Running {
             continuing: 0,
-            ..self.running_work(cx)
+            ..self.all_running_work(cx)
         };
         if self.may_lose(running, true, window, cx) {
             quit_all(cx);
-        } else {
+        } else if cx
+            .try_global::<Asking>()
+            .is_none_or(|asking| asking.window == window.window_handle())
+        {
+            // The question is here (another window's brought itself forward).
             window.activate_window();
             cx.activate(true);
         }
     }
 
-    /// The window's close button: whether it may close now (and the app
-    /// quit). When work would stop it asks instead, and quits on
-    /// "Quit anyway"; when only agents in the server go on, it says so and
-    /// quits on "Quit".
+    /// The window's close button: whether it may close now (and, for the
+    /// last window, the app quit). When work would stop it asks instead,
+    /// and quits on "Quit anyway"; when only agents in the server go on, it
+    /// says so and quits on "Quit". With other windows open, closing hands
+    /// this one's workspaces to them: it asks only when work running here
+    /// would stop, and closes on "Close anyway".
     pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let running = self.running_work(cx);
+        if crate::features::windows::count(cx) > 1 {
+            return self.may_close_window(running, window, cx);
+        }
         self.may_lose(running, false, window, cx)
+    }
+
+    /// Whether this window, not the last, may close with `running` at
+    /// stake, or it asks.
+    fn may_close_window(
+        &mut self,
+        running: Running,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let panes: Vec<PaneId> = self.panes.keys().copied().collect();
+        let dropped = self.dropped_in(&panes, Some(self.stages.len()), cx);
+        if !running.interrupts() && !dropped.any() {
+            return true;
+        }
+        if window.has_active_dialog(cx) {
+            return false;
+        }
+        let description =
+            dropped.describe(language::text(cx, "workspace.close_window.description"), cx);
+        let this = cx.entity().downgrade();
+        let cancel_label = language::text(cx, "dialog.cancel");
+        window.open_alert_dialog(cx, move |alert, _, cx| {
+            let this = this.clone();
+            alert
+                .title(language::text(cx, "workspace.close_window.title"))
+                .description(description.clone())
+                .ok_text(language::text(cx, "workspace.close_window.ok"))
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text(cancel_label.clone())
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    if crate::features::windows::count(cx) > 1 {
+                        window.remove_window();
+                        return true;
+                    }
+                    // The others closed meanwhile: this is the last window,
+                    // and closing it quits, asked as quitting asks.
+                    let this = this.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = this.update(cx, |this, cx| this.request_quit(window, cx));
+                    });
+                    true
+                })
+        });
+        false
     }
 
     /// Whether the app may quit with `running` at stake, or it asks; with
@@ -163,10 +374,10 @@ impl Workspace {
         let told = if all {
             Vec::new()
         } else {
-            self.hand_off_parents_on_quit(cx)
+            self.all_hand_off_parents_on_quit(cx)
         };
         let Some(mut description) = running.warning() else {
-            self.report_hand_offs_on_quit(&told, cx);
+            self.report_hand_offs_everywhere(&told, cx);
             return true;
         };
         if !told.is_empty() {
@@ -186,17 +397,47 @@ impl Workspace {
             told,
         };
         // A question closed by something other than its buttons left it
-        // `up`: no dialog up means it isn't asking any more.
-        let asking = cx.try_global::<Asking>().is_some_and(|asking| asking.up)
-            && window.has_active_dialog(cx);
-        if asking && !all {
+        // `up`: no dialog up where it was means it isn't asking any more.
+        // One shows in another window: that one comes forward (with Quit
+        // from the icon, changed to stop the server too).
+        let here = window.window_handle();
+        let asking = cx
+            .try_global::<Asking>()
+            .filter(|asking| asking.up)
+            .map(|asking| asking.window)
+            .filter(|&there| {
+                if there == here {
+                    window.has_active_dialog(cx)
+                } else {
+                    there
+                        .update(cx, |_, window, cx| window.has_active_dialog(cx))
+                        .unwrap_or(false)
+                }
+            });
+        if let Some(there) = asking {
+            if all {
+                cx.set_global(Asking {
+                    up: true,
+                    question,
+                    window: there,
+                });
+            }
+            if there == here {
+                window.refresh();
+            } else {
+                let _ = there.update(cx, |_, window, _| {
+                    window.activate_window();
+                    window.refresh();
+                });
+                cx.activate(true);
+            }
             return false;
         }
-        cx.set_global(Asking { up: true, question });
-        if asking {
-            window.refresh();
-            return false;
-        }
+        cx.set_global(Asking {
+            up: true,
+            question,
+            window: here,
+        });
         let cancel_label = language::text(cx, "dialog.cancel");
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, cx| {
@@ -231,9 +472,35 @@ impl Workspace {
             .try_global::<Asking>()
             .map(|asking| asking.question.told.clone())
             .unwrap_or_default();
-        let still = self.hand_off_parents_on_quit(cx);
+        let still = self.all_hand_off_parents_on_quit(cx);
         let told: Vec<EntityId> = told.into_iter().filter(|id| still.contains(id)).collect();
-        self.report_hand_offs_on_quit(&told, cx);
+        self.report_hand_offs_everywhere(&told, cx);
+    }
+
+    /// [`Self::hand_off_parents_on_quit`] for every window: quitting ends
+    /// them all.
+    fn all_hand_off_parents_on_quit(&self, cx: &Context<Self>) -> Vec<EntityId> {
+        let mut parents = self.hand_off_parents_on_quit(cx);
+        for other in crate::features::windows::others(cx.entity_id(), cx) {
+            if let Some(other) = other.upgrade() {
+                parents.extend(other.read(cx).hand_off_parents_on_quit(cx));
+            }
+        }
+        parents
+    }
+
+    /// [`Self::report_hand_offs_on_quit`] in every window, one result per
+    /// tab in all.
+    fn report_hand_offs_everywhere(&mut self, told: &[EntityId], cx: &mut Context<Self>) {
+        let mut sent = Vec::new();
+        self.report_hand_offs_on_quit(told, &mut sent, cx);
+        for other in crate::features::windows::others(cx.entity_id(), cx) {
+            if let Some(other) = other.upgrade() {
+                other.update(cx, |ws, cx| {
+                    ws.report_hand_offs_on_quit(told, &mut sent, cx)
+                });
+            }
+        }
     }
 
     /// The app quits now: every tab a hand-off opened that still waits for
@@ -243,8 +510,12 @@ impl Workspace {
     /// ([`Self::hand_off_parents_on_quit`], [`Self::deliver_hand_off`]).
     /// Every other one gets nothing, and so does a second result for a
     /// tab that already got one: the question named one result per agent.
-    pub(super) fn report_hand_offs_on_quit(&mut self, told: &[EntityId], cx: &mut Context<Self>) {
-        let mut sent = Vec::new();
+    pub(super) fn report_hand_offs_on_quit(
+        &mut self,
+        told: &[EntityId],
+        sent: &mut Vec<EntityId>,
+        cx: &mut Context<Self>,
+    ) {
         for session in self.sessions() {
             let report = session.update(cx, |session, cx| session.hand_off_quit_report(cx));
             if let Some((parent, message)) = report
@@ -266,6 +537,19 @@ fn quit_all(cx: &mut App) {
         cx.update(|cx| cx.quit());
     })
     .detach();
+}
+
+/// Two counts of running work as one.
+fn sum(a: Running, b: Running) -> Running {
+    Running {
+        agents_working: a.agents_working + b.agents_working,
+        agents_waiting: a.agents_waiting + b.agents_waiting,
+        subagents: a.subagents + b.subagents,
+        jobs: a.jobs + b.jobs,
+        terminals: a.terminals + b.terminals,
+        unsaved: a.unsaved + b.unsaved,
+        continuing: a.continuing + b.continuing,
+    }
 }
 
 /// The quit question's text while it is set, for tests.

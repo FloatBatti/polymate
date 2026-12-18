@@ -1136,10 +1136,11 @@ mod tests {
     fn the_leader_key_browses_and_escape_returns_to_the_pane(cx: &mut TestAppContext) {
         let (ws, mut cx) = fixture(cx);
         let cx = &mut cx;
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
             cx.bind_keys([KeyBinding::new("ctrl-space w", BrowseTabs, None)]);
+            let own = window.window_handle();
             let selection = ws.update(cx, |_, cx| {
-                super::super::super::leader::watch_leader_keys(cx.weak_entity(), cx)
+                super::super::super::leader::watch_leader_keys(cx.weak_entity(), own, cx)
             });
             selection.detach();
         });

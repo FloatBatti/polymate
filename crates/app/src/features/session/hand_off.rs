@@ -1301,8 +1301,8 @@ impl SessionView {
         }
     }
 
-    /// The session this tab reports back to, for tests.
-    #[cfg(test)]
+    /// The session this tab still owes its hand-off result to, if any: the
+    /// window counts the hand-offs a move or a close would end.
     pub(crate) fn hand_off_reports_to(&self) -> Option<EntityId> {
         self.hand_off.reports_to
     }

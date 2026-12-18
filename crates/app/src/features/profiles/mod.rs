@@ -390,6 +390,7 @@ impl ProfilesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let own_window = window.window_handle();
         let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("profile-name"));
         let custom_input = cx.new(|cx| InputState::new(window, cx).placeholder("provider/model"));
         let model_search = cx.new(|cx| {
@@ -405,8 +406,12 @@ impl ProfilesView {
                 }
             }),
             // ↑/↓/Enter/Esc in the open picker beat its focused search field
-            // and the workspace's Esc, which would close the whole screen.
+            // and the workspace's Esc, which would close the whole screen;
+            // keys typed in another window are that window's.
             cx.intercept_keystrokes(move |event, window, cx| {
+                if window.window_handle() != own_window {
+                    return;
+                }
                 let consumed = weak
                     .update(cx, |this, cx| {
                         this.model_menu_key(&event.keystroke, window, cx)

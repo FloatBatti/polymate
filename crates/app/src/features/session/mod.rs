@@ -572,9 +572,14 @@ impl SessionView {
             // The model picker's, the `@` file menu's and the `/` menu's
             // ↑/↓/Enter must beat the focused search field and composer (and
             // the `@` menu's arrows beat ↑/↓ prompt history).
+            // GPUI runs it for every window's keys: another window's don't
+            // count here.
             cx.intercept_keystrokes(move |event, window, cx| {
                 let consumed = weak
                     .update(cx, |this, cx| {
+                        if window.window_handle() != this.window_handle {
+                            return false;
+                        }
                         this.escape_key(&event.keystroke, cx);
                         this.interrupt_key(&event.keystroke, window, cx)
                             || this.history_picker_key(&event.keystroke, window, cx)

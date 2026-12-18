@@ -22,6 +22,8 @@ mod tests;
 
 pub use gentle_core::workspaces::{TabStamps, unique_name};
 pub use store::{load, save};
+#[cfg(test)]
+pub(crate) use store::{load_from, save_to};
 
 /// One pane as saved: enough to build it again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -405,6 +407,125 @@ pub struct SavedState {
     /// recent first: the explorer's and the palette's recent folders.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_folders: Vec<PathBuf>,
+    /// With more than one window, the workspaces each one held: positions
+    /// in `workspaces`, which keeps all of them, the first window's first
+    /// (and `current` is that window's), so a build without windows still
+    /// restores every one in a single window. Empty for one window.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<SavedWindow>,
+}
+
+/// One of several windows, as saved.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedWindow {
+    /// Its workspaces, as positions in [`SavedState::workspaces`], in the
+    /// window's order.
+    pub workspaces: Vec<usize>,
+    /// The one it showed: a position in its own list.
+    #[serde(default)]
+    pub current: usize,
+}
+
+impl SavedState {
+    /// Everything but the workspaces: the settings every window shares
+    /// (layout, presentation, recent folders).
+    pub fn settings(&self) -> SavedState {
+        SavedState {
+            version: self.version,
+            current: 0,
+            workspaces: Vec::new(),
+            sidebar: self.sidebar,
+            tab_layout: self.tab_layout,
+            tabs_sidebar_width: self.tabs_sidebar_width,
+            files_sidebar_width: self.files_sidebar_width,
+            sidebar_compact: self.sidebar_compact,
+            tabs_sidebar_hidden: self.tabs_sidebar_hidden,
+            presentation: self.presentation.clone(),
+            recent_folders: self.recent_folders.clone(),
+            windows: Vec::new(),
+        }
+    }
+
+    /// The windows this state restores as: each with its own workspaces,
+    /// the one it showed and the shared settings. A file without windows is
+    /// one window. A workspace no window names goes to the first one, a
+    /// position named twice or past the list counts once or not at all, and
+    /// a window left with none is not restored; with no workspace at all,
+    /// one empty window is.
+    pub fn into_windows(self) -> Vec<SavedState> {
+        let settings = self.settings();
+        let total = self.workspaces.len();
+        let mut taken = vec![false; total];
+        let mut groups: Vec<(Vec<usize>, usize)> = Vec::new();
+        for window in &self.windows {
+            let mut mine = Vec::new();
+            let mut current = 0;
+            for (position, &index) in window.workspaces.iter().enumerate() {
+                if index < total && !taken[index] {
+                    taken[index] = true;
+                    if position == window.current {
+                        current = mine.len();
+                    }
+                    mine.push(index);
+                }
+            }
+            if !mine.is_empty() {
+                groups.push((mine, current));
+            }
+        }
+        if groups.is_empty() {
+            groups.push((Vec::new(), self.current));
+        }
+        groups[0]
+            .0
+            .extend((0..total).filter(|index| !taken[*index]));
+        let mut slots: Vec<Option<SavedWorkspace>> =
+            self.workspaces.into_iter().map(Some).collect();
+        groups
+            .into_iter()
+            .map(|(indices, current)| {
+                let workspaces: Vec<SavedWorkspace> = indices
+                    .into_iter()
+                    .filter_map(|index| slots[index].take())
+                    .collect();
+                SavedState {
+                    current: current.min(workspaces.len().saturating_sub(1)),
+                    workspaces,
+                    ..settings.clone()
+                }
+            })
+            .collect()
+    }
+
+    /// One state of every window's (`windows`: each with its workspaces and
+    /// the one it showed) and `settings`' shared settings: every workspace,
+    /// the first window's first, `current` that window's. A window without
+    /// workspaces is left out; one window writes no `windows`, as before.
+    pub fn join(windows: Vec<SavedState>, settings: &SavedState) -> SavedState {
+        let mut state = settings.settings();
+        state.version = VERSION;
+        let kept: Vec<SavedState> = windows
+            .into_iter()
+            .filter(|window| !window.workspaces.is_empty())
+            .collect();
+        let several = kept.len() > 1;
+        for (n, window) in kept.into_iter().enumerate() {
+            let start = state.workspaces.len();
+            let len = window.workspaces.len();
+            let current = window.current.min(len - 1);
+            if n == 0 {
+                state.current = start + current;
+            }
+            state.workspaces.extend(window.workspaces);
+            if several {
+                state.windows.push(SavedWindow {
+                    workspaces: (start..start + len).collect(),
+                    current,
+                });
+            }
+        }
+        state
+    }
 }
 
 // Read both spellings independently so a mixed-version file is not rejected
@@ -433,6 +554,9 @@ struct SavedStateOnDisk {
     presentation: Option<LayoutProfiles>,
     #[serde(default)]
     recent_folders: Vec<PathBuf>,
+    /// One that doesn't read restores every workspace in one window.
+    #[serde(default, deserialize_with = "known_or_none")]
+    windows: Option<Vec<SavedWindow>>,
 }
 
 impl From<SavedStateOnDisk> for SavedState {
@@ -452,6 +576,7 @@ impl From<SavedStateOnDisk> for SavedState {
             tabs_sidebar_hidden: state.tabs_sidebar_hidden,
             presentation: state.presentation,
             recent_folders: state.recent_folders,
+            windows: state.windows.unwrap_or_default(),
         }
     }
 }
@@ -479,6 +604,7 @@ impl Default for SavedState {
             tabs_sidebar_hidden: false,
             presentation: None,
             recent_folders: Vec::new(),
+            windows: Vec::new(),
         }
     }
 }

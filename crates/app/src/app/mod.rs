@@ -26,11 +26,12 @@ use crate::features::workspace::{
     ResizePaneLeft, ResizePaneRight, ResizePaneUp, TogglePaneMode, TogglePaneZoom,
 };
 use crate::{
-    features::app_update, features::files, features::session, features::workspace,
-    platform::instance, shared::assets, shared::language, shared::themes,
+    features::app_update, features::files, features::session, features::windows,
+    features::workspace, features::workspaces, platform::instance, shared::assets,
+    shared::language, shared::themes,
 };
 
-actions!(gentle, [ZoomIn, ZoomOut, ActualSize]);
+actions!(gentle, [ZoomIn, ZoomOut, ActualSize, NewWindow]);
 
 /// Key context of the workspace while pane mode is on.
 const PANE_MODE: &str = "GentleWorkspace && pane_mode";
@@ -113,7 +114,8 @@ fn pane_mode_bindings() -> Vec<KeyBinding> {
 }
 
 /// Runs the app until its last window closes. `requests` carries later
-/// launches' folders and prompts to this window.
+/// launches' folders and prompts to the window holding the folder, else the
+/// one in front.
 pub fn run(
     folder: Option<PathBuf>,
     prompt: Option<String>,
@@ -166,160 +168,291 @@ pub fn run(
         // fixes them, so it runs again whenever the language changes.
         cx.observe_global::<language::InterfaceLanguage>(set_menus)
             .detach();
-        cx.on_window_closed(|cx, _| {
+        cx.on_window_closed(|cx, closed| {
+            // Its workspaces go to another window, or into the file.
+            windows::closed(closed, cx);
             if cx.windows().is_empty() {
                 cx.quit();
             }
         })
         .detach();
+        cx.on_action(|_: &NewWindow, cx| cx.defer(windows::open_empty));
 
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(size(px(1280.), px(820.)), cx)),
-            window_min_size: Some(size(px(720.), px(480.))),
-            window_background: crate::shared::themes::window_background(),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Polymate".into()),
-                appears_transparent: true,
-                // Centered in the 36 px title bar (workspace.rs).
-                traffic_light_position: Some(point(px(14.), px(11.))),
-            }),
-            app_id: Some("dev.floatbatti.polymate".into()),
-            #[cfg(target_os = "linux")]
-            icon: crate::platform::icons::window_icon(),
-            ..TitleBar::window_options()
-        };
         integration::register(cx);
-        // The window's root view is the backdrop's shell around the
-        // workspace, so a moving scene redraws the shell, not the workspace.
-        let mut built = None;
-        let (handle, _) = gpui_kit::open_window(options, cx, |window, cx| {
-            let workspace = cx
-                .new(|cx| Workspace::new(folder.clone(), prompt.clone(), url.clone(), window, cx));
-            integration::attach_sidebar(&workspace, window, cx);
-            // The pop-up needs the window's root, which `open_window` adds
-            // once this closure returns.
-            let key_messages = key_messages.clone();
-            workspace.update(cx, |_, cx| {
-                cx.defer_in(window, move |w, window, cx| {
-                    w.report_keymap(&key_messages, window, cx)
-                })
-            });
-            // Closing the window quits: ask first when work would stop.
-            let closing = workspace.downgrade();
-            window.on_window_should_close(cx, move |window, cx| {
-                closing
-                    .update(cx, |w, cx| w.may_close(window, cx))
-                    .unwrap_or(true)
-            });
-            built = Some(workspace.clone());
-            // The scene reads the shown tab's conversation.
-            let shown = workspace.clone();
-            cx.new(|_| {
-                crate::shared::backdrop::Shell::new(workspace, move |cx| {
-                    shown.read(cx).scene_app(cx)
-                })
+        windows::set_opener(
+            Rc::new(|saved, cx| open_window(saved, Launch::default(), Vec::new(), cx).is_some()),
+            cx,
+        );
+        // Every window saved comes back with its workspaces. The launch's
+        // folder, prompt and page go to the window holding the folder, else
+        // the first, which comes to the front; the first one reports the
+        // keymap's problems. A window that fails to open hands its
+        // workspaces (and the launch) to the first that opened; with none
+        // open the app stops, as it always did, instead of running on
+        // without a window.
+        let states = workspaces::load().into_windows();
+        let holder = folder.as_ref().and_then(|folder| {
+            let folder = workspaces::root_key(folder.clone());
+            states.iter().position(|state| {
+                workspaces::find_root(state.workspaces.iter().map(|w| &w.root), &folder).is_some()
             })
-        })
-        .expect("failed to open the Gentle Shell window");
-        let workspace = built.expect("open_window ran its build closure");
-        // ⌘Q / Ctrl+Q and the menu's Quit ask first too. A key's action
-        // arrives while the window is busy dispatching it: ask after.
-        let quitting = workspace.downgrade();
+        });
+        let holder = holder.unwrap_or(0);
+        let launch = Launch {
+            folder,
+            prompt,
+            url,
+        };
+        let mut key_messages = Some(key_messages);
+        let given = launch.clone();
+        let opened = windows::open_saved(
+            states,
+            |index, saved, cx| {
+                let args = if index == holder {
+                    given.clone()
+                } else {
+                    Launch::default()
+                };
+                let messages = key_messages.take().unwrap_or_default();
+                open_window(saved, args, messages, cx)
+            },
+            cx,
+        );
+        let front = match opened.iter().find(|(index, _)| *index == holder) {
+            Some((_, front)) => *front,
+            None => {
+                let Some((_, first)) = opened.first() else {
+                    panic!("failed to open the Gentle Shell window");
+                };
+                // The launch's window didn't open: the first one shows it,
+                // with that window's workspaces it took.
+                let request = crate::platform::instance::OpenRequest {
+                    folder: launch.folder,
+                    prompt: launch.prompt,
+                    url: launch.url,
+                    device: None,
+                };
+                if let Some(target) = windows::target_of(*first, cx) {
+                    let _ = first.update(cx, |_, window, cx| {
+                        let _ = target
+                            .workspace
+                            .update(cx, |w, cx| w.open_request(request, window, cx));
+                    });
+                }
+                *first
+            }
+        };
+        let _ = front.update(cx, |_, window, _| window.activate_window());
+        // ⌘Q / Ctrl+Q and the menu's Quit ask first too, in the window in
+        // front, about every window's work. A key's action arrives while
+        // the window is busy dispatching it: ask after.
         cx.on_action(move |_: &Quit, cx| {
-            let quitting = quitting.clone();
             cx.defer(move |cx| {
-                let asked = handle.update(cx, |_, window, cx| {
-                    quitting.update(cx, |w, cx| w.request_quit(window, cx))
+                let asked = windows::active(cx).map(|target| {
+                    target.window.update(cx, |_, window, cx| {
+                        target
+                            .workspace
+                            .update(cx, |w, cx| w.request_quit(window, cx))
+                    })
                 });
-                if !matches!(asked, Ok(Ok(()))) {
+                if !matches!(asked, Some(Ok(Ok(())))) {
                     cx.quit();
                 }
             });
         });
-        let quitting = workspace.downgrade();
         cx.on_action(move |_: &crate::features::remote::QuitAll, cx| {
-            let quitting = quitting.clone();
             cx.defer(move |cx| {
-                let asked = handle.update(cx, |_, window, cx| {
-                    quitting.update(cx, |w, cx| w.request_quit_all(window, cx))
+                let asked = windows::active(cx).map(|target| {
+                    target.window.update(cx, |_, window, cx| {
+                        target
+                            .workspace
+                            .update(cx, |w, cx| w.request_quit_all(window, cx))
+                    })
                 });
-                if !matches!(asked, Ok(Ok(()))) {
+                if !matches!(asked, Some(Ok(Ok(())))) {
                     cx.quit();
                 }
             });
         });
-        // Requests from later launches: bring this window forward and act on them.
-        // Weak, so quitting releases the workspace (and stops its tabs' backends).
-        let workspace = workspace.downgrade();
+        // Requests from later launches and agents: to the window holding
+        // their folder or workspace, else the one in front, which comes
+        // forward and acts on them. Looked up for each request, so a window
+        // closed since takes nothing.
         cx.spawn(async move |cx| {
             while let Ok(incoming) = requests.recv().await {
-                let request = match incoming {
-                    instance::Incoming::Open(request) => request,
+                match incoming {
+                    instance::Incoming::Open(request) => {
+                        // An agent's `gentle-device` doesn't pull the window forward.
+                        let activate = request.device.is_none();
+                        cx.update(|cx| {
+                            let Some(target) =
+                                windows::target_for_folder(request.folder.as_deref(), cx)
+                            else {
+                                return;
+                            };
+                            let _ = target.window.update(cx, |_, window, cx| {
+                                if activate {
+                                    window.activate_window();
+                                }
+                                let _ = target
+                                    .workspace
+                                    .update(cx, |w, cx| w.open_request(request, window, cx));
+                            });
+                            if activate {
+                                cx.activate(true);
+                            }
+                        });
+                    }
                     instance::Incoming::Workspace { command, reply } => {
                         let activate = matches!(
                             &command,
                             gentle_core::workspace_commands::Command::Create { .. }
                                 | gentle_core::workspace_commands::Command::Switch { .. }
                         );
-                        let answered = handle.update(cx, |_, window, cx| {
-                            workspace.update(cx, |w, cx| w.workspace_command(command, window, cx))
+                        let result = cx.update(|cx| {
+                            let target = windows::target_for(&command, cx)?;
+                            let answered = target.window.update(cx, |_, window, cx| {
+                                target
+                                    .workspace
+                                    .update(cx, |w, cx| w.workspace_command(command, window, cx))
+                            });
+                            match answered {
+                                Ok(Ok(result)) => Some(result),
+                                _ => None,
+                            }
                         });
-                        let result = match answered {
-                            Ok(Ok(result)) => result,
-                            _ => Err("The window is closed".into()),
-                        };
+                        let result = result.unwrap_or_else(|| Err("The window is closed".into()));
                         if activate && result.is_ok() {
                             cx.update(|cx| cx.activate(true));
                         }
                         let _ = reply.send(result);
-                        continue;
                     }
                     // An agent driving a page doesn't pull the window forward.
                     instance::Incoming::Browser { op, reply } => {
-                        let answered = handle.update(cx, |_, window, cx| {
-                            workspace.update(cx, |w, cx| {
-                                w.browser_request(op, reply.clone(), window, cx)
-                            })
+                        let answered = cx.update(|cx| {
+                            let target = windows::target_for_browser(&op, cx)?;
+                            let answered = target.window.update(cx, |_, window, cx| {
+                                target.workspace.update(cx, |w, cx| {
+                                    w.browser_request(op, reply.clone(), window, cx)
+                                })
+                            });
+                            matches!(answered, Ok(Ok(()))).then_some(())
                         });
-                        if !matches!(answered, Ok(Ok(()))) {
+                        if answered.is_none() {
                             let _ = reply.send(gentle_core::browser::error(
                                 "closed",
                                 "the window is closed",
                             ));
                         }
-                        continue;
                     }
-                    // Only the user's answer in this window lets an agent use
-                    // their apps (`screen::access`).
+                    // Only the user's answer, in the window in front, lets an
+                    // agent use their apps (`screen::access`).
                     instance::Incoming::Screen { ask, reply } => {
-                        let answered = handle.update(cx, |_, window, cx| {
-                            crate::features::screen::access::answer(ask, reply.clone(), window, cx)
+                        let answered = cx.update(|cx| {
+                            let target = windows::active(cx)?;
+                            target
+                                .window
+                                .update(cx, |_, window, cx| {
+                                    crate::features::screen::access::answer(
+                                        ask,
+                                        reply.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                })
+                                .ok()
                         });
-                        if answered.is_err() {
+                        if answered.is_none() {
                             let _ = reply.send(gentle_core::screen::error(
                                 "not_allowed",
                                 "the polymate window is closed",
                             ));
                         }
-                        continue;
                     }
-                };
-                // An agent's `gentle-device` doesn't pull the window forward.
-                let activate = request.device.is_none();
-                let _ = handle.update(cx, |_, window, cx| {
-                    if activate {
-                        window.activate_window();
-                    }
-                    let _ = workspace.update(cx, |w, cx| w.open_request(request, window, cx));
-                });
-                if activate {
-                    cx.update(|cx| cx.activate(true));
                 }
             }
         })
         .detach();
         cx.activate(true);
     });
+}
+
+/// What a launch asks the window holding its folder to show.
+#[derive(Clone, Default)]
+struct Launch {
+    folder: Option<PathBuf>,
+    prompt: Option<String>,
+    url: Option<String>,
+}
+
+/// Open a window around a workspace restored from `saved` (its share of
+/// `workspaces.json`), showing `launch`; `key_messages` (the keymap's
+/// problems) pop up in it. Each new window is placed a step down and right
+/// of the one before, so it doesn't hide it exactly.
+fn open_window(
+    saved: workspaces::SavedState,
+    launch: Launch,
+    key_messages: Vec<String>,
+    cx: &mut App,
+) -> Option<AnyWindowHandle> {
+    let step = px(28. * (windows::count(cx) % 8) as f32);
+    let mut bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+    bounds.origin += point(step, step);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(720.), px(480.))),
+        window_background: crate::shared::themes::window_background(),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Polymate".into()),
+            appears_transparent: true,
+            // Centered in the 36 px title bar (workspace.rs).
+            traffic_light_position: Some(point(px(14.), px(11.))),
+        }),
+        app_id: Some("dev.floatbatti.polymate".into()),
+        #[cfg(target_os = "linux")]
+        icon: crate::platform::icons::window_icon(),
+        ..TitleBar::window_options()
+    };
+    let Launch {
+        folder,
+        prompt,
+        url,
+    } = launch;
+    // The window's root view is the backdrop's shell around the
+    // workspace, so a moving scene redraws the shell, not the workspace.
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+        let workspace = cx.new(|cx| Workspace::new(saved, folder, prompt, url, window, cx));
+        integration::attach_sidebar(&workspace, window, cx);
+        // The pop-up needs the window's root, which `open_window` adds
+        // once this closure returns.
+        if !key_messages.is_empty() {
+            workspace.update(cx, |_, cx| {
+                cx.defer_in(window, move |w, window, cx| {
+                    w.report_keymap(&key_messages, window, cx)
+                })
+            });
+        }
+        // Closing the last window quits, and closing any asks first when
+        // work would stop.
+        let closing = workspace.downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            closing
+                .update(cx, |w, cx| w.may_close(window, cx))
+                .unwrap_or(true)
+        });
+        // The scene reads the shown tab's conversation.
+        let shown = workspace.clone();
+        cx.new(|_| {
+            crate::shared::backdrop::Shell::new(workspace, move |cx| shown.read(cx).scene_app(cx))
+        })
+    });
+    match opened {
+        Ok((handle, _)) => Some(handle),
+        Err(err) => {
+            eprintln!("polymate: could not open a window: {err}");
+            None
+        }
+    }
 }
 
 /// The interface size one step from the current one, in every window.
@@ -603,6 +736,7 @@ crate::app::shortcuts::define_shortcuts! {
     // `command(mac, other)`: a ⌘ chord, spelled with Ctrl off macOS, where
     // on Linux Configuration › Keyboard › Command key can move it to Super
     // (`gentle_core::command_key`). Other keys are the same with either.
+    ("Workspaces & tabs", "New window", command("cmd-shift-n", "ctrl-shift-n"), NewWindow, None),
     ("Workspaces & tabs", "New agent tab", command("cmd-t", "ctrl-t"), NewTab, None),
     ("Workspaces & tabs", "Toggle floating terminal", "ctrl-`", workspace::ToggleFloatingTerminal, None),
     ("Workspaces & tabs", "New terminal tab", command("cmd-shift-t", "ctrl-shift-t"), NewTerminalTab, None),
@@ -717,6 +851,8 @@ fn set_menus(cx: &mut App) {
     let menu = Menu {
         name: "Polymate".into(),
         items: vec![
+            MenuItem::action(language::text(cx, "menu.new_window"), NewWindow),
+            MenuItem::separator(),
             MenuItem::action(language::text(cx, "menu.new_tab"), NewTab),
             MenuItem::action(language::text(cx, "menu.new_terminal_tab"), NewTerminalTab),
             MenuItem::action(language::text(cx, "menu.new_canvas_tab"), NewCanvasTab),
@@ -1626,6 +1762,44 @@ mod tests {
                 "{keys}"
             );
             assert_eq!(resolve(cx, keys, &elsewhere), [action], "{keys}");
+        }
+    }
+
+    /// ⌘⇧N (Ctrl+Shift+N elsewhere) opens a new window from anywhere: the
+    /// workspace, a terminal, an agent's composer.
+    #[gpui::test]
+    fn new_window_has_its_shortcut_everywhere(cx: &mut gpui_kit::TestAppContext) {
+        use gpui::{KeyContext, Keystroke};
+        use gpui_kit::Action as _;
+
+        cx.update(gpui_kit::init);
+        cx.update(|cx| bind_keys_from(keymap::Keymap::default(), cx));
+        let keys = if cfg!(target_os = "macos") {
+            "cmd-shift-n"
+        } else {
+            "ctrl-shift-n"
+        };
+        let workspace = KeyContext::parse("GentleWorkspace").unwrap();
+        let stacks = [
+            vec![workspace.clone()],
+            vec![workspace.clone(), KeyContext::parse("Terminal").unwrap()],
+            vec![
+                workspace,
+                KeyContext::parse(crate::features::session::CONTEXT).unwrap(),
+                KeyContext::parse("Input").unwrap(),
+            ],
+        ];
+        for stack in &stacks {
+            let route = cx.update(|cx| {
+                cx.key_bindings()
+                    .borrow()
+                    .bindings_for_input(&[Keystroke::parse(keys).unwrap()], stack)
+                    .0
+                    .iter()
+                    .map(|b| b.action().name().to_string())
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(route, [super::NewWindow.name()], "{stack:?}");
         }
     }
 

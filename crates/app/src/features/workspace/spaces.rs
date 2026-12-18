@@ -50,11 +50,35 @@ impl Workspace {
         true
     }
 
-    pub(super) fn push_space(&mut self, name: Option<String>, root: PathBuf) -> usize {
+    pub(super) fn push_space(
+        &mut self,
+        name: Option<String>,
+        root: PathBuf,
+        cx: &Context<Self>,
+    ) -> usize {
         let base = name.unwrap_or_else(|| ui::split_path(&root).1);
-        let name = workspaces::unique_name(self.spaces.iter().map(|s| s.name.as_str()), &base);
+        let name = self.unique_name(None, &base, cx);
         self.spaces.push(Space::new(name, root));
         self.spaces.len() - 1
+    }
+
+    /// `base`, or with a number when a workspace of any window (but this
+    /// window's `except`) has that name already: a name is unique in the
+    /// whole app, so a command naming a workspace finds that one.
+    pub(super) fn unique_name(
+        &self,
+        except: Option<usize>,
+        base: &str,
+        cx: &Context<Self>,
+    ) -> String {
+        let elsewhere = crate::features::windows::names_elsewhere(cx.entity_id(), cx);
+        let here = self
+            .spaces
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| Some(*i) != except)
+            .map(|(_, s)| s.name.as_str());
+        workspaces::unique_name(here.chain(elsewhere.iter().map(String::as_str)), base)
     }
 
     /// What a launch shows once the saved workspaces are restored: the one
@@ -73,7 +97,7 @@ impl Workspace {
         let target = match folder {
             Some(folder) => match self.spaces.iter().position(|s| s.root == folder) {
                 Some(index) => index,
-                None => self.push_space(None, folder),
+                None => self.push_space(None, folder, cx),
             },
             None if self.spaces.is_empty() => {
                 match prompt {
@@ -89,7 +113,7 @@ impl Workspace {
         };
         self.current = target;
         // The shown workspace wins a shared folder: before any tab starts.
-        self.rebind();
+        self.rebind(cx);
         if let Some(prompt) = prompt {
             let root = self.spaces[target].root.clone();
             self.open_tab(PaneKind::Agent, root, Some(prompt), None, window, cx);
@@ -98,32 +122,37 @@ impl Workspace {
             self.activate(active, window, cx);
         }
         self.spaces[target].last_active = workspaces::now();
-        self.remember_folder(self.spaces[target].root.clone());
+        self.remember_folder(self.spaces[target].root.clone(), cx);
     }
 
     /// `root` was opened or closed as a workspace: it heads the recent
-    /// folders (saved with the workspaces).
-    fn remember_folder(&mut self, root: PathBuf) {
+    /// folders (saved with the workspaces), which every window shares.
+    fn remember_folder(&mut self, root: PathBuf, cx: &mut App) {
+        if let Some(shared) = crate::features::windows::recent_folders(cx) {
+            self.recent_folders = shared;
+        }
         gentle_core::workspaces::remember_folder(
             &mut self.recent_folders,
             workspaces::root_key(root),
         );
+        crate::features::windows::set_recent_folders(self.recent_folders.clone(), cx);
     }
 
-    /// The recent folders that still exist, most recent first. One gone from
-    /// disk stays remembered (an unplugged drive may come back).
-    pub(super) fn recent_folders(&self) -> Vec<PathBuf> {
-        self.recent_folders
-            .iter()
+    /// The recent folders that still exist, most recent first, as every
+    /// window shares them. One gone from disk stays remembered (an unplugged
+    /// drive may come back).
+    pub(super) fn recent_folders(&self, cx: &App) -> Vec<PathBuf> {
+        crate::features::windows::recent_folders(cx)
+            .unwrap_or_else(|| self.recent_folders.clone())
+            .into_iter()
             .filter(|folder| folder.is_dir())
-            .cloned()
             .collect()
     }
 
     /// [`Self::recent_folders`] without those a workspace is open at: the
     /// palette lists the open workspaces already.
-    pub(super) fn recent_folders_without_workspace(&self) -> Vec<PathBuf> {
-        self.recent_folders()
+    pub(super) fn recent_folders_without_workspace(&self, cx: &App) -> Vec<PathBuf> {
+        self.recent_folders(cx)
             .into_iter()
             .filter(|folder| {
                 workspaces::find_root(self.spaces.iter().map(|s| &s.root), folder).is_none()
@@ -180,7 +209,7 @@ impl Workspace {
         self.current = index;
         // The shown workspace wins a shared folder: before activating starts
         // any of its tabs.
-        self.rebind();
+        self.rebind(cx);
         if !self.spaces[index].tabs.is_empty() {
             let active = self.spaces[index].active;
             self.activate(active, window, cx);
@@ -193,7 +222,7 @@ impl Workspace {
             self.selected_machine = None;
         }
         self.spaces[index].last_active = workspaces::now();
-        self.remember_folder(self.spaces[index].root.clone());
+        self.remember_folder(self.spaces[index].root.clone(), cx);
         if changed {
             cx.emit(WorkspaceEvent::RootChanged(self.spaces[index].root.clone()));
         }
@@ -242,7 +271,7 @@ impl Workspace {
         // switching to it is no change: the Files sidebar, rooted at the
         // launch folder until now, is told here.
         let first = self.spaces.is_empty();
-        let index = self.push_space(name.filter(|n| !n.trim().is_empty()), root);
+        let index = self.push_space(name.filter(|n| !n.trim().is_empty()), root, cx);
         self.switch_workspace(index, window, cx);
         if first {
             cx.emit(WorkspaceEvent::RootChanged(self.spaces[index].root.clone()));
@@ -420,13 +449,7 @@ impl Workspace {
     }
 
     pub(super) fn rename_workspace(&mut self, index: usize, name: String, cx: &mut Context<Self>) {
-        let others = self
-            .spaces
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != index)
-            .map(|(_, s)| s.name.as_str());
-        let name = workspaces::unique_name(others, &name);
+        let name = self.unique_name(Some(index), &name, cx);
         if let Some(space) = self.spaces.get_mut(index) {
             space.name = name;
         }
@@ -492,21 +515,43 @@ impl Workspace {
         if index >= self.spaces.len() || self.spaces.len() < 2 {
             return;
         }
+        self.delete_any_workspace(index, window, cx);
+    }
+
+    /// [`Self::delete_workspace`], also this window's last one: another
+    /// window holds more (`gsd workspace remove`), and this one shows its
+    /// empty state.
+    pub(super) fn delete_any_workspace(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if index >= self.spaces.len() {
+            return;
+        }
+        let root = self.spaces[index].root.clone();
+        self.remove_space(index, window, cx);
+        self.remember_folder(root, cx);
+    }
+
+    /// Take workspace `index` out of this window: its panes close (an agent
+    /// this machine's server runs is left running there, detached, as "Leave
+    /// running in background" leaves it; a tab not built yet never attached;
+    /// dropping any other session drops its PiProcess, which shuts the
+    /// backend down). The shown one gives way to the one used before it; the
+    /// last one leaves the window empty.
+    fn remove_space(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.close_popups(window, cx);
         self.finish_workspace_rename(false, window, cx);
-        if index == self.current {
+        if index == self.current && self.spaces.len() > 1 {
             let next = self.previous_workspace(index).unwrap_or(0);
             self.switch_workspace(next, window, cx);
         }
         let space = self.spaces.remove(index);
-        self.remember_folder(space.root.clone());
         self.forget_closed_in(index);
         for tab in space.tabs {
             for pane in tab.leaves() {
-                // An agent a server runs is left running there, detached,
-                // as "Leave running in background" leaves it; a tab not
-                // built yet never attached. Dropping any other session
-                // drops its PiProcess, which shuts the backend down.
                 if let Some(agent) = self.pane_agent(pane, cx) {
                     agent.update(cx, |agent, _| agent.leave_running());
                 }
@@ -522,8 +567,190 @@ impl Workspace {
                 gentle_core::workspaces::adjust_workspace_index_after_delete(sel.space, index);
             super::tab_panel::remap_selection_space(Some(sel), moved)
         });
+        if self.spaces.is_empty() {
+            // Nothing left to show: the empty window, its keys still in reach.
+            self.current = 0;
+            self.focus_active(window, cx);
+            cx.emit(WorkspaceEvent::RootChanged(self.root()));
+        }
         self.schedule_save(cx);
         cx.notify();
+    }
+
+    /// The workspaces another window handed over (it closed), after this
+    /// window's own, their tabs restored as saved and built when shown. A
+    /// window that had none shows the first of them. A name a workspace of
+    /// any window has already gets a number.
+    pub(crate) fn adopt(
+        &mut self,
+        saved: Vec<SavedWorkspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if saved.is_empty() {
+            return;
+        }
+        let first = self.spaces.len();
+        let mut restored = Vec::new();
+        for workspace in saved {
+            let (mut space, tabs) = Space::from_saved(workspace);
+            space.name = self.unique_name(None, &space.name, cx);
+            self.spaces.push(space);
+            restored.push(tabs);
+        }
+        self.restore_tabs_at(first, restored);
+        if first == 0 {
+            if matches!(self.overlay, Some((Overlay::Explorer(_), _))) {
+                self.close_overlay(window, cx);
+            }
+            self.switch_workspace(0, window, cx);
+            cx.emit(WorkspaceEvent::RootChanged(self.spaces[0].root.clone()));
+        }
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    /// "Open in new window": move workspace `index` to a window of its own,
+    /// asking first when work running in it would stop or something in it
+    /// would be dropped (browser cards, other machines' tabs, hand-offs
+    /// waiting for their answer). The answer moves the workspace it was
+    /// asked about, wherever it is by then, or nothing when it is gone.
+    pub(super) fn confirm_open_in_new_window(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(running) = self.space_running_work(index, cx) else {
+            return;
+        };
+        let dropped = self.dropped_in(&self.space_panes(index), None, cx);
+        if !running.interrupts() && !dropped.any() {
+            self.open_in_new_window(index, window, cx);
+            return;
+        }
+        let root = self.spaces[index].root.clone();
+        let description = dropped.describe(language::text(cx, "workspace.new_window.restarts"), cx);
+        let this = cx.entity().downgrade();
+        let cancel_label = language::text(cx, "dialog.cancel");
+        window.open_alert_dialog(cx, move |alert, _, cx| {
+            let this = this.clone();
+            let root = root.clone();
+            alert
+                .title(language::text(cx, "workspace.new_window.title"))
+                .description(description.clone())
+                .ok_text(language::text(cx, "workspace.new_window.ok"))
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text(cancel_label.clone())
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.open_root_in_new_window(&root, window, cx)
+                    });
+                    true
+                })
+        });
+    }
+
+    /// The confirmed move: the workspace rooted at `root`, wherever the
+    /// list has it now; nothing when it is gone.
+    pub(super) fn open_root_in_new_window(
+        &mut self,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self.spaces.iter().position(|s| s.root == root) {
+            self.open_in_new_window(index, window, cx);
+        }
+    }
+
+    /// Move workspace `index` to a new window: it leaves this one and opens
+    /// there with its tabs as saved (a window's views can't be shown in
+    /// another, so they open again): agents go on with their conversation,
+    /// agents this machine's server runs keep running and are followed
+    /// again, terminals start a new shell. Another machine's tabs and
+    /// browser cards, never saved, stay behind closed. When the new window
+    /// doesn't open the workspace comes back here, as saved, and a notice
+    /// says so: it is never lost.
+    pub(super) fn open_in_new_window(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if index >= self.spaces.len() {
+            return;
+        }
+        let Some(saved) = self.snapshot(cx).workspaces.into_iter().nth(index) else {
+            return;
+        };
+        self.remove_space(index, window, cx);
+        let state = SavedState {
+            workspaces: vec![saved.clone()],
+            ..SavedState::default()
+        };
+        let here = window.window_handle();
+        let this = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            if crate::features::windows::open(state, cx) {
+                return;
+            }
+            let _ = here.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.adopt(vec![saved], window, cx);
+                    let note = language::text(cx, "workspace.new_window.failed");
+                    window.push_notification(Notification::warning(note), cx);
+                });
+            });
+        });
+    }
+
+    /// Show the workspace rooted at `folder` and run `then` on the
+    /// workspace showing it: in the window that holds it, brought forward,
+    /// else in this one (creating it when new). A workspace lives in one
+    /// window only.
+    pub(super) fn open_folder(
+        &mut self,
+        folder: PathBuf,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = workspaces::root_key(folder);
+        let shown = folder.clone();
+        let then = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.show_folder(shown, window, cx);
+            then(this, window, cx);
+        };
+        if let Some(then) = self.send_to_owner(&folder, then, cx) {
+            then(self, window, cx);
+        }
+    }
+
+    /// When another window holds a workspace rooted at `folder`, bring it
+    /// forward and run `then` there (`None`); otherwise `then` comes back to
+    /// run here.
+    pub(super) fn send_to_owner<F>(
+        &self,
+        folder: &Path,
+        then: F,
+        cx: &mut Context<Self>,
+    ) -> Option<F>
+    where
+        F: FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    {
+        let folder = workspaces::root_key(folder.to_path_buf());
+        if workspaces::find_root(self.spaces.iter().map(|s| &s.root), &folder).is_some() {
+            return Some(then);
+        }
+        let Some(owner) = crate::features::windows::owner_of(&folder, Some(cx.entity_id()), cx)
+        else {
+            return Some(then);
+        };
+        // After this update: the other window can't be entered from inside it.
+        cx.defer(move |cx| crate::features::windows::show(owner, then, cx));
+        None
     }
 
     /// The workspace shown last before `index`: where deleting `index`
@@ -881,14 +1108,14 @@ mod tests {
             ws.delete_workspace(0, window, cx);
             let remembered = vec![a.clone(), c.clone(), b.clone()];
             assert_eq!(ws.snapshot(cx).recent_folders, remembered);
-            assert_eq!(ws.recent_folders(), remembered);
+            assert_eq!(ws.recent_folders(cx), remembered);
             assert_eq!(
-                ws.recent_folders_without_workspace(),
+                ws.recent_folders_without_workspace(cx),
                 std::slice::from_ref(&a)
             );
 
             std::fs::remove_dir(&b).unwrap();
-            assert_eq!(ws.recent_folders(), [a.clone(), c.clone()]);
+            assert_eq!(ws.recent_folders(cx), [a.clone(), c.clone()]);
             assert_eq!(ws.snapshot(cx).recent_folders, remembered);
         });
     }

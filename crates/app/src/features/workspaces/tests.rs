@@ -2,8 +2,8 @@ use std::path::PathBuf;
 
 use super::store::{load_from, save_to};
 use super::{
-    Badge, BadgeColor, BadgeIcon, SavedPane, SavedState, SavedTab, SavedWorkspace, TabLayout,
-    TabStamps, VERSION,
+    Badge, BadgeColor, BadgeIcon, SavedPane, SavedState, SavedTab, SavedWindow, SavedWorkspace,
+    TabLayout, TabStamps, VERSION,
 };
 use crate::shared::pane::{PaneKind, PaneTree, SplitAxis};
 
@@ -109,6 +109,7 @@ fn sample() -> SavedState {
         sidebar_compact: true,
         tabs_sidebar_hidden: true,
         recent_folders: vec![PathBuf::from("/tmp/deleted"), PathBuf::from("/tmp/project")],
+        windows: Vec::new(),
     }
 }
 
@@ -561,4 +562,109 @@ fn tab_stamps_round_trip_and_are_optional() {
     let back: SavedState = serde_json::from_value(json).unwrap();
     assert_eq!(back.workspaces, state.workspaces);
     assert!(back.workspaces[1].tabs[0].stamps.is_unset());
+}
+
+/// `sample()` as two windows: its first workspace in one, its second
+/// (shown) in the other, with the same settings.
+fn two_windows() -> Vec<SavedState> {
+    let all = sample();
+    let mut first = all.settings();
+    first.workspaces = vec![all.workspaces[0].clone()];
+    let mut second = all.settings();
+    second.workspaces = vec![all.workspaces[1].clone()];
+    vec![first, second]
+}
+
+/// A file from before windows (no `windows` key) restores as one window
+/// holding every workspace, the one shown last still shown; one window
+/// saves exactly as before, with no `windows` key.
+#[test]
+fn an_old_file_without_windows_restores_as_one_window() {
+    let state = sample();
+    let json = serde_json::to_value(&state).unwrap();
+    assert!(json.get("windows").is_none(), "{json}");
+    let old: SavedState = serde_json::from_value(json).unwrap();
+    assert_eq!(old.clone().into_windows(), vec![state.clone()]);
+    let joined = SavedState::join(old.into_windows(), &state);
+    assert_eq!(joined, state);
+}
+
+/// Several windows round-trip through the file, each with its workspaces
+/// and the one it showed. `workspaces` keeps every one of them, the first
+/// window's first, and `current` the first window's, so a build without
+/// windows still restores them all in one.
+#[test]
+fn several_windows_round_trip_through_the_file() {
+    let dir = crate::TestDir::new();
+    let path = dir.0.join("workspaces.json");
+    let windows = two_windows();
+    let joined = SavedState::join(windows.clone(), &sample());
+    assert_eq!(joined.workspaces, sample().workspaces);
+    assert_eq!(joined.current, 0);
+    assert_eq!(
+        joined.windows,
+        [
+            SavedWindow {
+                workspaces: vec![0],
+                current: 0
+            },
+            SavedWindow {
+                workspaces: vec![1],
+                current: 0
+            },
+        ]
+    );
+    save_to(&path, &joined).unwrap();
+    let loaded = load_from(&path).unwrap();
+    assert_eq!(loaded.into_windows(), windows);
+    // A build that doesn't know windows reads every workspace.
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    value.as_object_mut().unwrap().remove("windows");
+    let old: SavedState = serde_json::from_value(value).unwrap();
+    assert_eq!(old.workspaces.len(), 2);
+}
+
+/// Joining keeps every window's workspaces, whichever window saves, and
+/// leaves out a window with none (an empty window is not restored).
+#[test]
+fn joining_keeps_every_window_s_workspaces_and_drops_empty_windows() {
+    let mut windows = two_windows();
+    windows.insert(0, sample().settings());
+    let joined = SavedState::join(windows, &sample());
+    assert_eq!(joined.workspaces, sample().workspaces);
+    assert_eq!(joined.windows.len(), 2);
+    let back = joined.into_windows();
+    assert_eq!(back, two_windows());
+    // Only empty windows: one empty window comes back, the explorer's.
+    let empty = SavedState::join(vec![sample().settings(), sample().settings()], &sample());
+    assert!(empty.workspaces.is_empty() && empty.windows.is_empty());
+    let back = empty.into_windows();
+    assert_eq!(back.len(), 1);
+    assert!(back[0].workspaces.is_empty());
+}
+
+/// A workspace no window names (a hand-edited file) goes to the first
+/// window; a position past the list, or named twice, counts once; a
+/// window left with nothing is not restored. Settings go to every window.
+#[test]
+fn a_workspace_no_window_names_goes_to_the_first() {
+    let mut state = sample();
+    state.windows = vec![
+        SavedWindow {
+            workspaces: vec![9],
+            current: 0,
+        },
+        SavedWindow {
+            workspaces: vec![1, 1],
+            current: 1,
+        },
+    ];
+    let back = state.into_windows();
+    assert_eq!(back.len(), 1);
+    let names: Vec<_> = back[0].workspaces.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(names, ["project", "Default"]);
+    assert_eq!(back[0].current, 0);
+    assert_eq!(back[0].recent_folders, sample().recent_folders);
+    assert!(back[0].windows.is_empty());
 }
