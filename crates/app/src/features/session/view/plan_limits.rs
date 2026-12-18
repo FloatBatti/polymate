@@ -47,6 +47,9 @@ pub(super) struct PlanRow {
     /// What the window is and when it resets, for [`PlanWords`] to write.
     pub(super) kind: WindowKind,
     pub(super) resets: Option<ResetClock>,
+    /// Its reset passed since its numbers came (they come with a reply):
+    /// it started over, so it reads as reset at 0%.
+    pub(super) renewed: bool,
 }
 
 /// What the plan-limits chip shows, as plain values so the decision is
@@ -100,6 +103,7 @@ pub(super) struct PlanWords {
     period: String,
     resets_at: String,
     resets_on: String,
+    renewed: String,
     weekdays: [String; 7],
     updated_now: String,
     updated_prefix: String,
@@ -120,6 +124,7 @@ impl PlanWords {
             period: text("session.plan.window.period"),
             resets_at: text("session.plan.resets_at"),
             resets_on: text("session.plan.resets_on"),
+            renewed: text("session.plan.renewed"),
             weekdays: [
                 text("session.plan.weekday.sun"),
                 text("session.plan.weekday.mon"),
@@ -157,6 +162,9 @@ impl PlanWords {
     /// When the row's window resets: "resets at 5:30 p.m.", "resets Sun
     /// 6:00 a.m.", or nothing.
     pub(super) fn reset(&self, row: &PlanRow) -> String {
+        if row.renewed {
+            return self.renewed.clone();
+        }
         match &row.resets {
             None => String::new(),
             Some(ResetClock {
@@ -203,6 +211,20 @@ impl PlanWords {
 /// an honest fallback line. `None` hides the chip: nothing reports plan
 /// usage at all, or the legacy limit chips (visible on the activity line)
 /// are what would feed it, so no percent is duplicated.
+/// `usage` as it stands `now`: a window whose reset passed since its
+/// numbers came has started over, so it holds nothing yet (its reset kept,
+/// for its row to say so).
+fn renewed(mut usage: ProviderUsage, now: i64) -> ProviderUsage {
+    for limit in &mut usage.limits {
+        for window in &mut limit.windows {
+            if window.reset_at.is_some_and(|at| at <= now) {
+                window.used_percent = 0.0;
+            }
+        }
+    }
+    usage
+}
+
 pub(super) fn plan_chip(
     providers: &[RpcProviderUsage],
     legacy_snapshot: bool,
@@ -223,7 +245,7 @@ pub(super) fn plan_chip(
         .collect();
     let usages: Vec<ProviderUsage> = reported
         .iter()
-        .map(|provider| rpc_provider_to_core(provider, now))
+        .map(|provider| renewed(rpc_provider_to_core(provider, now), now))
         .collect();
     let entries = scope_usage(scope, &usages);
     let percent = |value: f64| value.round().clamp(0.0, 100.0) as i64;
@@ -233,6 +255,7 @@ pub(super) fn plan_chip(
         percent: percent(window.used_percent),
         kind: window_kind(window),
         resets: reset_clock(window.reset_at, now, offset_secs),
+        renewed: window.reset_at.is_some_and(|at| at <= now),
     };
     let status_line = |index: usize| match reported[index].status {
         UsageStatus::Ok => PlanStatus::Updated(updated_minutes(usages[index].fetched_at, now)),
@@ -547,7 +570,7 @@ impl SessionView {
     /// report them: on a Claude Code tab, the newest windows Claude Code
     /// reported with a turn of any tab of its profile; otherwise the
     /// session's subscription usage.
-    pub(super) fn plan_providers(&self, cx: &App) -> (Vec<RpcProviderUsage>, bool) {
+    pub(crate) fn plan_providers(&self, cx: &App) -> (Vec<RpcProviderUsage>, bool) {
         if self.claude() {
             let shared = self
                 .claude_plan_profile
@@ -596,6 +619,84 @@ mod tests {
 
     /// The rows and the freshness line read in the interface language:
     /// Spanish here, from the app's own catalog.
+    /// A window whose reset passed since its numbers came (they come with
+    /// a reply, and none came since) has started over: it reads as reset,
+    /// at 0%, and no longer sets the chip's percent; one still running
+    /// keeps its clock.
+    #[test]
+    fn a_window_that_reset_since_its_numbers_came_reads_as_reset() {
+        let catalog = gentle_core::locale::Catalog::builtin();
+        let words = super::PlanWords::read(|key| catalog.text("es", key).to_string());
+        let providers = [provider(
+            "anthropic",
+            UsageStatus::Ok,
+            None,
+            Some(NOW as f64 - 1_080_000.0),
+            vec![limit(
+                "Claude",
+                vec![
+                    window_with(
+                        "5h",
+                        72.0,
+                        18_000.0,
+                        UsageResetAt::At(NOW as f64 - 60_000.0),
+                    ),
+                    window_with(
+                        "week",
+                        90.0,
+                        604_800.0,
+                        UsageResetAt::At(NOW as f64 + 3_600_000.0),
+                    ),
+                ],
+            )],
+        )];
+        let chip = plan_chip(
+            &providers,
+            false,
+            false,
+            &BTreeMap::new(),
+            &["anthropic".into()],
+            0,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(chip.percent, 90);
+        let five = &chip.rows[0];
+        assert_eq!(words.label(five), "Límite de 5 horas");
+        assert_eq!(five.percent, 0);
+        assert_eq!(
+            words.reset(five),
+            "ya se reinició: se actualiza con tu próximo mensaje"
+        );
+        assert_eq!(words.reset(&chip.rows[1]), "se reinicia a las 4:33 a.m.");
+
+        // Above everything else's: a passed reset still yields to the rest.
+        let providers = [provider(
+            "anthropic",
+            UsageStatus::Ok,
+            None,
+            Some(NOW as f64),
+            vec![limit(
+                "Claude",
+                vec![
+                    window_with("5h", 99.0, 18_000.0, UsageResetAt::At(NOW as f64 - 1.0)),
+                    window_with("week", 10.0, 604_800.0, UsageResetAt::Null),
+                ],
+            )],
+        )];
+        let chip = plan_chip(
+            &providers,
+            false,
+            false,
+            &BTreeMap::new(),
+            &["anthropic".into()],
+            0,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(chip.percent, 10);
+    }
+
     #[test]
     fn the_chip_s_rows_read_in_the_interface_language() {
         let catalog = gentle_core::locale::Catalog::builtin();
