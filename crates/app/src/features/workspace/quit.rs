@@ -8,6 +8,10 @@
 //! Quitting from the server's icon (`remote::QuitAll`) stops the server too:
 //! the icon already said which agents stop, so the app asks only about the
 //! rest. A "no" leaves both as they are.
+//!
+//! Whichever way it quits from here, a tab a hand-off opened that still
+//! waits for a new start of its agent first tells the tab it came from why
+//! ([`Workspace::report_hand_offs_on_quit`]).
 
 use crate::features::terminal::TerminalView;
 use gentle_core::quit::Running;
@@ -125,6 +129,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(description) = running.warning() else {
+            self.report_hand_offs_on_quit(cx);
             return true;
         };
         let (ok, variant) = if running.interrupts() {
@@ -151,8 +156,10 @@ impl Workspace {
             return false;
         }
         let cancel_label = language::text(cx, "dialog.cancel");
+        let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let question = cx.global::<Asking>().question.clone();
+            let this = this.clone();
             alert
                 .title(language::text(cx, "workspace.quit.title"))
                 .description(question.description)
@@ -160,7 +167,8 @@ impl Workspace {
                 .ok_variant(question.variant)
                 .cancel_text(cancel_label.clone())
                 .show_cancel(true)
-                .on_ok(|_, _, cx| {
+                .on_ok(move |_, _, cx| {
+                    let _ = this.update(cx, |this, cx| this.report_hand_offs_on_quit(cx));
                     if cx.global::<Asking>().question.all {
                         quit_all(cx)
                     } else {
@@ -171,6 +179,20 @@ impl Workspace {
                 .on_close(|_, _, cx| cx.global_mut::<Asking>().up = false)
         });
         false
+    }
+
+    /// The app quits now: every tab a hand-off opened that still waits for
+    /// a new start of its agent (whose wait would never run out) tells the
+    /// tab it came from why at once, best effort, when a tab still shows
+    /// that one ([`Self::deliver_hand_off`]). A result that has to wait
+    /// there for the agent to be idle is lost with the app.
+    pub(super) fn report_hand_offs_on_quit(&mut self, cx: &mut Context<Self>) {
+        for session in self.sessions() {
+            let report = session.update(cx, |session, cx| session.hand_off_quit_report(cx));
+            if let Some((parent, message)) = report {
+                self.deliver_hand_off(parent, message, cx);
+            }
+        }
     }
 }
 

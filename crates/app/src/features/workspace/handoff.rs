@@ -602,6 +602,44 @@ mod tests {
         });
     }
 
+    /// Quitting while a tab a hand-off opened waits for a new start of its
+    /// agent: the tab it came from, still open, hears why now (here, its
+    /// agent exited), once, instead of never.
+    #[gpui::test]
+    fn quitting_tells_the_original_tab_about_a_waiting_hand_off(cx: &mut TestAppContext) {
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            ws.new_agent_tab_on(pi_rpc::Engine::Gentle, window, cx);
+            let from = ws.focused_pane().unwrap();
+            let session = ws.panes[&from].session.clone().unwrap();
+            let hand_off = SessionEvent::HandOff {
+                engine: pi_rpc::Engine::Claude,
+                prompt: "Review the parser".into(),
+            };
+            ws.on_session_event(from, &session, &hand_off, window, cx);
+            let child_pane = ws.space().unwrap().tabs[1].focused().unwrap();
+            let child = ws.panes[&child_pane].session.clone().unwrap();
+            child.update(cx, |child, cx| child.exit_before_task_for_test(cx));
+            assert!(session.read(cx).hand_off_inbox().is_empty(), "it waits");
+
+            assert!(ws.may_close(window, cx), "nothing running: it quits");
+            let why = crate::shared::language::text(cx, "session.hand_off.ended_exited");
+            let inbox = session.read(cx).hand_off_inbox();
+            assert_eq!(inbox.len(), 1, "{inbox:?}");
+            assert!(inbox[0].contains(&why), "{inbox:?}");
+            assert!(
+                !child
+                    .read(cx)
+                    .agent_hand_off_pending_for(session.entity_id())
+            );
+            assert!(ws.may_close(window, cx));
+            assert_eq!(session.read(cx).hand_off_inbox().len(), 1, "once");
+        });
+    }
+
     /// A tab a hand-off opened stays one across a restart and in its forks:
     /// its saved pane says so (a normal tab's saves nothing), the tab
     /// restored from it never gets the hand-off tool, and neither does a
