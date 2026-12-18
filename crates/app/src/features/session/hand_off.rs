@@ -6,7 +6,9 @@
 //! once this tab's agent is idle. A first turn that ends without one
 //! (stopped, failed, no text), a tab closed before it answered, or an
 //! agent that exited or could not start first, sends why instead
-//! ([`Ending`]), so nobody waits for a result that won't come.
+//! ([`Ending`]), so nobody waits for a result that won't come. An agent
+//! gone before the task even went out leaves the task for a new start
+//! within [`RETRY_WAIT`] first: only one outcome ever goes back.
 //! A result titles nothing.
 //!
 //! One level only: a tab a hand-off opened hands nothing off until its own
@@ -34,6 +36,7 @@ use gentle_core::transcript::{Block, Item};
 use gpui_kit::*;
 
 use super::agent_hand_off::{self, Answer, Request};
+use super::state::BackendStatus;
 use super::{SessionEvent, SessionView};
 use crate::shared::language;
 
@@ -94,6 +97,12 @@ pub(super) struct HandOff {
     /// follows an agent the server already runs without that record (opened
     /// from the session list, or a pane saved before it existed) does not.
     launch_known: bool,
+    /// Its agent stopped, or could not start, before its task went out:
+    /// the wait numbered so, and how it ended. The task waits for a new
+    /// start until that wait runs out ([`RETRY_WAIT`]).
+    waiting: Option<(u64, Ending)>,
+    /// How many such waits began, numbering them.
+    waits: u64,
 }
 
 impl HandOff {
@@ -221,7 +230,29 @@ impl HandOff {
     pub(super) fn settled(&mut self) -> Option<EntityId> {
         self.by_agent = false;
         self.mode = None;
+        self.waiting = None;
         self.reports_to.take()
+    }
+
+    /// Its agent ended (`ending`) before its task went out: a new wait for
+    /// a new start begins, numbered; `None` when it owes no result.
+    pub(super) fn wait_for_start(&mut self, ending: Ending) -> Option<u64> {
+        self.reports_to?;
+        self.waits += 1;
+        self.waiting = Some((self.waits, ending));
+        Some(self.waits)
+    }
+
+    /// Wait `wait` ran out: how its agent had ended, if that wait is still
+    /// the current one; it is over either way.
+    pub(super) fn wait_over(&mut self, wait: u64) -> Option<Ending> {
+        match self.waiting.take() {
+            Some((current, ending)) if current == wait => Some(ending),
+            other => {
+                self.waiting = other;
+                None
+            }
+        }
     }
 
     /// Whether the prompt going out, with `sent` messages of the user's
@@ -383,6 +414,11 @@ pub(super) fn child_mode(
 /// How long a Gentle Shell child's first prompt waits for its parent's
 /// mode before it goes in the mode it has.
 const MODE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long a hand-off's tab whose agent stopped, or could not start,
+/// before its task went out keeps that task for a new start (the automatic
+/// retry, Try again or Restart) before it tells the tab it came from why.
+pub(super) const RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 /// How a hand-off's first turn ended, or why it never did.
 #[derive(Debug, Clone, PartialEq)]
@@ -985,11 +1021,49 @@ impl SessionView {
 
     /// A tab a hand-off opened, still owing its result, sends the session
     /// it came from how it ended (`ending`), once: its first turn settled,
-    /// or its agent exited or could not start first. Its slot under
-    /// `MAX_PENDING` is free afterwards, and a task it had not sent yet
-    /// never runs: it is dropped (Try again starts the tab empty), and the
-    /// tab says so.
+    /// or its agent exited or could not start first.
+    ///
+    /// An agent gone before the task went out leaves the task waiting for a
+    /// new start ([`RETRY_WAIT`]): the automatic retry, Try again or Restart
+    /// runs it, and only that run's outcome goes back. Once the wait runs out
+    /// with the tab still down, why goes back instead.
+    ///
+    /// Its slot under `MAX_PENDING` is free once it sent its result, and a
+    /// task it had not sent yet never runs then: it is dropped (Try again
+    /// starts the tab empty), and the tab says so.
     pub(super) fn hand_off_ended(&mut self, ending: Ending, cx: &mut Context<Self>) {
+        if self.backend.pending_prompt.is_some() {
+            if let Some(wait) = self.hand_off.wait_for_start(ending) {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(RETRY_WAIT).await;
+                    let _ = this.update(cx, |this, cx| this.hand_off_wait_over(wait, cx));
+                })
+                .detach();
+            }
+            return;
+        }
+        self.hand_off_report(ending, cx);
+    }
+
+    /// The wait `wait` for a new start ran out: a tab still down, still
+    /// owing its result, sends why its agent ended. One starting again (or
+    /// up) waits for that run's own outcome instead.
+    fn hand_off_wait_over(&mut self, wait: u64, cx: &mut Context<Self>) {
+        let Some(ending) = self.hand_off.wait_over(wait) else {
+            return;
+        };
+        let down = matches!(
+            self.backend.status,
+            BackendStatus::Exited(_) | BackendStatus::Failed(_) | BackendStatus::FolderMissing
+        );
+        if down {
+            self.hand_off_report(ending, cx);
+        }
+    }
+
+    /// Send the session this tab came from how it ended, once, dropping a
+    /// task it had not sent yet (and saying so here).
+    fn hand_off_report(&mut self, ending: Ending, cx: &mut Context<Self>) {
         let Some(parent) = self.hand_off.settled() else {
             return;
         };
@@ -1973,13 +2047,120 @@ mod tests {
         assert_eq!(step(None, false, false, Some(false)), ModeStep::Done);
     }
 
+    /// A hand-off's tab whose agent exits, or can't start, before its task
+    /// went out keeps the task and still owes its result (its slot stays
+    /// taken) for [`super::RETRY_WAIT`]: started again in that time, by the
+    /// automatic retry (`retry_start`, which counts it as never run), the
+    /// task waits for the new agent, and only the result of its turn goes
+    /// back, once. A retry that fails again waits again.
+    #[gpui::test]
+    fn the_automatic_retry_runs_a_hand_offs_task_and_reports_once(cx: &mut gpui::TestAppContext) {
+        use super::super::state::BackendStatus;
+        use gpui_kit::AppContext as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        cx.executor().allow_parking();
+        let (parent, cx) = cx.add_window_view(|window, cx| {
+            SessionView::new(std::env::temp_dir(), None, window, cx, false)
+        });
+        let sent: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
+        let child = parent.update_in(cx, |_, window, cx| {
+            cx.new(|cx| {
+                let mut child =
+                    SessionView::new(std::env::temp_dir(), Some("task".into()), window, cx, false);
+                // A launcher that isn't there: each start fails at once.
+                let missing = std::env::temp_dir().join("no-such-launcher");
+                child.runs_on = Some(gentle_core::backend::Backend::Command {
+                    prefix: vec![missing.to_string_lossy().into_owned()],
+                });
+                child.backend.started = true;
+                child
+            })
+        });
+        cx.update(|_, cx| {
+            let sent = sent.clone();
+            cx.subscribe(&child, move |_, event: &SessionEvent, _| {
+                if let SessionEvent::HandOffResult { message, .. } = event {
+                    sent.borrow_mut().push(message.clone());
+                }
+            })
+            .detach();
+        });
+        let weak = parent.downgrade();
+        child.update(cx, |child, _| {
+            child.report_hand_off_to(weak, Some("handoff-1-x".into()), None)
+        });
+        let parent_id = parent.entity_id();
+
+        // Its agent exits before the task went out: nothing goes back yet.
+        child.update_in(cx, |child, window, cx| {
+            child.handle_batch([pi_rpc::Incoming::Exited(Some(1))], window, cx);
+        });
+        cx.run_until_parked();
+        assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+        child.read_with(cx, |child, _| {
+            assert_eq!(child.pending_prompt_for_test(), Some("task"), "kept");
+            assert!(child.agent_hand_off_pending_for(parent_id), "still owed");
+            assert!(child.notices_for_test().is_empty());
+        });
+
+        // The automatic retry starts it again, the task still waiting for
+        // the new agent; this start fails too, and it waits again.
+        child.update_in(cx, |child, window, cx| {
+            child.retry_start(window, cx);
+            assert!(matches!(child.backend.status, BackendStatus::Starting));
+            assert_eq!(child.pending_prompt_for_test(), Some("task"));
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            let failed = child.read_with(cx, |child, _| {
+                matches!(child.backend.status, BackendStatus::Failed(_))
+            });
+            if failed {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "it did not fail");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+        child.read_with(cx, |child, _| {
+            assert_eq!(child.pending_prompt_for_test(), Some("task"));
+            assert!(child.agent_hand_off_pending_for(parent_id));
+        });
+
+        // Its next start is up: the task goes out, and its turn's answer is
+        // the one result, even once the waits run out.
+        child.update(cx, |child, cx| {
+            let task = child.backend.pending_prompt.take();
+            assert_eq!(task.as_deref(), Some("task"));
+            child.transcript.items = vec![user("task"), answer(&["All green."])];
+            child.hand_off_settled(false, cx);
+        });
+        cx.executor().advance_clock(super::RETRY_WAIT * 2);
+        cx.run_until_parked();
+        assert_eq!(sent.borrow().len(), 1, "{:?}", sent.borrow());
+        assert!(
+            sent.borrow()[0].contains("All green."),
+            "{:?}",
+            sent.borrow()
+        );
+        assert!(!child.read_with(cx, |child, _| child.agent_hand_off_pending_for(parent_id)));
+    }
+
     /// A hand-off's tab whose agent exits, or can't start, before its
     /// first turn settled tells the tab it came from why, once, and frees
-    /// its slot; one that already answered says nothing more. Having told
-    /// it so, the tab never runs the task (its Try again starts it empty),
-    /// and says so in the tab.
+    /// its slot: at once when its task had gone out, else once
+    /// [`super::RETRY_WAIT`] passed with the tab still down (a tab starting
+    /// again then waits for its own outcome). One that already answered
+    /// says nothing more, and one closed while it waits says it closed.
+    /// Having told it so, the tab never runs the task (its Try again
+    /// starts it empty), and says so in the tab.
     #[gpui::test]
     fn a_hand_off_whose_agent_is_gone_says_so_once(cx: &mut gpui::TestAppContext) {
+        use super::super::state::BackendStatus;
         use gpui_kit::AppContext as _;
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -2015,12 +2196,17 @@ mod tests {
             cx.update(|_, cx| language::text(cx, key))
         };
 
-        // Its agent exits, its first prompt sent or not.
+        // Its agent exits before its task went out: the parent hears why
+        // only once the wait for a new start ran out, the tab still down.
         let exited = child(cx);
         exited.update_in(cx, |child, window, cx| {
             child.handle_batch([pi_rpc::Incoming::Exited(Some(1))], window, cx);
             child.handle_batch([pi_rpc::Incoming::Exited(Some(1))], window, cx);
         });
+        cx.run_until_parked();
+        assert!(sent.borrow().is_empty(), "waits for a new start");
+        assert!(exited.read_with(cx, |child, _| child.agent_hand_off_pending_for(parent_id)));
+        cx.executor().advance_clock(super::RETRY_WAIT);
         cx.run_until_parked();
         assert_eq!(sent.borrow().len(), 1, "once");
         let text = why("session.hand_off.ended_exited", cx);
@@ -2040,6 +2226,9 @@ mod tests {
             child.launch_failed("spawn failed".into(), cx);
         });
         cx.run_until_parked();
+        assert_eq!(sent.borrow().len(), 1, "waits for a new start");
+        cx.executor().advance_clock(super::RETRY_WAIT);
+        cx.run_until_parked();
         assert_eq!(sent.borrow().len(), 2, "once");
         let text = why("session.hand_off.ended_not_started", cx);
         assert!(sent.borrow()[1].contains(&text), "{:?}", sent.borrow()[1]);
@@ -2053,14 +2242,54 @@ mod tests {
             assert_eq!(child.notices_for_test(), vec![dropped.clone()]);
         });
 
+        // Starting again when the wait runs out: its own outcome reports.
+        let starting = child(cx);
+        starting.update(cx, |child, cx| {
+            child.launch_failed("spawn failed".into(), cx);
+            child.backend.status = BackendStatus::Starting;
+        });
+        cx.executor().advance_clock(super::RETRY_WAIT);
+        cx.run_until_parked();
+        assert_eq!(sent.borrow().len(), 2);
+        starting.read_with(cx, |child, _| {
+            assert_eq!(child.pending_prompt_for_test(), Some("task"));
+            assert!(child.agent_hand_off_pending_for(parent_id));
+        });
+
+        // Its agent exits after its task went out: why goes back at once.
+        let running = child(cx);
+        running.update_in(cx, |child, window, cx| {
+            child.backend.pending_prompt = None;
+            child.handle_batch([pi_rpc::Incoming::Exited(Some(1))], window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(sent.borrow().len(), 3, "at once");
+        let text = why("session.hand_off.ended_exited", cx);
+        assert!(sent.borrow()[2].contains(&text), "{:?}", sent.borrow()[2]);
+
+        // Closed while it waits: the parent hears it closed, once.
+        let closed = child(cx);
+        closed.update_in(cx, |child, window, cx| {
+            child.handle_batch([pi_rpc::Incoming::Exited(Some(1))], window, cx);
+            child.close_agent(cx);
+        });
+        cx.executor().advance_clock(super::RETRY_WAIT);
+        cx.run_until_parked();
+        assert_eq!(sent.borrow().len(), 3, "a close goes straight to the tab");
+        let inbox = parent.read_with(cx, |parent, _| parent.hand_off_inbox());
+        let text = why("session.hand_off.ended_closed", cx);
+        assert_eq!(inbox.len(), 1, "{inbox:?}");
+        assert!(inbox[0].contains(&text), "{inbox:?}");
+
         // One that already answered says nothing more when its agent exits.
         let answered = child(cx);
         answered.update_in(cx, |child, window, cx| {
             child.settle_hand_off_for_test();
             child.handle_batch([pi_rpc::Incoming::Exited(Some(0))], window, cx);
         });
+        cx.executor().advance_clock(super::RETRY_WAIT);
         cx.run_until_parked();
-        assert_eq!(sent.borrow().len(), 2);
+        assert_eq!(sent.borrow().len(), 3);
         answered.read_with(cx, |child, _| assert!(child.notices_for_test().is_empty()));
     }
 
