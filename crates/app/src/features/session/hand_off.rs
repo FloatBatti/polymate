@@ -89,6 +89,11 @@ pub(super) struct HandOff {
     /// This tab's agent was launched with the hand-off variables: only then
     /// are its hand-off requests taken (another tool's are refused).
     launched_with_tool: bool,
+    /// The app knows how this tab's agent was launched: it launched it, or
+    /// the pane it was restored from saved that it got the tool. A tab that
+    /// follows an agent the server already runs without that record (opened
+    /// from the session list, or a pane saved before it existed) does not.
+    launch_known: bool,
 }
 
 impl HandOff {
@@ -806,6 +811,7 @@ impl SessionView {
     pub(crate) fn hand_off_launch_env(&mut self, attach: bool, cx: &App) -> Vec<(String, String)> {
         if !attach {
             self.hand_off.launched_with_tool = false;
+            self.hand_off.launch_known = true;
         }
         self.hand_off_env(cx)
     }
@@ -814,6 +820,7 @@ impl SessionView {
     /// (`with_tool`) or not.
     pub(super) fn hand_off_launched(&mut self, with_tool: bool) {
         self.hand_off.launched_with_tool = with_tool;
+        self.hand_off.launch_known = true;
     }
 
     /// Whether this tab's agent was launched with the hand-off variables,
@@ -823,15 +830,19 @@ impl SessionView {
     }
 
     /// A tab restored from its saved pane: whether the agent it follows
-    /// again was launched with the hand-off variables.
+    /// again was launched with the hand-off variables. Saved without them
+    /// is no record either way (panes saved before the record existed read
+    /// the same), until the tab launches its agent itself.
     pub fn restore_hand_off_tool(&mut self, launched: bool) {
         self.hand_off.launched_with_tool = launched;
+        self.hand_off.launch_known = launched;
     }
 
     /// The launch went without the hand-off variables after all (its
     /// server refused them): the tab takes no hand-off request.
     pub(super) fn hand_off_launched_without(&mut self) {
         self.hand_off.launched_with_tool = false;
+        self.hand_off.launch_known = true;
     }
 
     /// `tool_execution_update`: the agent's running hand-off call asks for
@@ -839,7 +850,11 @@ impl SessionView {
     /// ([`Self::agent_hand_off_opened`]) or refuses it
     /// ([`Self::refuse_agent_hand_off`]), and the call hears which. A tab a
     /// hand-off opened, one whose user turned the setting off, or one whose
-    /// agent was not launched with the hand-off tool, refuses at once. A call that gave up waiting has the window close the tab it
+    /// agent was not launched with the hand-off tool, refuses at once; so
+    /// does one that follows an agent it has no launch record of, saying it
+    /// can't tell (`session.hand_off.launch_unknown`): this machine's server
+    /// doesn't list what an agent was launched with. A call that gave up
+    /// waiting has the window close the tab it
     /// opened for it, if any ([`SessionEvent::HandOffCancelled`]). Another
     /// machine's session is that machine's app's to answer.
     pub(super) fn hand_off_tool_asked(&mut self, event: &Value, cx: &mut Context<Self>) {
@@ -861,7 +876,11 @@ impl SessionView {
         } else if !agent_hand_off::setting(cx).enabled {
             Some("session.hand_off.disabled")
         } else if !self.hand_off.launched_with_tool {
-            Some("session.hand_off.not_launched")
+            Some(if self.hand_off.launch_known {
+                "session.hand_off.not_launched"
+            } else {
+                "session.hand_off.launch_unknown"
+            })
         } else {
             None
         };
@@ -1733,6 +1752,77 @@ mod tests {
         assert_eq!(asked.get(), 2);
     }
 
+    /// A tab that follows an agent this machine's server already runs with
+    /// no record of how it was launched (opened from the session list, or
+    /// restored from a pane saved before the record existed) still refuses
+    /// its agent's hand-off requests, saying the app can't tell whether that
+    /// agent got the tool, not that it didn't. A tab whose own launch went
+    /// without the tool still says it was not started with it.
+    #[gpui::test]
+    fn a_tab_with_no_launch_record_refuses_saying_it_cannot_tell(cx: &mut gpui::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            SessionView::new(std::env::temp_dir(), None, window, cx, false)
+        });
+        // Not drawn, so it never starts: only what it was told counts.
+        let served = root.update_in(cx, |_, window, cx| {
+            cx.new(|cx| {
+                SessionView::new_served(std::env::temp_dir(), "served-1".into(), Gentle, window, cx)
+            })
+        });
+        let asked = Rc::new(Cell::new(0));
+        cx.update(|_, cx| {
+            let asked = asked.clone();
+            cx.subscribe(&served, move |_, event: &SessionEvent, _| {
+                if let SessionEvent::AgentHandOff { .. } = event {
+                    asked.set(asked.get() + 1);
+                }
+            })
+            .detach();
+        });
+        let on = Setting {
+            enabled: true,
+            when: None,
+        };
+        let refusal = |key: &'static str, id: &str, cx: &mut gpui_kit::Context<SessionView>| {
+            let reason = language::text(cx, key).replace("{engine}", &engine_name(Claude, cx));
+            agent_hand_off::answer_command(id, &Answer::Refused { reason })
+        };
+        served.update(cx, |view, cx| {
+            agent_hand_off::set_for_test(on, cx);
+            // Opened from the session list: it follows the agent as it runs.
+            view.hand_off_launch_env(true, cx);
+            view.hand_off_tool_asked(&hand_off_asked("c1", "h1"), cx);
+            let unknown = refusal("session.hand_off.launch_unknown", "h1", cx);
+            assert_eq!(view.hand_off_answers_for_test(), vec![unknown]);
+            let shown = language::text(cx, "session.hand_off.launch_unknown")
+                .replace("{engine}", &engine_name(Claude, cx));
+            assert_eq!(view.notices_for_test(), vec![shown], "the user sees it");
+            // A pane saved without the record, followed again: the same.
+            view.restore_hand_off_tool(false);
+            view.hand_off_launch_env(true, cx);
+            view.hand_off_tool_asked(&hand_off_asked("c2", "h2"), cx);
+            let unknown = refusal("session.hand_off.launch_unknown", "h2", cx);
+            assert_eq!(view.hand_off_answers_for_test().last(), Some(&unknown));
+            // Its own launch went without the tool: it says so.
+            view.hand_off_launch_env(false, cx);
+            view.hand_off_launched(false);
+            view.hand_off_tool_asked(&hand_off_asked("c3", "h3"), cx);
+            let without = refusal("session.hand_off.not_launched", "h3", cx);
+            assert_eq!(view.hand_off_answers_for_test().last(), Some(&without));
+            // Followed again after that launch, it still knows.
+            view.hand_off_launch_env(true, cx);
+            view.hand_off_tool_asked(&hand_off_asked("c4", "h4"), cx);
+            let without = refusal("session.hand_off.not_launched", "h4", cx);
+            assert_eq!(view.hand_off_answers_for_test().last(), Some(&without));
+        });
+        assert_eq!(asked.get(), 0, "never taken without the tool");
+    }
+
     /// A hand-off's tab whose first turn ends without an answer (stopped,
     /// failed, or no text) still tells the tab it came from, once, in the
     /// result block, saying why. So does one closed before it answered,
@@ -2296,6 +2386,7 @@ mod tests {
                 "session.hand_off.disabled",
                 "session.hand_off.child_refused",
                 "session.hand_off.not_launched",
+                "session.hand_off.launch_unknown",
             ] {
                 assert!(catalog.text(code, key).contains("{engine}"), "{code} {key}");
             }
