@@ -95,7 +95,8 @@ pub(super) struct HandOff {
     /// The app knows how this tab's agent was launched: it launched it, or
     /// the pane it was restored from saved that it got the tool. A tab that
     /// follows an agent the server already runs without that record (opened
-    /// from the session list, or a pane saved before it existed) does not.
+    /// from the session list, or a pane saved before it existed) does not,
+    /// and goes by what this machine's server lists instead.
     launch_known: bool,
     /// Its agent stopped, or could not start, before its task went out:
     /// the wait numbered so, and how it ended. The task waits for a new
@@ -886,12 +887,13 @@ impl SessionView {
     /// ([`Self::agent_hand_off_opened`]) or refuses it
     /// ([`Self::refuse_agent_hand_off`]), and the call hears which. A tab a
     /// hand-off opened, one whose user turned the setting off, or one whose
-    /// agent was not launched with the hand-off tool, refuses at once; so
-    /// does one that follows an agent it has no launch record of, saying it
-    /// can't tell (`session.hand_off.launch_unknown`): this machine's server
-    /// doesn't list what an agent was launched with. A call that gave up
-    /// waiting has the window close the tab it
-    /// opened for it, if any ([`SessionEvent::HandOffCancelled`]). Another
+    /// agent was not launched with the hand-off tool, refuses at once. One
+    /// that follows an agent it has no launch record of asks this machine's
+    /// server ([`Self::served_with_hand_off_tool`]), and refuses unless it
+    /// lists that session with the tool, saying it can't tell
+    /// (`session.hand_off.launch_unknown`). A call that gave up waiting has
+    /// the window close the tab it opened for it, if any
+    /// ([`SessionEvent::HandOffCancelled`]). Another
     /// machine's session is that machine's app's to answer.
     pub(super) fn hand_off_tool_asked(&mut self, event: &Value, cx: &mut Context<Self>) {
         if self.is_remote() {
@@ -911,7 +913,9 @@ impl SessionView {
             Some("session.hand_off.child_refused")
         } else if !agent_hand_off::setting(cx).enabled {
             Some("session.hand_off.disabled")
-        } else if !self.hand_off.launched_with_tool {
+        } else if !self.hand_off.launched_with_tool
+            && (self.hand_off.launch_known || !self.served_with_hand_off_tool(cx))
+        {
             Some(if self.hand_off.launch_known {
                 "session.hand_off.not_launched"
             } else {
@@ -927,6 +931,24 @@ impl SessionView {
             return;
         }
         cx.emit(SessionEvent::AgentHandOff { engine, task });
+    }
+
+    /// Whether this machine's server lists the session this tab follows as
+    /// launched with the agent's hand-off tool. Only this machine's server
+    /// vouches: the guard protects this machine, and `served` is always one
+    /// of its sessions; another machine's list never counts.
+    fn served_with_hand_off_tool(&self, cx: &App) -> bool {
+        let Some(served) = self.served.as_deref() else {
+            return false;
+        };
+        crate::features::remote::get(cx).is_some_and(|remote| {
+            remote
+                .machines()
+                .iter()
+                .filter(|machine| machine.saved.is_this_machine())
+                .flat_map(|machine| &machine.sessions)
+                .any(|session| session.id == served && session.hand_off)
+        })
     }
 
     /// The window opened the tab, titled `tab` for now, that this tab's
@@ -1895,6 +1917,131 @@ mod tests {
             assert_eq!(view.hand_off_answers_for_test().last(), Some(&without));
         });
         assert_eq!(asked.get(), 0, "never taken without the tool");
+    }
+
+    /// A tab that follows a session of this machine's server with no launch
+    /// record of its own takes its agent's hand-off requests when that
+    /// server lists the session as launched with the hand-off tool. One the
+    /// server lists without it (a server older than the flag lists none) is
+    /// refused saying the app can't tell, and so is one only another
+    /// machine's server lists with the tool. A tab whose own launch went
+    /// without the tool goes by that, whatever the list says.
+    #[gpui::test]
+    fn a_followed_session_hands_off_only_if_this_machines_server_lists_the_tool(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::features::remote::{self, SavedMachine};
+        use gentle_core::remote_machines::SshAddress;
+        use gpui_kit::AppContext as _;
+        use pi_rpc::remote::relay::SessionInfo;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            SessionView::new(std::env::temp_dir(), None, window, cx, false)
+        });
+        let scratch = std::env::temp_dir().join(format!(
+            "gentle-hand-off-served-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let mut peers = Vec::new();
+        let mut connection = |name: &str| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let ours = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            peers.push(listener.accept().unwrap().0);
+            pi_rpc::remote::Connection::plain(pi_rpc::remote::Stream::Tcp(ours), name.into())
+                .unwrap()
+        };
+        let (here, far) = (connection("this machine"), connection("far"));
+        cx.update(|_, cx| {
+            remote::load(
+                Some(scratch.join("settings.json")),
+                Some(scratch.join("remote")),
+                false,
+                cx,
+            );
+            let with_tool = SessionInfo {
+                hand_off: true,
+                ..SessionInfo::named("with-tool", "with-tool")
+            };
+            let older = SessionInfo::named("older", "older");
+            remote::serve_this_machine(here, vec![with_tool, older], cx);
+            let saved = SavedMachine::over_ssh(&SshAddress::parse("me@far").unwrap());
+            let far_tool = SessionInfo {
+                hand_off: true,
+                ..SessionInfo::named("far-tool", "far-tool")
+            };
+            let hello = json!({"type": "hello", "version": 1});
+            remote::serve_machine(saved, far, &hello, vec![far_tool], cx);
+            agent_hand_off::set_for_test(
+                Setting {
+                    enabled: true,
+                    when: None,
+                },
+                cx,
+            );
+        });
+        let asked = Rc::new(Cell::new(0));
+        let tab = |served: &str, cx: &mut gpui::VisualTestContext| {
+            let tab = root.update_in(cx, |_, window, cx| {
+                cx.new(|cx| {
+                    SessionView::new_served(std::env::temp_dir(), served.into(), Gentle, window, cx)
+                })
+            });
+            let asked = asked.clone();
+            cx.update(|_, cx| {
+                cx.subscribe(&tab, move |_, event: &SessionEvent, _| {
+                    if let SessionEvent::AgentHandOff { .. } = event {
+                        asked.set(asked.get() + 1);
+                    }
+                })
+                .detach();
+            });
+            // It follows the agent as the server runs it.
+            tab.update(cx, |view, cx| {
+                view.hand_off_launch_env(true, cx);
+            });
+            tab
+        };
+        let refusal = |key: &'static str, id: &str, cx: &mut gpui_kit::Context<SessionView>| {
+            let reason = language::text(cx, key).replace("{engine}", &engine_name(Claude, cx));
+            agent_hand_off::answer_command(id, &Answer::Refused { reason })
+        };
+
+        let with_tool = tab("with-tool", cx);
+        with_tool.update(cx, |view, cx| {
+            view.hand_off_tool_asked(&hand_off_asked("c1", "h1"), cx);
+            assert!(view.hand_off_answers_for_test().is_empty(), "taken");
+        });
+        assert_eq!(asked.get(), 1, "this machine's server vouches for it");
+
+        let older = tab("older", cx);
+        older.update(cx, |view, cx| {
+            view.hand_off_tool_asked(&hand_off_asked("c2", "h2"), cx);
+            let unknown = refusal("session.hand_off.launch_unknown", "h2", cx);
+            assert_eq!(view.hand_off_answers_for_test(), vec![unknown]);
+        });
+
+        let far_tool = tab("far-tool", cx);
+        far_tool.update(cx, |view, cx| {
+            view.hand_off_tool_asked(&hand_off_asked("c3", "h3"), cx);
+            let unknown = refusal("session.hand_off.launch_unknown", "h3", cx);
+            assert_eq!(view.hand_off_answers_for_test(), vec![unknown]);
+        });
+
+        // Launched again by the tab itself, without the tool: it knows.
+        with_tool.update(cx, |view, cx| {
+            view.hand_off_launch_env(false, cx);
+            view.hand_off_launched(false);
+            view.hand_off_tool_asked(&hand_off_asked("c4", "h4"), cx);
+            let without = refusal("session.hand_off.not_launched", "h4", cx);
+            assert_eq!(view.hand_off_answers_for_test(), vec![without]);
+        });
+        assert_eq!(asked.get(), 1, "nothing else taken");
+        drop(peers);
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     /// A hand-off's tab whose first turn ends without an answer (stopped,
