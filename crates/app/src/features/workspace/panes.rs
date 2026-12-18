@@ -1135,9 +1135,34 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(pane) = self.new_pane(kind, target, prompt, resume, window, cx) else {
+        let engine = self.next_engine;
+        let first = self.spaces.is_empty();
+        let Some(pane) = self.new_pane(
+            kind,
+            target.clone(),
+            prompt.clone(),
+            resume.clone(),
+            window,
+            cx,
+        ) else {
             return;
         };
+        // With no workspace here the pane's folder becomes one: when another
+        // window holds that folder the tab opens there instead (a workspace
+        // lives in one window), and this pane, not started yet, goes.
+        if first && let Some(folder) = self.panes.get(&pane).map(|p| self.pane_cwd(p, cx)) {
+            let shown = folder.clone();
+            let there = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                this.show_folder(shown, window, cx);
+                this.next_engine = engine;
+                this.open_tab(kind, target, prompt, resume, window, cx);
+                this.next_engine = None;
+            };
+            if self.send_to_owner(&folder, there, cx).is_none() {
+                self.drop_pane(pane, cx);
+                return;
+            }
+        }
         self.push_pane_tab(pane, window, cx);
     }
 

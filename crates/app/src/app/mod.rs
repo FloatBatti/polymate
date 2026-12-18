@@ -328,7 +328,7 @@ pub fn run(
                     // An agent driving a page doesn't pull the window forward.
                     instance::Incoming::Browser { op, reply } => {
                         let answered = cx.update(|cx| {
-                            let target = windows::active(cx)?;
+                            let target = windows::target_for_browser(&op, cx)?;
                             let answered = target.window.update(cx, |_, window, cx| {
                                 target.workspace.update(cx, |w, cx| {
                                     w.browser_request(op, reply.clone(), window, cx)

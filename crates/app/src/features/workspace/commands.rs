@@ -59,7 +59,7 @@ impl Workspace {
                 format!("Opened tab in '{}'", self.spaces[self.current].name)
             }
             Command::Create { name, root } => {
-                self.check_workspace_name(&name, None)?;
+                self.check_workspace_name(&name, None, cx)?;
                 let root = command_root(root)?;
                 self.create_workspace(Some(name.clone()), root, window, cx);
                 window.activate_window();
@@ -73,7 +73,7 @@ impl Workspace {
             }
             Command::Rename { name, new_name } => {
                 let index = self.workspace_index(&name)?;
-                self.check_workspace_name(&new_name, Some(index))?;
+                self.check_workspace_name(&new_name, Some(index), cx)?;
                 self.rename_workspace(index, new_name.clone(), cx);
                 format!("Renamed workspace '{name}' to '{new_name}'")
             }
@@ -95,11 +95,14 @@ impl Workspace {
                         "Removal closes tabs and stops agents; use --force to confirm".into(),
                     );
                 }
-                if self.spaces.len() < 2 {
+                // The app's last one, counting every window's: a window
+                // whose last one goes shows its empty state.
+                let elsewhere = crate::features::windows::names_elsewhere(cx.entity_id(), cx);
+                if self.spaces.len() + elsewhere.len() < 2 {
                     return Err("Cannot remove the last workspace".into());
                 }
                 let index = self.workspace_index(&name)?;
-                self.delete_workspace(index, window, cx);
+                self.delete_any_workspace(index, window, cx);
                 format!("Removed workspace '{name}' (files and conversations kept)")
             }
             Command::List => return protocol::select(self.all_workspace_infos(cx), false),
@@ -151,18 +154,29 @@ impl Workspace {
             .ok_or_else(|| format!("Workspace '{name}' not found"))
     }
 
-    fn check_workspace_name(&self, name: &str, except: Option<usize>) -> Result<(), String> {
+    /// Whether `name` may name a workspace (this window's `except` being
+    /// renamed): a name is unique across every window.
+    fn check_workspace_name(
+        &self,
+        name: &str,
+        except: Option<usize>,
+        cx: &Context<Self>,
+    ) -> Result<(), String> {
         if !protocol::valid_name(name) {
             return Err(
                 "Workspace name must be non-empty, trimmed and contain no control characters"
                     .into(),
             );
         }
+        let elsewhere = crate::features::windows::names_elsewhere(cx.entity_id(), cx);
         if self
             .spaces
             .iter()
             .enumerate()
             .any(|(index, space)| Some(index) != except && space.name.eq_ignore_ascii_case(name))
+            || elsewhere
+                .iter()
+                .any(|other| other.eq_ignore_ascii_case(name))
         {
             return Err(format!("Workspace '{name}' already exists"));
         }

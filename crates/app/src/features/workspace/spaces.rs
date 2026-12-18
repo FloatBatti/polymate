@@ -50,11 +50,35 @@ impl Workspace {
         true
     }
 
-    pub(super) fn push_space(&mut self, name: Option<String>, root: PathBuf) -> usize {
+    pub(super) fn push_space(
+        &mut self,
+        name: Option<String>,
+        root: PathBuf,
+        cx: &Context<Self>,
+    ) -> usize {
         let base = name.unwrap_or_else(|| ui::split_path(&root).1);
-        let name = workspaces::unique_name(self.spaces.iter().map(|s| s.name.as_str()), &base);
+        let name = self.unique_name(None, &base, cx);
         self.spaces.push(Space::new(name, root));
         self.spaces.len() - 1
+    }
+
+    /// `base`, or with a number when a workspace of any window (but this
+    /// window's `except`) has that name already: a name is unique in the
+    /// whole app, so a command naming a workspace finds that one.
+    pub(super) fn unique_name(
+        &self,
+        except: Option<usize>,
+        base: &str,
+        cx: &Context<Self>,
+    ) -> String {
+        let elsewhere = crate::features::windows::names_elsewhere(cx.entity_id(), cx);
+        let here = self
+            .spaces
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| Some(*i) != except)
+            .map(|(_, s)| s.name.as_str());
+        workspaces::unique_name(here.chain(elsewhere.iter().map(String::as_str)), base)
     }
 
     /// What a launch shows once the saved workspaces are restored: the one
@@ -73,7 +97,7 @@ impl Workspace {
         let target = match folder {
             Some(folder) => match self.spaces.iter().position(|s| s.root == folder) {
                 Some(index) => index,
-                None => self.push_space(None, folder),
+                None => self.push_space(None, folder, cx),
             },
             None if self.spaces.is_empty() => {
                 match prompt {
@@ -247,7 +271,7 @@ impl Workspace {
         // switching to it is no change: the Files sidebar, rooted at the
         // launch folder until now, is told here.
         let first = self.spaces.is_empty();
-        let index = self.push_space(name.filter(|n| !n.trim().is_empty()), root);
+        let index = self.push_space(name.filter(|n| !n.trim().is_empty()), root, cx);
         self.switch_workspace(index, window, cx);
         if first {
             cx.emit(WorkspaceEvent::RootChanged(self.spaces[index].root.clone()));
@@ -425,13 +449,7 @@ impl Workspace {
     }
 
     pub(super) fn rename_workspace(&mut self, index: usize, name: String, cx: &mut Context<Self>) {
-        let others = self
-            .spaces
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != index)
-            .map(|(_, s)| s.name.as_str());
-        let name = workspaces::unique_name(others, &name);
+        let name = self.unique_name(Some(index), &name, cx);
         if let Some(space) = self.spaces.get_mut(index) {
             space.name = name;
         }
@@ -497,6 +515,21 @@ impl Workspace {
         if index >= self.spaces.len() || self.spaces.len() < 2 {
             return;
         }
+        self.delete_any_workspace(index, window, cx);
+    }
+
+    /// [`Self::delete_workspace`], also this window's last one: another
+    /// window holds more (`gsd workspace remove`), and this one shows its
+    /// empty state.
+    pub(super) fn delete_any_workspace(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if index >= self.spaces.len() {
+            return;
+        }
         let root = self.spaces[index].root.clone();
         self.remove_space(index, window, cx);
         self.remember_folder(root, cx);
@@ -546,8 +579,8 @@ impl Workspace {
 
     /// The workspaces another window handed over (it closed), after this
     /// window's own, their tabs restored as saved and built when shown. A
-    /// window that had none shows the first of them. A name this window
-    /// uses already gets a number.
+    /// window that had none shows the first of them. A name a workspace of
+    /// any window has already gets a number.
     pub(crate) fn adopt(
         &mut self,
         saved: Vec<SavedWorkspace>,
@@ -561,8 +594,7 @@ impl Workspace {
         let mut restored = Vec::new();
         for workspace in saved {
             let (mut space, tabs) = Space::from_saved(workspace);
-            space.name =
-                workspaces::unique_name(self.spaces.iter().map(|s| s.name.as_str()), &space.name);
+            space.name = self.unique_name(None, &space.name, cx);
             self.spaces.push(space);
             restored.push(tabs);
         }

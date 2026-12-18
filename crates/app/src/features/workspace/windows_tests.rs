@@ -637,3 +637,155 @@ fn one_quit_question_for_every_window(cx: &mut TestAppContext) {
         assert!(window.has_active_dialog(cx))
     });
 }
+
+/// A workspace's name is unique in the whole app: a new one, a rename and
+/// a `gsd workspace` command in one window see the other window's names.
+/// Removing a window's last workspace is fine while another window holds
+/// one; the app's last one stays.
+#[gpui::test]
+fn workspace_names_are_unique_across_windows(cx: &mut TestAppContext) {
+    let _dir = write_to_scratch(cx);
+    let (a_root, b_root, c_root) = (
+        Folder::new("names-a"),
+        Folder::new("names-b"),
+        Folder::new("names-c"),
+    );
+    let a = window(cx, vec![Space::new("proj".into(), a_root.0.clone())]);
+    let b = window(cx, vec![Space::new("other".into(), b_root.0.clone())]);
+    let folder = c_root.0.clone();
+    on(cx, &b, move |ws, window, cx| {
+        ws.create_workspace(Some("proj".into()), folder, window, cx)
+    });
+    assert_eq!(names(cx, &b), ["other", "proj 2"]);
+    on(cx, &b, |ws, _, cx| {
+        ws.rename_workspace(0, "PROJ".into(), cx)
+    });
+    assert_eq!(names(cx, &b)[0], "PROJ 3");
+    let refused = on(cx, &b, |ws, window, cx| {
+        ws.workspace_command(
+            Command::Rename {
+                name: "proj 2".into(),
+                new_name: "proj".into(),
+            },
+            window,
+            cx,
+        )
+    });
+    assert!(refused.is_err(), "{refused:?}");
+    // B's two go; the second is B's last, A still has one.
+    for name in ["proj 2", "PROJ 3"] {
+        let removed = on(cx, &b, |ws, window, cx| {
+            ws.workspace_command(
+                Command::Remove {
+                    name: name.into(),
+                    force: true,
+                },
+                window,
+                cx,
+            )
+        });
+        assert!(removed.is_ok(), "{removed:?}");
+    }
+    assert!(names(cx, &b).is_empty());
+    let last = on(cx, &a, |ws, window, cx| {
+        ws.workspace_command(
+            Command::Remove {
+                name: "proj".into(),
+                force: true,
+            },
+            window,
+            cx,
+        )
+    });
+    assert!(last.is_err(), "the app's last one stays");
+}
+
+/// A new tab in an empty window, on a folder another window holds, opens
+/// in that window: the empty one makes no second workspace for it.
+#[gpui::test]
+fn a_tab_in_an_empty_window_opens_where_its_folder_is(cx: &mut TestAppContext) {
+    let held = Folder::new("empty-tab");
+    let a = window(cx, vec![Space::new("held".into(), held.0.clone())]);
+    let empty = window(cx, Vec::new());
+    let folder = held.0.clone();
+    on(cx, &empty, move |ws, window, cx| {
+        ws.open_tab(PaneKind::Terminal, folder, None, None, window, cx)
+    });
+    cx.run_until_parked();
+    assert!(roots(cx, &empty).is_empty(), "no duplicate here");
+    cx.read(|cx| {
+        assert!(empty.0.read(cx).panes.is_empty());
+        let ws = a.0.read(cx);
+        assert_eq!(ws.spaces.len(), 1);
+        assert_eq!(ws.spaces[0].tabs.len(), 1, "the tab opened there");
+    });
+}
+
+/// A `gentle-browser` operation goes to the window showing the page it
+/// names; one naming no open page goes to the window in front.
+#[gpui::test]
+fn browser_requests_go_to_the_window_showing_their_page(cx: &mut TestAppContext) {
+    let a = window(cx, vec![space_with("A", &[])]);
+    let b = window(cx, vec![space_with("B", &[])]);
+    // A is in front: what B shows still goes to B.
+    on(cx, &a, |_, window, _| window.activate_window());
+    cx.run_until_parked();
+    on(cx, &b, |ws, window, cx| {
+        let (reply, _answer) = std::sync::mpsc::channel();
+        let op = serde_json::json!({"op": "open", "url": "https://example.com/", "name": "docs"});
+        ws.browser_request(op, reply, window, cx);
+    });
+    cx.update(|cx| {
+        let state = serde_json::json!({"op": "state", "tab": "docs"});
+        let target = windows::target_for_browser(&state, cx).map(|t| t.window);
+        assert_eq!(target, Some(b.1));
+        let open = serde_json::json!({"op": "open", "name": "docs"});
+        let target = windows::target_for_browser(&open, cx).map(|t| t.window);
+        assert_eq!(target, Some(b.1));
+        assert_eq!(windows::active(cx).map(|t| t.window), Some(a.1));
+        let unknown = serde_json::json!({"op": "state", "tab": "nowhere"});
+        let target = windows::target_for_browser(&unknown, cx).map(|t| t.window);
+        assert_eq!(target, Some(a.1));
+    });
+}
+
+/// A session of this computer's server a tab of one window follows,
+/// opened from another window, shows that tab there: no second tab
+/// follows it (closing either would end the agent).
+#[gpui::test]
+fn a_session_followed_in_another_window_shows_there(cx: &mut TestAppContext) {
+    use crate::features::remote::{OpenSession, SessionRef};
+    let at = SessionRef {
+        machine: gentle_core::remote_machines::THIS_MACHINE.into(),
+        machine_name: "here".into(),
+        session: "served-1".into(),
+        title: "served".into(),
+    };
+    let a = window(cx, vec![space_with("A", &[])]);
+    let b = window(cx, vec![space_with("B", &[])]);
+    cx.update(|cx| {
+        cx.set_global(crate::features::session::InertTestBackend(
+            Default::default(),
+        ))
+    });
+    let opened = at.clone();
+    on(cx, &a, move |ws, window, cx| {
+        ws.on_open_remote_session(&OpenSession(opened), window, cx)
+    });
+    let follows = |cx: &mut TestAppContext, opened: &Opened| {
+        let at = at.clone();
+        on(cx, opened, move |ws, _, cx| {
+            ws.remote_session_pane(&at.machine, &at.session, cx)
+                .is_some()
+        })
+    };
+    assert!(follows(cx, &a));
+    let opened = at.clone();
+    on(cx, &b, move |ws, window, cx| {
+        ws.on_open_remote_session(&OpenSession(opened), window, cx);
+        assert!(ws.panes.is_empty(), "no second follower");
+    });
+    cx.run_until_parked();
+    assert!(follows(cx, &a));
+    assert!(!follows(cx, &b));
+}

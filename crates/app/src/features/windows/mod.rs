@@ -250,6 +250,57 @@ pub fn owner_of(folder: &Path, except: Option<EntityId>, cx: &App) -> Option<Tar
         .map(|entry| entry.target.clone())
 }
 
+/// The names of the workspaces every window but `except`'s holds: a
+/// workspace's name is unique in the whole app, so a command naming it
+/// finds that one.
+pub fn names_elsewhere(except: EntityId, cx: &App) -> Vec<String> {
+    cx.try_global::<Windows>().map_or_else(Vec::new, |windows| {
+        windows
+            .entries
+            .iter()
+            .filter(|entry| entry.id != except)
+            .flat_map(|entry| entry.spaces.iter().map(|(name, _)| name.clone()))
+            .collect()
+    })
+}
+
+/// The window, other than `except`'s, whose workspace `holds`.
+pub fn find(
+    except: Option<EntityId>,
+    holds: impl Fn(&Workspace, &App) -> bool,
+    cx: &App,
+) -> Option<Target> {
+    let windows = cx.try_global::<Windows>()?;
+    windows
+        .entries
+        .iter()
+        .filter(|entry| Some(entry.id) != except)
+        .find(|entry| {
+            entry
+                .target
+                .workspace
+                .upgrade()
+                .is_some_and(|workspace| holds(workspace.read(cx), cx))
+        })
+        .map(|entry| entry.target.clone())
+}
+
+/// The window a `gentle-browser` operation goes to: the one showing the
+/// page it names (by the name it was opened with; a page's number is the
+/// window's own), else the one in front.
+pub fn target_for_browser(op: &serde_json::Value, cx: &App) -> Option<Target> {
+    use gentle_core::browser::Op;
+    let named = serde_json::from_value::<Op>(op.clone())
+        .ok()
+        .and_then(|op| match op {
+            Op::Open { name, .. } => name,
+            other => other.tab().map(str::to_string),
+        });
+    named
+        .and_then(|name| find(None, |workspace, cx| workspace.holds_page(&name, cx), cx))
+        .or_else(|| active(cx))
+}
+
 /// The window holding a workspace called `name` (any case).
 pub fn owner_of_name(name: &str, cx: &App) -> Option<Target> {
     let windows = cx.try_global::<Windows>()?;

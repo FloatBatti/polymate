@@ -3004,7 +3004,7 @@ mod tests {
         cx.update(|_, cx| remote::serve_this_machine(here, idle, cx));
         cx.update(|window, cx| {
             workspace.update(cx, |ws, cx| {
-                let index = ws.push_space(Some("other".into()), other.clone());
+                let index = ws.push_space(Some("other".into()), other.clone(), cx);
                 ws.switch_workspace(index, window, cx);
                 ws.on_open_remote_session(&remote::OpenSession(at), window, cx);
                 ws.spaces[index].tabs.push(served_tab(99, "idle", &other));
@@ -3034,7 +3034,7 @@ mod tests {
         std::fs::create_dir_all(&other).unwrap();
         cx.update(|window, cx| {
             workspace.update(cx, |ws, cx| {
-                let index = ws.push_space(Some("other".into()), other.clone());
+                let index = ws.push_space(Some("other".into()), other.clone(), cx);
                 ws.on_open_remote_session(&remote::OpenSession(at.clone()), window, cx);
                 let pane = ws.focused_pane().unwrap();
                 let agent = ws.pane_agent(pane, cx).unwrap();

@@ -672,6 +672,15 @@ impl Workspace {
             .map(|stage| (stage.id, stage.panel.clone()))
     }
 
+    /// Whether a page opened with the name `name` is open in this window:
+    /// `gentle-browser` sends what names it here.
+    pub(crate) fn holds_page(&self, name: &str, cx: &App) -> bool {
+        let name = name.trim();
+        self.stages
+            .iter()
+            .any(|stage| stage.panel.read(cx).name() == Some(name))
+    }
+
     /// What `gentle-browser` calls a page: its name, or its number.
     fn tab_label(&self, id: u64, cx: &App) -> String {
         let Some(index) = self.stages.iter().position(|stage| stage.id == id) else {
