@@ -86,6 +86,12 @@ pub struct MemoryView {
     list_scroll: ScrollHandle,
     detail_scroll: ScrollHandle,
     error: Option<String>,
+    /// The projects Engram holds this folder's memories under, when it
+    /// waits for one to be chosen (This project, [`client::Current::Choose`]).
+    choices: Vec<String>,
+    /// [`client::choose_project`] runs.
+    choosing: bool,
+    _choose: Task<()>,
     /// Why it shows nothing for the focused tab (docked, while that tab
     /// follows another machine's session whose server doesn't read its
     /// Engram): this computer's Engram isn't that machine's.
@@ -143,6 +149,9 @@ impl MemoryView {
             list_scroll: ScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
             error: None,
+            choices: Vec::new(),
+            choosing: false,
+            _choose: Task::ready(()),
             unavailable: None,
             engram: client::base_url(),
             loading: false,
@@ -319,6 +328,37 @@ impl MemoryView {
     }
 
     /// The scope and search from the start: the newest page, or the matches.
+    /// Settle this computer's folder on Engram `project`
+    /// ([`client::choose_project`]), then read This project again: its
+    /// memories now. Another machine's folder is settled there.
+    fn choose_project(&mut self, project: String, cx: &mut Context<Self>) {
+        if self.choosing || self.folder.is_remote() {
+            return;
+        }
+        self.choosing = true;
+        let folder = self.folder.path().to_path_buf();
+        self._choose = cx.spawn(async move |this, cx| {
+            let chosen = cx
+                .background_executor()
+                .spawn(async move { client::choose_project(&folder, &project) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.choosing = false;
+                match chosen {
+                    Ok(()) => {
+                        this.project = None;
+                        this.choices.clear();
+                        this.load_projects(cx);
+                        this.reload(cx);
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.listed = self.query.read(cx).value().to_string();
         self.shown = RECENT_PAGE;
@@ -374,6 +414,7 @@ impl MemoryView {
                 .spawn(async move {
                     // Only "This project" needs the folder's project, so
                     // only it fails when Engram can't say which it is.
+                    let mut choices = Vec::new();
                     let (project, page) = match scope {
                         MemoryScope::AllProjects => {
                             (known, client::load(&folder, None, &query, shown, &reader))
@@ -384,9 +425,19 @@ impl MemoryView {
                         }
                         MemoryScope::ThisProject => {
                             let project = match known {
-                                Some(known) => Ok(Some(known)),
+                                Some(known) => Ok(client::Current::One(known)),
                                 None => client::current_project(&folder, &reader),
                             };
+                            // Several projects hold its memories: none is
+                            // this folder's until one is chosen.
+                            let project = project.map(|current| match current {
+                                client::Current::One(project) => Some(project),
+                                client::Current::None => None,
+                                client::Current::Choose(projects) => {
+                                    choices = projects;
+                                    None
+                                }
+                            });
                             // This computer's Engram failing to name the
                             // project leaves "This project" empty; not
                             // running, or another machine's, says why.
@@ -430,12 +481,13 @@ impl MemoryView {
                         }
                         (items, more, extra_id)
                     });
-                    (project, page)
+                    (project, page, choices)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 this.project = result.0;
+                this.choices = result.2;
                 // The picker's list was asked for before Engram was up.
                 if up && tries > 0 {
                     this.load_projects(cx);

@@ -4,7 +4,7 @@
 //! [`crate::features::remote::Runner::engram`]). Runs on the background
 //! executor.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -47,13 +47,38 @@ pub(super) fn base_url() -> String {
 /// What `folder`'s Engram answers `read`: its JSON, or why not. Another
 /// machine's says which machine it was.
 fn get(folder: &Folder, read: &EngramRead, reader: &Reader) -> Result<Value, String> {
-    let Some(machine) = folder.machine() else {
-        let (status, body) = here(read, reader)?;
-        return answer(status, body, reader);
-    };
-    let answered = machine.engram(read)?;
-    answer(answered.status, answered.body, reader)
-        .map_err(|error| format!("{}: {error}", machine.name()))
+    let (status, body) = asked(folder, read, reader)?;
+    judged(folder, status, body, reader)
+}
+
+/// The status and JSON body `folder`'s Engram answers `read` with (`None`
+/// when the body isn't JSON), or why it couldn't be asked.
+fn asked(
+    folder: &Folder,
+    read: &EngramRead,
+    reader: &Reader,
+) -> Result<(u16, Option<Value>), String> {
+    match folder.machine() {
+        None => here(read, reader),
+        Some(machine) => {
+            let answered = machine.engram(read)?;
+            Ok((answered.status, answered.body))
+        }
+    }
+}
+
+/// [`answer`], with another machine's error naming that machine.
+fn judged(
+    folder: &Folder,
+    status: u16,
+    body: Option<Value>,
+    reader: &Reader,
+) -> Result<Value, String> {
+    let judged = answer(status, body, reader);
+    match folder.machine() {
+        None => judged,
+        Some(machine) => judged.map_err(|error| format!("{}: {error}", machine.name())),
+    }
 }
 
 /// This computer's Engram's status and JSON body for `read` (`None` when
@@ -177,15 +202,118 @@ fn answer(status: u16, body: Option<Value>, reader: &Reader) -> Result<Value, St
     Ok(json)
 }
 
-/// The project Engram assigns to `folder` (`GET /project/current`); `None`
-/// when it assigns none, and why not when it couldn't be asked.
-pub(super) fn current_project(folder: &Folder, reader: &Reader) -> Result<Option<String>, String> {
+/// What Engram says of a folder's project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Current {
+    /// The folder's project.
+    One(String),
+    /// It assigns none.
+    None,
+    /// The folder's memories are under several projects (Engram's
+    /// `available_projects`, as when the git remote names one and earlier
+    /// memories another), and Engram waits for one to be chosen
+    /// ([`choose_project`]).
+    Choose(Vec<String>),
+}
+
+/// The project Engram assigns to `folder` (`GET /project/current`), or the
+/// ones it asks to choose from, and why not when it couldn't be asked.
+pub(super) fn current_project(folder: &Folder, reader: &Reader) -> Result<Current, String> {
     let cwd = folder.to_string_lossy().into_owned();
-    let json = get(folder, &EngramRead::Project { cwd }, reader)?;
+    let (status, body) = asked(folder, &EngramRead::Project { cwd }, reader)?;
+    if let Some(projects) = choices(status, body.as_ref()) {
+        return Ok(Current::Choose(projects));
+    }
+    let json = judged(folder, status, body, reader)?;
     Ok(json["project"]
         .as_str()
         .filter(|p| !p.is_empty())
-        .map(str::to_string))
+        .map_or(Current::None, |p| Current::One(p.to_string())))
+}
+
+/// The projects a refused `/project/current` (`status`, `body`) asks to
+/// choose from: its `available_projects`, when it names any.
+fn choices(status: u16, body: Option<&Value>) -> Option<Vec<String>> {
+    if (200..300).contains(&status) {
+        return None;
+    }
+    let projects: Vec<String> = body?["available_projects"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect();
+    (!projects.is_empty()).then_some(projects)
+}
+
+/// Settle this computer's `folder` on Engram `project`, as Engram asks
+/// when its memories are under several: `engram init <project>` there,
+/// which writes `.engram/config.json` (Engram reads it from then on; the
+/// other projects' memories stay where they are), kept out of git
+/// ([`keep_out_of_git`]).
+pub(super) fn choose_project(folder: &Path, project: &str) -> Result<(), String> {
+    let engram = engram_program().ok_or_else(|| "engram".to_string())?;
+    let output = pi_rpc::command(engram)
+        .arg("init")
+        .arg(project)
+        .current_dir(folder)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr);
+        let said = said.trim();
+        return Err(if said.is_empty() {
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        } else {
+            said.to_string()
+        });
+    }
+    keep_out_of_git(folder);
+    Ok(())
+}
+
+/// Add `.engram/` to the repository's own `info/exclude` (never committed)
+/// when `folder` is in a git repository that doesn't ignore
+/// `.engram/config.json` yet; nothing outside one, or when git can't say.
+fn keep_out_of_git(folder: &Path) {
+    let git = |args: &[&str]| {
+        pi_rpc::command("git")
+            .arg("-C")
+            .arg(folder)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .ok()
+    };
+    // 0: ignored; 1: not ignored; anything else: not a repository.
+    if git(&["check-ignore", "-q", ".engram/config.json"]).and_then(|out| out.status.code())
+        != Some(1)
+    {
+        return;
+    }
+    let Some(out) = git(&["rev-parse", "--git-path", "info/exclude"]) else {
+        return;
+    };
+    if !out.status.success() {
+        return;
+    }
+    let exclude = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let exclude = if exclude.is_absolute() {
+        exclude
+    } else {
+        folder.join(exclude)
+    };
+    let mut text = std::fs::read_to_string(&exclude).unwrap_or_default();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(".engram/\n");
+    if let Some(dir) = exclude.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&exclude, text);
 }
 
 /// The `shown` newest observations for an empty search, else `/search`'s best
@@ -325,6 +453,72 @@ mod tests {
         assert!(super::serve_command("http://127.0.0.1:7437", None).is_none());
     }
 
+    /// A folder whose memories are under several projects: Engram refuses
+    /// to name one and lists them (`available_projects`), which asks to
+    /// choose. Any other refusal, or one naming none, stays an error; an
+    /// answer names the project.
+    #[test]
+    fn engram_listing_several_projects_asks_to_choose() {
+        let conflict = serde_json::json!({
+            "available_projects": ["pixelhero", "proyecthero"],
+            "candidate_project": "proyecthero",
+            "code": "project_transition_conflict",
+            "error": "project resolution failed",
+        });
+        assert_eq!(
+            super::choices(409, Some(&conflict)),
+            Some(vec!["pixelhero".to_string(), "proyecthero".to_string()])
+        );
+        let none = serde_json::json!({"available_projects": null, "error": "no"});
+        assert_eq!(super::choices(409, Some(&none)), None);
+        assert_eq!(super::choices(409, None), None);
+        let empty = serde_json::json!({"available_projects": [], "error": "no"});
+        assert_eq!(super::choices(500, Some(&empty)), None);
+        let answered = serde_json::json!({"available_projects": ["a", "b"], "project": "a"});
+        assert_eq!(super::choices(200, Some(&answered)), None);
+    }
+
+    /// Choosing a project keeps Engram's `.engram/` out of git through the
+    /// repository's own exclude file, once; a folder outside a repository,
+    /// or one that ignores it already, is left as it was.
+    #[test]
+    fn a_chosen_project_stays_out_of_git() {
+        let root = std::env::temp_dir().join(format!("polymate-engram-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        assert!(git(&["init", "-q"]).status.success());
+        let ignored = || {
+            git(&["check-ignore", "-q", ".engram/config.json"])
+                .status
+                .success()
+        };
+        assert!(!ignored());
+
+        super::keep_out_of_git(&repo);
+        assert!(ignored());
+        let exclude = repo.join(".git/info/exclude");
+        let text = std::fs::read_to_string(&exclude).unwrap();
+        super::keep_out_of_git(&repo);
+        assert_eq!(std::fs::read_to_string(&exclude).unwrap(), text, "once");
+        assert_eq!(text.matches(".engram/").count(), 1);
+        assert!(git(&["status", "--porcelain"]).stdout.is_empty());
+
+        let outside = root.join("plain");
+        std::fs::create_dir_all(&outside).unwrap();
+        super::keep_out_of_git(&outside);
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// This computer's Engram is asked at `ENGRAM_URL` (trimmed as the
     /// server trims it), with its token, and never through a proxy the
     /// environment names, which would get the token.
@@ -334,7 +528,7 @@ mod tests {
             let folder = Folder::here(std::env::temp_dir());
             assert_eq!(
                 super::current_project(&folder, &reader()),
-                Ok(Some("shop".to_string()))
+                Ok(super::Current::One("shop".to_string()))
             );
             return;
         }
