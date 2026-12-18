@@ -125,7 +125,8 @@ pub fn grants(cx: &App) -> Vec<Grant> {
 /// Take back every app allowed: input to the user's apps is refused until
 /// they allow one again.
 pub fn stop(cx: &mut App) {
-    // Apps `launch --app` adopted (not started by the command) go too.
+    // Apps an earlier build's `launch --app` adopted (not started by the
+    // command) go too.
     // Tests don't touch the machine's list.
     if !cfg!(test) {
         super::cli::forget_adopted();

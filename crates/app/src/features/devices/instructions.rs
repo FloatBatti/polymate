@@ -37,7 +37,9 @@ instead of claiming the validation passed. The project's own test suites \
 `gentle-screen`: `gentle-screen launch -- <command>` starts it and prints its window, `screenshot \
 --window <id>` shows it to you, `click <id> <x> <y>` (pixels of that screenshot), `type <id> \"text\"`, \
 `key <id> cmd+s`, `scroll <id> 300`, then a screenshot again to check; `quit <pid>` when done. Input \
-reaches apps you launched that way. Run `gentle-screen` alone for every command.
+reaches only the process you launched and its child processes: launch the program's executable itself, \
+not a command that hands it off and exits (`open -a`, `cmd /c start`, a `.bat`). A browser is for \
+screenshots only, even one you launched. Run `gentle-screen` alone for every command.
 - The user's own desktop apps, only when they ask you to do something there: first run \
 `gentle-screen request --window <id> --reason \"<what you'll do>\"`. The user sees a dialog and may say \
 no (\"Agents can use your apps\" must also be on in their Configuration); a no means ask them, not \
@@ -183,6 +185,8 @@ mod tests {
         assert!(text.contains("Stop (Ctrl+Alt+Esc on Windows)"));
         assert!(text.contains("screenshots only") && text.contains("password managers"));
         assert!(text.contains("Never type passwords, card numbers or other secrets"));
+        assert!(text.contains("launch the program's executable itself"));
+        assert!(text.contains("A browser is for screenshots only, even one you launched"));
         // No shouting: each rule carries its reason instead.
         assert!(!text.contains("NEVER") && !text.contains("MUST"));
     }

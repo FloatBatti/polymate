@@ -37,12 +37,12 @@ export default function gentleScreen(pi: ExtensionAPI) {
 		label: "Screen",
 		description:
 			"Launch a desktop app, look at its windows and use it, to check what you built. " +
-			"launch {command: [program, ...args], app?, cwd?, wait?} starts it and answers its first window (app is the exact program name when the command hands off and exits, e.g. ['open', '-a', 'Calculator'] or ['cmd', '/c', 'start', '', 'app.exe'] with app 'Calculator' or 'app'; a program that was already running is the user's, so use request for it; a real browser stays screenshots only). " +
+			"launch {command: [program, ...args], app?, cwd?, wait?} starts it and answers its first window (only the process started and its children are yours: launch the program's executable itself, not a command that hands it off and exits like open -a or cmd /c start; app, its exact name, picks its window when several show; a program that was already running is the user's, so use request for it). " +
 			"windows {app?, pid?} lists windows (frontmost first). screenshot {window | app | pid} shows you a window (or the whole screen with none). " +
 			"click {window, x, y, button?, count?}, type {window, text}, key {window, keys: 'enter', 'cmd+s', 'ctrl+shift+tab'}, scroll {window, dy, x?, y?}: x and y are pixels of that window's screenshot. " +
 			"quit {pid} stops an app you launched. Take a screenshot after each step to check it. " +
 			"Input reaches apps launched with this tool. The user's own apps, only when they ask you to work there: request {window | app | pid, reason} shows them a dialog first; they may say no, or press Stop later (then input is refused: stop and tell them, don't retry). " +
-			"Among the user's apps, browsers, terminals, code editors and console windows are screenshots only (use the browser tool and your own shell); Polymate, password managers, sign-in or permission prompts and system settings are never yours to use. " +
+			"Browsers are screenshots only, even one you launched; among the user's apps so are terminals, code editors and console windows (use the browser tool and your own shell); Polymate, password managers, sign-in or permission prompts and system settings are never yours to use. " +
 			"Never type passwords, card numbers or other secrets: hand that step to the user, since what you type stays in the conversation.",
 		parameters: Type.Object({
 			op: StringEnum(OPS, { description: "What to do" }),

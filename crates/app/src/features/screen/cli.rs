@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use std::collections::HashMap;
 
 use gentle_core::screen::{
-    Ask, NewWindow, Op, Process, Route, Started, Window, built_in, click_lands, error, launched_by,
-    leaves_app, matches, moves_focus, names_program, new_window, ok, parse_args, parse_keys,
-    pastes, pick, piece_moves_focus, route, type_segments, types_text,
+    Ask, NewWindow, Op, Process, Route, Started, Window, click_lands, error, leaves_app, matches,
+    may_drive, moves_focus, names_program, new_window, ok, parse_args, parse_keys, pastes, pick,
+    piece_moves_focus, route, type_segments, types_text,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -142,17 +142,8 @@ fn decide(launched: &Launched, w: &Window) -> Result<(Route, String), Value> {
         .map_or_else(|| w.app.clone(), |p| p.name.clone());
     let path = program.as_ref().map(|p| p.path.as_str());
     let own = super::own_path();
-    let launch = launched.launch_of(w.pid);
-    // A browser `launch` started is driven only when the agent built it in
-    // the folder it launched from.
-    let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
-    let built = launch
-        .and_then(|r| r.folder.as_deref())
-        .zip(path)
-        .is_some_and(|(folder, path)| built_in(path, folder, home.as_deref()));
     route(
-        launch.is_some(),
-        built,
+        launched.allows(w.pid),
         path,
         &name,
         own.as_deref(),
@@ -394,12 +385,6 @@ fn launch(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    // Where an app the agent builds lives (`built_in`).
-    let folder = cwd
-        .as_deref()
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_dir().ok())
-        .map(|dir| super::real(&dir));
     if let Some(cwd) = cwd {
         process.current_dir(cwd);
     }
@@ -410,13 +395,13 @@ fn launch(
     let pid = child.id();
     launched.refresh();
     // A command that exits at once (`cmd /c start`, `open -a`, a `.bat`)
-    // isn't in the table any more: its app is found by `--app` instead.
+    // isn't in the table any more, and what it handed off to is never
+    // taken over.
     if let Some(record) = launched.table.get(&pid).map(|p| started(pid, p))
         && record.at != 0
     {
         launched.records.push(Record {
             started: record,
-            folder: folder.clone(),
             adopted: false,
         });
         launched.save();
@@ -428,11 +413,10 @@ fn launch(
             continue;
         };
         launched.refresh();
-        // The app's first new window: from the process started or a
-        // descendant of it, or (when the command hands off, `open -a`)
-        // from a process whose program is exactly `app` and that started
-        // meanwhile.
+        // The app's first new window from the process started or a
+        // descendant of it (the one `app` names, when several show).
         let mut running = None;
+        let mut first = None;
         let records = launched.started();
         for w in list
             .iter()
@@ -443,21 +427,16 @@ fn launch(
             match new_window(w.pid, named, &records, &before, began, |p| {
                 table.get(&p).copied()
             }) {
-                NewWindow::Launched => {
+                NewWindow::Launched if named => {
                     return Ok(ok(json!({ "pid": pid, "window": describe(w, launched) })));
                 }
-                NewWindow::Adopt(record) => {
-                    launched.records.push(Record {
-                        started: record,
-                        folder: folder.clone(),
-                        adopted: true,
-                    });
-                    launched.save();
-                    return Ok(ok(json!({ "pid": pid, "window": describe(w, launched) })));
-                }
+                NewWindow::Launched => first = first.or(Some(w)),
                 NewWindow::AlreadyRunning => running = running.or(Some(w)),
                 NewWindow::Other => {}
             }
+        }
+        if let Some(w) = first {
+            return Ok(ok(json!({ "pid": pid, "window": describe(w, launched) })));
         }
         if let Some(w) = running {
             return Err(already_running(&w.app, w.pid, Some(w.id)));
@@ -468,11 +447,7 @@ fn launch(
     {
         return Err(already_running(app, w.pid, Some(w.id)));
     }
-    let hint = if app.is_some() {
-        "`--app` takes the program's exact name (its executable without `.exe`, or its `.app`)"
-    } else {
-        "if the command hands its app off and exits (`open -a`, `cmd /c start`, a launcher), pass `--app` with that program's exact name"
-    };
+    let hint = "only the process started and its children are used: if the command hands its app off and exits (`open -a`, `cmd /c start`, a `.bat`), launch the program's executable itself";
     Err(error(
         "timeout",
         format!(
@@ -538,15 +513,12 @@ fn kill(pid: u32) {
 }
 
 /// A process `launch` started, as `<data dir>/screen/launched.json` keeps
-/// it: its pid and start, the folder the launch ran in (where an app the
-/// agent built lives), and whether it was adopted by `--app` rather than
-/// started by the command (Stop forgets those).
+/// it: its pid and start. `adopted` is read from lists of an earlier build
+/// that took over programs a command handed off to; Stop forgets those.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Record {
     #[serde(flatten)]
     started: Started,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    folder: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     adopted: bool,
 }
@@ -602,14 +574,8 @@ impl Launched {
         self.records.iter().map(|r| r.started).collect()
     }
 
-    /// The record that lets input reach `pid`, if any (`launched_by`).
-    fn launch_of(&self, pid: u32) -> Option<&Record> {
-        let found = launched_by(pid, &self.started(), |p| self.table.get(&p).copied())?;
-        self.records.iter().find(|r| r.started == found)
-    }
-
     fn allows(&self, pid: u32) -> bool {
-        self.launch_of(pid).is_some()
+        may_drive(pid, &self.started(), |p| self.table.get(&p).copied())
     }
 }
 
@@ -627,9 +593,9 @@ fn write_records(path: &Path, records: &[Record]) {
     let _ = std::fs::write(path, serde_json::to_string(records).unwrap_or_default());
 }
 
-/// Stop (or turning "Agents can use your apps" off): forget the apps
-/// `launch --app` adopted, which the command didn't start itself; input to
-/// them then needs the user's approval like any of theirs.
+/// Stop (or turning "Agents can use your apps" off): forget apps an earlier
+/// build's `launch --app` adopted, which the command didn't start itself;
+/// input to them then needs the user's approval like any of theirs.
 pub fn forget_adopted() {
     if let Some(path) = Launched::path() {
         forget_adopted_at(&path);
@@ -667,7 +633,6 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let pids: Vec<u32> = kept.iter().map(|r| r.started.pid).collect();
         assert_eq!(pids, [1, 3]);
-        assert_eq!(kept[1].folder.as_deref(), Some("/src/b"));
         assert!(kept.iter().all(|r| !r.adopted));
         // No file: nothing to forget, nothing written.
         std::fs::remove_file(&path).unwrap();

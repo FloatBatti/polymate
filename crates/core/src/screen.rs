@@ -22,8 +22,8 @@ pub enum Op {
         pid: Option<u32>,
     },
     /// Start `command` and wait (up to `wait` seconds, 20 by default) for
-    /// its first window. `app` names the app when the command hands off to
-    /// another process (`open -a Calculator`).
+    /// its first window, from the process started or a child of it. `app`
+    /// (the program's exact name) picks which window when several show.
     Launch {
         command: Vec<String>,
         #[serde(default)]
@@ -116,7 +116,7 @@ impl Op {
             && app.trim().is_empty()
         {
             return Err(
-                "--app names the program the command hands off to (its executable's name); it can't be empty"
+                "--app names the launched program exactly (its executable's name); it can't be empty"
                     .into(),
             );
         }
@@ -239,22 +239,20 @@ pub fn launched_by(
 pub enum NewWindow {
     /// From the process started, or a descendant of it.
     Launched,
-    /// From a process named by `--app` that started during the wait (the
-    /// command handed off to it): recorded as launched.
-    Adopt(Started),
-    /// From a program named by `--app` that was running before: the user's,
-    /// never adopted.
+    /// From the program `--app` names, running from before: the user's.
     AlreadyRunning,
+    /// Anything else, a program the command handed off to included: never
+    /// taken over.
     Other,
 }
 
 /// What a new window of `pid` is to a launch that recorded `launched`;
 /// `named` when its program is exactly the one `--app` names
 /// ([`names_program`]), `before` the processes running when the launch
-/// began at `began` (the process table's clock), `process` the table. A
-/// process is adopted only when it started at or after `began` and wasn't
-/// running before: a hand-off (`open -a`, `cmd /c start`, a launcher that
-/// exits at once) to a program that wasn't open.
+/// began at `began` (the process table's clock), `process` the table.
+/// Only the launched process and its descendants are the launch's; a
+/// program the command handed off to (`open -a`, `cmd /c start`, a `.bat`)
+/// is never taken over.
 pub fn new_window(
     pid: u32,
     named: bool,
@@ -279,7 +277,7 @@ pub fn new_window(
     if before.contains(&here) || here.at < began {
         NewWindow::AlreadyRunning
     } else {
-        NewWindow::Adopt(here)
+        NewWindow::Other
     }
 }
 
@@ -296,21 +294,6 @@ pub fn names_program(app: &str, window_app: &str, path: Option<&str>) -> bool {
     !app.is_empty()
         && (window_app.trim().to_lowercase() == app
             || path.is_some_and(|path| program_names(path).iter().any(|n| n == app)))
-}
-
-/// Whether the executable at `path` sits inside `folder` (the folder a
-/// launch ran in): an app the agent built there. A folder that holds the
-/// user's home (`home`, or a drive's root) holds the user's programs too,
-/// so nothing counts as built in it.
-pub fn built_in(path: &str, folder: &str, home: Option<&str>) -> bool {
-    let (path, folder) = (normal(path), normal(folder));
-    let broad = folder.is_empty()
-        || !folder.contains('/')
-        || home.is_some_and(|home| {
-            let home = normal(home);
-            home == folder || home.starts_with(&format!("{folder}/"))
-        });
-    !broad && path.starts_with(&format!("{folder}/"))
 }
 
 /// The window `windows` names by app (case-insensitive substring of the
@@ -606,9 +589,9 @@ pub fn hosts_many(path: &str) -> bool {
 
 impl Program {
     /// Never driven, not even when `launch` started it: Polymate, the
-    /// system's prompts and consoles, password managers. (Browsers and
-    /// terminals are screenshots only among the user's apps; one an agent
-    /// launched, or built, is its own.)
+    /// system's prompts and consoles, password managers. (Browsers are
+    /// screenshots only however they started; terminals and code editors
+    /// only among the user's apps.)
     pub fn never_driven(self) -> bool {
         matches!(
             self,
@@ -668,22 +651,20 @@ pub enum Route {
 /// Whether input may reach a window of the program at `path` (`None`
 /// when it can't be read) named `name`: an app `launch` started
 /// (`launched`, see [`may_drive`]) unless it is [`Program::never_driven`]
-/// or a browser it didn't build (`built`, see [`built_in`]: a real browser
-/// holds the user's signed-in profile, so it is screenshots only however
-/// it started); one of the user's only when it is on no list and its
+/// or a browser (a browser holds the user's signed-in profile, so it is
+/// screenshots only however it started); one of the user's only when it is on no list and its
 /// window isn't a console (`console`: a command line's window is
 /// screenshots only, like a terminal's), and then only as the running app
 /// answers.
 pub fn route(
     launched: bool,
-    built: bool,
     path: Option<&str>,
     name: &str,
     own: Option<&str>,
     console: bool,
 ) -> Result<Route, String> {
     if let Some(kind) = path.map(|path| program_kind(path, own))
-        && (!launched || kind.never_driven() || (kind == Program::Browser && !built))
+        && (!launched || kind.never_driven() || kind == Program::Browser)
         && let Some(why) = kind.refusal(name)
     {
         return Err(why);
@@ -983,12 +964,12 @@ gentle-screen: launch desktop apps, look at their windows and use them
   gentle-screen request (--window ID | --app NAME | --pid N) [--reason TEXT]
   gentle-screen --json '<op>'
 
-x and y are pixels of that window's screenshot. Input reaches apps `launch`
-started (`--app` names one the command hands off to, never one already
-running), and an app of the user's only after `request` and their Allow
-(never Polymate, password managers, sign-in prompts or system settings;
-the user's browsers, terminals, code editors and console windows only for
-screenshots). Answers {\"ok\": …} or {\"error\": {\"kind\", \"message\"}} (exit 1).";
+x and y are pixels of that window's screenshot. Input reaches the process
+`launch` started and its children (launch a program's executable itself,
+not a command that hands it off and exits), and an app of the user's only
+after `request` and their Allow (never Polymate, password managers,
+sign-in prompts or system settings; browsers always, and the user's
+terminals, code editors and console windows, only for screenshots). Answers {\"ok\": …} or {\"error\": {\"kind\", \"message\"}} (exit 1).";
 
 /// The op in `gentle-screen`'s arguments.
 pub fn parse_args(args: &[String]) -> Result<Op, String> {
@@ -1275,9 +1256,10 @@ mod tests {
     }
 
     #[test]
-    fn launch_adopts_only_processes_it_started() {
+    fn launch_drives_only_the_tree_it_started() {
         // Before the launch: the user's explorer, 40. Launch started 100,
-        // which started 101; 120 showed up during the wait (a hand-off).
+        // which started 101; 120 showed up during the wait (a program the
+        // command handed off to).
         let table = |pid: u32| match pid {
             40 => process(1, 5),
             100 => process(1, 50),
@@ -1289,14 +1271,13 @@ mod tests {
         let launched = [Started { pid: 100, at: 50 }];
         let new = |pid, named| new_window(pid, named, &launched, &before, 50, table);
         assert_eq!(new(101, false), NewWindow::Launched);
-        assert_eq!(
-            new(120, true),
-            NewWindow::Adopt(Started { pid: 120, at: 55 })
-        );
+        // A hand-off to a program started meanwhile, even by its exact
+        // name, is never taken over.
+        assert_eq!(new(120, true), NewWindow::Other);
         assert_eq!(new(120, false), NewWindow::Other);
         // `launch --app explorer -- explorer.exe .`: the user's explorer.
         assert_eq!(new(40, true), NewWindow::AlreadyRunning);
-        // A process whose start can't be read is never adopted.
+        // A process whose start can't be read isn't the launch's.
         assert_eq!(
             new_window(9, true, &launched, &before, 50, |_| process(1, 0)),
             NewWindow::Other
@@ -1304,16 +1285,16 @@ mod tests {
     }
 
     #[test]
-    fn launched_apps_meet_only_the_never_driven_list() {
+    fn launched_terminals_and_editors_stay_drivable() {
         let own = Some("/opt/polymate/polymate");
-        // An app an agent built, named like a terminal or a browser.
+        // An app an agent built, named like a terminal or a code editor.
         for path in [
             "/home/a/src/terminal/target/debug/terminal",
             "/home/a/src/hyper/target/release/hyper",
             "/home/a/src/code/code",
         ] {
             assert_eq!(
-                route(true, false, Some(path), "x", own, false),
+                route(true, Some(path), "x", own, false),
                 Ok(Route::Launched),
                 "{path}"
             );
@@ -1323,78 +1304,39 @@ mod tests {
             "/usr/bin/pinentry-qt",
             r"C:\Windows\System32\mmc.exe",
         ] {
-            assert!(
-                route(true, false, Some(path), "x", own, false).is_err(),
-                "{path}"
-            );
+            assert!(route(true, Some(path), "x", own, false).is_err(), "{path}");
         }
         // The user's: every list.
-        assert!(
-            route(
-                false,
-                false,
-                Some("/usr/bin/firefox"),
-                "firefox",
-                own,
-                false
-            )
-            .is_err()
-        );
-        assert!(route(false, false, Some("/usr/bin/kitty"), "kitty", own, false).is_err());
+        assert!(route(false, Some("/usr/bin/firefox"), "firefox", own, false).is_err());
+        assert!(route(false, Some("/usr/bin/kitty"), "kitty", own, false).is_err());
     }
 
     #[test]
-    fn a_launched_browser_is_screenshots_only_unless_the_agent_built_it() {
+    fn a_browser_is_screenshots_only_however_it_started() {
         let own = None;
         for path in [
             r"C:\Program Files\Google\Chrome\Application\chrome.exe",
             "/usr/bin/firefox",
         ] {
-            let refused = route(true, false, Some(path), "x", own, false).unwrap_err();
+            let refused = route(true, Some(path), "x", own, false).unwrap_err();
             assert!(refused.contains("gentle-browser"), "{refused}");
         }
-        // An app the agent built in its own folder, named like a browser.
-        assert_eq!(
-            route(
-                true,
-                true,
-                Some("/home/a/src/arc/target/debug/arc"),
-                "arc",
-                own,
-                false
-            ),
-            Ok(Route::Launched)
-        );
-        // Built or not, never-driven programs stay refused.
-        assert!(route(true, true, Some("/home/a/src/x/keepassxc"), "x", own, false).is_err());
-        // The user's browser stays refused even if it sits under the folder.
-        assert!(route(false, true, Some("/usr/bin/firefox"), "x", own, false).is_err());
-
-        let home = Some("/home/a");
-        assert!(built_in(
+        // From any folder: its own install folder, or one an agent built in.
+        for path in [
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
             "/home/a/src/arc/target/debug/arc",
-            "/home/a/src/arc",
-            home
-        ));
-        assert!(built_in(
-            r"C:\src\Arc\target\debug\arc.exe",
-            "c:/src/arc/",
-            None
-        ));
-        assert!(!built_in("/home/a/src/arcade/arc", "/home/a/src/arc", home));
-        assert!(!built_in("/usr/bin/firefox", "/home/a/src/arc", home));
-        // A launch from the home folder (or above) builds nothing.
-        assert!(!built_in(
-            "/home/a/.local/share/firefox/firefox",
-            "/home/a",
-            home
-        ));
-        assert!(!built_in("/home/a/x/firefox", "/", home));
-        assert!(!built_in(r"C:\Users\a\x\chrome.exe", r"C:\", None));
+            "/home/a/Downloads/firefox/firefox",
+        ] {
+            assert!(route(true, Some(path), "x", own, false).is_err(), "{path}");
+        }
+        // Never-driven programs stay refused.
+        assert!(route(true, Some("/home/a/src/x/keepassxc"), "x", own, false).is_err());
+        // The user's browser stays refused.
+        assert!(route(false, Some("/usr/bin/firefox"), "x", own, false).is_err());
     }
 
     #[test]
-    fn launch_adopts_a_hand_off_only_by_its_exact_name_and_after_it_began() {
+    fn launch_never_takes_over_a_hand_off_and_names_programs_exactly() {
         assert!(parse_args(&args("launch --app  -- x")).is_err());
         let blank = vec![
             "--json".to_string(),
@@ -1424,7 +1366,7 @@ mod tests {
         let launched = [Started { pid: 100, at: 50 }];
         assert_eq!(
             new_window(60, true, &launched, &[], 50, table),
-            NewWindow::Adopt(Started { pid: 60, at: 60 })
+            NewWindow::Other
         );
         assert_eq!(
             new_window(45, true, &launched, &[], 50, table),
@@ -1480,14 +1422,14 @@ mod tests {
     fn a_console_window_of_the_user_s_is_screenshots_only() {
         let own = None;
         let python = r"C:\Python312\python.exe";
-        let refused = route(false, false, Some(python), "python", own, true).unwrap_err();
+        let refused = route(false, Some(python), "python", own, true).unwrap_err();
         assert!(refused.contains("screenshots only"), "{refused}");
         assert_eq!(
-            route(false, false, Some(python), "python", own, false),
+            route(false, Some(python), "python", own, false),
             Ok(Route::UserApp)
         );
         assert_eq!(
-            route(true, false, Some(python), "python", own, true),
+            route(true, Some(python), "python", own, true),
             Ok(Route::Launched)
         );
     }
@@ -1723,7 +1665,6 @@ mod tests {
         assert_eq!(
             route(
                 true,
-                false,
                 Some("/home/a/app/target/debug/app"),
                 "app",
                 own,
@@ -1731,35 +1672,21 @@ mod tests {
             ),
             Ok(Route::Launched)
         );
-        assert_eq!(
-            route(true, false, None, "app", own, false),
-            Ok(Route::Launched)
-        );
+        assert_eq!(route(true, None, "app", own, false), Ok(Route::Launched));
         // The user's: the running app decides.
         assert_eq!(
-            route(false, false, Some("/usr/bin/gedit"), "gedit", own, false),
+            route(false, Some("/usr/bin/gedit"), "gedit", own, false),
             Ok(Route::UserApp)
         );
         assert!(
-            route(false, false, None, "gedit", own, false)
+            route(false, None, "gedit", own, false)
                 .unwrap_err()
                 .contains("can't tell")
         );
         // Never-driven programs, launched or not.
+        assert!(route(true, Some("/usr/bin/keepassxc"), "keepassxc", own, false).is_err());
         assert!(
             route(
-                true,
-                false,
-                Some("/usr/bin/keepassxc"),
-                "keepassxc",
-                own,
-                false
-            )
-            .is_err()
-        );
-        assert!(
-            route(
-                false,
                 false,
                 Some("/opt/polymate/polymate"),
                 "polymate",
@@ -1768,17 +1695,7 @@ mod tests {
             )
             .is_err()
         );
-        assert!(
-            route(
-                false,
-                false,
-                Some("/usr/bin/keepassxc"),
-                "keepassxc",
-                own,
-                false
-            )
-            .is_err()
-        );
+        assert!(route(false, Some("/usr/bin/keepassxc"), "keepassxc", own, false).is_err());
     }
 
     #[test]
