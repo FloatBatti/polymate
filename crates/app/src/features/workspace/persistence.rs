@@ -335,7 +335,7 @@ impl Workspace {
             hand_off_tool: pane
                 .session
                 .as_ref()
-                .is_some_and(|session| session.read(cx).launched_with_hand_off_tool()),
+                .and_then(|session| session.read(cx).hand_off_launch_record()),
         })
     }
 
@@ -751,7 +751,7 @@ mod tests {
     fn pane(kind: PaneKind, folder: &str) -> SavedPane {
         SavedPane {
             hand_off_child: false,
-            hand_off_tool: false,
+            hand_off_tool: None,
             claude_fork: None,
             engine: None,
             claude_transcript: None,

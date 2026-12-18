@@ -1629,7 +1629,7 @@ exec /bin/cat >/dev/null
                         parent: None,
                         layout: PaneTree::Leaf(SavedPane {
                             hand_off_child: false,
-                            hand_off_tool: false,
+                            hand_off_tool: None,
                             claude_fork: None,
                             engine: None,
                             claude_transcript: None,

@@ -2795,7 +2795,7 @@ mod tests {
                 parent: None,
                 layout: PaneTree::Leaf(SavedPane {
                     hand_off_child: false,
-                    hand_off_tool: false,
+                    hand_off_tool: None,
                     claude_fork: None,
                     engine: None,
                     claude_transcript: None,
@@ -3280,7 +3280,7 @@ mod tests {
         let root = std::env::temp_dir();
         let pane = |engine| SavedPane {
             hand_off_child: false,
-            hand_off_tool: false,
+            hand_off_tool: None,
             claude_fork: None,
             engine,
             claude_transcript: None,
@@ -3465,7 +3465,7 @@ mod tests {
         assert!(!conversation.exists());
         let saved = SavedPane {
             hand_off_child: false,
-            hand_off_tool: false,
+            hand_off_tool: None,
             claude_fork: None,
             engine: Some(pi_rpc::Engine::Gentle),
             claude_transcript: None,
@@ -3497,7 +3497,7 @@ mod tests {
         std::fs::write(&conversation, "").unwrap();
         let saved = SavedPane {
             hand_off_child: false,
-            hand_off_tool: false,
+            hand_off_tool: None,
             claude_fork: None,
             engine: Some(pi_rpc::Engine::Gentle),
             claude_transcript: None,

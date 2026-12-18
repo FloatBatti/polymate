@@ -2304,6 +2304,7 @@
   "workspace.pane_kind.tower": "Tower",
   "workspace.pane_kind.unavailable": "panes are not available in this build.",
   "workspace.pane_mode": "PANE",
+  "workspace.quit.hand_off_result": "A hand-off that was waiting to start sends its result to the agent it came from, which keeps working on it after you quit.",
   "workspace.quit.ok": "Quit anyway",
   "workspace.quit.ok_continuing": "Quit",
   "workspace.quit.title": "Quit Polymate?",

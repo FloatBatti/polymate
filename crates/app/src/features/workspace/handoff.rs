@@ -245,6 +245,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use gpui_kit::TestAppContext;
+    use gpui_kit::component::WindowExt as _;
 
     use super::super::Space;
     use super::super::tab_panel::tests::with_workspace;
@@ -504,7 +505,7 @@ mod tests {
     }
 
     /// Whether an agent pane's agent was launched with the hand-off tool is
-    /// saved with the pane (nothing when not), and a pane restored to
+    /// saved with the pane (nothing without a record), and a pane restored to
     /// follow its server session again keeps it, whatever the setting says
     /// when it reattaches.
     #[gpui::test]
@@ -525,17 +526,17 @@ mod tests {
             let session = ws.panes[&pane].session.clone().unwrap();
 
             let saved = ws.saved_pane(pane, cx).unwrap();
-            assert!(!saved.hand_off_tool);
+            assert_eq!(saved.hand_off_tool, None);
             let json = serde_json::to_value(&saved).unwrap();
             assert!(json.get("hand_off_tool").is_none(), "{json}");
-            session.update(cx, |session, _| session.restore_hand_off_tool(true));
+            session.update(cx, |session, _| session.restore_hand_off_tool(Some(true)));
             let json = serde_json::to_value(ws.saved_pane(pane, cx).unwrap()).unwrap();
             assert_eq!(json["hand_off_tool"], true);
 
             for tool in [false, true] {
                 let saved = crate::features::workspaces::SavedPane {
                     served: Some("here-1".into()),
-                    hand_off_tool: tool,
+                    hand_off_tool: Some(tool),
                     ..saved.clone()
                 };
                 let json = serde_json::to_value(&saved).unwrap();
@@ -548,6 +549,295 @@ mod tests {
                     assert_eq!(restored.launched_with_hand_off_tool(), tool);
                 });
             }
+        });
+    }
+
+    /// A pane whose own launch went without the hand-off tool saves that
+    /// (`"hand_off_tool": false`), so the tab restored from it still knows,
+    /// and saves it again; a pane with no record of its agent's launch (a
+    /// new tab not launched yet, or a layout saved before the record)
+    /// saves nothing, and restores as not knowing.
+    #[gpui::test]
+    fn a_pane_launched_without_the_hand_off_tool_still_knows_after_a_restart(
+        cx: &mut TestAppContext,
+    ) {
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            ws.new_agent_tab_on(pi_rpc::Engine::Claude, window, cx);
+            let pane = ws.focused_pane().unwrap();
+            let session = ws.panes[&pane].session.clone().unwrap();
+            let json = serde_json::to_value(ws.saved_pane(pane, cx).unwrap()).unwrap();
+            assert!(json.get("hand_off_tool").is_none(), "no record: {json}");
+
+            // Its own launch, still starting: nothing known yet.
+            session.update(cx, |session, cx| {
+                session.hand_off_launch_env(false, cx);
+            });
+            let json = serde_json::to_value(ws.saved_pane(pane, cx).unwrap()).unwrap();
+            assert!(json.get("hand_off_tool").is_none(), "starting: {json}");
+            // Up without the tool.
+            session.update(cx, |session, cx| {
+                session.hand_off_launch_ended_for_test(Some(false), cx);
+            });
+            let json = serde_json::to_value(ws.saved_pane(pane, cx).unwrap()).unwrap();
+            assert_eq!(json["hand_off_tool"], false, "{json}");
+
+            let restore =
+                |json: serde_json::Value,
+                 ws: &mut super::super::Workspace,
+                 window: &mut gpui_kit::Window,
+                 cx: &mut gpui_kit::Context<super::super::Workspace>| {
+                    let mut json = json;
+                    json["served"] = serde_json::json!("here-1");
+                    let saved: crate::features::workspaces::SavedPane =
+                        serde_json::from_value(json).unwrap();
+                    let restored = ws.restore_pane_in_space(0, &saved, window, cx).unwrap();
+                    serde_json::to_value(ws.saved_pane(restored, cx).unwrap()).unwrap()
+                };
+            let again = restore(json.clone(), ws, window, cx);
+            assert_eq!(again["hand_off_tool"], false, "still known: {again}");
+            let mut older = json;
+            older.as_object_mut().unwrap().remove("hand_off_tool");
+            let again = restore(older, ws, window, cx);
+            assert!(
+                again.get("hand_off_tool").is_none(),
+                "still unknown: {again}"
+            );
+        });
+    }
+
+    /// A tab that follows a session of this machine's server and starts it
+    /// again (Restart, or a retry) saves what it knew of that session's
+    /// launch while the new start is underway, and after it failed (the tab
+    /// still follows the old session): never a launch without the tool it
+    /// does not know of yet. Only a start that came up without the tool
+    /// saves `false`.
+    #[gpui::test]
+    fn a_served_tab_starting_again_saves_no_launch_it_does_not_know_yet(cx: &mut TestAppContext) {
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            ws.new_agent_tab_on(pi_rpc::Engine::Claude, window, cx);
+            let pane = ws.focused_pane().unwrap();
+            let base = ws.saved_pane(pane, cx).unwrap();
+            for record in [Some(true), None] {
+                let saved = crate::features::workspaces::SavedPane {
+                    served: Some("here-1".into()),
+                    hand_off_tool: record,
+                    ..base.clone()
+                };
+                let restored = ws.restore_pane_in_space(0, &saved, window, cx).unwrap();
+                let session = ws.panes[&restored].session.clone().unwrap();
+                let tool =
+                    |ws: &mut super::super::Workspace,
+                     cx: &mut gpui_kit::Context<super::super::Workspace>| {
+                        ws.saved_pane(restored, cx).unwrap().hand_off_tool
+                    };
+                assert_eq!(tool(ws, cx), record);
+
+                // Starting again: as before until the start is up.
+                session.update(cx, |session, cx| {
+                    session.hand_off_launch_env(false, cx);
+                });
+                assert_eq!(tool(ws, cx), record, "starting");
+                // It failed: still the old session's launch.
+                session.update(cx, |session, cx| {
+                    session.hand_off_launch_ended_for_test(None, cx);
+                });
+                assert_eq!(tool(ws, cx), record, "failed");
+
+                // A start that came up without the tool: that is known.
+                session.update(cx, |session, cx| {
+                    session.hand_off_launch_env(false, cx);
+                    session.hand_off_launch_ended_for_test(Some(false), cx);
+                });
+                assert_eq!(tool(ws, cx), Some(false), "up without it");
+                // Started again and failed: it keeps that.
+                session.update(cx, |session, cx| {
+                    session.hand_off_launch_env(false, cx);
+                    session.hand_off_launch_ended_for_test(None, cx);
+                });
+                assert_eq!(tool(ws, cx), Some(false));
+            }
+        });
+    }
+
+    /// A tab `from` with a hand-off of its own that waits for a new start
+    /// of its agent (it exited before its task went out): the tab the
+    /// hand-off opened.
+    fn waiting_hand_off(
+        ws: &mut super::super::Workspace,
+        from: super::super::PaneId,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<super::super::Workspace>,
+    ) -> gpui_kit::Entity<crate::features::session::SessionView> {
+        let session = ws.panes[&from].session.clone().unwrap();
+        let hand_off = SessionEvent::HandOff {
+            engine: pi_rpc::Engine::Claude,
+            prompt: "Review the parser".into(),
+        };
+        ws.on_session_event(from, &session, &hand_off, window, cx);
+        let child_pane = ws.space().unwrap().tabs[1].focused().unwrap();
+        let child = ws.panes[&child_pane].session.clone().unwrap();
+        child.update(cx, |child, cx| child.exit_before_task_for_test(cx));
+        assert!(session.read(cx).hand_off_inbox().is_empty(), "it waits");
+        assert!(child.read(cx).hand_off_reports_to().is_some());
+        child
+    }
+
+    /// Quitting while a tab a hand-off opened waits for a new start of its
+    /// agent, when the tab it came from runs its agent in the app (it stops
+    /// with the app, so a result would only start a turn cut short): the
+    /// hand-off settles, once, and nothing is sent; with nothing else
+    /// running the app quits without asking, as before.
+    #[gpui::test]
+    fn quitting_sends_a_waiting_hand_off_nothing_when_its_agent_stops_too(cx: &mut TestAppContext) {
+        for up in [false, true] {
+            let space = Space::new("shop".into(), std::env::temp_dir());
+            with_workspace(cx, vec![space], 0, move |ws, window, cx| {
+                cx.set_global(crate::features::session::InertTestBackend(
+                    Default::default(),
+                ));
+                ws.new_agent_tab_on(pi_rpc::Engine::Gentle, window, cx);
+                let from = ws.focused_pane().unwrap();
+                let session = ws.panes[&from].session.clone().unwrap();
+                if up {
+                    // Up and idle, run by the app (WSL, or Claude Code
+                    // without the server).
+                    session.update(cx, |session, _| session.up_for_test(None));
+                }
+                assert!(ws.may_close(window, cx), "nothing running: it quits");
+                let child = waiting_hand_off(ws, from, window, cx);
+
+                assert!(ws.may_close(window, cx), "nothing running: it quits");
+                assert!(!window.has_active_dialog(cx), "it asks nothing");
+                assert!(child.read(cx).hand_off_reports_to().is_none(), "settled");
+                assert!(session.read(cx).hand_off_inbox().is_empty());
+                assert_eq!(session.read(cx).hand_off_results_sent_for_test(), 0);
+                assert!(!session.read(cx).is_running(), "no turn started");
+                assert!(ws.may_close(window, cx));
+                assert_eq!(session.read(cx).hand_off_results_sent_for_test(), 0);
+            });
+        }
+    }
+
+    /// Quitting while a tab a hand-off opened waits for a new start of its
+    /// agent, when the tab it came from follows an idle agent in this
+    /// machine's server (it goes on without the app): the question counts
+    /// that agent among those that keep working and says it gets the
+    /// result, and after a yes the result goes to it, once.
+    #[gpui::test]
+    fn quitting_asks_before_a_waiting_hand_off_sets_a_served_agent_working(
+        cx: &mut TestAppContext,
+    ) {
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            ws.new_agent_tab_on(pi_rpc::Engine::Gentle, window, cx);
+            let from = ws.focused_pane().unwrap();
+            let session = ws.panes[&from].session.clone().unwrap();
+            session.update(cx, |session, _| session.up_for_test(Some("here-1")));
+            assert!(ws.may_close(window, cx), "idle in the server: it quits");
+            assert!(!window.has_active_dialog(cx));
+            let child = waiting_hand_off(ws, from, window, cx);
+
+            assert!(!ws.may_close(window, cx), "it asks");
+            assert!(window.has_active_dialog(cx));
+            let asked = super::super::quit::question_for_test(cx).unwrap();
+            let keeps = gentle_core::quit::Running {
+                continuing: 1,
+                ..Default::default()
+            }
+            .warning()
+            .unwrap();
+            assert!(asked.contains(&keeps), "{asked}");
+            let gets = crate::shared::language::text(cx, "workspace.quit.hand_off_result");
+            assert!(asked.contains(&gets), "{asked}");
+            assert_eq!(session.read(cx).hand_off_results_sent_for_test(), 0);
+            assert!(child.read(cx).hand_off_reports_to().is_some(), "not yet");
+
+            // Yes.
+            ws.report_told_hand_offs(cx);
+            assert_eq!(session.read(cx).hand_off_results_sent_for_test(), 1);
+            assert!(session.read(cx).hand_off_inbox().is_empty());
+            assert!(child.read(cx).hand_off_reports_to().is_none(), "settled");
+            ws.report_told_hand_offs(cx);
+            assert_eq!(session.read(cx).hand_off_results_sent_for_test(), 1, "once");
+        });
+    }
+
+    /// Two hand-offs of one tab in this machine's server wait for a new
+    /// start at quit: after a yes its agent gets one result, not two, and
+    /// both hand-offs settle (their slots free).
+    #[gpui::test]
+    fn quitting_sends_one_result_per_agent(cx: &mut TestAppContext) {
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            ws.new_agent_tab_on(pi_rpc::Engine::Gentle, window, cx);
+            let from = ws.focused_pane().unwrap();
+            let session = ws.panes[&from].session.clone().unwrap();
+            session.update(cx, |session, _| session.up_for_test(Some("here-1")));
+            let first = waiting_hand_off(ws, from, window, cx);
+            ws.focus_pane(from, window, cx);
+            let hand_off = SessionEvent::HandOff {
+                engine: pi_rpc::Engine::Claude,
+                prompt: "Review the tests".into(),
+            };
+            ws.on_session_event(from, &session, &hand_off, window, cx);
+            let second_pane = ws.space().unwrap().tabs.last().unwrap().focused().unwrap();
+            let second = ws.panes[&second_pane].session.clone().unwrap();
+            second.update(cx, |child, cx| child.exit_before_task_for_test(cx));
+
+            assert!(!ws.may_close(window, cx), "it asks");
+            ws.report_told_hand_offs(cx);
+            assert_eq!(session.read(cx).hand_off_results_sent_for_test(), 1, "one");
+            assert!(first.read(cx).hand_off_reports_to().is_none(), "settled");
+            assert!(second.read(cx).hand_off_reports_to().is_none(), "settled");
+        });
+    }
+
+    /// The original agent in this machine's server is running a `!`
+    /// command of the user's: it already counts as working, once, and gets
+    /// no result at quit (it would land in the middle of that command).
+    #[gpui::test]
+    fn quitting_sends_no_result_to_an_agent_running_a_shell_command(cx: &mut TestAppContext) {
+        let space = Space::new("shop".into(), std::env::temp_dir());
+        with_workspace(cx, vec![space], 0, |ws, window, cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ));
+            ws.new_agent_tab_on(pi_rpc::Engine::Gentle, window, cx);
+            let from = ws.focused_pane().unwrap();
+            let session = ws.panes[&from].session.clone().unwrap();
+            session.update(cx, |session, _| session.up_for_test(Some("here-1")));
+            let child = waiting_hand_off(ws, from, window, cx);
+            session.update(cx, |session, _| session.shell_running_for_test(true));
+
+            assert!(!ws.may_close(window, cx), "a busy agent: it asks");
+            let asked = super::super::quit::question_for_test(cx).unwrap();
+            let once = gentle_core::quit::Running {
+                continuing: 1,
+                ..Default::default()
+            }
+            .warning()
+            .unwrap();
+            assert!(asked.contains(&once), "counted once: {asked}");
+            let gets = crate::shared::language::text(cx, "workspace.quit.hand_off_result");
+            assert!(!asked.contains(&gets), "no result named: {asked}");
+
+            ws.report_told_hand_offs(cx);
+            assert_eq!(session.read(cx).hand_off_results_sent_for_test(), 0);
+            assert!(child.read(cx).hand_off_reports_to().is_none(), "settled");
         });
     }
 
