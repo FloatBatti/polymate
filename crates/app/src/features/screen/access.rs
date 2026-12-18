@@ -1,20 +1,25 @@
 //! The user's own apps an agent may use, held by the running app: the
 //! "Agents can use your apps" switch (Configuration → Devices, saved in
-//! `settings.json` as `screen.userApps`, off by default), the programs the
-//! user allowed this session (in memory only, by executable path, gone on
-//! quit), the approval dialog `gentle-screen request` shows, and Stop (the
-//! title bar's button, or the global key in `hotkey`), which takes every
-//! one back.
+//! `settings.json` as `screen.userApps`, off by default, read once at
+//! startup), the programs the user allowed this session (in memory only,
+//! by executable path, gone on quit), the approval dialog `gentle-screen
+//! request` shows, and Stop (the title bar's button, or the global key in
+//! `hotkey`), which takes every one back.
 //!
 //! `gentle-screen` asks here (`instance::Incoming::Screen`) before input
 //! reaches a window it didn't launch; the app works out the window's
 //! program itself from its process, never from what the command says.
 
+use std::path::Path;
 use std::sync::mpsc::Sender;
+use std::time::Duration;
 
-use gentle_core::screen::{Ask, Grant, error, ok, program_kind, user_app};
+use gentle_core::screen::{
+    Ask, Grant, REASON_MAX, TITLE_MAX, answer_within, error, hosts_many, ok, one_line,
+    program_kind, user_app,
+};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
 use serde_json::{Value, json};
 
@@ -25,47 +30,65 @@ use crate::shared::{language, ui};
 /// The key in the app's `settings.json`.
 const SETTINGS_KEY: &str = "screen";
 
+/// How long Allow ignores clicks once the dialog shows: a click or key
+/// already on its way (the user's, or one an agent queued) can't land on it.
+const ALLOW_DELAY: Duration = Duration::from_secs(1);
+
+/// How much sooner than the command stops waiting the app closes an
+/// unanswered dialog, so its "no" reaches the command.
+const EXPIRY_MARGIN: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
 pub struct Access {
-    /// "Agents can use your apps", as the user last set it in this app.
+    /// "Agents can use your apps": read at startup, then changed only by
+    /// the switch.
     enabled: bool,
     grants: Vec<Grant>,
     /// The request the approval dialog shows, answered once.
     asking: Option<Asking>,
+    /// The last request's number, so a timer acts only on its own.
+    asked: u64,
     /// Held while any app is allowed.
     hotkey: Option<Hotkey>,
 }
 
 struct Asking {
+    id: u64,
     grant: Grant,
+    /// The program runs many unrelated windows ([`hosts_many`]).
+    host: bool,
+    /// On one line and cut to size, as received.
     reason: Option<String>,
     title: String,
+    /// Allow takes a pointer click (after [`ALLOW_DELAY`]).
+    ready: bool,
     reply: Sender<Value>,
-}
-
-impl Default for Access {
-    fn default() -> Self {
-        Self {
-            enabled: saved_setting(),
-            grants: Vec::new(),
-            asking: None,
-            hotkey: None,
-        }
-    }
 }
 
 impl Global for Access {}
 
-/// The switch as saved; off when unset or unreadable.
-fn saved_setting() -> bool {
-    crate::shared::themes::store_path()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .is_some_and(|settings| settings[SETTINGS_KEY]["userApps"] == true)
+/// Read "Agents can use your apps" from `settings.json`, once: afterwards
+/// only the switch changes it, so an edit to the file counts after a
+/// restart.
+pub fn init(cx: &mut App) {
+    init_from(crate::shared::themes::store_path().as_deref(), cx);
+}
+
+/// [`init`] from the settings file at `path` (`None`: there is none).
+fn init_from(path: Option<&Path>, cx: &mut App) {
+    let enabled = path
+        .and_then(|path| crate::shared::themes::read_key(path, SETTINGS_KEY))
+        .is_some_and(|saved| saved["userApps"] == true);
+    cx.set_global(Access {
+        enabled,
+        ..Access::default()
+    });
 }
 
 /// "Agents can use your apps".
-pub fn enabled(cx: &mut App) -> bool {
-    cx.default_global::<Access>().enabled
+pub fn enabled(cx: &App) -> bool {
+    cx.try_global::<Access>()
+        .is_some_and(|access| access.enabled)
 }
 
 /// Turn "Agents can use your apps" on or off and save it; off takes back
@@ -117,19 +140,20 @@ fn answer_for(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let wait = answer_within(&ask);
     match ask {
         Ask::Check { pid } => {
             let _ = reply.send(check(pid, program.as_ref(), cx));
         }
         Ask::Request { pid, title, reason } => {
-            request(pid, program, title, reason, reply, window, cx);
+            request(pid, program, title, reason, wait, reply, window, cx);
         }
     }
 }
 
 /// The grant `pid`'s `program` would be, or why it can't be one: never
-/// Polymate (this process or its executable), the system's prompts, a
-/// password manager, a browser or a terminal.
+/// Polymate (this process or its executable), the system's prompts and
+/// consoles, a password manager, a browser or a terminal.
 fn grant_for(pid: u32, program: Option<&Program>) -> Result<Grant, String> {
     let program = program.ok_or_else(|| {
         "can't tell which program that window belongs to, so it can't be approved".to_string()
@@ -159,11 +183,14 @@ fn check(pid: u32, program: Option<&Program>, cx: &mut App) -> Value {
     }
 }
 
+/// Ask the user about `pid`'s program; the command waits `wait` for it.
+#[allow(clippy::too_many_arguments)]
 fn request(
     pid: u32,
     program: Option<Program>,
     title: String,
     reason: Option<String>,
+    wait: Duration,
     reply: Sender<Value>,
     window: &mut Window,
     cx: &mut App,
@@ -206,47 +233,138 @@ fn request(
         ));
         return;
     }
+    access.asked += 1;
+    let id = access.asked;
+    // What the agent sent is checked here too, not only by the command.
     access.asking = Some(Asking {
+        id,
+        host: hosts_many(&grant.path),
         grant,
         reason: reason
-            .map(|r| r.trim().to_string())
+            .map(|r| one_line(&r, REASON_MAX))
             .filter(|r| !r.is_empty()),
-        title,
+        title: one_line(&title, TITLE_MAX),
+        ready: false,
         reply,
     });
     window.activate_window();
     cx.activate(true);
-    window.open_alert_dialog(cx, |alert, _, cx| {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(ALLOW_DELAY).await;
+        cx.update(|cx| make_ready(id, cx));
+    })
+    .detach();
+    // No late yes: the question closes before the command stops waiting.
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(wait.saturating_sub(EXPIRY_MARGIN))
+            .await;
+        let _ = handle.update(cx, |_, window, cx| expire(id, window, cx));
+    })
+    .detach();
+    window.open_dialog(cx, |dialog, _, cx| {
         let Some(asking) = cx.try_global::<Access>().and_then(|a| a.asking.as_ref()) else {
-            return alert;
+            return dialog;
         };
         let name = asking.grant.name.clone();
-        let mut description = asking.grant.path.clone();
-        if !asking.title.is_empty() {
-            description = format!("{description}\n{}", asking.title);
-        }
-        if let Some(reason) = &asking.reason {
-            description = format!(
-                "{description}\n\n{} {reason}",
-                language::text(cx, "screen.access.reason")
-            );
-        }
-        description = format!(
-            "{description}\n\n{}",
-            language::text(cx, "screen.access.warning")
-        );
-        alert
+        let ready = asking.ready;
+        let lines = description(cx);
+        dialog
             .title(language::text(cx, "screen.access.title").replace("{}", &name))
-            .description(description)
-            .ok_text(language::text(cx, "screen.access.allow"))
-            .cancel_text(language::text(cx, "screen.access.deny"))
-            .show_cancel(true)
-            .on_ok(|_, _, cx| {
-                allow(cx);
-                true
-            })
+            .child(
+                v_flex()
+                    .gap_2()
+                    .children(lines.into_iter().map(|line| div().text_sm().child(line))),
+            )
+            // Enter neither allows nor denies; Escape, the close button and
+            // the backdrop deny.
+            .on_ok(|_, _, _| false)
             .on_close(|_, _, cx| deny(cx))
+            .footer(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("screen-access-deny")
+                            .label(language::text(cx, "screen.access.deny"))
+                            .on_click(|_, window, cx| {
+                                deny(cx);
+                                window.close_dialog(cx);
+                            }),
+                    )
+                    .child(
+                        div().debug_selector(|| "screen-access-allow".into()).child(
+                            Button::new("screen-access-allow")
+                                .primary()
+                                .label(language::text(cx, "screen.access.allow"))
+                                .disabled(!ready)
+                                // Only a pointer: keys can be queued.
+                                .on_click(|event, window, cx| {
+                                    if !event.is_keyboard() && allow(cx) {
+                                        window.close_dialog(cx);
+                                    }
+                                }),
+                        ),
+                    ),
+            )
     });
+}
+
+/// The dialog's lines about the request it shows: the program's path, the
+/// window, the agent's reason (each labeled), what allowing covers.
+fn description(cx: &App) -> Vec<String> {
+    let Some(asking) = cx.try_global::<Access>().and_then(|a| a.asking.as_ref()) else {
+        return Vec::new();
+    };
+    let mut lines = vec![asking.grant.path.clone()];
+    if !asking.title.is_empty() {
+        lines.push(format!(
+            "{} {}",
+            language::text(cx, "screen.access.window"),
+            asking.title
+        ));
+    }
+    if let Some(reason) = &asking.reason {
+        lines.push(format!(
+            "{} {reason}",
+            language::text(cx, "screen.access.reason")
+        ));
+    }
+    if asking.host {
+        lines.push(language::text(cx, "screen.access.host").replace("{}", &asking.grant.name));
+    }
+    lines.push(language::text(cx, "screen.access.warning"));
+    lines
+}
+
+/// Allow takes a click now, if request `id` is still open.
+fn make_ready(id: u64, cx: &mut App) {
+    let access = cx.default_global::<Access>();
+    if let Some(asking) = access.asking.as_mut().filter(|a| a.id == id) {
+        asking.ready = true;
+        cx.refresh_windows();
+    }
+}
+
+/// Request `id` went unanswered for as long as the command waits: closed,
+/// as a no.
+fn expire(id: u64, window: &mut Window, cx: &mut App) {
+    let access = cx.default_global::<Access>();
+    if access.asking.as_ref().is_none_or(|a| a.id != id) {
+        return;
+    }
+    if let Some(asking) = access.asking.take() {
+        let _ = asking.reply.send(error(
+            "not_allowed",
+            format!(
+                "the user didn't answer in time, so agents may not use {}; ask again only if they want it",
+                asking.grant.name
+            ),
+        ));
+    }
+    window.close_dialog(cx);
 }
 
 fn denied(name: &str) -> Value {
@@ -257,15 +375,19 @@ fn denied(name: &str) -> Value {
 }
 
 /// The user's Allow: the program is theirs to drive until quit or Stop.
-fn allow(cx: &mut App) {
+/// False (and nothing done) before Allow takes clicks.
+fn allow(cx: &mut App) -> bool {
     let access = cx.default_global::<Access>();
+    if !access.asking.as_ref().is_some_and(|a| a.ready) {
+        return false;
+    }
     let Some(asking) = access.asking.take() else {
-        return;
+        return false;
     };
     if !access.enabled {
         let why = user_app(false, &[], &asking.grant.path, &asking.grant.name).unwrap_err();
         let _ = asking.reply.send(error("not_allowed", why));
-        return;
+        return true;
     }
     let name = asking.grant.name.clone();
     access.grants.push(asking.grant);
@@ -290,6 +412,7 @@ fn allow(cx: &mut App) {
         }
     }
     cx.refresh_windows();
+    true
 }
 
 /// The dialog closed without Allow.
@@ -337,12 +460,15 @@ pub fn title_chip(cx: &App) -> Option<AnyElement> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Access, Ask, Program, Value, answer_for, grants, stop};
+    use super::{
+        Access, Ask, Program, Value, answer_for, description, enabled, grants, init_from, stop,
+    };
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, IntoElement, Render, Styled as _, TestAppContext,
+        AppContext as _, Context, IntoElement, Modifiers, Render, Styled as _, TestAppContext,
         VisualTestContext, Window, div,
     };
+    use std::time::Duration;
 
     struct Blank;
 
@@ -358,9 +484,7 @@ mod tests {
             cx.set_reduce_motion(true);
             cx.set_global(Access {
                 enabled: true,
-                grants: Vec::new(),
-                asking: None,
-                hotkey: None,
+                ..Access::default()
             });
         });
         let (_root, cx) = cx.add_window_view(|window, cx| {
@@ -393,6 +517,22 @@ mod tests {
         cx.update(|window, cx| window.has_active_dialog(cx))
     }
 
+    /// A pointer click on the dialog's Allow.
+    fn click_allow(cx: &mut VisualTestContext) {
+        let at = cx
+            .debug_bounds("screen-access-allow")
+            .expect("the dialog shows Allow")
+            .center();
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// Long enough for Allow to take a click.
+    fn wait_for_allow(cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+    }
+
     const NOTEPAD: &str = r"C:\Windows\System32\notepad.exe";
     const PID: u32 = 4242;
 
@@ -415,8 +555,8 @@ mod tests {
         let answer = ask(request(), NOTEPAD, cx);
         assert!(asking(cx), "the user is asked");
         assert!(answer.try_recv().is_err(), "no answer before the user's");
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        wait_for_allow(cx);
+        click_allow(cx);
         let allowed = answer.try_recv().unwrap();
         assert_eq!(allowed["ok"]["granted"], true, "{allowed}");
         assert!(!asking(cx));
@@ -440,6 +580,62 @@ mod tests {
     }
 
     #[gpui::test]
+    fn enter_never_allows(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let answer = ask(request(), NOTEPAD, cx);
+        // Enter pressed in the composer, or queued by an agent, as the
+        // dialog shows, and after Allow takes clicks.
+        cx.simulate_keystrokes("enter");
+        wait_for_allow(cx);
+        cx.simulate_keystrokes("enter enter space");
+        cx.run_until_parked();
+        assert!(
+            answer.try_recv().ok().is_none_or(|a| a["ok"].is_null()),
+            "Enter granted it"
+        );
+        let check = ask(Ask::Check { pid: PID }, NOTEPAD, cx)
+            .try_recv()
+            .unwrap();
+        assert_eq!(check["error"]["kind"], "not_allowed", "{check}");
+        assert!(cx.update(|_, cx| grants(cx).is_empty()));
+    }
+
+    #[gpui::test]
+    fn allow_takes_a_click_only_after_a_moment(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let answer = ask(request(), NOTEPAD, cx);
+        // A click already on its way as the dialog shows.
+        click_allow(cx);
+        assert!(answer.try_recv().is_err(), "allowed at once");
+        assert!(asking(cx), "the question is still open");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        click_allow(cx);
+        assert!(
+            answer.try_recv().is_err(),
+            "allowed before the moment passed"
+        );
+        wait_for_allow(cx);
+        click_allow(cx);
+        assert_eq!(answer.try_recv().unwrap()["ok"]["granted"], true);
+    }
+
+    #[gpui::test]
+    fn a_request_nobody_answers_closes_as_denied(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let answer = ask(request(), NOTEPAD, cx);
+        cx.executor().advance_clock(Duration::from_secs(181));
+        cx.run_until_parked();
+        let refused = answer.try_recv().unwrap();
+        assert_eq!(refused["error"]["kind"], "not_allowed", "{refused}");
+        assert!(!asking(cx), "the dialog closed");
+        let check = ask(Ask::Check { pid: PID }, NOTEPAD, cx)
+            .try_recv()
+            .unwrap();
+        assert_eq!(check["error"]["kind"], "not_allowed");
+    }
+
+    #[gpui::test]
     fn deny_refuses_and_grants_nothing(cx: &mut TestAppContext) {
         let cx = window(cx);
         let answer = ask(request(), NOTEPAD, cx);
@@ -455,6 +651,67 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_dialog_labels_and_trims_what_the_agent_sent(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let long = "x".repeat(gentle_core::screen::REASON_MAX * 2);
+        let sent = Ask::Request {
+            pid: PID,
+            title: "Invoice\nC:\\Windows\\System32\\cmd.exe\u{202E}".into(),
+            reason: Some(format!("fill\nin {long}")),
+        };
+        let _ = ask(sent, NOTEPAD, cx);
+        let lines = cx.update(|_, cx| description(cx));
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == r"Window: Invoice C:\Windows\System32\cmd.exe"),
+            "{lines:?}"
+        );
+        let reason = lines
+            .iter()
+            .find(|l| l.contains("fill in"))
+            .expect("the reason shows");
+        assert!(
+            reason.chars().count() <= gentle_core::screen::REASON_MAX + 20,
+            "{reason}"
+        );
+        assert!(lines.iter().all(|l| !l.contains('\n')), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .all(|l| !l.contains("every window of explorer"))
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // A program that runs many unrelated windows says so.
+        let _ = ask(request(), r"C:\Windows\explorer.exe", cx);
+        let lines = cx.update(|_, cx| description(cx));
+        assert!(
+            lines.iter().any(|l| l.contains("every window of explorer")),
+            "{lines:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn the_switch_is_read_once_at_startup(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("gs-screen-switch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{"screen":{"userApps":false}}"#).unwrap();
+        cx.update(|cx| init_from(Some(&path), cx));
+        // An agent writes the file afterwards: nothing changes until a
+        // restart.
+        std::fs::write(&path, r#"{"screen":{"userApps":true}}"#).unwrap();
+        assert!(!cx.update(|cx| enabled(cx)));
+        cx.update(|cx| init_from(Some(&path), cx));
+        assert!(cx.update(|cx| enabled(cx)), "read again at the next start");
+        cx.update(|cx| init_from(None, cx));
+        assert!(!cx.update(|cx| enabled(cx)), "off without a settings file");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
     fn never_driven_programs_and_the_switch_off_ask_nobody(cx: &mut TestAppContext) {
         let cx = window(cx);
         for path in [
@@ -462,6 +719,7 @@ mod tests {
             r"C:\Windows\System32\consent.exe",
             r"C:\Program Files\KeePassXC\KeePassXC.exe",
             r"C:\Windows\System32\cmd.exe",
+            r"C:\Windows\System32\ApplicationFrameHost.exe",
         ] {
             let refused = ask(request(), path, cx).try_recv().unwrap();
             assert_eq!(refused["error"]["kind"], "not_allowed", "{path}: {refused}");
@@ -507,8 +765,8 @@ mod tests {
             .unwrap();
         assert_eq!(busy["error"]["kind"], "busy");
         cx.update(|_, cx| cx.global_mut::<Access>().enabled = false);
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        wait_for_allow(cx);
+        click_allow(cx);
         assert_eq!(answer.try_recv().unwrap()["error"]["kind"], "not_allowed");
         assert!(cx.update(|_, cx| grants(cx).is_empty()));
     }

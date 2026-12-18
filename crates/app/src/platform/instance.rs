@@ -262,6 +262,14 @@ fn screen_at(path: &Path, ask: &ScreenAsk) -> Result<serde_json::Value, String> 
     BufReader::new(stream)
         .read_line(&mut reply)
         .map_err(|_| "the polymate app didn't answer in time".to_string())?;
+    // An app from before this feature took the ask for an "open" request.
+    if reply.trim() == "ok" {
+        return Err(
+            "the running polymate app is an older version that can't answer this: \
+             restart Polymate (quit it and open it again) to use the user's apps"
+                .to_string(),
+        );
+    }
     serde_json::from_str(reply.trim()).map_err(|_| "the polymate app didn't answer".to_string())
 }
 
@@ -629,6 +637,38 @@ mod tests {
         std::fs::write(&path, r#"{"port":1,"token":"x","pid":1}"#).unwrap();
         let gone = super::screen_at(&path, &Ask::Check { pid: 7 }).unwrap_err();
         assert_eq!(gone, "the polymate app isn't running");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_app_from_before_the_user_s_apps_says_to_restart_it() {
+        use gentle_core::screen::Ask;
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let dir = std::env::temp_dir().join(format!("gs-screen-old-app-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("instance.json");
+        // An older app reads any message as "open" and answers "ok".
+        let old = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = old.local_addr().unwrap().port();
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"port":{port},"token":"x","pid":{}}}"#,
+                std::process::id()
+            ),
+        )
+        .unwrap();
+        let app = std::thread::spawn(move || {
+            let (mut stream, _) = old.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            stream.write_all(b"ok\n").unwrap();
+        });
+        let why = super::screen_at(&path, &Ask::Check { pid: 7 }).unwrap_err();
+        app.join().unwrap();
+        assert!(why.contains("restart Polymate"), "{why}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
