@@ -17,6 +17,7 @@ pub mod config_import;
 pub mod conversations;
 mod helpers;
 pub mod rules;
+mod schedules;
 pub mod skills;
 mod task_list;
 
@@ -493,7 +494,7 @@ pub struct Translator {
     shell_output: HashMap<String, String>,
     /// It asked to be woken later (a `/loop`, a schedule): only its own
     /// process remembers that.
-    scheduled: bool,
+    schedules: schedules::Schedules,
     /// A compaction runs: Claude Code says `compacting` again while it does
     /// (as its hooks run, as it starts, every 30 seconds), and the
     /// conversation says it once.
@@ -505,35 +506,15 @@ pub struct Translator {
     resumed: Option<String>,
 }
 
-/// The tools that ask Claude Code to wake the conversation later.
-const SCHEDULES: [&str; 2] = ["ScheduleWakeup", "CronCreate"];
-
-/// Whether the saved conversation `text` called one of [`SCHEDULES`].
-fn scheduled_in(text: &str) -> bool {
-    text.lines()
-        // Most lines are about something else: they are not parsed.
-        .filter(|line| SCHEDULES.iter().any(|tool| line.contains(tool)))
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .any(|record| {
-            let blocks = record["message"]["content"].as_array();
-            blocks.into_iter().flatten().any(|block| {
-                block["type"] == "tool_use"
-                    && block["name"]
-                        .as_str()
-                        .is_some_and(|name| SCHEDULES.contains(&name))
-            })
-        })
-}
-
 impl Translator {
     /// Go on from the saved conversation `text`: its task list is the one
     /// the next task calls change. `conversation` is its id when it is the
     /// one that goes on, `None` for a fork of it, which gets an id of its
-    /// own. What it scheduled counts as scheduled here too: Claude Code
-    /// takes it up again as it resumes. Call it before the first record.
+    /// own. What it scheduled that is not over counts here too: Claude
+    /// Code takes it up again as it resumes. Call it before the first record.
     pub fn resume(&mut self, text: &str, conversation: Option<&str>) {
         self.tasks.read(text);
-        self.scheduled |= scheduled_in(text);
+        self.schedules.read(text);
         self.resumed = conversation.map(str::to_string);
     }
 
@@ -544,9 +525,12 @@ impl Translator {
 
     /// Whether its process has work of its own with no turn running, which
     /// stopping it would lose: a subagent, a background command, a
-    /// compaction, or a wake-up it scheduled.
+    /// compaction, or a wake-up it scheduled that is still to come.
     pub fn works_on(&self) -> bool {
-        self.helpers.active() || !self.shell_tasks.is_empty() || self.compacting || self.scheduled
+        self.helpers.active()
+            || !self.shell_tasks.is_empty()
+            || self.compacting
+            || self.schedules.pending()
     }
 
     /// The gentle_ui call still waiting for its result, if any.
@@ -877,7 +861,7 @@ impl Translator {
             if name == GENUI_TOOL {
                 self.open_genui = Some(call_id.to_string());
             }
-            self.scheduled |= SCHEDULES.contains(&name);
+            self.schedules.called(block);
             let (pi_name, args) = tool_call(name, &block["input"]);
             self.calls.insert(
                 call_id.to_string(),
@@ -941,6 +925,7 @@ impl Translator {
         }
         self.shell_output(&record["tool_use_result"], out);
         for result in results {
+            self.schedules.result(result);
             let call_id = result["tool_use_id"].as_str().unwrap_or_default();
             let details = match self.calls.get(call_id) {
                 Some((name, input)) if name == "Edit" => {
@@ -1847,6 +1832,91 @@ mod tests {
         let said =
             json!({"type": "user", "message": {"role": "user", "content": "what is CronCreate?"}});
         assert!(!resumed(&said.to_string()));
+    }
+
+    /// What a conversation scheduled stops counting once it is over: its
+    /// time is long past, it was stopped or deleted, or it never was. A
+    /// saved conversation keeps its calls for good.
+    #[test]
+    fn a_schedule_that_is_over_is_no_work() {
+        let call = |at: &str, id: &str, tool: &str, input: Value| {
+            json!({"type": "assistant", "timestamp": at, "message": {"role": "assistant",
+                "content": [{"type": "tool_use", "id": id, "name": tool, "input": input}]}})
+            .to_string()
+        };
+        let answer = |id: &str, text: &str, failed: bool| {
+            json!({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": id, "content": text, "is_error": failed}]}})
+            .to_string()
+        };
+        let works = |lines: &[String]| {
+            let mut t = Translator::default();
+            t.resume(&lines.join("\n"), Some("s1"));
+            t.works_on()
+        };
+        let (old, future) = ("2026-01-05T10:00:00.000Z", "2999-01-05T10:00:00.000Z");
+        let wake = json!({"delaySeconds": 1200});
+        assert!(
+            !works(&[call(old, "w", "ScheduleWakeup", wake.clone())]),
+            "long past"
+        );
+        assert!(works(&[call(future, "w", "ScheduleWakeup", wake.clone())]));
+        assert!(
+            !works(&[
+                call(future, "w", "ScheduleWakeup", wake.clone()),
+                call(future, "x", "ScheduleWakeup", json!({"stop": true})),
+                answer("x", "Loop ended", false),
+            ]),
+            "stopped"
+        );
+        assert!(
+            !works(&[
+                call(future, "w", "ScheduleWakeup", wake),
+                answer("w", "not in a loop", true),
+            ]),
+            "refused"
+        );
+
+        let daily = json!({"cron": "7 9 * * *", "prompt": "p"});
+        let made = answer("c", "Scheduled recurring job 1a2b3c4d (every day)", false);
+        let cron = call(future, "c", "CronCreate", daily.clone());
+        let delete = |id: &str| call(future, "d", "CronDelete", json!({"id": id}));
+        assert!(works(&[cron.clone(), made.clone()]));
+        assert!(!works(&[call(old, "c", "CronCreate", daily)]), "expired");
+        let gone = [
+            cron.clone(),
+            made.clone(),
+            delete("1a2b3c4d"),
+            answer("d", "ok", false),
+        ];
+        assert!(!works(&gone), "deleted");
+        let other = [
+            cron.clone(),
+            made.clone(),
+            delete("1a2b"),
+            answer("d", "ok", false),
+        ];
+        assert!(works(&other), "another job's id");
+        let kept = [
+            cron,
+            made,
+            delete("1a2b3c4d"),
+            answer("d", "no such job", true),
+        ];
+        assert!(works(&kept), "the delete failed");
+
+        let once = |at: &str, cron: &str| {
+            call(
+                at,
+                "o",
+                "CronCreate",
+                json!({"cron": cron, "prompt": "p", "recurring": false}),
+            )
+        };
+        assert!(!works(&[once(old, "30 14 6 1 *")]), "fired the day after");
+        assert!(!works(&[once(old, "30 14 * * *")]), "fired within the day");
+        assert!(works(&[once(future, "30 14 6 1 *")]));
+        assert!(works(&[once(old, "30 14 1-5 */2 *")]), "not read: kept");
     }
 
     /// A background shell command is a job: running from its start, then
