@@ -450,6 +450,7 @@ fn a_close_during_a_restart_tells_who_followed_it() {
     phone.send(&relay::attach(&session)).unwrap();
     next(&phone, "snapshot");
 
+    let other = scratch.client();
     let project = scratch.dir.join("project");
     app.send(&relay::restart(
         &session,
@@ -459,9 +460,10 @@ fn a_close_during_a_restart_tells_who_followed_it() {
     ))
     .unwrap();
     assert!(scratch.ends_within(RESTS), "its first agent is stopping");
-    let other = scratch.client();
     other.send(&relay::close(&session)).unwrap();
-    assert_eq!(next(&phone, "detached")["session"], session);
+    let detached = next(&phone, "detached");
+    assert_eq!(detached["session"], session);
+    assert_eq!(detached["reason"], "the session was closed");
     assert_eq!(list(&phone), json!([]));
 }
 
