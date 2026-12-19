@@ -119,6 +119,25 @@ impl Played {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+
+    /// Everything the tab sent so far, off the connection: a mark sent
+    /// after it arrives after it, however slow the machine is.
+    fn arrived(&self, cx: &mut VisualTestContext) -> Vec<Value> {
+        cx.run_until_parked();
+        let _mark = self.session.request(json!({"type": "test_mark"}));
+        let deadline = Instant::now() + PLAY_DEADLINE;
+        let mut arrived = Vec::new();
+        loop {
+            match self.host.try_recv() {
+                Ok(message) if message.to_string().contains("test_mark") => return arrived,
+                Ok(message) => arrived.push(message),
+                Err(_) => {
+                    assert!(Instant::now() < deadline, "the mark never arrived");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+    }
 }
 
 /// How long [`Played::play`] waits for its condition before failing.
@@ -721,7 +740,8 @@ fn use_in_session_on_a_remote_tab_off_rpc_names_the_machine(cx: &mut TestAppCont
     let mut played = Played::attach(&view, cx);
     let refuses = Cell::new(false);
     let (screen, _) = refused_once(&view, &mut played, &refuses, cx);
-    let sent = played.sent.len();
+    // What the refusal left on its way is not what the press sends.
+    played.arrived(cx);
     screen.update(cx, |screen, cx| screen.press_use_in_session(cx));
     cx.run_until_parked();
     screen.read_with(cx, |screen, cx| {
@@ -729,8 +749,7 @@ fn use_in_session_on_a_remote_tab_off_rpc_names_the_machine(cx: &mut TestAppCont
             language::text(cx, "profiles.error.remote_unserved").replace("{machine}", MACHINE);
         assert_eq!(screen.status(), Some(why.as_str()));
     });
-    assert!(played.host.try_recv().is_err(), "nothing sent");
-    assert_eq!(played.sent.len(), sent);
+    assert_eq!(played.arrived(cx), Vec::<Value>::new(), "nothing sent");
 }
 
 /// Export on a remote tab opens in the home folder: that machine's Gentle

@@ -17,6 +17,7 @@ pub mod config_import;
 pub mod conversations;
 mod helpers;
 pub mod rules;
+mod schedules;
 pub mod skills;
 mod task_list;
 
@@ -493,7 +494,7 @@ pub struct Translator {
     shell_output: HashMap<String, String>,
     /// It asked to be woken later (a `/loop`, a schedule): only its own
     /// process remembers that.
-    scheduled: bool,
+    schedules: schedules::Schedules,
     /// A compaction runs: Claude Code says `compacting` again while it does
     /// (as its hooks run, as it starts, every 30 seconds), and the
     /// conversation says it once.
@@ -505,35 +506,15 @@ pub struct Translator {
     resumed: Option<String>,
 }
 
-/// The tools that ask Claude Code to wake the conversation later.
-const SCHEDULES: [&str; 2] = ["ScheduleWakeup", "CronCreate"];
-
-/// Whether the saved conversation `text` called one of [`SCHEDULES`].
-fn scheduled_in(text: &str) -> bool {
-    text.lines()
-        // Most lines are about something else: they are not parsed.
-        .filter(|line| SCHEDULES.iter().any(|tool| line.contains(tool)))
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .any(|record| {
-            let blocks = record["message"]["content"].as_array();
-            blocks.into_iter().flatten().any(|block| {
-                block["type"] == "tool_use"
-                    && block["name"]
-                        .as_str()
-                        .is_some_and(|name| SCHEDULES.contains(&name))
-            })
-        })
-}
-
 impl Translator {
     /// Go on from the saved conversation `text`: its task list is the one
     /// the next task calls change. `conversation` is its id when it is the
     /// one that goes on, `None` for a fork of it, which gets an id of its
-    /// own. What it scheduled counts as scheduled here too: Claude Code
-    /// takes it up again as it resumes. Call it before the first record.
+    /// own. What it scheduled that is not known to be over counts here too: Claude
+    /// Code takes it up again as it resumes. Call it before the first record.
     pub fn resume(&mut self, text: &str, conversation: Option<&str>) {
         self.tasks.read(text);
-        self.scheduled |= scheduled_in(text);
+        self.schedules.read(text);
         self.resumed = conversation.map(str::to_string);
     }
 
@@ -544,9 +525,12 @@ impl Translator {
 
     /// Whether its process has work of its own with no turn running, which
     /// stopping it would lose: a subagent, a background command, a
-    /// compaction, or a wake-up it scheduled.
+    /// compaction, or something it scheduled that is not known to be over.
     pub fn works_on(&self) -> bool {
-        self.helpers.active() || !self.shell_tasks.is_empty() || self.compacting || self.scheduled
+        self.helpers.active()
+            || !self.shell_tasks.is_empty()
+            || self.compacting
+            || self.schedules.pending()
     }
 
     /// The gentle_ui call still waiting for its result, if any.
@@ -622,6 +606,7 @@ impl Translator {
     fn start(&mut self, out: &mut Vec<Value>) {
         if !self.running {
             self.running = true;
+            self.schedules.started();
             out.push(json!({"type": "agent_start"}));
         }
     }
@@ -877,7 +862,7 @@ impl Translator {
             if name == GENUI_TOOL {
                 self.open_genui = Some(call_id.to_string());
             }
-            self.scheduled |= SCHEDULES.contains(&name);
+            self.schedules.call(block);
             let (pi_name, args) = tool_call(name, &block["input"]);
             self.calls.insert(
                 call_id.to_string(),
@@ -941,6 +926,7 @@ impl Translator {
         }
         self.shell_output(&record["tool_use_result"], out);
         for result in results {
+            self.schedules.result(result);
             let call_id = result["tool_use_id"].as_str().unwrap_or_default();
             let details = match self.calls.get(call_id) {
                 Some((name, input)) if name == "Edit" => {
@@ -1847,6 +1833,115 @@ mod tests {
         let said =
             json!({"type": "user", "message": {"role": "user", "content": "what is CronCreate?"}});
         assert!(!resumed(&said.to_string()));
+    }
+
+    /// What a conversation scheduled stops counting once something shows it
+    /// is over: a turn after its time, or it was stopped, deleted or
+    /// refused. The clock alone doesn't: a computer that slept past a
+    /// wake-up's time still has it to come. A saved conversation keeps its
+    /// calls for good.
+    #[test]
+    fn a_schedule_that_is_over_is_no_work() {
+        let call = |at: &str, id: &str, tool: &str, input: Value| {
+            json!({"type": "assistant",
+                "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": id, "name": tool, "input": input}]}, "timestamp": format!("2026-01-05T{at}:00.000Z")})
+            .to_string()
+        };
+        let answer = |at: &str, id: &str, text: &str, failed: bool| {
+            json!({"type": "user", "timestamp": format!("2026-01-05T{at}:00.000Z"),
+                "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": id, "content": text, "is_error": failed}]}})
+            .to_string()
+        };
+        let said = |at: &str| call(at, "t", "Bash", json!({"command": "ls"}));
+        let works = |lines: &[&String]| {
+            let text: Vec<&str> = lines.iter().map(|line| line.as_str()).collect();
+            let mut t = Translator::default();
+            t.resume(&text.join("\n"), Some("s1"));
+            t.works_on()
+        };
+
+        // Twenty minutes from its result, forty after the call: a slow tool
+        // before it, or a permission that waited.
+        let wake = call(
+            "10:00",
+            "w",
+            "ScheduleWakeup",
+            json!({"delaySeconds": 1200}),
+        );
+        let set = answer("10:40", "w", "Next wakeup scheduled", false);
+        assert!(works(&[&wake]), "not answered yet");
+        assert!(
+            works(&[&wake, &set]),
+            "long past, but nothing says it fired"
+        );
+        assert!(
+            works(&[&wake, &set, &said("10:59")]),
+            "a turn before its time"
+        );
+        assert!(!works(&[&wake, &set, &said("11:00")]), "a turn after it");
+        let input = json!({"timestamp": "2999-01-01T00:00:00.000Z"});
+        let about_time = call("10:50", "t", "mcp__log__find", input);
+        assert!(
+            works(&[&wake, &set, &about_time]),
+            "a time in a tool's input"
+        );
+        let mut helper: Value = serde_json::from_str(&said("11:00")).unwrap();
+        helper["isSidechain"] = json!(true);
+        assert!(works(&[&wake, &set, &helper.to_string()]), "a subagent's");
+        let refused = answer("10:00", "w", "not in a loop", true);
+        assert!(!works(&[&wake, &refused]), "refused");
+        let stop = call("10:41", "x", "ScheduleWakeup", json!({"stop": true}));
+        let stopped = answer("10:41", "x", "Loop ended", false);
+        assert!(works(&[&wake, &set, &stop]), "not stopped yet");
+        assert!(!works(&[&wake, &set, &stop, &stopped]), "stopped");
+        let next = call("10:41", "n", "ScheduleWakeup", json!({"delaySeconds": 60}));
+        let next_set = answer("10:41", "n", "Next wakeup scheduled", false);
+        let both = [&wake, &set, &stop, &next, &stopped, &next_set];
+        assert!(works(&both), "one made after the stop stays");
+
+        let cron = call(
+            "10:00",
+            "c",
+            "CronCreate",
+            json!({"cron": "7 9 * * *", "prompt": "p"}),
+        );
+        let made = answer("10:00", "c", "Scheduled job 1a2b3c4d (every day)", false);
+        let delete = |id: &str| call("10:01", "d", "CronDelete", json!({"id": id}));
+        let deleted = answer("10:01", "d", "Cancelled", false);
+        assert!(works(&[&cron, &made, &said("23:00")]));
+        assert!(!works(&[&cron, &made, &delete("1a2b3c4d"), &deleted]));
+        assert!(
+            works(&[&cron, &made, &delete("1a2b"), &deleted]),
+            "another's id"
+        );
+        let failed = answer("10:01", "d", "no such job", true);
+        assert!(works(&[&cron, &made, &delete("1a2b3c4d"), &failed]));
+    }
+
+    /// The same while its process runs: a wake-up holds until the turn it
+    /// starts, or one of the user's after its time.
+    #[test]
+    fn a_wake_up_is_over_once_a_turn_starts_after_its_time() {
+        let mut t = Translator::default();
+        t.record(
+            &json!({"type": "assistant", "message": {"id": "m1", "role": "assistant", "content": [
+                {"type": "tool_use", "id": "w", "name": "ScheduleWakeup", "input": {"delaySeconds": 60}}]}}),
+        );
+        t.record(
+            &json!({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "w", "content": "ok"}]}}),
+        );
+        t.record(&json!({"type": "result", "subtype": "success", "is_error": false}));
+        let prompt = json!({"type": "user", "message": {"role": "user", "content": "go on"}});
+        t.record(&prompt);
+        t.record(&json!({"type": "result", "subtype": "success", "is_error": false}));
+        assert!(t.works_on(), "a turn before its time");
+        t.schedules.make_due();
+        assert!(t.works_on(), "due, and nothing started");
+        t.record(&prompt);
+        assert!(!t.works_on());
     }
 
     /// A background shell command is a job: running from its start, then

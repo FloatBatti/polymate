@@ -438,6 +438,35 @@ fn a_restart_and_an_attach_of_a_resting_session_start_one_agent() {
     ask(&phone, &session, "run");
 }
 
+/// A session closed without undo while it restarts: whoever followed it is
+/// told, as when its agent stops, instead of waiting for it for good.
+#[test]
+fn a_close_during_a_restart_tells_who_followed_it() {
+    let scratch = Scratch::new("gone", "0");
+    scratch.tell("slow-end");
+    let app = scratch.client();
+    let session = scratch.open(&app);
+    let phone = scratch.client();
+    phone.send(&relay::attach(&session)).unwrap();
+    next(&phone, "snapshot");
+
+    let other = scratch.client();
+    let project = scratch.dir.join("project");
+    app.send(&relay::restart(
+        &session,
+        project.to_str().unwrap(),
+        None,
+        None,
+    ))
+    .unwrap();
+    assert!(scratch.ends_within(RESTS), "its first agent is stopping");
+    other.send(&relay::close(&session)).unwrap();
+    let detached = next(&phone, "detached");
+    assert_eq!(detached["session"], session);
+    assert_eq!(detached["reason"], "the session was closed");
+    assert_eq!(list(&phone), json!([]));
+}
+
 /// It went on in another conversation, with nothing written yet: waking it
 /// would go back to the one before.
 #[test]

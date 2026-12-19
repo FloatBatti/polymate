@@ -2698,7 +2698,11 @@ impl Server {
         let spawned = self.spawn_again(&cwd, launch.as_ref(), resume.as_deref(), mode.as_deref());
         let mut state = self.state.lock().unwrap();
         let Some(session) = state.session(id) else {
-            // Closed meanwhile.
+            // Closed meanwhile: whoever followed it is told, as when its
+            // agent stops.
+            for connection in attached {
+                let _ = connection.send(&wire::detached(id, "the session was closed"));
+            }
             if let Ok((process, _)) = spawned {
                 process.shutdown(STOP_GRACE);
             }
