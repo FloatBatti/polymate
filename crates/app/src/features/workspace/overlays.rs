@@ -1296,6 +1296,9 @@ impl Workspace {
                     crate::features::devices::hub(cx)
                         .update(cx, |hub, cx| hub.set_prefs(prefs, cx));
                     pi_rpc::set_system_prompt(crate::features::devices::agent_instructions(prefs));
+                    pi_rpc::claude::set_host_prompt(crate::features::devices::claude_instructions(
+                        prefs,
+                    ));
                     if !prefs.enabled {
                         this.devices.update(cx, |panel, cx| panel.hide(cx));
                     }

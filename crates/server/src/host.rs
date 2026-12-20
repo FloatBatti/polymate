@@ -2567,6 +2567,20 @@ impl Server {
                 .map(|(key, value)| (key.clone(), value.into())),
         );
         let host = claude.host_prompt.as_ref().map(std::path::PathBuf::from);
+        // The app's commands (`gentle-screen`, …). A session saved before
+        // the app sent their folders has them beside its instructions.
+        let mut commands: Vec<_> = launch.path.iter().map(std::path::PathBuf::from).collect();
+        if commands.is_empty() {
+            let data = host.as_ref().and_then(|file| file.parent());
+            commands.extend(
+                data.map(|data| data.join("toolchain").join("bin"))
+                    .filter(|dir| dir.is_dir()),
+            );
+        }
+        if !commands.is_empty() {
+            spec.env
+                .push(("PATH".into(), pi_rpc::login_path_then(&commands)));
+        }
         let panels = claude.panels.as_ref().map(|(adapter, extension)| {
             (
                 std::path::PathBuf::from(adapter),

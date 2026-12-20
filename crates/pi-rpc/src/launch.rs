@@ -806,6 +806,13 @@ pub fn child_path() -> OsString {
     search_path()
 }
 
+/// The login PATH with `dirs` last, for a Claude Code tab: it finds what
+/// they hold, and none of the user's programs gives way to the app's.
+pub fn login_path_then(dirs: &[PathBuf]) -> OsString {
+    let path = base_path();
+    merge_dirs(std::env::split_paths(&path).chain(dirs.iter().cloned())).unwrap_or(path)
+}
+
 /// Directories searched before everything else (toolchains the app installed
 /// into folders it owns). Replaces the previous list.
 pub fn set_extra_path(dirs: Vec<PathBuf>) {

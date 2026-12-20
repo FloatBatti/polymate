@@ -89,7 +89,8 @@ process.on("SIGTERM", end);
 
 /// A stand-in for Claude Code, as its server runs it: it answers its control
 /// requests, saves its conversation as it takes a prompt, and adds the mode
-/// it starts in to `claude-starts` and its settings to `claude-settings`.
+/// it starts in to `claude-starts` and its settings to `claude-settings`,
+/// with its PATH in `claude-path`.
 const CLAUDE: &str = r#"
 const fs = require("node:fs");
 const path = require("node:path");
@@ -101,6 +102,7 @@ let mode = option("--permission-mode") ?? "default";
 const id = option("--resume") ?? "c1";
 fs.appendFileSync(path.join(__dirname, "claude-starts"), mode + "\n");
 fs.writeFileSync(path.join(__dirname, "claude-settings"), option("--settings") ?? "");
+fs.writeFileSync(path.join(__dirname, "claude-path"), process.env.PATH);
 const say = (record) => process.stdout.write(JSON.stringify(record) + "\n");
 const lines = require("node:readline").createInterface({ input: process.stdin });
 lines.on("line", (line) => {
@@ -674,6 +676,63 @@ fn a_slow_restart_holds_up_no_other_session() {
     std::fs::remove_file(project.join("hold-set")).unwrap();
     assert_eq!(next(&app, "snapshot")["session"], slow);
     assert_eq!(scratch.lines("starts").len(), 4, "one agent each");
+}
+
+/// A Claude Code session finds the commands the app installed
+/// (`gentle-screen`, …), after its own PATH: they replace no program of the
+/// user's.
+#[test]
+fn a_claude_session_finds_the_app_s_commands() {
+    let scratch = Scratch::new("commands", "0");
+    let app = scratch.client();
+    let commands = scratch.dir.join("toolchain").join("bin");
+    let launch = relay::Launch {
+        path: vec![commands.to_str().unwrap().into()],
+        claude: Some(relay::ClaudeLaunch::default()),
+        ..Default::default()
+    };
+    let project = scratch.dir.join("project");
+    let session = open(
+        &app,
+        &relay::open_with("o", project.to_str().unwrap(), &launch, None),
+    );
+    ask_with(&app, &session, json!({"type": "prompt", "message": "hi"}));
+    let path = std::fs::read_to_string(scratch.dir.join("home/.local/bin/claude-path")).unwrap();
+    let folders: Vec<_> = std::env::split_paths(&path).collect();
+    assert!(folders.len() > 1, "its own PATH stays: {path}");
+    assert_eq!(folders.last(), Some(&commands), "{path}");
+}
+
+/// One saved before the app sent their folder finds them too, where the app
+/// keeps them beside its instructions.
+#[test]
+fn a_claude_session_saved_without_the_commands_finds_them() {
+    let scratch = Scratch::new("saved-commands", "0");
+    let app = scratch.client();
+    let data = scratch.dir.join("app data");
+    let commands = data.join("toolchain").join("bin");
+    std::fs::create_dir_all(&commands).unwrap();
+    let told = data.join("claude-instructions.md");
+    std::fs::write(&told, "the app's").unwrap();
+    let launch = relay::Launch {
+        claude: Some(relay::ClaudeLaunch {
+            host_prompt: Some(told.to_str().unwrap().into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let project = scratch.dir.join("project");
+    let session = open(
+        &app,
+        &relay::open_with("o", project.to_str().unwrap(), &launch, None),
+    );
+    ask_with(&app, &session, json!({"type": "prompt", "message": "hi"}));
+    let path = std::fs::read_to_string(scratch.dir.join("home/.local/bin/claude-path")).unwrap();
+    assert_eq!(
+        std::env::split_paths(&path).last(),
+        Some(commands),
+        "{path}"
+    );
 }
 
 /// A Claude Code session's mode, model and effort are saved as they change,
