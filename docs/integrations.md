@@ -608,6 +608,23 @@ The same for native windows. Unlike `gentle-browser`, the command does the work 
 - **Windows**: `EnumWindows` (visible, not cloaked or tool windows; per-monitor DPI aware, physical pixels), `PrintWindow(PW_RENDERFULLCONTENT)` cropped to the DWM frame, `SendInput` after `SetForegroundWindow` (refused when the window doesn't come to the front).
 - **Linux (X11)**: `_NET_CLIENT_LIST_STACKING`, `get_image` of the root at the window's place, XTEST input after `_NET_ACTIVE_WINDOW`. Wayland without XWayland answers that it needs X11.
 
+### Live Poly (`poly/live/`)
+
+Poly acting by voice. Three processes of its own, all ended by Stop, and none started before the person clicks Poly's microphone:
+
+- **Listening** (`voice/live.rs`, `voice/voice-live.mjs`): Node runs `voice-live.mjs <gentle-pi package>` with dictation's environment, and loads the runtime and model dictation installed (`~/.pi/gentle-ai/voice`; sizes and SHA-256 are checked against Gentle Shell's own manifest before anything native loads). It cuts speech at its pauses and answers JSON lines: `state`, `level`, `speech`, `heard {id, text, final}` (not final after 300 ms of quiet, final after 1 s), `error {code, message}`. The app writes `start` and `taken {id}` (an utterance it already ran). There is no request to stop: the app kills the process, which is what closes the microphone. Audio stays in that process's memory until it is transcribed.
+- **The engine** (`live/brain.rs`): one process for the whole conversation, with no tools, hooks, MCP servers, skills or saved session, in Poly's own folder: `claude -p --input-format stream-json --output-format stream-json --model sonnet --effort low --tools "" …` with the tab's Claude profile, or Gentle Shell `--mode rpc --no-session --no-tools …`. It answers one JSON action per message (`gentle_core::poly_live::SYSTEM` lists them); the app runs it and answers with the result and, after looking or acting, a PNG of the window at most 1400 pixels on its longest side. At most 20 steps per request, 120 s per answer. Pictures of password managers and of the system's prompts are never taken.
+- **Acting** (`live/acts.rs`, `live/hands.rs`): each screen operation is `<app> --screen --json <op>`, so every rule of [`gentle-screen`](#agents-using-desktop-apps-gentle-screen-the-screen-tool) holds, approval per app included. Pages go through the in-app browser as a page named `poly`, with the agents' profile. Apps open only from the system's own list (`Get-StartApps`, the Applications folders, desktop entries), without arguments.
+
+Before each action the app decides (`poly_live::review`): run it, ask for a click, or refuse it. It judges by what the click would really hit (`inspect`, below; the page's outline), not by what the model says, and the model can only make it stricter (its `effect` field). The dialog is the approval one (`access::confirm`: a pointer click, after 1 s in front, one question at a time, 90 s); text too long to show whole is refused. A no is told to the model as final.
+
+`gentle-screen` gained what that needs, only through `--json`:
+
+- `inspect {window, x?, y?}`: `{"element": null | {"name", "role"}, "focus": {"editable", "role"}}`, from UI Automation on Windows; always `null` on macOS and Linux. It counts as input: the same approval.
+- `click.expect` (a control's name) and `type.editable` (a text field must have the focus): when that is no longer so, nothing is sent and the error's kind is `changed`.
+
+Files: `voice-live.mjs` beside dictation's script and `live-system.md` in Poly's folder, both in the app's data folder and rewritten by the app; window pictures are deleted once read. Nothing said is saved.
+
 ## Extension UI requests
 
 `UiRequest { id, timeout, method: UiMethod }` (`crates/pi-rpc/src/record.rs`). Unknown methods decode as `UiMethod::Unknown` and are ignored. `UiMethod::is_dialog()` identifies the ones that block the extension.

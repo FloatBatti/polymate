@@ -171,6 +171,8 @@ pub fn run(
         cx.on_window_closed(|cx, closed| {
             // Its workspaces go to another window, or into the file.
             windows::closed(closed, cx);
+            // Its bar is a window too: with it open the app wouldn't quit.
+            crate::features::poly::live::window_closed(closed, cx);
             if cx.windows().is_empty() {
                 cx.quit();
             }

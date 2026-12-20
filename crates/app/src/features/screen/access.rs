@@ -9,6 +9,9 @@
 //! `gentle-screen` asks here (`instance::Incoming::Screen`) before input
 //! reaches a window it didn't launch; the app works out the window's
 //! program itself from its process, never from what the command says.
+//!
+//! The same dialog asks the user to accept one action ([`confirm`]): one
+//! question at a time, and only a pointer click says yes.
 
 use std::path::Path;
 use std::sync::mpsc::Sender;
@@ -50,22 +53,21 @@ pub struct Access {
     /// the switch.
     enabled: bool,
     grants: Vec<Grant>,
-    /// The request the approval dialog shows, answered once.
+    /// The question the dialog shows, answered once.
     asking: Option<Asking>,
-    /// The last request's number, so a timer acts only on its own.
+    /// The last question's number, so a timer acts only on its own.
     asked: u64,
-    /// Held while any app is allowed.
+    /// Held while any app is allowed, or live Poly listens.
     hotkey: Option<Hotkey>,
+    /// Live Poly listens ([`hold_key`]).
+    listening: bool,
 }
 
 struct Asking {
     id: u64,
-    grant: Grant,
-    /// The program runs many unrelated windows ([`hosts_many`]).
-    host: bool,
-    /// On one line and cut to size, as received.
-    reason: Option<String>,
-    title: String,
+    /// Whose dialog it is.
+    window: AnyWindowHandle,
+    question: Question,
     /// How long the dialog has been in front without a break.
     shown: Duration,
     /// Allow takes a pointer click (after [`ALLOW_DELAY`] in front).
@@ -73,8 +75,71 @@ struct Asking {
     /// Starts `shown` over whenever Polymate's window goes behind another
     /// or comes back, however briefly.
     _activation: Option<(Entity<()>, Subscription)>,
-    reply: Sender<Value>,
 }
+
+/// What the dialog asks, and who waits for the answer.
+enum Question {
+    /// May agents use this program for the session (`gentle-screen
+    /// request`)?
+    App {
+        grant: Grant,
+        /// The program runs many unrelated windows ([`hosts_many`]).
+        host: bool,
+        /// On one line and cut to size, as received.
+        reason: Option<String>,
+        title: String,
+        reply: Sender<Value>,
+    },
+    /// May this one action run ([`confirm`])? Its texts are on one line
+    /// and cut to size.
+    Action {
+        confirm: Confirm,
+        reply: Sender<bool>,
+    },
+}
+
+impl Question {
+    /// Answer a no: the user's, or of a dialog that went without one.
+    fn refuse(self) {
+        match self {
+            Question::App { grant, reply, .. } => {
+                let _ = reply.send(denied(&grant.name));
+            }
+            Question::Action { reply, .. } => {
+                let _ = reply.send(false);
+            }
+        }
+    }
+
+    /// Answer that nobody did in time: a no.
+    fn expire(self) {
+        match self {
+            Question::App { grant, reply, .. } => {
+                let _ = reply.send(error(
+                    "not_allowed",
+                    format!(
+                        "the user didn't answer in time, so agents may not use {}; ask again only if they want it",
+                        grant.name
+                    ),
+                ));
+            }
+            action => action.refuse(),
+        }
+    }
+}
+
+/// One action the user is asked to accept ([`confirm`]).
+#[allow(dead_code)] // wired by poly live
+pub struct Confirm {
+    pub title: String,
+    /// What it would do, one line each.
+    pub lines: Vec<String>,
+    /// The accept button's label.
+    pub accept: String,
+}
+
+/// The longest line an action's confirmation shows.
+const LINE_MAX: usize = 300;
 
 impl Global for Access {}
 
@@ -136,8 +201,49 @@ pub fn stop(cx: &mut App) {
         return;
     }
     access.grants.clear();
-    access.hotkey = None;
+    keep_key(cx);
     cx.refresh_windows();
+}
+
+/// Hold the key while live Poly listens, with no app allowed yet too: it
+/// also stops the listening.
+pub fn hold_key(listening: bool, cx: &mut App) {
+    cx.default_global::<Access>().listening = listening;
+    keep_key(cx);
+}
+
+/// Whether the key is held: another program may own it.
+pub fn key_label(cx: &App) -> Option<&'static str> {
+    let held = cx
+        .try_global::<Access>()
+        .is_some_and(|access| access.hotkey.is_some());
+    hotkey::LABEL.filter(|_| held)
+}
+
+/// Hold or let go of the key, as what it stops comes and goes.
+fn keep_key(cx: &mut App) {
+    let access = cx.default_global::<Access>();
+    if access.grants.is_empty() && !access.listening {
+        access.hotkey = None;
+        return;
+    }
+    // Tests don't take the key from the machine they run on.
+    if access.hotkey.is_some() || cfg!(test) {
+        return;
+    }
+    let (pressed, presses) = async_channel::unbounded();
+    access.hotkey = Hotkey::start(pressed);
+    if access.hotkey.is_some() {
+        cx.spawn(async move |cx| {
+            while presses.recv().await.is_ok() {
+                cx.update(|cx| {
+                    stop(cx);
+                    crate::features::poly::live::stop(cx);
+                });
+            }
+        })
+        .detach();
+    }
 }
 
 /// Answer `gentle-screen`'s `ask` on `reply`: at once for a check; for a
@@ -229,41 +335,94 @@ fn request(
         let _ = reply.send(ok(json!({ "granted": true, "app": grant.name })));
         return;
     }
-    let dialog_up = window.has_active_dialog(cx);
-    let access = cx.default_global::<Access>();
-    if let Some(stale) = access.asking.take() {
-        if dialog_up {
-            access.asking = Some(stale);
-            let _ = reply.send(error(
-                "busy",
-                "the user has another request to answer; try again once they did",
-            ));
-            return;
-        }
-        // Its dialog went without an answer.
-        let _ = stale.reply.send(denied(&stale.grant.name));
-    }
-    if dialog_up {
-        let _ = reply.send(error(
-            "busy",
-            "Polymate is showing the user another question; try again in a moment",
-        ));
+    if let Some(why) = busy(window, cx) {
+        let _ = reply.send(error("busy", why));
         return;
     }
-    access.asked += 1;
-    let id = access.asked;
     // What the agent sent is checked here too, not only by the command.
-    access.asking = Some(Asking {
-        id,
+    let question = Question::App {
         host: hosts_many(&grant.path),
         grant,
         reason: reason
             .map(|r| one_line(&r, REASON_MAX))
             .filter(|r| !r.is_empty()),
         title: one_line(&title, TITLE_MAX),
+        reply,
+    };
+    // No late yes: the question closes before the command stops waiting.
+    ask(question, wait.saturating_sub(EXPIRY_MARGIN), window, cx);
+}
+
+/// Ask the user to accept one action in a dialog of `window`: true on
+/// `reply` only for a pointer click on its accept button once the dialog
+/// was [`ALLOW_DELAY`] in front; false when they refuse or close it, when
+/// `within` passes, on [`cancel`], and at once while another
+/// question is up.
+pub fn confirm(
+    confirm: Confirm,
+    within: Duration,
+    reply: Sender<bool>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if busy(window, cx).is_some() {
+        let _ = reply.send(false);
+        return;
+    }
+    let confirm = Confirm {
+        title: one_line(&confirm.title, LINE_MAX),
+        lines: confirm
+            .lines
+            .iter()
+            .map(|line| one_line(line, LINE_MAX))
+            .filter(|line| !line.is_empty())
+            .collect(),
+        accept: one_line(&confirm.accept, LINE_MAX),
+    };
+    ask(Question::Action { confirm, reply }, within, window, cx);
+}
+
+/// Close the pending question as a no: whoever asked it is gone. Not from
+/// inside the update of the window that shows it.
+pub fn cancel(cx: &mut App) {
+    if let Some(asking) = cx.default_global::<Access>().asking.take() {
+        asking.question.refuse();
+        let _ = asking
+            .window
+            .update(cx, |_, window, cx| window.close_dialog(cx));
+    }
+}
+
+/// Why the user can't be asked anything now (a dialog is up), if so. A
+/// question whose dialog went without an answer is over, as a no.
+fn busy(window: &mut Window, cx: &mut App) -> Option<&'static str> {
+    let dialog_up = window.has_active_dialog(cx);
+    let access = cx.default_global::<Access>();
+    if dialog_up {
+        return Some(if access.asking.is_some() {
+            "the user has another request to answer; try again once they did"
+        } else {
+            "Polymate is showing the user another question; try again in a moment"
+        });
+    }
+    if let Some(stale) = access.asking.take() {
+        stale.question.refuse();
+    }
+    None
+}
+
+/// Show `question` in `window`'s dialog, brought to the front, and close it
+/// as a no once `within` passes. Nothing else may be up ([`busy`]).
+fn ask(question: Question, within: Duration, window: &mut Window, cx: &mut App) {
+    let access = cx.default_global::<Access>();
+    access.asked += 1;
+    let id = access.asked;
+    access.asking = Some(Asking {
+        id,
+        window: window.window_handle(),
+        question,
         shown: Duration::ZERO,
         ready: false,
-        reply,
         _activation: None,
     });
     let watcher = cx.new(|_| ());
@@ -286,11 +445,8 @@ fn request(
         }
     })
     .detach();
-    // No late yes: the question closes before the command stops waiting.
     cx.spawn(async move |cx| {
-        cx.background_executor()
-            .timer(wait.saturating_sub(EXPIRY_MARGIN))
-            .await;
+        cx.background_executor().timer(within).await;
         let _ = handle.update(cx, |_, window, cx| expire(id, window, cx));
     })
     .detach();
@@ -298,11 +454,17 @@ fn request(
         let Some(asking) = cx.try_global::<Access>().and_then(|a| a.asking.as_ref()) else {
             return dialog;
         };
-        let name = asking.grant.name.clone();
         let ready = asking.ready;
+        let (title, accept) = match &asking.question {
+            Question::App { grant, .. } => (
+                language::text(cx, "screen.access.title").replace("{}", &grant.name),
+                language::text(cx, "screen.access.allow"),
+            ),
+            Question::Action { confirm, .. } => (confirm.title.clone(), confirm.accept.clone()),
+        };
         let lines = description(cx);
         dialog
-            .title(language::text(cx, "screen.access.title").replace("{}", &name))
+            .title(title)
             .child(
                 v_flex()
                     .gap_2()
@@ -329,7 +491,7 @@ fn request(
                         div().debug_selector(|| "screen-access-allow".into()).child(
                             Button::new("screen-access-allow")
                                 .primary()
-                                .label(language::text(cx, "screen.access.allow"))
+                                .label(accept)
                                 .disabled(!ready)
                                 // Only a pointer: keys can be queued.
                                 .on_click(|event, window, cx| {
@@ -343,34 +505,46 @@ fn request(
     });
 }
 
-/// The dialog's lines about the request it shows: the program's path, the
-/// window, the agent's reason (each labeled), what allowing covers.
+/// The dialog's lines about the question it shows. For an app: the
+/// program's path, the window, the agent's reason (each labeled), what
+/// allowing covers; for an action, its own.
 fn description(cx: &App) -> Vec<String> {
-    let Some(asking) = cx.try_global::<Access>().and_then(|a| a.asking.as_ref()) else {
-        return Vec::new();
+    let (grant, host, reason, title) = match cx
+        .try_global::<Access>()
+        .and_then(|a| a.asking.as_ref())
+        .map(|asking| &asking.question)
+    {
+        None => return Vec::new(),
+        Some(Question::Action { confirm, .. }) => return confirm.lines.clone(),
+        Some(Question::App {
+            grant,
+            host,
+            reason,
+            title,
+            ..
+        }) => (grant, *host, reason, title),
     };
-    let mut lines = vec![asking.grant.path.clone()];
-    if !asking.title.is_empty() {
+    let mut lines = vec![grant.path.clone()];
+    if !title.is_empty() {
         lines.push(format!(
-            "{} {}",
-            language::text(cx, "screen.access.window"),
-            asking.title
+            "{} {title}",
+            language::text(cx, "screen.access.window")
         ));
     }
-    if let Some(reason) = &asking.reason {
+    if let Some(reason) = reason {
         lines.push(format!(
             "{} {reason}",
             language::text(cx, "screen.access.reason")
         ));
     }
-    if asking.host {
-        lines.push(language::text(cx, "screen.access.host").replace("{}", &asking.grant.name));
+    if host {
+        lines.push(language::text(cx, "screen.access.host").replace("{}", &grant.name));
     }
     lines.push(language::text(cx, "screen.access.warning"));
     lines
 }
 
-/// Polymate's window went behind another, or came back: request `id`'s
+/// Polymate's window went behind another, or came back: question `id`'s
 /// dialog starts its moment in front over.
 fn start_over(id: u64, cx: &mut App) {
     let access = cx.default_global::<Access>();
@@ -384,10 +558,10 @@ fn start_over(id: u64, cx: &mut App) {
     }
 }
 
-/// Count another [`ALLOW_STEP`] of request `id`'s dialog in front of the
+/// Count another [`ALLOW_STEP`] of question `id`'s dialog in front of the
 /// user (or start over when Polymate's window isn't the active one), and
 /// let Allow take clicks once it adds up to [`ALLOW_DELAY`]. False once
-/// the request is closed.
+/// the question is closed.
 fn count_shown(id: u64, window: &mut Window, cx: &mut App) -> bool {
     let in_front = window.is_window_active() && window.has_active_dialog(cx);
     let access = cx.default_global::<Access>();
@@ -408,22 +582,13 @@ fn count_shown(id: u64, window: &mut Window, cx: &mut App) -> bool {
     true
 }
 
-/// Request `id` went unanswered for as long as the command waits: closed,
-/// as a no.
+/// Question `id` went unanswered for as long as it may: closed, as a no.
 fn expire(id: u64, window: &mut Window, cx: &mut App) {
     let access = cx.default_global::<Access>();
-    if access.asking.as_ref().is_none_or(|a| a.id != id) {
+    let Some(asking) = access.asking.take_if(|asking| asking.id == id) else {
         return;
-    }
-    if let Some(asking) = access.asking.take() {
-        let _ = asking.reply.send(error(
-            "not_allowed",
-            format!(
-                "the user didn't answer in time, so agents may not use {}; ask again only if they want it",
-                asking.grant.name
-            ),
-        ));
-    }
+    };
+    asking.question.expire();
     window.close_dialog(cx);
 }
 
@@ -434,8 +599,9 @@ fn denied(name: &str) -> Value {
     )
 }
 
-/// The user's Allow: the program is theirs to drive until quit or Stop.
-/// False (and nothing done) before Allow takes clicks.
+/// The user's click on the accept button: the action may run, or the
+/// program is the agents' to drive until quit or Stop. False (and nothing
+/// done) before the button takes clicks.
 fn allow(cx: &mut App) -> bool {
     let access = cx.default_global::<Access>();
     if !access.asking.as_ref().is_some_and(|a| a.ready) {
@@ -444,33 +610,22 @@ fn allow(cx: &mut App) -> bool {
     let Some(asking) = access.asking.take() else {
         return false;
     };
+    let (grant, reply) = match asking.question {
+        Question::Action { reply, .. } => {
+            let _ = reply.send(true);
+            return true;
+        }
+        Question::App { grant, reply, .. } => (grant, reply),
+    };
     if !access.enabled {
-        let why = user_app(false, &[], &asking.grant.path, &asking.grant.name).unwrap_err();
-        let _ = asking.reply.send(error("not_allowed", why));
+        let why = user_app(false, &[], &grant.path, &grant.name).unwrap_err();
+        let _ = reply.send(error("not_allowed", why));
         return true;
     }
-    let name = asking.grant.name.clone();
-    access.grants.push(asking.grant);
-    let _ = asking
-        .reply
-        .send(ok(json!({ "granted": true, "app": name })));
-    if access.hotkey.is_none() {
-        let (pressed, presses) = async_channel::unbounded();
-        // Tests don't take the key from the machine they run on.
-        access.hotkey = if cfg!(test) {
-            None
-        } else {
-            Hotkey::start(pressed)
-        };
-        if access.hotkey.is_some() {
-            cx.spawn(async move |cx| {
-                while presses.recv().await.is_ok() {
-                    cx.update(stop);
-                }
-            })
-            .detach();
-        }
-    }
+    let name = grant.name.clone();
+    access.grants.push(grant);
+    let _ = reply.send(ok(json!({ "granted": true, "app": name })));
+    keep_key(cx);
     cx.refresh_windows();
     true
 }
@@ -478,7 +633,7 @@ fn allow(cx: &mut App) -> bool {
 /// The dialog closed without Allow.
 fn deny(cx: &mut App) {
     if let Some(asking) = cx.default_global::<Access>().asking.take() {
-        let _ = asking.reply.send(denied(&asking.grant.name));
+        asking.question.refuse();
     }
 }
 
@@ -491,11 +646,7 @@ pub fn title_chip(cx: &App) -> Option<AnyElement> {
     }
     let names: Vec<&str> = grants.iter().map(|g| g.name.as_str()).collect();
     let label = language::text(cx, "screen.access.chip").replace("{}", &names.join(", "));
-    // The key only when it's held: another program may own it.
-    let held = cx
-        .try_global::<Access>()
-        .is_some_and(|access| access.hotkey.is_some());
-    let tip = match hotkey::LABEL.filter(|_| held) {
+    let tip = match key_label(cx) {
         Some(key) => format!("{} ({key})", language::text(cx, "screen.access.stop_hint")),
         None => language::text(cx, "screen.access.stop_hint"),
     };
@@ -521,7 +672,8 @@ pub fn title_chip(cx: &App) -> Option<AnyElement> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Access, Ask, Program, Value, answer_for, description, enabled, grants, init_from, stop,
+        Access, Ask, Confirm, Program, Value, answer_for, description, enabled, grants, init_from,
+        stop,
     };
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{
@@ -865,5 +1017,168 @@ mod tests {
         click_allow(cx);
         assert_eq!(answer.try_recv().unwrap()["error"]["kind"], "not_allowed");
         assert!(cx.update(|_, cx| grants(cx).is_empty()));
+    }
+
+    /// Ask the user to accept an action; the answer, if there is one
+    /// already.
+    fn ask_action(
+        confirm: Confirm,
+        within: Duration,
+        cx: &mut VisualTestContext,
+    ) -> std::sync::mpsc::Receiver<bool> {
+        let (reply, answer) = std::sync::mpsc::channel();
+        cx.update(|window, cx| super::confirm(confirm, within, reply, window, cx));
+        cx.run_until_parked();
+        answer
+    }
+
+    fn send_it() -> Confirm {
+        Confirm {
+            title: "Click Send in Mail?".into(),
+            lines: vec!["To: ana@example.com".into()],
+            accept: "Click Send".into(),
+        }
+    }
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    #[gpui::test]
+    fn an_action_is_accepted_only_by_a_click_after_a_moment(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let answer = ask_action(send_it(), MINUTE, cx);
+        assert!(asking(cx), "the user is asked");
+        // A click already on its way as the dialog shows.
+        click_allow(cx);
+        assert!(answer.try_recv().is_err(), "accepted at once");
+        // Nor while Polymate is behind another window.
+        cx.deactivate_window();
+        cx.executor().advance_clock(Duration::from_secs(3));
+        cx.run_until_parked();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        click_allow(cx);
+        assert!(
+            answer.try_recv().is_err(),
+            "the bringing-forward click accepted"
+        );
+        wait_for_allow(cx);
+        click_allow(cx);
+        assert_eq!(answer.try_recv(), Ok(true));
+        assert!(!asking(cx), "the dialog closed");
+        assert!(
+            cx.update(|_, cx| grants(cx).is_empty()),
+            "one action is no grant"
+        );
+    }
+
+    #[gpui::test]
+    fn keys_never_accept_an_action(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let answer = ask_action(send_it(), MINUTE, cx);
+        cx.simulate_keystrokes("enter");
+        wait_for_allow(cx);
+        // Enter and Space on the accept button itself, too.
+        cx.simulate_keystrokes("enter space tab enter space tab enter space tab enter space");
+        cx.run_until_parked();
+        assert_ne!(answer.try_recv(), Ok(true), "a key accepted it");
+    }
+
+    #[gpui::test]
+    fn escape_refuses_an_action(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let answer = ask_action(send_it(), MINUTE, cx);
+        wait_for_allow(cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(answer.try_recv(), Ok(false));
+        assert!(!asking(cx));
+    }
+
+    #[gpui::test]
+    fn an_action_nobody_answers_is_refused_in_time(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let answer = ask_action(send_it(), Duration::from_secs(20), cx);
+        cx.executor().advance_clock(Duration::from_secs(19));
+        cx.run_until_parked();
+        assert!(answer.try_recv().is_err(), "there was still time");
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert_eq!(answer.try_recv(), Ok(false));
+        assert!(!asking(cx), "the dialog closed");
+    }
+
+    #[gpui::test]
+    fn one_question_is_asked_at_a_time(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let first = ask_action(send_it(), MINUTE, cx);
+        let second = ask_action(send_it(), MINUTE, cx);
+        assert_eq!(second.try_recv(), Ok(false));
+        let app = ask(request(), NOTEPAD, cx).try_recv().unwrap();
+        assert_eq!(app["error"]["kind"], "busy", "{app}");
+        assert!(first.try_recv().is_err(), "the first is still open");
+        wait_for_allow(cx);
+        click_allow(cx);
+        assert_eq!(first.try_recv(), Ok(true));
+
+        // And the other way round.
+        let app = ask(request(), NOTEPAD, cx);
+        let action = ask_action(send_it(), MINUTE, cx);
+        assert_eq!(action.try_recv(), Ok(false));
+        wait_for_allow(cx);
+        click_allow(cx);
+        assert_eq!(app.try_recv().unwrap()["ok"]["granted"], true);
+    }
+
+    #[gpui::test]
+    fn cancelling_refuses_whatever_is_asked(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let cancel = |cx: &mut VisualTestContext| {
+            cx.cx.update(super::cancel);
+            cx.run_until_parked();
+        };
+        let answer = ask_action(send_it(), MINUTE, cx);
+        cancel(cx);
+        assert_eq!(answer.try_recv(), Ok(false));
+        assert!(!asking(cx), "the dialog closed");
+        // Nothing pending: nothing happens.
+        cancel(cx);
+
+        let app = ask(request(), NOTEPAD, cx);
+        cancel(cx);
+        assert_eq!(app.try_recv().unwrap()["error"]["kind"], "not_allowed");
+        assert!(!asking(cx));
+        assert!(cx.cx.update(|cx| grants(cx).is_empty()));
+    }
+
+    #[gpui::test]
+    fn stop_takes_back_apps_and_leaves_a_pending_action(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let app = ask(request(), NOTEPAD, cx);
+        wait_for_allow(cx);
+        click_allow(cx);
+        assert_eq!(app.try_recv().unwrap()["ok"]["granted"], true);
+        let answer = ask_action(send_it(), MINUTE, cx);
+        cx.update(|_, cx| stop(cx));
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| grants(cx).is_empty()));
+        assert!(asking(cx) && answer.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn an_action_s_lines_are_single_and_short(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let confirm = Confirm {
+            lines: vec![
+                "Type:\nhello\u{202E}there\t!".into(),
+                "x".repeat(900),
+                "\n".into(),
+            ],
+            ..send_it()
+        };
+        let _answer = ask_action(confirm, MINUTE, cx);
+        let lines = cx.update(|_, cx| description(cx));
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0], "Type: hello there !");
+        assert_eq!(lines[1].chars().count(), 300);
     }
 }

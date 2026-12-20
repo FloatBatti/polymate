@@ -29,7 +29,7 @@ None of this is in gentle-shell-gpui:
 | 🧰 | **The poly kit inside the app.** Persona, verbosity, permissions, plugins, skills and subagent models, installed into **both** engines at once, with the output shown as it runs. | Configuration › Agents › Kit |
 | 🔌 | **Claude plugins per profile.** Find, install, turn on or off and remove them from the app. | Configuration › Agents › Claude plugins |
 | 🛰️ | **MCP servers from Configuration.** Each engine's servers one per row (secrets hidden), and a form to add a command or a URL to Gentle Shell or a Claude profile, or remove one. | Configuration › Integrations › MCP servers |
-| 🦜 | **Poly, the help assistant.** Ask how to do something in Polymate; it reads the docs and your setup and never changes anything. | Command palette › Poly |
+| 🦜 | **Poly, the help assistant.** Ask how to do something in Polymate; it reads the docs and your setup and never changes anything. Press its microphone to talk instead: it acts in your apps and in web pages, with your OK, and your voice never leaves the computer. | Command palette › Poly |
 | 🗂️ | **One workspace, several repositories.** Open a tab in any folder of the workspace; Changes, Branches and the footer follow that tab's repository. | Files sidebar › right-click a folder |
 | 🖥️ | **Its own server and look.** `polymate-server` never shares state with an installed Gentle Shell Desktop, and the Matrix theme is the default. | Configuration › Remote access, Appearance |
 

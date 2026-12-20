@@ -931,6 +931,10 @@ impl Workspace {
             // An install is running: the screen stays until it ends.
             Some((Overlay::Onboarding(view), _)) if view.read(cx).busy() => {}
             Some((Overlay::Welcome(view), _)) if view.read(cx).busy(cx) => {}
+            // The first Escape cuts live Poly's microphone; the next closes.
+            Some((Overlay::Poly(_), _)) if crate::features::poly::live::on(cx) => {
+                crate::features::poly::live::stop(cx);
+            }
             Some(_) => self.close_overlay(window, cx),
             None => {
                 if let Some(session) = self.agents_overlay_session(cx) {
@@ -941,6 +945,13 @@ impl Workspace {
                     cx.propagate();
                 }
             }
+        }
+    }
+
+    /// Live Poly goes on over a page or a tab its screen would cover.
+    pub(crate) fn leave_poly(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.overlay, Some((Overlay::Poly(_), _))) {
+            self.close_overlay(window, cx);
         }
     }
 
