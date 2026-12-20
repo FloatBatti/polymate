@@ -203,7 +203,7 @@ fn answered(exchanges: &[Exchange]) -> Vec<Turn> {
 }
 
 /// The engine's name, as the screen says it.
-fn engine_name(engine: &Engine) -> &'static str {
+pub(crate) fn engine_name(engine: &Engine) -> &'static str {
     match engine {
         Engine::Claude { .. } => "Claude Code",
         Engine::Gentle { .. } => "Gentle Shell",

@@ -1,15 +1,26 @@
-//! The key that takes back every app the user let agents use, from
-//! anywhere: Ctrl+Alt+Esc on Windows (`RegisterHotKey`), held only while
-//! an app is approved. Windows' own shortcuts don't use it (Task Manager is
-//! Ctrl+Shift+Esc). macOS and Linux have no global key in this change: the
-//! Stop button in the app's title bar does the same there.
+//! The keys that work from any app, on Windows only (`RegisterHotKey`):
+//! [`Shortcut::Stop`] and [`Shortcut::Talk`]. Each is held only while it has
+//! something to do. Windows' own shortcuts use neither (Task Manager is
+//! Ctrl+Shift+Esc). macOS and Linux have no global key: the app's own
+//! buttons and commands do the same there.
 
-/// The key, as the app shows it; `None` where there is none.
-pub const LABEL: Option<&str> = if cfg!(windows) {
-    Some("Ctrl+Alt+Esc")
-} else {
-    None
-};
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortcut {
+    /// Takes back every app the user let agents use, and cuts live Poly.
+    Stop,
+    /// Starts and cuts live Poly.
+    Talk,
+}
+
+impl Shortcut {
+    /// The key, as the app shows it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stop => "Ctrl+Alt+Esc",
+            Self::Talk => "Ctrl+Alt+P",
+        }
+    }
+}
 
 #[cfg(windows)]
 pub use imp::Hotkey;
@@ -19,12 +30,15 @@ mod imp {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_ESCAPE,
+        MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_ESCAPE, VK_P,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_HOTKEY, WM_QUIT,
     };
 
+    use super::Shortcut;
+
+    /// Each key has a thread of its own, so one id serves them all.
     const ID: i32 = 0x5C4E;
 
     /// The key, registered on a thread of its own that sends to `pressed`
@@ -35,7 +49,11 @@ mod imp {
 
     impl Hotkey {
         /// `None` when another program holds the key.
-        pub fn start(pressed: async_channel::Sender<()>) -> Option<Hotkey> {
+        pub fn start(key: Shortcut, pressed: async_channel::Sender<()>) -> Option<Hotkey> {
+            let key = match key {
+                Shortcut::Stop => VK_ESCAPE,
+                Shortcut::Talk => VK_P,
+            };
             let (started, thread) = std::sync::mpsc::channel();
             std::thread::Builder::new()
                 .name("screen-hotkey".into())
@@ -48,7 +66,7 @@ mod imp {
                             None,
                             ID,
                             MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                            u32::from(VK_ESCAPE.0),
+                            u32::from(key.0),
                         )
                     }
                     .is_ok();
@@ -81,7 +99,7 @@ pub enum Hotkey {}
 
 #[cfg(not(windows))]
 impl Hotkey {
-    pub fn start(_pressed: async_channel::Sender<()>) -> Option<Hotkey> {
+    pub fn start(_key: Shortcut, _pressed: async_channel::Sender<()>) -> Option<Hotkey> {
         None
     }
 }

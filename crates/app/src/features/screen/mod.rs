@@ -15,6 +15,8 @@
 //!   batch sent to one of the user's apps.
 //! - `focused_is_password()`: whether the focused field takes a password,
 //!   when the OS says (Windows' UI Automation; `None` elsewhere).
+//! - `control_at(&Window, x, y)` and `focused()`: the control at a point,
+//!   and whether the focused one takes text, when the OS says (the same).
 //!
 //! The user's own apps: input reaches one only while the running app says
 //! the user approved it (`access`, asked over the single-instance channel);
@@ -22,7 +24,7 @@
 
 pub mod access;
 pub mod cli;
-mod hotkey;
+pub mod hotkey;
 
 /// The program a process runs: its executable and a name for people.
 #[derive(Debug, Clone, PartialEq, Eq)]

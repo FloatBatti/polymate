@@ -202,6 +202,7 @@ enum Overlay {
     Memory(Entity<MemoryView>),
     Docs(Entity<DocsView>),
     Poly(Entity<PolyView>),
+    Polydrive(Entity<crate::features::polydrive::screen::PolydriveView>),
     Settings(Entity<SettingsView>),
     Profiles(Entity<ProfilesView>),
     Review(Entity<ReviewView>),

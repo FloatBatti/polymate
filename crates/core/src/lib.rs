@@ -53,6 +53,7 @@ pub mod notifications;
 pub mod panel_borders;
 pub mod paths;
 pub mod poly;
+pub mod polydrive;
 pub mod preview;
 pub mod profiles;
 pub mod prompt_history;

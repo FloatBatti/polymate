@@ -362,6 +362,7 @@ fn note_card(note: Note, cx: &mut Context<SessionView>) -> AnyElement {
         Note::Ready => language::text(cx, "session.voice.ready"),
         Note::Truncated => language::text(cx, "session.voice.truncated"),
         Note::Unavailable => language::text(cx, "session.voice.unavailable"),
+        Note::Listening => language::text(cx, "session.voice.listening"),
     };
     let card = card(IconName::Mic, text).child(
         h_flex().child(

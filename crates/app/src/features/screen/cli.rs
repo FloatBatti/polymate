@@ -2,7 +2,10 @@
 //! scaling captures, the input rule, and the JSON answer. Input to a window
 //! of the user's own apps goes only once the running app says the user
 //! approved its program (`access`, over the single-instance channel); no
-//! file here can say so.
+//! file here can say so. Polydrive's commands carry its token
+//! ([`POLYDRIVE_ENV`]) to the app with each question ([`vouched`]); with it,
+//! the user's own browser goes to the app like any of their apps, and the
+//! app decides.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -11,13 +14,15 @@ use std::time::{Duration, Instant};
 use std::collections::HashMap;
 
 use gentle_core::screen::{
-    Ask, NewWindow, Op, Process, Route, Started, Window, click_lands, error, leaves_app, matches,
-    may_drive, moves_focus, names_program, new_window, ok, parse_args, parse_keys, pastes, pick,
-    piece_moves_focus, route, type_segments, types_text,
+    Ask, NewWindow, Op, Process, Route, Started, Token, Window, click_lands, error, finds_field,
+    finds_name, inspected, leaves_app, matches, may_drive, moves_focus, names_program, new_window,
+    ok, parse_args, parse_keys, pastes, pick, piece_moves_focus, route_for, type_segments,
+    types_text,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::access::POLYDRIVE_ENV;
 use super::native;
 use crate::platform::instance;
 
@@ -31,7 +36,8 @@ pub fn run(args: Vec<String>) -> i32 {
             return 2;
         }
     };
-    let answer = answer(op).unwrap_or_else(|e| e);
+    let token = std::env::var(POLYDRIVE_ENV).ok();
+    let answer = answer(op, token.as_deref()).unwrap_or_else(|e| e);
     println!("{answer}");
     match answer["error"]["kind"].as_str() {
         None => 0,
@@ -40,7 +46,8 @@ pub fn run(args: Vec<String>) -> i32 {
     }
 }
 
-fn answer(op: Op) -> Result<Value, Value> {
+/// Run `op`; `token` is Polydrive's, when it runs the command.
+fn answer(op: Op, token: Option<&str>) -> Result<Value, Value> {
     let mut launched = Launched::load();
     match op {
         Op::Windows { app, pid } => {
@@ -94,8 +101,8 @@ fn answer(op: Op) -> Result<Value, Value> {
             app,
             pid,
             reason,
-        } => request(&launched, window, app.as_deref(), pid, reason),
-        input => drive(&launched, input),
+        } => request(&launched, window, app.as_deref(), pid, reason, token),
+        input => drive(&launched, input, token),
     }
 }
 
@@ -107,6 +114,7 @@ fn request(
     app: Option<&str>,
     pid: Option<u32>,
     reason: Option<String>,
+    token: Option<&str>,
 ) -> Result<Value, Value> {
     let list = windows()?;
     let found = match window {
@@ -114,18 +122,21 @@ fn request(
         None => pick(&list, app, pid),
     }
     .ok_or_else(|| error("not_found", "no such window (see `gentle-screen windows`)"))?;
-    match decide(launched, found)? {
+    match decide(launched, found, token)? {
         (Route::Launched, _) => Ok(ok(json!({
             "granted": true,
             "launched": true,
             "window": found.id,
         }))),
         (Route::UserApp, _) => {
-            let mut answer = ask_app(&Ask::Request {
-                pid: found.pid,
-                title: found.title.clone(),
-                reason,
-            })?;
+            let mut answer = ask_app(&vouched(
+                Ask::Request {
+                    pid: found.pid,
+                    title: found.title.clone(),
+                    reason,
+                },
+                token,
+            ))?;
             if let Some(granted) = answer.get_mut("ok").and_then(Value::as_object_mut) {
                 granted.insert("window".into(), json!(found.id));
             }
@@ -134,23 +145,37 @@ fn request(
     }
 }
 
-/// Who decides about input to `w` (`route`), and its program's name.
-fn decide(launched: &Launched, w: &Window) -> Result<(Route, String), Value> {
+/// Who decides about input to `w` (`route_for`: with Polydrive's `token`
+/// the user's browser goes to the running app, which checks the token),
+/// and its program's name.
+fn decide(launched: &Launched, w: &Window, token: Option<&str>) -> Result<(Route, String), Value> {
     let program = super::program(w.pid);
     let name = program
         .as_ref()
         .map_or_else(|| w.app.clone(), |p| p.name.clone());
     let path = program.as_ref().map(|p| p.path.as_str());
     let own = super::own_path();
-    route(
+    route_for(
         launched.allows(w.pid),
         path,
         &name,
         own.as_deref(),
         native::is_console(w),
+        token.is_some_and(|t| !t.is_empty()),
     )
     .map(|route| (route, name))
     .map_err(|why| error("not_allowed", why))
+}
+
+/// `ask` with Polydrive's `token`, when there is one; as it is otherwise.
+fn vouched(ask: Ask, token: Option<&str>) -> Ask {
+    match token.filter(|t| !t.is_empty()) {
+        Some(token) => Ask::Polydrive {
+            token: Token(token.to_string()),
+            question: Box::new(ask),
+        },
+        None => ask,
+    }
 }
 
 /// The running app's answer to `ask`; an error when it refuses or can't be
@@ -187,18 +212,19 @@ fn describe(w: &Window, launched: &Launched) -> Value {
 }
 
 /// Click, type, key or scroll in a window of an app `launch` started, or
-/// of one of the user's apps the running app says they approved.
-fn drive(launched: &Launched, op: Op) -> Result<Value, Value> {
+/// of one of the user's apps the running app says they approved; or say
+/// what that input would reach (`inspect`).
+fn drive(launched: &Launched, op: Op, token: Option<&str>) -> Result<Value, Value> {
     let id = op.input_window().unwrap_or_default();
     let list = windows()?;
     let w = list
         .iter()
         .find(|w| w.id == id)
         .ok_or_else(|| error("not_found", "no such window (see `gentle-screen windows`)"))?;
-    let (route, name) = decide(launched, w)?;
+    let (route, name) = decide(launched, w, token)?;
     let user_app = route == Route::UserApp;
     if user_app {
-        ask_app(&Ask::Check { pid: w.pid })?;
+        ask_app(&vouched(Ask::Check { pid: w.pid }, token))?;
         if let Op::Key { keys, .. } = &op
             && parse_keys(keys)
                 .unwrap_or_default()
@@ -227,23 +253,43 @@ fn drive(launched: &Launched, op: Op) -> Result<Value, Value> {
             y,
             button,
             count,
+            expect,
             ..
         } => {
             inside(w, x, y)?;
-            guard.in_front()?;
-            // Never onto another window over it (Polymate's dialog, a
-            // popup of another app), launched or not.
-            click_lands(w.pid, native::pid_at(w, x, y), &name)
-                .map_err(|why| error("not_allowed", why))?;
+            guard.on_top(x, y)?;
+            if let Some(expect) = expect {
+                let found = native::control_at(w, x, y).and_then(|control| control.name);
+                finds_name(&expect, found.as_deref()).map_err(|why| error("changed", why))?;
+                // Looking took the app a moment: still on top.
+                guard.on_top(x, y)?;
+            }
             sent(native::click(w, x, y, button, count))?;
         }
+        Op::Inspect { x, y, .. } => {
+            let element = match x.zip(y) {
+                Some((x, y)) => {
+                    inside(w, x, y)?;
+                    guard.on_top(x, y)?;
+                    native::control_at(w, x, y)
+                }
+                None => {
+                    guard.in_front()?;
+                    None
+                }
+            };
+            return Ok(inspected(element, native::focused()));
+        }
         // Each piece after a Tab or a line break may land in another field.
-        Op::Type { text, .. } => {
+        Op::Type { text, editable, .. } => {
             for piece in type_segments(&text) {
                 guard.no_password()?;
+                if editable {
+                    finds_field(native::focused().editable).map_err(|why| error("changed", why))?;
+                }
                 guard.in_front()?;
                 let send = || native::type_text(w, piece);
-                sent(if user_app && piece_moves_focus(piece) {
+                sent(if (user_app || editable) && piece_moves_focus(piece) {
                     native::send_and_settle(send)
                 } else {
                     send()
@@ -316,6 +362,15 @@ impl Guard<'_> {
         }
         Ok(())
     }
+
+    /// The window is in front and on top at `x`, `y`: never onto another
+    /// one over it (Polymate's dialog, a popup of another app), launched or
+    /// not.
+    fn on_top(&self, x: f64, y: f64) -> Result<(), Value> {
+        self.in_front()?;
+        click_lands(self.w.pid, native::pid_at(self.w, x, y), self.name)
+            .map_err(|why| error("not_allowed", why))
+    }
 }
 
 fn inside(w: &Window, x: f64, y: f64) -> Result<(), Value> {
@@ -379,15 +434,7 @@ fn launch(
         .iter()
         .map(|(pid, p)| started(*pid, p))
         .collect();
-    let mut process = std::process::Command::new(&command[0]);
-    process
-        .args(&command[1..])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Some(cwd) = cwd {
-        process.current_dir(cwd);
-    }
+    let mut process = self::command(&command, cwd);
     detach(&mut process);
     let child = process
         .spawn()
@@ -455,6 +502,23 @@ fn launch(
             command[0]
         ),
     ))
+}
+
+/// The process `launch` starts: `command` in `cwd`, with no input or
+/// output, and without Polydrive's token (the app it starts isn't
+/// Polydrive).
+fn command(command: &[String], cwd: Option<String>) -> std::process::Command {
+    let mut process = std::process::Command::new(&command[0]);
+    process
+        .args(&command[1..])
+        .env_remove(POLYDRIVE_ENV)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(cwd) = cwd {
+        process.current_dir(cwd);
+    }
+    process
 }
 
 /// `app` (from `launch --app`) is exactly `w`'s program.
@@ -624,8 +688,9 @@ fn live(mut records: Vec<Record>, table: &HashMap<u32, Process>) -> Vec<Record> 
 
 #[cfg(test)]
 mod tests {
-    use super::{Record, forget_adopted_at, live};
-    use gentle_core::screen::Process;
+    use super::super::access::POLYDRIVE_ENV;
+    use super::{Record, command, forget_adopted_at, live, vouched};
+    use gentle_core::screen::{Ask, Process, Token};
     use std::collections::HashMap;
 
     /// Loading keeps a running launched app and drops an adopted one, an
@@ -669,5 +734,31 @@ mod tests {
         forget_adopted_at(&path);
         assert!(!path.exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn polydrive_s_token_goes_with_the_question_and_nothing_else_changes() {
+        let check = Ask::Check { pid: 4 };
+        // Callers without the variable ask as before.
+        assert_eq!(vouched(check.clone(), None), check);
+        assert_eq!(vouched(check.clone(), Some("")), check);
+        assert_eq!(
+            vouched(check.clone(), Some("abc")),
+            Ask::Polydrive {
+                token: Token("abc".into()),
+                question: Box::new(check),
+            }
+        );
+    }
+
+    #[test]
+    fn an_app_launch_starts_never_gets_polydrive_s_token() {
+        let process = command(&["x".to_string(), "y".to_string()], None);
+        let token = process
+            .get_envs()
+            .find(|(key, _)| *key == std::ffi::OsStr::new(POLYDRIVE_ENV));
+        assert_eq!(token, Some((std::ffi::OsStr::new(POLYDRIVE_ENV), None)));
+        let args: Vec<_> = process.get_args().collect();
+        assert_eq!(args, ["y"]);
     }
 }

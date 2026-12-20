@@ -968,6 +968,11 @@ impl SessionView {
         self.transcript.running
     }
 
+    /// The text of the latest turn's last answer, if it wrote one.
+    pub fn last_answer(&self) -> Option<String> {
+        hand_off::last_answer(&self.transcript.items)
+    }
+
     /// The backend answered (its model list came back), or it isn't coming
     /// up: it failed to start, exited, or its folder is gone. The window
     /// holds its startup checks until one tab's is, so they don't compete

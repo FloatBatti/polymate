@@ -645,6 +645,8 @@ impl Render for Workspace {
                                     // First in this group, which never shrinks: the
                                     // tabs to its left yield before it does.
                                     .children(self.render_host_chip(cx))
+                                    // Live Poly's microphone is open, and Stop.
+                                    .children(crate::features::polydrive::bar::title_chip(cx))
                                     // Agents may use the user's own apps: which, and Stop.
                                     .children(crate::features::screen::access::title_chip(cx))
                                     // Tern keeps pane layout in the title bar, so
@@ -1030,6 +1032,7 @@ impl Render for Workspace {
                     Overlay::Memory(view) => (view.clone().into_any_element(), false),
                     Overlay::Docs(view) => (view.clone().into_any_element(), false),
                     Overlay::Poly(view) => (view.clone().into_any_element(), false),
+                    Overlay::Polydrive(view) => (view.clone().into_any_element(), false),
                     Overlay::Settings(view) => (view.clone().into_any_element(), false),
                     Overlay::Profiles(view) => (view.clone().into_any_element(), false),
                     Overlay::Review(view) => (view.clone().into_any_element(), false),

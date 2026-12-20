@@ -53,9 +53,20 @@ pub enum Op {
         button: Button,
         #[serde(default = "one")]
         count: u8,
+        /// Click only while the control there is named exactly this, as
+        /// `inspect` names it (JSON only).
+        #[serde(default)]
+        expect: Option<String>,
     },
     /// Type `text` into the window's focused field.
-    Type { window: u64, text: String },
+    Type {
+        window: u64,
+        text: String,
+        /// Type only while the system says the focused control takes text
+        /// (JSON only).
+        #[serde(default)]
+        editable: bool,
+    },
     /// Press keys: `enter`, `cmd+s`, `ctrl+shift+tab`; several, spaced.
     Key { window: u64, keys: String },
     /// Scroll by `dy` (positive is down) at `x`, `y`, or the window's middle.
@@ -66,6 +77,16 @@ pub enum Op {
         #[serde(default)]
         y: Option<f64>,
         dy: f64,
+    },
+    /// Say which control is at `x`, `y` (both or neither) and whether the
+    /// focused one takes text, before input is sent. Reached as input is:
+    /// the same approval, focus and in-front rules (JSON only).
+    Inspect {
+        window: u64,
+        #[serde(default)]
+        x: Option<f64>,
+        #[serde(default)]
+        y: Option<f64>,
     },
     /// Stop an app `launch` started.
     Quit { pid: u32 },
@@ -104,14 +125,21 @@ impl Op {
             Op::Click { window, .. }
             | Op::Type { window, .. }
             | Op::Key { window, .. }
-            | Op::Scroll { window, .. } => Some(*window),
+            | Op::Scroll { window, .. }
+            | Op::Inspect { window, .. } => Some(*window),
             _ => None,
         }
     }
 
     /// The op, checked: a request names exactly one window, app or
-    /// process, and its reason fits in the approval dialog.
+    /// process, and its reason fits in the approval dialog; `inspect` takes
+    /// a whole point or none.
     pub fn validated(self) -> Result<Op, String> {
+        if let Op::Inspect { x, y, .. } = &self
+            && x.is_some() != y.is_some()
+        {
+            return Err("inspect takes x and y together, or neither".into());
+        }
         if let Op::Launch { app: Some(app), .. } = &self
             && app.trim().is_empty()
         {
@@ -319,7 +347,9 @@ pub enum Program {
     /// The system's sign-in, permission and credential prompts.
     Security,
     PasswordManager,
-    /// Read only: agents drive pages with `gentle-browser`.
+    /// Read only: agents drive pages with `gentle-browser`. Polydrive alone
+    /// may have the user's own browser as one of their apps
+    /// ([`route_for`]).
     Browser,
     /// Terminals and code editors, read only: agents have their own shell.
     Terminal,
@@ -624,6 +654,17 @@ impl Program {
             ),
         })
     }
+
+    /// [`Program::refusal`] for one of the user's own programs; with
+    /// `browsers` (Polydrive asks, and the user lets it use their browser)
+    /// a browser is one of their apps like any other. Every other list
+    /// stays.
+    pub fn refusal_for(self, name: &str, browsers: bool) -> Option<String> {
+        if browsers && self == Program::Browser {
+            return None;
+        }
+        self.refusal(name)
+    }
 }
 
 /// A program the user let agents use until Polymate quits or Stop.
@@ -663,9 +704,29 @@ pub fn route(
     own: Option<&str>,
     console: bool,
 ) -> Result<Route, String> {
+    route_for(launched, path, name, own, console, false)
+}
+
+/// [`route`], with `browsers` when Polydrive asks: the user's own browser
+/// (not one `launch` started) is then one of their apps, and the running
+/// app decides about it as about the others (it checks Polydrive's token
+/// and its switch itself: the command's word grants nothing). Every other
+/// list stays.
+pub fn route_for(
+    launched: bool,
+    path: Option<&str>,
+    name: &str,
+    own: Option<&str>,
+    console: bool,
+    browsers: bool,
+) -> Result<Route, String> {
     if let Some(kind) = path.map(|path| program_kind(path, own))
         && (!launched || kind.never_driven() || kind == Program::Browser)
-        && let Some(why) = kind.refusal(name)
+        && let Some(why) = if launched {
+            kind.refusal(name)
+        } else {
+            kind.refusal_for(name, browsers)
+        }
     {
         return Err(why);
     }
@@ -802,6 +863,142 @@ pub fn click_lands(target: u32, under: Option<u32>, name: &str) -> Result<(), St
     }
 }
 
+// ── What input would reach ──────────────────────────────────────────────────
+
+/// The control at a point, as `inspect` answers it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Control {
+    /// What the system calls the control itself; `None` when that is blank
+    /// ([`control_name`]). A parent's name never counts as its own.
+    pub name: Option<String>,
+    /// The control's own [`role`].
+    pub role: String,
+    /// Where a nameless control sits: its nearest named parent's name, only
+    /// to describe it to the person, never to judge or check a click.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+}
+
+/// The focused control, as `inspect` answers it: `None` where the system
+/// can't say.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Focus {
+    /// It takes text ([`takes_text`]).
+    pub editable: Option<bool>,
+    pub role: Option<String>,
+}
+
+/// What `inspect` answers.
+pub fn inspected(element: Option<Control>, focus: Focus) -> Value {
+    ok(json!({ "element": element, "focus": focus }))
+}
+
+/// How many parents may describe where a nameless control sits.
+const NAMING_PARENTS: usize = 3;
+
+/// A control's name and context: its `own` name (`None` when blank), and,
+/// only when that is blank, the nearest of its first three parents' names
+/// (`parents`, read one by one, ends before the window itself: an app's
+/// title names no button), which describes where it sits and never names
+/// it.
+pub fn control_name(
+    own: String,
+    parents: impl Iterator<Item = String>,
+) -> (Option<String>, Option<String>) {
+    let blank = |name: &String| name.trim().is_empty();
+    if !blank(&own) {
+        return (Some(own), None);
+    }
+    let context = parents.take(NAMING_PARENTS).find(|name| !blank(name));
+    (None, context)
+}
+
+/// Whether a click that expects the control named `expect` may go to the
+/// one `found` there now: only with that exact name, so a "can't say" is a
+/// no.
+pub fn finds_name(expect: &str, found: Option<&str>) -> Result<(), String> {
+    if found == Some(expect) {
+        return Ok(());
+    }
+    let now = found.map_or_else(
+        || "a control without a name the system can read".to_string(),
+        |name| format!("\"{}\"", one_line(name, TITLE_MAX)),
+    );
+    Err(format!(
+        "\"{}\" was expected at that point and {now} is there: nothing was clicked; look again",
+        one_line(expect, TITLE_MAX)
+    ))
+}
+
+/// Whether text meant for a field may be typed, by what the system says of
+/// the focused control ([`Focus::editable`]): a "can't say" is a no.
+pub fn finds_field(editable: Option<bool>) -> Result<(), String> {
+    let why = match editable {
+        Some(true) => return Ok(()),
+        Some(false) => "the focused control doesn't take text",
+        None => "the system can't say whether the focused control takes text",
+    };
+    Err(format!(
+        "{why}: nothing more was typed; look again and focus a field first"
+    ))
+}
+
+// UI Automation's control types that take text.
+const COMBO_BOX: i32 = 50003;
+const EDIT: i32 = 50004;
+const DOCUMENT: i32 = 50030;
+
+/// What a UI Automation control type (its `UIA_…ControlTypeId`) is called
+/// in `inspect`'s answer.
+pub fn role(control_type: i32) -> &'static str {
+    match control_type {
+        50000 => "button",
+        50001 => "calendar",
+        50002 => "checkbox",
+        COMBO_BOX => "combobox",
+        EDIT => "edit",
+        50005 => "link",
+        50006 => "image",
+        50007 => "listitem",
+        50008 => "list",
+        50009 => "menu",
+        50010 => "menubar",
+        50011 => "menuitem",
+        50012 => "progressbar",
+        50013 => "radio",
+        50014 => "scrollbar",
+        50015 => "slider",
+        50016 => "spinner",
+        50017 => "statusbar",
+        50018 => "tablist",
+        50019 => "tab",
+        50020 => "text",
+        50021 => "toolbar",
+        50022 => "tooltip",
+        50023 => "tree",
+        50024 => "treeitem",
+        50026 => "group",
+        50028 => "grid",
+        50029 => "dataitem",
+        DOCUMENT => "document",
+        50031 => "splitbutton",
+        50032 => "window",
+        50033 => "pane",
+        50034 => "header",
+        50035 => "headeritem",
+        50036 => "table",
+        50037 => "titlebar",
+        _ => "other",
+    }
+}
+
+/// Whether a control of this UI Automation type takes text: an edit, a
+/// document or a combo box, unless its value is `read_only` (`None`: it
+/// doesn't say).
+pub fn takes_text(control_type: i32, read_only: Option<bool>) -> bool {
+    matches!(control_type, EDIT | DOCUMENT | COMBO_BOX) && read_only != Some(true)
+}
+
 /// The longest window title a request shows the user.
 pub const TITLE_MAX: usize = 120;
 
@@ -839,6 +1036,38 @@ pub enum Ask {
         #[serde(default)]
         reason: Option<String>,
     },
+    /// `question`, asked by Polydrive: `token` is the secret the running
+    /// app gave it, which alone may let it use the user's browser. The app
+    /// compares it itself ([`token_matches`]); one wrapped in another is
+    /// refused.
+    Polydrive { token: Token, question: Box<Ask> },
+}
+
+/// The secret the running app gives Polydrive for one run, carried in an
+/// [`Ask`]. Its `Debug` hides it, so a log never shows it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Token(pub String);
+
+impl std::fmt::Debug for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Token(..)")
+    }
+}
+
+/// Whether `given` is exactly `expected`, compared in a time that doesn't
+/// depend on where they differ. An empty `expected` (no token made) matches
+/// nothing.
+pub fn token_matches(expected: &str, given: &str) -> bool {
+    let (expected, given) = (expected.as_bytes(), given.as_bytes());
+    if expected.is_empty() || expected.len() != given.len() {
+        return false;
+    }
+    let differ = expected
+        .iter()
+        .zip(given)
+        .fold(0u8, |differ, (a, b)| differ | (a ^ b));
+    std::hint::black_box(differ) == 0
 }
 
 /// How long `gentle-screen` waits for the running app's answer.
@@ -847,6 +1076,7 @@ pub fn answer_within(ask: &Ask) -> std::time::Duration {
         // The user reads the dialog and answers.
         Ask::Request { .. } => 180,
         Ask::Check { .. } => 5,
+        Ask::Polydrive { question, .. } => return answer_within(question),
     })
 }
 
@@ -1061,6 +1291,7 @@ pub fn parse_args(args: &[String]) -> Result<Op, String> {
                 Button::Left
             },
             count: if has("--double") { 2 } else { 1 },
+            expect: None,
         }),
         "type" => Ok(Op::Type {
             window: window()?,
@@ -1069,6 +1300,7 @@ pub fn parse_args(args: &[String]) -> Result<Op, String> {
                 .filter(|w| !w.is_empty())
                 .ok_or_else(usage)?
                 .join(" "),
+            editable: false,
         }),
         "key" => {
             let keys = words
@@ -1150,14 +1382,16 @@ mod tests {
                 x: 10.,
                 y: 20.5,
                 button: Button::Left,
-                count: 2
+                count: 2,
+                expect: None
             }
         );
         assert_eq!(
             parse_args(&args("type 42 hello world")).unwrap(),
             Op::Type {
                 window: 42,
-                text: "hello world".into()
+                text: "hello world".into(),
+                editable: false
             }
         );
         assert!(parse_args(&args("key 42 cmd+nope+s")).is_err());
@@ -1187,9 +1421,187 @@ mod tests {
                 x: 1.,
                 y: 2.,
                 button: Button::Left,
-                count: 1
+                count: 1,
+                expect: None
             }
         );
+    }
+
+    fn op(json: &str) -> Result<Op, String> {
+        parse_args(&["--json".to_string(), json.to_string()])
+    }
+
+    /// The JSON agents send today reads as before: nothing is checked by
+    /// name, and text goes wherever the focus is.
+    #[test]
+    fn today_s_click_and_type_ask_for_no_new_checks() {
+        assert_eq!(
+            op(r#"{"op":"click","window":7,"x":1,"y":2.5,"button":"right","count":2}"#),
+            Ok(Op::Click {
+                window: 7,
+                x: 1.,
+                y: 2.5,
+                button: Button::Right,
+                count: 2,
+                expect: None,
+            })
+        );
+        assert_eq!(
+            op(r#"{"op":"type","window":7,"text":"hi\tthere"}"#),
+            Ok(Op::Type {
+                window: 7,
+                text: "hi\tthere".into(),
+                editable: false,
+            })
+        );
+    }
+
+    #[test]
+    fn click_and_type_take_what_they_expect_to_find() {
+        assert!(matches!(
+            op(r#"{"op":"click","window":7,"x":1,"y":2,"expect":"Save"}"#),
+            Ok(Op::Click { expect: Some(name), .. }) if name == "Save"
+        ));
+        assert!(matches!(
+            op(r#"{"op":"type","window":7,"text":"a","editable":true}"#),
+            Ok(Op::Type { editable: true, .. })
+        ));
+    }
+
+    #[test]
+    fn inspect_takes_a_whole_point_or_none_and_counts_as_input() {
+        let focus_only = op(r#"{"op":"inspect","window":7}"#).unwrap();
+        assert_eq!(
+            focus_only,
+            Op::Inspect {
+                window: 7,
+                x: None,
+                y: None
+            }
+        );
+        // The same approval, focus and in-front rules as a click.
+        assert_eq!(focus_only.input_window(), Some(7));
+        assert!(op(r#"{"op":"inspect","window":7,"x":1,"y":2}"#).is_ok());
+        for half in [
+            r#"{"op":"inspect","window":7,"x":1}"#,
+            r#"{"op":"inspect","window":7,"y":1}"#,
+        ] {
+            assert!(op(half).unwrap_err().contains("x and y"), "{half}");
+        }
+        // JSON only: no command line word for it.
+        assert!(parse_args(&args("inspect 7 1 2")).is_err());
+    }
+
+    #[test]
+    fn inspect_answers_the_control_and_the_focus() {
+        let control = Control {
+            name: Some("Send".into()),
+            role: "button".into(),
+            context: None,
+        };
+        let focus = Focus {
+            editable: Some(true),
+            role: Some("edit".into()),
+        };
+        assert_eq!(
+            inspected(Some(control), focus),
+            json!({"ok": {
+                "element": {"name": "Send", "role": "button"},
+                "focus": {"editable": true, "role": "edit"},
+            }})
+        );
+        // Nothing the system can say.
+        assert_eq!(
+            inspected(None, Focus::default()),
+            json!({"ok": {"element": null, "focus": {"editable": null, "role": null}}})
+        );
+        let nameless = Control {
+            name: None,
+            role: "other".into(),
+            context: None,
+        };
+        assert_eq!(
+            inspected(Some(nameless), Focus::default())["ok"]["element"],
+            json!({"name": null, "role": "other"})
+        );
+    }
+
+    #[test]
+    fn a_nameless_control_has_no_name_and_sits_in_the_nearest_of_three_parents() {
+        let named = |own: &str, above: &[&str]| {
+            control_name(own.to_string(), above.iter().map(|n| n.to_string()))
+        };
+        let some = |name: &str| Some(name.to_string());
+        assert_eq!(named("Save", &["Toolbar"]), (some("Save"), None));
+        assert_eq!(named("", &[" ", "Send"]), (None, some("Send")));
+        assert_eq!(named("", &["", "", "Third"]), (None, some("Third")));
+        assert_eq!(named("", &["", "", "", "Fourth"]), (None, None));
+        assert_eq!(named(" ", &[]), (None, None));
+        // The parent's name goes out apart, never as the control's.
+        let (name, context) = named(" ", &["Format"]);
+        let element = inspected(
+            Some(Control {
+                name,
+                role: "button".into(),
+                context,
+            }),
+            Focus::default(),
+        );
+        assert_eq!(
+            element["ok"]["element"],
+            json!({"name": null, "role": "button", "context": "Format"})
+        );
+    }
+
+    #[test]
+    fn an_expected_click_goes_only_to_the_control_of_that_exact_name() {
+        assert_eq!(finds_name("Save", Some("Save")), Ok(()));
+        for found in [Some("Save as"), Some("save"), Some("Save "), None] {
+            let why = finds_name("Save", found).unwrap_err();
+            assert!(why.contains("nothing was clicked"), "{why}");
+        }
+        assert!(finds_name("", None).is_err());
+    }
+
+    #[test]
+    fn text_goes_only_to_a_field_the_system_says_takes_it() {
+        assert_eq!(finds_field(Some(true)), Ok(()));
+        for focus in [Some(false), None] {
+            let why = finds_field(focus).unwrap_err();
+            assert!(why.contains("nothing more was typed"), "{why}");
+        }
+    }
+
+    #[test]
+    fn control_types_read_as_roles_and_say_whether_they_take_text() {
+        for (id, name) in [
+            (50000, "button"),
+            (50002, "checkbox"),
+            (50003, "combobox"),
+            (50004, "edit"),
+            (50005, "link"),
+            (50006, "image"),
+            (50007, "listitem"),
+            (50011, "menuitem"),
+            (50019, "tab"),
+            (50020, "text"),
+            (50030, "document"),
+            (50032, "window"),
+            (50025, "other"),
+            (0, "other"),
+        ] {
+            assert_eq!(role(id), name, "{id}");
+        }
+        for id in [50003, 50004, 50030] {
+            assert!(takes_text(id, None) && takes_text(id, Some(false)), "{id}");
+            assert!(!takes_text(id, Some(true)), "{id}: read only");
+        }
+        for id in [50000, 50020, 50032, 50025] {
+            assert!(
+                !takes_text(id, None) && !takes_text(id, Some(false)),
+                "{id}"
+            );
+        }
     }
 
     #[test]
@@ -1837,5 +2249,124 @@ mod tests {
         let json = serde_json::to_value(&check).unwrap();
         assert_eq!(json, serde_json::json!({ "ask": "check", "pid": 1 }));
         assert_eq!(serde_json::from_value::<Ask>(json).unwrap(), check);
+    }
+
+    const CHROME: &str = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+
+    #[test]
+    fn polydrive_may_have_the_user_s_browser_as_one_of_their_apps() {
+        let own = Some(r"C:\Program Files\Polymate\polymate.exe");
+        for path in [
+            CHROME,
+            "/usr/bin/firefox",
+            "/Applications/Safari.app/Contents/MacOS/Safari",
+        ] {
+            assert_eq!(
+                route_for(false, Some(path), "x", own, false, true),
+                Ok(Route::UserApp),
+                "{path}"
+            );
+            // Without Polydrive's word, as before.
+            assert!(route_for(false, Some(path), "x", own, false, false).is_err());
+            assert_eq!(
+                route(false, Some(path), "x", own, false),
+                route_for(false, Some(path), "x", own, false, false)
+            );
+            // A browser `launch` started stays screenshots only.
+            let launched = route_for(true, Some(path), "x", own, false, true).unwrap_err();
+            assert!(launched.contains("gentle-browser"), "{launched}");
+        }
+    }
+
+    #[test]
+    fn polydrive_s_word_opens_no_other_list() {
+        let own = Some(r"C:\Program Files\Polymate\polymate.exe");
+        for path in [
+            r"C:\Program Files\Polymate\polymate.exe",
+            r"C:\Program Files\KeePassXC\KeePassXC.exe",
+            r"C:\Windows\System32\consent.exe",
+            r"C:\Windows\System32\SystemSettings.exe",
+            r"C:\Windows\System32\cmd.exe",
+            r"C:\Users\a\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+            "/usr/bin/kitty",
+        ] {
+            for launched in [false, true] {
+                assert_eq!(
+                    route_for(launched, Some(path), "x", own, false, true),
+                    route_for(launched, Some(path), "x", own, false, false),
+                    "{path}"
+                );
+            }
+            assert!(
+                route_for(false, Some(path), "x", own, false, true).is_err(),
+                "{path}"
+            );
+        }
+        // A console window, and a program that can't be read.
+        assert!(route_for(false, Some(r"C:\tools\x.exe"), "x", own, true, true).is_err());
+        assert!(route_for(false, None, "x", own, false, true).is_err());
+        assert_eq!(
+            Program::Browser.refusal_for("Chrome", true),
+            None,
+            "the browser is the user's app"
+        );
+        for kind in [
+            Program::Own,
+            Program::Security,
+            Program::PasswordManager,
+            Program::Terminal,
+            Program::Settings,
+        ] {
+            assert_eq!(kind.refusal_for("x", true), kind.refusal("x"), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_token_matches_only_exactly() {
+        let token = "0123456789abcdef0123456789abcdef";
+        assert!(token_matches(token, token));
+        assert!(!token_matches(token, "0123456789abcdef0123456789abcdeF"));
+        assert!(!token_matches(token, "0123456789abcdef0123456789abcde"));
+        assert!(!token_matches(token, &format!("{token}0")));
+        assert!(!token_matches(token, ""));
+        // No token made yet matches nothing, not even an empty one.
+        assert!(!token_matches("", ""));
+    }
+
+    #[test]
+    fn polydrive_s_asks_carry_its_token_and_old_asks_read_as_before() {
+        let request = Ask::Request {
+            pid: 3,
+            title: "Inbox".into(),
+            reason: None,
+        };
+        let vouched = Ask::Polydrive {
+            token: Token("s3cret".into()),
+            question: Box::new(request.clone()),
+        };
+        let json = serde_json::to_value(&vouched).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "ask": "polydrive",
+                "token": "s3cret",
+                "question": { "ask": "request", "pid": 3, "title": "Inbox", "reason": null },
+            })
+        );
+        assert_eq!(serde_json::from_value::<Ask>(json).unwrap(), vouched);
+        assert_eq!(answer_within(&vouched), answer_within(&request));
+        let check = Ask::Polydrive {
+            token: Token("s3cret".into()),
+            question: Box::new(Ask::Check { pid: 3 }),
+        };
+        assert_eq!(answer_within(&check), answer_within(&Ask::Check { pid: 3 }));
+        // The token never shows in a log.
+        assert!(!format!("{vouched:?}").contains("s3cret"), "{vouched:?}");
+        // What callers from before send.
+        let old: Ask =
+            serde_json::from_str(r#"{"ask":"request","pid":3,"title":"Inbox"}"#).unwrap();
+        assert_eq!(old, request);
+        let old: Ask = serde_json::from_str(r#"{"ask":"check","pid":3}"#).unwrap();
+        assert_eq!(old, Ask::Check { pid: 3 });
     }
 }

@@ -154,6 +154,7 @@ pub fn run(
         crate::shared::command_key::init(cx);
         // Read once: afterwards only the switch in Configuration changes it.
         crate::features::screen::access::init(cx);
+        crate::features::polydrive::init(cx);
         crate::features::backend::init(cx);
         workspace::last_tab::init(cx);
         workspace::tab_order::init(cx);
@@ -171,6 +172,8 @@ pub fn run(
         cx.on_window_closed(|cx, closed| {
             // Its workspaces go to another window, or into the file.
             windows::closed(closed, cx);
+            // Its bar is a window too: with it open the app wouldn't quit.
+            crate::features::polydrive::window_closed(closed, cx);
             if cx.windows().is_empty() {
                 cx.quit();
             }

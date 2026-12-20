@@ -8,6 +8,8 @@
 //! whose microphone started it owns it, and the others' microphones wait.
 
 pub mod bridge;
+pub mod live;
+pub mod speak;
 
 use std::collections::VecDeque;
 
@@ -53,6 +55,8 @@ pub enum Note {
     Truncated,
     /// No Gentle Shell package or no Node to run its voice with.
     Unavailable,
+    /// Live Poly has the microphone.
+    Listening,
 }
 
 #[derive(Default)]
@@ -128,9 +132,14 @@ impl Voice {
             return;
         }
         voice.note = None;
-        match voice.phase.clone() {
+        if voice.phase == Phase::Idle && crate::features::polydrive::on(cx) {
+            cx.default_global::<Self>().note = Some((tab, Note::Listening));
+            cx.refresh_windows();
+            return;
+        }
+        match Self::phase(cx) {
             Phase::Idle => {
-                voice.owner = Some(tab);
+                cx.default_global::<Self>().owner = Some(tab);
                 set_phase(Phase::Checking, cx);
                 send(Request::Status, cx);
             }
