@@ -116,6 +116,7 @@ async fn confirmed(session: u64, why: Why, what: Vec<String>, cx: &mut AsyncApp)
             Why::Opens => language::text(cx, "polydrive.why.opens"),
             Why::Address => language::text(cx, "polydrive.why.address"),
             Why::Task => language::text(cx, "polydrive.why.task"),
+            Why::Code => language::text(cx, "polydrive.why.code"),
         };
         let confirm = access::Confirm {
             title: language::text(cx, "polydrive.confirm"),

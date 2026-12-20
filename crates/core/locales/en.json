@@ -4288,5 +4288,6 @@
   "polydrive.browser.hint": "It may click and type in the browser you use, with your signed-in accounts, after you allow it once per session. Other agents still only look at browsers.",
   "polydrive.log.refused": "Not done, the rules don't allow it: {}",
   "polydrive.log.declined": "Not done, you said no: {}",
-  "polydrive.hardcore.off": "Hardcore is off: Polydrive asks again."
+  "polydrive.hardcore.off": "Hardcore is off: Polydrive asks again.",
+  "polydrive.why.code": "Polydrive asks first: this field is for a code, which may be one you shouldn't hand over."
 }

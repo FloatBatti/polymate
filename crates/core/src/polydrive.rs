@@ -345,6 +345,9 @@ pub enum Why {
     Address,
     /// Starts a coding agent.
     Task,
+    /// A page field for a code that may be secret (a postal or promo code
+    /// may not be).
+    Code,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -564,8 +567,34 @@ const SECRET: &[&str] = &[
     "mfa",
 ];
 
+/// Words that make a code a secret one: one-time, recovery, backup, sign-in
+/// or access codes and tokens.
+const SECRET_KIND: &[&str] = &[
+    "one",
+    "time",
+    "onetime",
+    "recovery",
+    "recuperacion",
+    "backup",
+    "respaldo",
+    "authentication",
+    "autenticacion",
+    "auth",
+    "login",
+    "signin",
+    "sign",
+    "access",
+    "acceso",
+    "ingreso",
+    "temporal",
+    "api",
+];
+
 fn secret(name: &str) -> bool {
-    fold(name).split(' ').any(|word| SECRET.contains(&word))
+    let name = fold(name);
+    let mut words = name.split(' ');
+    words.clone().any(|word| SECRET.contains(&word))
+        || (maybe_secret(&name) && words.any(|word| SECRET_KIND.contains(&word)))
 }
 
 /// Words of a field that may take a code or a token, or may not: a postal
@@ -636,9 +665,8 @@ pub fn review(step: &Step, facts: &Facts) -> Verdict {
             ),
             // No name, or one with no words in it.
             None => Verdict::Confirm(Why::Unknown),
-            Some(name) if fold(name).is_empty() || maybe_secret(name) => {
-                Verdict::Confirm(Why::Unknown)
-            }
+            Some(name) if fold(name).is_empty() => Verdict::Confirm(Why::Unknown),
+            Some(name) if maybe_secret(name) => Verdict::Confirm(Why::Code),
             Some(_) if text.contains(['\n', '\r']) => Verdict::Confirm(Why::Typing),
             Some(_) => Verdict::Run,
         },
@@ -1263,6 +1291,13 @@ mod tests {
             "Código de seguridad",
             "2FA",
             "MFA token",
+            "One-time code",
+            "Recovery code",
+            "Backup code",
+            "Login code",
+            "Código de acceso",
+            "Access token",
+            "API token",
         ] {
             assert!(
                 matches!(review(&fill, &on(name, "textbox")), Verdict::Refuse(_)),
@@ -1270,18 +1305,13 @@ mod tests {
             );
         }
         assert_eq!(review(&fill, &on("Buscar", "textbox")), Verdict::Run);
+        assert_eq!(review(&fill, &on("Login", "textbox")), Verdict::Run);
         // A code that may be secret or not asks, also in hardcore.
-        for name in [
-            "Postal code",
-            "Código postal",
-            "Promo code",
-            "One-time code",
-            "API token",
-        ] {
+        for name in ["Postal code", "Código postal", "Promo code", "Coupon code"] {
             for hardcore in [false, true] {
                 assert_eq!(
                     review_with(&fill, &on(name, "textbox"), hardcore),
-                    Verdict::Confirm(Why::Unknown),
+                    Verdict::Confirm(Why::Code),
                     "{name} {hardcore}"
                 );
             }

@@ -4288,5 +4288,6 @@
   "polydrive.browser.hint": "Puede hacer clic y escribir en el navegador que usas, con tus cuentas iniciadas, después de que lo permitas una vez por sesión. Los demás agentes solo miran los navegadores.",
   "polydrive.log.refused": "No se hizo, las reglas no lo permiten: {}",
   "polydrive.log.declined": "No se hizo, dijiste que no: {}",
-  "polydrive.hardcore.off": "Hardcore desactivado: Polydrive vuelve a preguntar."
+  "polydrive.hardcore.off": "Hardcore desactivado: Polydrive vuelve a preguntar.",
+  "polydrive.why.code": "Polydrive pregunta antes: este campo es para un código, que puede ser uno que no conviene dar."
 }
