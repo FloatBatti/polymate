@@ -255,8 +255,10 @@ fn vouched(token: &Token, cx: &App) -> bool {
     })
 }
 
-/// 256 random bits, as hex: four hashers keyed from the OS's randomness
-/// (`RandomState`), each fed the clock and the pid.
+/// 64 hex characters holding 128 bits of the OS's randomness: four hashers
+/// keyed by `RandomState`, each fed the clock and the pid. The standard
+/// library seeds those keys once per thread (128 bits) and only counts up
+/// after, so the four share that seed and the token has 128 bits, not 256.
 fn new_token() -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher as _, Hasher as _};
