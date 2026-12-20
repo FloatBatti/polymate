@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use std::collections::HashMap;
 
 use gentle_core::screen::{
-    Ask, NewWindow, Op, Process, Route, Started, Window, click_lands, error, leaves_app, matches,
-    may_drive, moves_focus, names_program, new_window, ok, parse_args, parse_keys, pastes, pick,
-    piece_moves_focus, route, type_segments, types_text,
+    Ask, NewWindow, Op, Process, Route, Started, Window, click_lands, error, finds_field,
+    finds_name, inspected, leaves_app, matches, may_drive, moves_focus, names_program, new_window,
+    ok, parse_args, parse_keys, pastes, pick, piece_moves_focus, route, type_segments, types_text,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -187,7 +187,8 @@ fn describe(w: &Window, launched: &Launched) -> Value {
 }
 
 /// Click, type, key or scroll in a window of an app `launch` started, or
-/// of one of the user's apps the running app says they approved.
+/// of one of the user's apps the running app says they approved; or say
+/// what that input would reach (`inspect`).
 fn drive(launched: &Launched, op: Op) -> Result<Value, Value> {
     let id = op.input_window().unwrap_or_default();
     let list = windows()?;
@@ -227,23 +228,43 @@ fn drive(launched: &Launched, op: Op) -> Result<Value, Value> {
             y,
             button,
             count,
+            expect,
             ..
         } => {
             inside(w, x, y)?;
-            guard.in_front()?;
-            // Never onto another window over it (Polymate's dialog, a
-            // popup of another app), launched or not.
-            click_lands(w.pid, native::pid_at(w, x, y), &name)
-                .map_err(|why| error("not_allowed", why))?;
+            guard.on_top(x, y)?;
+            if let Some(expect) = expect {
+                let found = native::control_at(w, x, y).and_then(|control| control.name);
+                finds_name(&expect, found.as_deref()).map_err(|why| error("changed", why))?;
+                // Looking took the app a moment: still on top.
+                guard.on_top(x, y)?;
+            }
             sent(native::click(w, x, y, button, count))?;
         }
+        Op::Inspect { x, y, .. } => {
+            let element = match x.zip(y) {
+                Some((x, y)) => {
+                    inside(w, x, y)?;
+                    guard.on_top(x, y)?;
+                    native::control_at(w, x, y)
+                }
+                None => {
+                    guard.in_front()?;
+                    None
+                }
+            };
+            return Ok(inspected(element, native::focused()));
+        }
         // Each piece after a Tab or a line break may land in another field.
-        Op::Type { text, .. } => {
+        Op::Type { text, editable, .. } => {
             for piece in type_segments(&text) {
                 guard.no_password()?;
+                if editable {
+                    finds_field(native::focused().editable).map_err(|why| error("changed", why))?;
+                }
                 guard.in_front()?;
                 let send = || native::type_text(w, piece);
-                sent(if user_app && piece_moves_focus(piece) {
+                sent(if (user_app || editable) && piece_moves_focus(piece) {
                     native::send_and_settle(send)
                 } else {
                     send()
@@ -315,6 +336,15 @@ impl Guard<'_> {
             ));
         }
         Ok(())
+    }
+
+    /// The window is in front and on top at `x`, `y`: never onto another
+    /// one over it (Polymate's dialog, a popup of another app), launched or
+    /// not.
+    fn on_top(&self, x: f64, y: f64) -> Result<(), Value> {
+        self.in_front()?;
+        click_lands(self.w.pid, native::pid_at(self.w, x, y), self.name)
+            .map_err(|why| error("not_allowed", why))
     }
 }
 

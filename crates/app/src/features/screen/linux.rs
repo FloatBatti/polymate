@@ -5,7 +5,7 @@
 use std::io::Cursor;
 use std::time::Duration;
 
-use gentle_core::screen::{Button, Chord, Key, Window};
+use gentle_core::screen::{Button, Chord, Control, Focus, Key, Window};
 use x11rb::connection::{Connection as _, RequestConnection as _};
 use x11rb::protocol::xproto::{
     self, Atom, AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask,
@@ -508,4 +508,16 @@ pub fn send_and_settle(send: impl FnOnce() -> Result<(), String>) -> Result<(), 
 /// click goes where it is sent.
 pub fn pid_at(_: &Window, _: f64, _: f64) -> Option<u32> {
     None
+}
+
+/// Which control is at a point isn't looked up on X11 (Windows only):
+/// always "can't say", so a click that expects one is refused.
+pub fn control_at(_: &Window, _: f64, _: f64) -> Option<Control> {
+    None
+}
+
+/// Nor is the focused control: always "can't say", so text meant only for
+/// a field that takes it is refused.
+pub fn focused() -> Focus {
+    Focus::default()
 }

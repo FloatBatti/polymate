@@ -22,7 +22,7 @@ use core_graphics::window::{
     kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly, kCGWindowName,
     kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
 };
-use gentle_core::screen::{Button, Chord, Key, Window};
+use gentle_core::screen::{Button, Chord, Control, Focus, Key, Window};
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -392,4 +392,16 @@ pub fn send_and_settle(send: impl FnOnce() -> Result<(), String>) -> Result<(), 
 /// click goes where it is sent.
 pub fn pid_at(_: &Window, _: f64, _: f64) -> Option<u32> {
     None
+}
+
+/// Which control is at a point isn't looked up on macOS (Windows only):
+/// always "can't say", so a click that expects one is refused.
+pub fn control_at(_: &Window, _: f64, _: f64) -> Option<Control> {
+    None
+}
+
+/// Nor is the focused control: always "can't say", so text meant only for
+/// a field that takes it is refused.
+pub fn focused() -> Focus {
+    Focus::default()
 }

@@ -53,9 +53,20 @@ pub enum Op {
         button: Button,
         #[serde(default = "one")]
         count: u8,
+        /// Click only while the control there is named exactly this, as
+        /// `inspect` names it (JSON only).
+        #[serde(default)]
+        expect: Option<String>,
     },
     /// Type `text` into the window's focused field.
-    Type { window: u64, text: String },
+    Type {
+        window: u64,
+        text: String,
+        /// Type only while the system says the focused control takes text
+        /// (JSON only).
+        #[serde(default)]
+        editable: bool,
+    },
     /// Press keys: `enter`, `cmd+s`, `ctrl+shift+tab`; several, spaced.
     Key { window: u64, keys: String },
     /// Scroll by `dy` (positive is down) at `x`, `y`, or the window's middle.
@@ -66,6 +77,16 @@ pub enum Op {
         #[serde(default)]
         y: Option<f64>,
         dy: f64,
+    },
+    /// Say which control is at `x`, `y` (both or neither) and whether the
+    /// focused one takes text, before input is sent. Reached as input is:
+    /// the same approval, focus and in-front rules (JSON only).
+    Inspect {
+        window: u64,
+        #[serde(default)]
+        x: Option<f64>,
+        #[serde(default)]
+        y: Option<f64>,
     },
     /// Stop an app `launch` started.
     Quit { pid: u32 },
@@ -104,14 +125,21 @@ impl Op {
             Op::Click { window, .. }
             | Op::Type { window, .. }
             | Op::Key { window, .. }
-            | Op::Scroll { window, .. } => Some(*window),
+            | Op::Scroll { window, .. }
+            | Op::Inspect { window, .. } => Some(*window),
             _ => None,
         }
     }
 
     /// The op, checked: a request names exactly one window, app or
-    /// process, and its reason fits in the approval dialog.
+    /// process, and its reason fits in the approval dialog; `inspect` takes
+    /// a whole point or none.
     pub fn validated(self) -> Result<Op, String> {
+        if let Op::Inspect { x, y, .. } = &self
+            && x.is_some() != y.is_some()
+        {
+            return Err("inspect takes x and y together, or neither".into());
+        }
         if let Op::Launch { app: Some(app), .. } = &self
             && app.trim().is_empty()
         {
@@ -802,6 +830,130 @@ pub fn click_lands(target: u32, under: Option<u32>, name: &str) -> Result<(), St
     }
 }
 
+// ── What input would reach ──────────────────────────────────────────────────
+
+/// The control at a point, as `inspect` answers it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Control {
+    /// What the system calls it, or its nearest named parent
+    /// ([`control_name`]).
+    pub name: Option<String>,
+    /// The control's own [`role`], also when a parent named it.
+    pub role: String,
+}
+
+/// The focused control, as `inspect` answers it: `None` where the system
+/// can't say.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Focus {
+    /// It takes text ([`takes_text`]).
+    pub editable: Option<bool>,
+    pub role: Option<String>,
+}
+
+/// What `inspect` answers.
+pub fn inspected(element: Option<Control>, focus: Focus) -> Value {
+    ok(json!({ "element": element, "focus": focus }))
+}
+
+/// How many parents may lend a nameless control their name.
+const NAMING_PARENTS: usize = 3;
+
+/// A control's name: its `own`, or the nearest of its first three parents'
+/// (`parents`, read one by one, ends before the window itself: an app's
+/// title names no button). `None` when every one is blank.
+pub fn control_name(own: String, parents: impl Iterator<Item = String>) -> Option<String> {
+    std::iter::once(own)
+        .chain(parents.take(NAMING_PARENTS))
+        .find(|name| !name.trim().is_empty())
+}
+
+/// Whether a click that expects the control named `expect` may go to the
+/// one `found` there now: only with that exact name, so a "can't say" is a
+/// no.
+pub fn finds_name(expect: &str, found: Option<&str>) -> Result<(), String> {
+    if found == Some(expect) {
+        return Ok(());
+    }
+    let now = found.map_or_else(
+        || "a control without a name the system can read".to_string(),
+        |name| format!("\"{}\"", one_line(name, TITLE_MAX)),
+    );
+    Err(format!(
+        "\"{}\" was expected at that point and {now} is there: nothing was clicked; look again",
+        one_line(expect, TITLE_MAX)
+    ))
+}
+
+/// Whether text meant for a field may be typed, by what the system says of
+/// the focused control ([`Focus::editable`]): a "can't say" is a no.
+pub fn finds_field(editable: Option<bool>) -> Result<(), String> {
+    let why = match editable {
+        Some(true) => return Ok(()),
+        Some(false) => "the focused control doesn't take text",
+        None => "the system can't say whether the focused control takes text",
+    };
+    Err(format!(
+        "{why}: nothing more was typed; look again and focus a field first"
+    ))
+}
+
+// UI Automation's control types that take text.
+const COMBO_BOX: i32 = 50003;
+const EDIT: i32 = 50004;
+const DOCUMENT: i32 = 50030;
+
+/// What a UI Automation control type (its `UIA_…ControlTypeId`) is called
+/// in `inspect`'s answer.
+pub fn role(control_type: i32) -> &'static str {
+    match control_type {
+        50000 => "button",
+        50001 => "calendar",
+        50002 => "checkbox",
+        COMBO_BOX => "combobox",
+        EDIT => "edit",
+        50005 => "link",
+        50006 => "image",
+        50007 => "listitem",
+        50008 => "list",
+        50009 => "menu",
+        50010 => "menubar",
+        50011 => "menuitem",
+        50012 => "progressbar",
+        50013 => "radio",
+        50014 => "scrollbar",
+        50015 => "slider",
+        50016 => "spinner",
+        50017 => "statusbar",
+        50018 => "tablist",
+        50019 => "tab",
+        50020 => "text",
+        50021 => "toolbar",
+        50022 => "tooltip",
+        50023 => "tree",
+        50024 => "treeitem",
+        50026 => "group",
+        50028 => "grid",
+        50029 => "dataitem",
+        DOCUMENT => "document",
+        50031 => "splitbutton",
+        50032 => "window",
+        50033 => "pane",
+        50034 => "header",
+        50035 => "headeritem",
+        50036 => "table",
+        50037 => "titlebar",
+        _ => "other",
+    }
+}
+
+/// Whether a control of this UI Automation type takes text: an edit, a
+/// document or a combo box, unless its value is `read_only` (`None`: it
+/// doesn't say).
+pub fn takes_text(control_type: i32, read_only: Option<bool>) -> bool {
+    matches!(control_type, EDIT | DOCUMENT | COMBO_BOX) && read_only != Some(true)
+}
+
 /// The longest window title a request shows the user.
 pub const TITLE_MAX: usize = 120;
 
@@ -1061,6 +1213,7 @@ pub fn parse_args(args: &[String]) -> Result<Op, String> {
                 Button::Left
             },
             count: if has("--double") { 2 } else { 1 },
+            expect: None,
         }),
         "type" => Ok(Op::Type {
             window: window()?,
@@ -1069,6 +1222,7 @@ pub fn parse_args(args: &[String]) -> Result<Op, String> {
                 .filter(|w| !w.is_empty())
                 .ok_or_else(usage)?
                 .join(" "),
+            editable: false,
         }),
         "key" => {
             let keys = words
@@ -1150,14 +1304,16 @@ mod tests {
                 x: 10.,
                 y: 20.5,
                 button: Button::Left,
-                count: 2
+                count: 2,
+                expect: None
             }
         );
         assert_eq!(
             parse_args(&args("type 42 hello world")).unwrap(),
             Op::Type {
                 window: 42,
-                text: "hello world".into()
+                text: "hello world".into(),
+                editable: false
             }
         );
         assert!(parse_args(&args("key 42 cmd+nope+s")).is_err());
@@ -1187,9 +1343,170 @@ mod tests {
                 x: 1.,
                 y: 2.,
                 button: Button::Left,
-                count: 1
+                count: 1,
+                expect: None
             }
         );
+    }
+
+    fn op(json: &str) -> Result<Op, String> {
+        parse_args(&["--json".to_string(), json.to_string()])
+    }
+
+    /// The JSON agents send today reads as before: nothing is checked by
+    /// name, and text goes wherever the focus is.
+    #[test]
+    fn today_s_click_and_type_ask_for_no_new_checks() {
+        assert_eq!(
+            op(r#"{"op":"click","window":7,"x":1,"y":2.5,"button":"right","count":2}"#),
+            Ok(Op::Click {
+                window: 7,
+                x: 1.,
+                y: 2.5,
+                button: Button::Right,
+                count: 2,
+                expect: None,
+            })
+        );
+        assert_eq!(
+            op(r#"{"op":"type","window":7,"text":"hi\tthere"}"#),
+            Ok(Op::Type {
+                window: 7,
+                text: "hi\tthere".into(),
+                editable: false,
+            })
+        );
+    }
+
+    #[test]
+    fn click_and_type_take_what_they_expect_to_find() {
+        assert!(matches!(
+            op(r#"{"op":"click","window":7,"x":1,"y":2,"expect":"Save"}"#),
+            Ok(Op::Click { expect: Some(name), .. }) if name == "Save"
+        ));
+        assert!(matches!(
+            op(r#"{"op":"type","window":7,"text":"a","editable":true}"#),
+            Ok(Op::Type { editable: true, .. })
+        ));
+    }
+
+    #[test]
+    fn inspect_takes_a_whole_point_or_none_and_counts_as_input() {
+        let focus_only = op(r#"{"op":"inspect","window":7}"#).unwrap();
+        assert_eq!(
+            focus_only,
+            Op::Inspect {
+                window: 7,
+                x: None,
+                y: None
+            }
+        );
+        // The same approval, focus and in-front rules as a click.
+        assert_eq!(focus_only.input_window(), Some(7));
+        assert!(op(r#"{"op":"inspect","window":7,"x":1,"y":2}"#).is_ok());
+        for half in [
+            r#"{"op":"inspect","window":7,"x":1}"#,
+            r#"{"op":"inspect","window":7,"y":1}"#,
+        ] {
+            assert!(op(half).unwrap_err().contains("x and y"), "{half}");
+        }
+        // JSON only: no command line word for it.
+        assert!(parse_args(&args("inspect 7 1 2")).is_err());
+    }
+
+    #[test]
+    fn inspect_answers_the_control_and_the_focus() {
+        let control = Control {
+            name: Some("Send".into()),
+            role: "button".into(),
+        };
+        let focus = Focus {
+            editable: Some(true),
+            role: Some("edit".into()),
+        };
+        assert_eq!(
+            inspected(Some(control), focus),
+            json!({"ok": {
+                "element": {"name": "Send", "role": "button"},
+                "focus": {"editable": true, "role": "edit"},
+            }})
+        );
+        // Nothing the system can say.
+        assert_eq!(
+            inspected(None, Focus::default()),
+            json!({"ok": {"element": null, "focus": {"editable": null, "role": null}}})
+        );
+        let nameless = Control {
+            name: None,
+            role: "other".into(),
+        };
+        assert_eq!(
+            inspected(Some(nameless), Focus::default())["ok"]["element"],
+            json!({"name": null, "role": "other"})
+        );
+    }
+
+    #[test]
+    fn a_nameless_control_is_called_as_the_nearest_of_three_parents() {
+        let named = |own: &str, above: &[&str]| {
+            control_name(own.to_string(), above.iter().map(|n| n.to_string()))
+        };
+        assert_eq!(named("Save", &["Toolbar"]).as_deref(), Some("Save"));
+        assert_eq!(named("", &[" ", "Send"]).as_deref(), Some("Send"));
+        assert_eq!(named("", &["", "", "Third"]).as_deref(), Some("Third"));
+        assert_eq!(named("", &["", "", "", "Fourth"]), None);
+        assert_eq!(named(" ", &[]), None);
+    }
+
+    #[test]
+    fn an_expected_click_goes_only_to_the_control_of_that_exact_name() {
+        assert_eq!(finds_name("Save", Some("Save")), Ok(()));
+        for found in [Some("Save as"), Some("save"), Some("Save "), None] {
+            let why = finds_name("Save", found).unwrap_err();
+            assert!(why.contains("nothing was clicked"), "{why}");
+        }
+        assert!(finds_name("", None).is_err());
+    }
+
+    #[test]
+    fn text_goes_only_to_a_field_the_system_says_takes_it() {
+        assert_eq!(finds_field(Some(true)), Ok(()));
+        for focus in [Some(false), None] {
+            let why = finds_field(focus).unwrap_err();
+            assert!(why.contains("nothing more was typed"), "{why}");
+        }
+    }
+
+    #[test]
+    fn control_types_read_as_roles_and_say_whether_they_take_text() {
+        for (id, name) in [
+            (50000, "button"),
+            (50002, "checkbox"),
+            (50003, "combobox"),
+            (50004, "edit"),
+            (50005, "link"),
+            (50006, "image"),
+            (50007, "listitem"),
+            (50011, "menuitem"),
+            (50019, "tab"),
+            (50020, "text"),
+            (50030, "document"),
+            (50032, "window"),
+            (50025, "other"),
+            (0, "other"),
+        ] {
+            assert_eq!(role(id), name, "{id}");
+        }
+        for id in [50003, 50004, 50030] {
+            assert!(takes_text(id, None) && takes_text(id, Some(false)), "{id}");
+            assert!(!takes_text(id, Some(true)), "{id}: read only");
+        }
+        for id in [50000, 50020, 50032, 50025] {
+            assert!(
+                !takes_text(id, None) && !takes_text(id, Some(false)),
+                "{id}"
+            );
+        }
     }
 
     #[test]

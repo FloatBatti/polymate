@@ -7,7 +7,9 @@ use std::path::Path;
 use std::sync::Once;
 use std::time::Duration;
 
-use gentle_core::screen::{Button, Chord, Key, Window};
+use gentle_core::screen::{
+    Button, Chord, Control, Focus, Key, Window, control_name, role, takes_text,
+};
 use image::RgbaImage;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
@@ -21,6 +23,10 @@ use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationValuePattern,
+    UIA_ValuePatternId,
 };
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
@@ -338,14 +344,11 @@ pub fn is_foreground(w: &Window) -> bool {
 
 /// `work` with UI Automation (`None` when it can't be had), COM set up on
 /// this thread for the call.
-fn with_automation<T>(
-    work: impl FnOnce(Option<&windows::Win32::UI::Accessibility::IUIAutomation>) -> T,
-) -> T {
+fn with_automation<T>(work: impl FnOnce(Option<&IUIAutomation>) -> T) -> T {
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
         CoUninitialize,
     };
-    use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
     let started = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     let automation: Option<IUIAutomation> =
         unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.ok();
@@ -365,6 +368,69 @@ pub fn focused_is_password() -> Option<bool> {
         let focused = unsafe { automation?.GetFocusedElement() }.ok()?;
         Some(unsafe { focused.CurrentIsPassword() }.ok()?.as_bool())
     })
+}
+
+/// The control at `x`, `y` of `w`, as UI Automation says; `None` when it
+/// can't tell.
+pub fn control_at(w: &Window, x: f64, y: f64) -> Option<Control> {
+    dpi_aware();
+    let point = on_screen(w, x, y);
+    with_automation(|automation| {
+        let automation = automation?;
+        let element = unsafe { automation.ElementFromPoint(point) }.ok()?;
+        let control_type = unsafe { element.CurrentControlType() }.ok()?;
+        let name = |e: &IUIAutomationElement| {
+            unsafe { e.CurrentName() }.map_or_else(|_| String::new(), |name| name.to_string())
+        };
+        let own = name(&element);
+        let walker = unsafe { automation.ControlViewWalker() }.ok();
+        // Up to the window itself, which ends it: a title names no control.
+        let mut below = (!is_top_window(&element)).then_some(element);
+        let parents = std::iter::from_fn(|| {
+            let parent = unsafe { walker.as_ref()?.GetParentElement(below.as_ref()?) }
+                .ok()
+                .filter(|parent| !is_top_window(parent));
+            below = parent;
+            below.as_ref().map(name)
+        });
+        Some(Control {
+            name: control_name(own, parents),
+            role: role(control_type.0).into(),
+        })
+    })
+}
+
+/// Whether `element` is a whole window (an app's, a dialog, the desktop),
+/// not a control in one.
+fn is_top_window(element: &IUIAutomationElement) -> bool {
+    let Ok(handle) = (unsafe { element.CurrentNativeWindowHandle() }) else {
+        return false;
+    };
+    if handle.0.is_null() {
+        return false;
+    }
+    let root = unsafe { GetAncestor(handle, GA_ROOT) };
+    root.0.is_null() || root == handle
+}
+
+/// The focused control, as UI Automation says; nothing known when it
+/// can't tell.
+pub fn focused() -> Focus {
+    let look = |automation: Option<&IUIAutomation>| {
+        let focused = unsafe { automation?.GetFocusedElement() }.ok()?;
+        let control_type = unsafe { focused.CurrentControlType() }.ok()?.0;
+        // A control without the Value pattern doesn't say it is read only.
+        let read_only =
+            unsafe { focused.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }
+                .and_then(|value| unsafe { value.CurrentIsReadOnly() })
+                .ok()
+                .map(|read_only| read_only.as_bool());
+        Some(Focus {
+            editable: Some(takes_text(control_type, read_only)),
+            role: Some(role(control_type).into()),
+        })
+    };
+    with_automation(look).unwrap_or_default()
 }
 
 /// `send` input that may move focus (Tab, Enter, arrows), then wait for
@@ -388,15 +454,19 @@ pub fn send_and_settle(send: impl FnOnce() -> Result<(), String>) -> Result<(), 
     })
 }
 
+/// `x`, `y` of `w` on the screen, in physical pixels.
+fn on_screen(w: &Window, x: f64, y: f64) -> POINT {
+    POINT {
+        x: (w.x + x).round() as i32,
+        y: (w.y + y).round() as i32,
+    }
+}
+
 /// The process whose window is on top at `x`, `y` of `w` (`None` when
 /// there is none).
 pub fn pid_at(w: &Window, x: f64, y: f64) -> Option<u32> {
     dpi_aware();
-    let point = POINT {
-        x: (w.x + x).round() as i32,
-        y: (w.y + y).round() as i32,
-    };
-    let under = unsafe { WindowFromPoint(point) };
+    let under = unsafe { WindowFromPoint(on_screen(w, x, y)) };
     if under.0.is_null() {
         return None;
     }
