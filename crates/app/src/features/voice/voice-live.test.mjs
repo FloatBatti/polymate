@@ -37,23 +37,36 @@ function signal(ms, { tone = 0, hiss = 0.002 } = {}) {
 const quiet = (ms) => signal(ms);
 const speech = (ms) => signal(ms, { tone: 0.2 });
 
-/** A segmenter whose transcripts say how much audio they were given. */
-function listener(transcribe = (frames) => `${frames.length * 20} ms`) {
+/**
+ * A segmenter whose transcripts say how much audio they were given. `decoded`
+ * holds the ms each `heard` transcript was made of, `partials` the same for
+ * each `hearing` one. Its clock only moves when a transcript takes `took` ms.
+ */
+function listener(transcribe = (frames) => `${frames.length * 20} ms`, { took = () => 0 } = {}) {
 	const events = [];
 	const decoded = [];
+	const partials = [];
+	const levels = [];
+	let clock = 0;
 	const segmenter = new Segmenter({
 		send: (event) => events.push(event),
-		transcribe: (frames) => {
-			decoded.push(frames.length * 20);
-			return transcribe(frames);
+		transcribe: (frames, { partial = false } = {}) => {
+			(partial ? partials : decoded).push(frames.length * 20);
+			clock += took(frames, partial);
+			return transcribe(frames, partial);
 		},
+		now: () => clock,
 	});
-	const framer = new Framer(FRAME, (frame) => segmenter.push(frame));
+	const framer = new Framer(FRAME, (frame) => levels.push(segmenter.push(frame)));
 	return {
 		segmenter,
 		decoded,
+		partials,
+		levels,
+		events,
 		play: (...parts) => parts.forEach((part) => framer.push(part)),
 		heard: () => events.filter((event) => event.event === "heard"),
+		hearing: () => events.filter((event) => event.event === "hearing"),
 		speaking: () => events.filter((event) => event.event === "speech").map((event) => event.on),
 	};
 }
@@ -171,6 +184,100 @@ test("an empty transcript sends nothing", () => {
 	it.play(quiet(1000), speech(500), quiet(1500));
 	assert.equal(it.decoded.length, 1);
 	assert.deepEqual(it.heard(), []);
+});
+
+test("the words come about every 500 ms while they are said, and stop at the end", () => {
+	const it = listener();
+	it.play(quiet(1000), speech(2000));
+	const hearing = it.hearing();
+	// The onset comes 80 ms into the speech; one every 500 ms from there.
+	assert.equal(hearing.length, 3);
+	assert.ok(hearing.every(({ id }) => id === 1));
+	// Each is the whole utterance so far: the 380 ms before the onset included.
+	near(it.partials[0], 380 + 500);
+	assert.deepEqual(it.partials.slice(1).map((ms, i) => ms - it.partials[i]), [500, 500]);
+	assert.equal(hearing[2].text, `${it.partials[2]} ms`);
+	it.play(quiet(1200));
+	assert.deepEqual(it.heard().map(({ id, final }) => [id, final]), [[1, false], [1, true]]);
+	const ended = it.events.findIndex((event) => event.event === "heard" && event.final);
+	assert.ok(it.events.slice(ended).every((event) => event.event !== "hearing"));
+	it.play(quiet(3000));
+	assert.equal(it.hearing().length, it.partials.length);
+	// The ones at the pause and at the end are still transcribed once each.
+	assert.equal(it.decoded.length, 1);
+});
+
+test("the words stop at the 300 ms pause and come back with the speech", () => {
+	const it = listener();
+	it.play(quiet(1000), speech(600), quiet(700));
+	const before = it.hearing().length;
+	assert.equal(before, 1);
+	it.play(speech(1000));
+	assert.ok(it.hearing().length > before);
+	assert.ok(it.hearing().every(({ id }) => id === 1));
+});
+
+test("a slow transcript skips the next words instead of queueing them", () => {
+	const fast = listener();
+	fast.play(quiet(1000), speech(6000), quiet(1200));
+	// Every partial takes 1.2 s of this clock: the two after it are skipped.
+	const slow = listener(undefined, { took: (_, partial) => (partial ? 1200 : 0) });
+	slow.play(quiet(1000), speech(6000), quiet(1200));
+	assert.equal(fast.partials.length, 12);
+	assert.equal(slow.partials.length, 4);
+	assert.deepEqual(slow.partials.slice(1).map((ms, i) => ms - slow.partials[i]), [1500, 1500, 1500]);
+	// The end is never skipped.
+	assert.deepEqual(slow.heard().map(({ id, final }) => [id, final]), [[1, false], [1, true]]);
+	// One that takes less than the interval skips nothing.
+	const quick = listener(undefined, { took: (_, partial) => (partial ? 400 : 0) });
+	quick.play(quiet(1000), speech(6000), quiet(1200));
+	assert.equal(quick.partials.length, 12);
+});
+
+test("empty words send nothing", () => {
+	const it = listener((frames, partial) => (partial ? " " : "done"));
+	it.play(quiet(1000), speech(2000), quiet(1200));
+	assert.equal(it.partials.length, 4);
+	assert.deepEqual(it.hearing(), []);
+	assert.equal(it.heard().length, 2);
+});
+
+test("mute drops the utterance in progress, hears nothing, and the next one is heard after", () => {
+	const it = listener();
+	it.play(quiet(1000), speech(800));
+	assert.deepEqual(it.speaking(), [true]);
+	const partials = it.partials.length;
+	const floor = it.segmenter.floor.level;
+	it.segmenter.mute(true);
+	assert.deepEqual(it.speaking(), [true, false]);
+	it.levels.length = 0;
+	// What the speakers say, and a loud room the floor must not learn.
+	it.play(speech(3000), quiet(1500), signal(30_000, { hiss: 0.1 }));
+	assert.ok(it.levels.length > 0 && it.levels.every((level) => level === 0));
+	assert.deepEqual(it.heard(), []);
+	assert.deepEqual(it.speaking(), [true, false]);
+	assert.equal(it.partials.length, partials);
+	assert.equal(it.decoded.length, 0);
+	assert.equal(it.segmenter.floor.level, floor);
+	it.segmenter.mute(false);
+	it.play(quiet(400), speech(600), quiet(1200));
+	assert.deepEqual(it.heard().map(({ id, final }) => [id, final]), [[2, false], [2, true]]);
+	assert.deepEqual(it.speaking(), [true, false, true, false]);
+	// Nothing heard before the unmute is part of it.
+	near(it.decoded[0], 300 + 600 + 300);
+	assert.ok(it.levels.at(-1) > 0);
+});
+
+test("mute twice, or unmute while not muted, changes nothing", () => {
+	const it = listener();
+	it.segmenter.mute(false);
+	it.play(quiet(1000), speech(600));
+	it.segmenter.mute(false);
+	it.play(quiet(1200));
+	assert.deepEqual(it.heard().map(({ id, final }) => [id, final]), [[1, false], [1, true]]);
+	it.segmenter.mute(true);
+	it.segmenter.mute(true);
+	assert.deepEqual(it.speaking(), [true, false]);
 });
 
 test("resampling keeps the length in time", () => {

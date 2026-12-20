@@ -142,6 +142,52 @@ fn a_risky_click_without_the_persons_click_never_happens(cx: &mut TestAppContext
     );
 }
 
+/// With hardcore on, the same click runs without a question, and the log
+/// keeps it.
+#[gpui::test]
+fn hardcore_clicks_without_asking(cx: &mut TestAppContext) {
+    let replies = [
+        r#"{"action":"look","window":7}"#,
+        r#"{"action":"click","window":7,"x":2,"y":2}"#,
+        r#"{"action":"say","text":"Hecho."}"#,
+    ];
+    let Some(()) = cx.update(|cx| listening_with(&replies, cx)) else {
+        return;
+    };
+    cx.update(|cx| cx.default_global::<Anywhere>().hardcore = true);
+    cx.update(|cx| on_event(said(1, "borra el archivo", true), cx));
+    cx.run_until_parked();
+    assert_eq!(sent("click").len(), 1);
+    assert_eq!(sent("click")[0]["expect"], "Delete");
+    cx.update(|cx| {
+        assert!(lines(cx).iter().any(|line| matches!(line, Line::Did(_))));
+        assert_eq!(texts(cx).last().map(String::as_str), Some("Hecho."));
+    });
+}
+
+/// While words come, they show as they are said, and go once the phrase
+/// is heard whole.
+#[gpui::test]
+fn words_show_while_they_are_said(cx: &mut TestAppContext) {
+    let Some(()) = cx.update(|cx| listening_with(&[r#"{"action":"say","text":"Hola."}"#], cx))
+    else {
+        return;
+    };
+    cx.update(|cx| {
+        on_event(Event::Speech { on: true }, cx);
+        on_event(
+            Event::Hearing {
+                id: 1,
+                text: "abre el".into(),
+            },
+            cx,
+        );
+        assert_eq!(hearing(cx).as_deref(), Some("abre el"));
+        on_event(said(1, "abre el bloc", true), cx);
+        assert_eq!(hearing(cx), None);
+    });
+}
+
 /// "Stop" cuts everything, from what was heard before its phrase ended too,
 /// and nothing late reaches the next session.
 #[gpui::test]

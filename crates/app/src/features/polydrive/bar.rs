@@ -1,6 +1,8 @@
-//! What shows that live Poly's microphone is open, and stops it: a small
-//! bar over every window (it never takes the focus, so the app Poly uses
-//! keeps it), the title bar's chip, and the same row in Poly's screen.
+//! What shows that Polydrive's microphone is open, and stops it: a small
+//! bar over every window (it never takes the focus, so the app Polydrive
+//! uses keeps it), the title bar's chip, and the same row in its screen.
+//! The bar also shows the words as they are said, then what it answered or
+//! did; while hardcore is on, all of them say so.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -8,7 +10,7 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{Line, Phase, WAVE_BARS, levels, lines, phase, stop, working};
+use super::{Line, Phase, WAVE_BARS, hardcore, hearing, levels, lines, phase, stop, working};
 use crate::features::screen::access;
 use crate::shared::language;
 use crate::shared::ui;
@@ -22,7 +24,7 @@ const MARGIN: f32 = 24.;
 struct Bar;
 
 /// Show the bar at the bottom of the main screen; `None` where the system
-/// can't: the title bar and Poly's screen still say it.
+/// can't: the title bar and Polydrive's screen still say it.
 pub fn open(cx: &mut App) -> Option<AnyWindowHandle> {
     // Tests have no screen to float over.
     if cfg!(test) {
@@ -51,7 +53,16 @@ pub fn open(cx: &mut App) -> Option<AnyWindowHandle> {
 
 impl Render for Bar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let last = lines(cx).pop().filter(|line| *line != Line::Started);
+        // While words come, they show as they are said.
+        let said = hearing(cx);
+        let saying = said.is_some();
+        let text = said.unwrap_or_else(|| {
+            lines(cx)
+                .pop()
+                .filter(|line| *line != Line::Started)
+                .map(|line| line.text().replace('\n', " "))
+                .unwrap_or_default()
+        });
         v_flex()
             .size_full()
             .justify_center()
@@ -63,16 +74,18 @@ impl Render for Bar {
             .window_control_area(WindowControlArea::Drag)
             .child(status(cx))
             .child(
-                // Poly's screen may be closed: its answers show here.
-                div().line_clamp(3).text_xs().text_color(ui::muted()).child(
-                    last.map(|line| line.text().replace('\n', " "))
-                        .unwrap_or_default(),
-                ),
+                // The screen may be closed: answers show here.
+                div()
+                    .debug_selector(|| "polydrive-bar-text".into())
+                    .line_clamp(3)
+                    .text_xs()
+                    .text_color(if saying { ui::fg() } else { ui::muted() })
+                    .child(text),
             )
     }
 }
 
-/// A breathing red dot, what Poly is doing, the microphone's waveform and
+/// A breathing red dot, what Polydrive is doing, the microphone's waveform and
 /// Stop.
 pub fn status(cx: &App) -> Div {
     let off = phase(cx) == Phase::Off;
@@ -81,6 +94,14 @@ pub fn status(cx: &App) -> Div {
         Phase::Loading => language::text(cx, "polydrive.loading"),
         _ if working(cx) => language::text(cx, "polydrive.working"),
         _ => language::text(cx, "polydrive.listening"),
+    };
+    let label = if hardcore(cx) && !off {
+        format!(
+            "{label} · {}",
+            language::text(cx, "polydrive.hardcore.chip")
+        )
+    } else {
+        label
     };
     // Grey until the microphone opens.
     let dot = div().flex_none().size(px(8.)).rounded_full();
@@ -161,12 +182,18 @@ pub fn title_chip(cx: &App) -> Option<AnyElement> {
             .gap_1()
             .items_center()
             .child(ui::chip(language::text(cx, "polydrive.chip"), color))
+            .when(hardcore(cx), |row| {
+                row.child(ui::chip(
+                    language::text(cx, "polydrive.hardcore.chip"),
+                    ui::danger(),
+                ))
+            })
             .child(stop_button("poly-live-chip-stop", cx))
             .into_any_element(),
     )
 }
 
-/// A line of the conversation in Poly's screen.
+/// A line of the log in Polydrive's screen.
 pub fn line(line: Line) -> AnyElement {
     let text = line.text().to_string();
     match line {

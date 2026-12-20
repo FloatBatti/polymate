@@ -163,6 +163,11 @@ fn dialog_lines(text: &str) -> Option<Vec<String>> {
     (lines.len() <= DIALOG_LINES).then_some(lines)
 }
 
+/// What `step` may do, with the person's hardcore choice.
+fn review(step: &Step, facts: &Facts, cx: &mut AsyncApp) -> Verdict {
+    polydrive::review_with(step, facts, cx.update(|cx| super::hardcore(cx)))
+}
+
 /// Let `verdict` through, after the person's click if it needs one; `what`
 /// is what the dialog says would happen.
 async fn allowed(
@@ -173,8 +178,6 @@ async fn allowed(
 ) -> Result<(), Outcome> {
     match verdict {
         Verdict::Run => Ok(()),
-        // The person chose to be asked nothing.
-        Verdict::Confirm(_) if cx.update(|cx| super::hardcore(cx)) => Ok(()),
         Verdict::Refuse(why) => Err(format!("not done: {why}").into()),
         Verdict::Confirm(why) => {
             let Some(what) = dialog_lines(&cx.update(|cx| what(cx))) else {
@@ -288,7 +291,7 @@ async fn open_app(
         },
         effect: step.effect.clone(),
     };
-    let verdict = polydrive::review(&real, &Facts::default());
+    let verdict = review(&real, &Facts::default(), cx);
     let what = |cx: &App| fill(language::text(cx, "polydrive.did.open"), &[&app.name]);
     allowed(session, verdict, what, cx).await?;
     let before: Vec<u64> = blocking(cx, hands::windows)
@@ -397,12 +400,20 @@ async fn input(
     let pid = found.pid;
     let program = blocking(cx, move |_| crate::features::screen::program(pid)).await;
     let facts = facts(&seen, program.map(|program| program.name));
-    let verdict = polydrive::review(step, &facts);
+    let verdict = review(step, &facts, cx);
     let what = |cx: &App| describe(&step.action, &facts, &found, cx);
     allowed(session, verdict, what, cx).await?;
     let Some(op) = command(step, &facts, scale) else {
         return Err("not an input action".into());
     };
+    let at = match &step.action {
+        Action::Click { x, y, .. } => Some((found.x + x * scale, found.y + y * scale)),
+        _ => None,
+    };
+    if !hands_off(session, at, cx).await {
+        cx.update(|cx| live(cx).took_over = true);
+        return Err(TOOK_OVER.into());
+    }
     blocking(cx, move |cancel| hands::screen(op, cancel)).await?;
     did(session, what, cx);
     // The window may have closed with it (a dialog's button).
@@ -410,6 +421,35 @@ async fn input(
         Ok(outcome) => Ok(outcome),
         Err(_) => Ok(format!("done\n{}", windows_now(cx).await).into()),
     }
+}
+
+/// What the engine is told when the person's mouse took over.
+const TOOK_OVER: &str = "not done: the person moved the mouse and took over; stop";
+
+/// Show where the click lands (`at`, in the screen's pixels) for a moment,
+/// watching the mouse meanwhile: false when the person moved it, which
+/// takes over. A stop also ends the wait.
+async fn hands_off(session: u64, at: Option<(f64, f64)>, cx: &mut AsyncApp) -> bool {
+    let before = super::pointer::mouse();
+    let shown = match at {
+        Some(at) => cx.update(|cx| super::pointer::show(at, cx)),
+        None => None,
+    };
+    let mut waited = std::time::Duration::ZERO;
+    let mut still = true;
+    while waited < super::pointer::AHEAD {
+        cx.background_executor().timer(super::pointer::STEP).await;
+        waited += super::pointer::STEP;
+        if !cx.update(|cx| super::current(session, cx)) {
+            break;
+        }
+        if super::pointer::moved(before, super::pointer::mouse()) {
+            still = false;
+            break;
+        }
+    }
+    cx.update(|cx| super::pointer::hide(shown, cx));
+    still && cx.update(|cx| super::current(session, cx))
 }
 
 /// What `gentle-screen inspect` said.
@@ -554,7 +594,7 @@ async fn page(session: u64, step: &Step, cx: &mut AsyncApp) -> Result<Outcome, O
         _ if label.is_empty() => language::text(cx, "polydrive.did.web_unknown"),
         _ => fill(language::text(cx, "polydrive.did.web_click"), &[&label]),
     };
-    let verdict = polydrive::review(step, &facts);
+    let verdict = review(step, &facts, cx);
     let waited = matches!(verdict, Verdict::Confirm(_));
     allowed(session, verdict, what, cx).await?;
     // The page had time to change while the person read the dialog.
@@ -579,7 +619,7 @@ async fn open_page(
         said: cx.update(|cx| live(cx).talk.said()),
         ..Facts::default()
     };
-    let verdict = polydrive::review(step, &facts);
+    let verdict = review(step, &facts, cx);
     let what = |cx: &App| fill(language::text(cx, "polydrive.did.page"), &[shown]);
     allowed(session, verdict, what, cx).await?;
     let op = json!({"op": "open", "name": PAGE, "url": address, "show": true});
@@ -639,7 +679,7 @@ async fn new_task(
     prompt: &str,
     cx: &mut AsyncApp,
 ) -> Result<Outcome, Outcome> {
-    let verdict = polydrive::review(step, &Facts::default());
+    let verdict = review(step, &Facts::default(), cx);
     let what = |cx: &App| fill(language::text(cx, "polydrive.did.task"), &[prompt]);
     allowed(session, verdict, what, cx).await?;
     let request = crate::platform::instance::OpenRequest {
@@ -653,17 +693,21 @@ async fn new_task(
             .update(cx, |_, window, cx| {
                 target.workspace.update(cx, |w, cx| {
                     w.leave_polydrive(window, cx);
-                    w.open_request(request, window, cx)
+                    w.open_request(request, window, cx);
+                    w.front_session()
                 })
             })
             .ok()?
             .ok()
     });
-    if opened.is_none() {
+    let Some(opened) = opened else {
         return Err("no window of Polymate is open".into());
-    }
+    };
     did(session, what, cx);
-    Ok("a new tab is working on it; its answer shows there, not here".into())
+    if let Some(tab) = opened {
+        cx.update(|cx| super::follow(tab, cx));
+    }
+    Ok("a new tab is working on it; the person hears when it ends".into())
 }
 
 #[cfg(test)]

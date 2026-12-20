@@ -21,6 +21,7 @@ pub mod bar;
 mod brain;
 mod hands;
 pub mod log;
+mod pointer;
 pub mod screen;
 
 use std::collections::{HashMap, VecDeque};
@@ -97,6 +98,9 @@ struct Live {
     engine: Option<Engine>,
     levels: VecDeque<u8>,
     speaking: bool,
+    /// The person moved the mouse while Polydrive was about to act: the
+    /// request ends there.
+    took_over: bool,
     /// What is being said, until its phrase is heard whole.
     hearing: Option<String>,
     /// A request or a direct command runs.
@@ -105,6 +109,8 @@ struct Live {
     /// When something was last heard or done.
     active: Option<Instant>,
     listener: Option<Listener>,
+    /// An answer being said aloud; dropping it stops the voice.
+    voice: Option<crate::features::voice::speak::Speaking>,
     /// A question to the person is up, or may be.
     asking: bool,
     /// Set by a stop; every wait of the session looks at it.
@@ -140,6 +146,8 @@ struct Anywhere {
     key: Option<Hotkey>,
     /// Every step runs without asking, until Polymate closes. Never saved.
     hardcore: bool,
+    /// Answers are not said aloud (saved as `quiet`).
+    quiet: bool,
 }
 
 impl Global for Anywhere {}
@@ -149,9 +157,62 @@ pub fn init(cx: &mut App) {
     let saved = crate::shared::themes::store_path()
         .and_then(|path| crate::shared::themes::read_key(&path, SETTINGS_KEY))
         .unwrap_or_default();
+    cx.default_global::<Anywhere>().quiet = saved["quiet"] == true;
     if saved["known"] == true {
         know(cx);
     }
+}
+
+/// Answers are said aloud, with the system's own voice.
+pub fn speaks(cx: &App) -> bool {
+    !cx.try_global::<Anywhere>().is_some_and(|any| any.quiet)
+}
+
+/// The longest answer said aloud; longer ones are only shown.
+const SPOKEN: usize = 280;
+
+/// Say `text` aloud, with the microphone muted meanwhile so Polydrive never
+/// hears itself; Stop, the key or a newer answer cut it.
+fn say_aloud(text: &str, cx: &mut App) {
+    if cfg!(test) || !speaks(cx) || text.chars().count() > SPOKEN {
+        return;
+    }
+    let language = language::code(cx);
+    let Ok(voice) = crate::features::voice::speak::speak(text, &language) else {
+        return;
+    };
+    let session = live(cx).session;
+    let live = live(cx);
+    if let Some(listener) = live.listener.as_mut() {
+        let _ = listener.mute(true);
+    }
+    // A newer answer replaces the one being said.
+    live.voice = Some(voice);
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let over = cx.update(|cx| {
+                if !current(session, cx) {
+                    return true;
+                }
+                let live = self::live(cx);
+                if live.voice.as_mut().is_some_and(|voice| !voice.done()) {
+                    return false;
+                }
+                live.voice = None;
+                if let Some(listener) = live.listener.as_mut() {
+                    let _ = listener.mute(false);
+                }
+                true
+            });
+            if over {
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 /// Save `field` among Polydrive's choices.
@@ -231,13 +292,29 @@ pub type Setting = (
 
 /// The switches Polydrive's screen shows.
 pub fn settings_rows(cx: &App) -> Vec<Setting> {
-    vec![(
-        "polydrive-hardcore",
-        language::text(cx, "polydrive.hardcore.label"),
-        language::text(cx, "polydrive.hardcore.hint"),
-        hardcore(cx),
-        Box::new(|on, window, cx| set_hardcore(*on, window, cx)),
-    )]
+    vec![
+        (
+            "polydrive-speak",
+            language::text(cx, "polydrive.speak.label"),
+            language::text(cx, "polydrive.speak.hint"),
+            speaks(cx),
+            Box::new(|on, _, cx| {
+                cx.default_global::<Anywhere>().quiet = !*on;
+                save("quiet", serde_json::Value::Bool(!*on));
+                if !*on {
+                    live(cx).voice = None;
+                }
+                cx.refresh_windows();
+            }),
+        ),
+        (
+            "polydrive-hardcore",
+            language::text(cx, "polydrive.hardcore.label"),
+            language::text(cx, "polydrive.hardcore.hint"),
+            hardcore(cx),
+            Box::new(|on, window, cx| set_hardcore(*on, window, cx)),
+        ),
+    ]
 }
 
 /// The person has seen Poly's screen say what live Poly does: it may start
@@ -414,8 +491,10 @@ pub fn stop(cx: &mut App) {
     live.cancel.store(true, Ordering::SeqCst);
     // Dropping it kills the process that holds the microphone.
     live.listener = None;
+    live.voice = None;
     live.levels.clear();
     live.speaking = false;
+    live.hearing = None;
     live.working = false;
     live.talk.stop();
     let brain = std::mem::take(&mut live.brain);
@@ -474,6 +553,60 @@ fn add(line: Line, cx: &mut App) {
     log::push(line, cx);
     live(cx).active = Some(Instant::now());
     cx.refresh_windows();
+}
+
+/// Agent tabs Polydrive started, followed until their first turn ends.
+#[derive(Default)]
+struct Followed(Vec<(gpui_kit::EntityId, gpui_kit::Subscription)>);
+
+impl Global for Followed {}
+
+/// The longest part of an agent's answer the log keeps.
+const AGENT_ANSWER: usize = 400;
+
+/// Follow an agent tab Polydrive started: when its turn ends the log says
+/// so, with the start of its answer, even after the microphone closed.
+pub fn follow(tab: gpui_kit::Entity<crate::features::session::SessionView>, cx: &mut App) {
+    use crate::features::session::SessionEvent;
+    let id = tab.entity_id();
+    let started = std::cell::Cell::new(tab.read(cx).is_running());
+    let subscription = cx.subscribe(&tab, move |tab, event: &SessionEvent, cx| {
+        if !matches!(event, SessionEvent::Activity | SessionEvent::ChromeChanged) {
+            return;
+        }
+        let session = tab.read(cx);
+        if session.is_running() {
+            started.set(true);
+            return;
+        }
+        if !started.get() {
+            return;
+        }
+        let title = session.title();
+        let line = match session.last_answer() {
+            Some(answer) => {
+                let short: String = answer.chars().take(AGENT_ANSWER).collect();
+                let short = if short.len() < answer.len() {
+                    short + "…"
+                } else {
+                    short
+                };
+                language::text(cx, "polydrive.agent.done")
+                    .replacen("{}", &title, 1)
+                    .replacen("{}", &short, 1)
+            }
+            None => language::text(cx, "polydrive.agent.silent").replace("{}", &title),
+        };
+        add(Line::Agent(line), cx);
+        // Followed once; dropping the subscription inside its own callback
+        // is deferred to the next frame.
+        cx.defer(move |cx| {
+            cx.default_global::<Followed>()
+                .0
+                .retain(|(seen, _)| *seen != id)
+        });
+    });
+    cx.default_global::<Followed>().0.push((id, subscription));
 }
 
 fn problem(text: String, cx: &mut App) {
@@ -543,7 +676,13 @@ fn on_event(event: Event, cx: &mut App) {
                 levels.pop_front();
             }
         }
-        Event::Speech { on } => live(cx).speaking = on,
+        Event::Speech { on } => {
+            let live = live(cx);
+            live.speaking = on;
+            if on {
+                live.hearing = None;
+            }
+        }
         Event::Hearing { text, .. } => live(cx).hearing = Some(text),
         Event::Heard { id, text, ended } => {
             if ended {
@@ -745,6 +884,7 @@ async fn steps(session: u64, cx: &mut AsyncApp) -> Result<(), String> {
         if let Action::Say { text } = &step.action {
             let more = cx.update(|cx| {
                 add(Line::Poly(text.trim().to_string()), cx);
+                say_aloud(text.trim(), cx);
                 live(cx).talk.begin();
                 live(cx).talk.pending()
             });
@@ -761,6 +901,13 @@ async fn steps(session: u64, cx: &mut AsyncApp) -> Result<(), String> {
             return Err(cx.update(|cx| language::text(cx, "polydrive.too_long")));
         }
         let outcome = acts::run(session, step, cx).await;
+        if cx.update(|cx| std::mem::take(&mut live(cx).took_over)) {
+            // The engine waits for a result: its conversation starts over.
+            let brain = cx.update(|cx| std::mem::take(&mut live(cx).brain));
+            std::thread::spawn(move || drop(brain));
+            cx.update(|cx| add(Line::Did(language::text(cx, "polydrive.took_over")), cx));
+            return Ok(());
+        }
         result = Some(outcome.text);
         picture = outcome.picture;
     }

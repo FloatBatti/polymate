@@ -13,11 +13,22 @@
 //                          (ignored while it is already starting or listening)
 //   {"op":"taken","id":n}  the app already ran utterance n: what was heard of
 //                          it is dropped, and what is said next is a new one
+//   {"op":"mute","on":b}   true while the app speaks through the speakers:
+//                          every frame is dropped (levels are 0, nothing is
+//                          detected, transcribed or learned of the room) and
+//                          the utterance in progress is dropped with no more
+//                          events for its id; false hears again from clean.
+//                          It holds across "start"
 //   {"op":"stop"}          close the microphone and exit, as closing stdin does
 // Events on stdout, each with "event":
 //   state   "state": loading, then listening once the microphone is open
 //   level   "level" 0-100, how loud the microphone is, about 20 a second
 //   speech  "on": someone started or stopped talking
+//   hearing "id", "text": the whole utterance transcribed so far, about every
+//           500 ms of speech while it is said, for showing only: it may change
+//           and is never final. One is skipped for each 500 ms the last one
+//           took, so they never pile up. Never sent after its utterance's
+//           final "heard", nor with an empty text
 //   heard   "id", "text", "final": false after 300 ms of quiet (the utterance
 //           may still go on, under the same id), true after 1000 ms
 //   error   a fixed "code" and "message" from Gentle Shell's modules; no path,
@@ -183,8 +194,10 @@ export class NoiseFloor {
 }
 
 /**
- * Cuts 20 ms frames into utterances. `transcribe(frames)` gives an utterance's
- * text; `send(event)` gets the `speech` and `heard` events.
+ * Cuts 20 ms frames into utterances. `transcribe(frames, { partial })` gives
+ * an utterance's text, `partial` when it is for a `hearing` event; `send(event)`
+ * gets the `speech`, `hearing` and `heard` events; `now()` is a clock in ms,
+ * to measure how long a partial transcript blocked.
  */
 export class Segmenter {
 	static ONSET = frames(80);
@@ -192,12 +205,16 @@ export class Segmenter {
 	static PAUSE = frames(300);
 	static END = frames(1000);
 	static MAX = frames(30_000);
+	// How often, in frames of speech, the words said so far are sent.
+	static PARTIAL = frames(500);
 
-	constructor({ transcribe, send }) {
+	constructor({ transcribe, send, now = () => performance.now() }) {
 		this.transcribe = transcribe;
 		this.send = send;
+		this.now = now;
 		this.floor = new NoiseFloor();
 		this.lastId = 0;
+		this.muted = false;
 		this.reset();
 	}
 
@@ -208,10 +225,27 @@ export class Segmenter {
 		this.run = 0;
 	}
 
+	/** Takes a frame; gives the loudness it was heard at, 0 while muted. */
 	push(frame) {
-		const loud = this.floor.loud(loudness(frame), this.utterance !== undefined);
+		// Muted, the audio is the app's own voice: nothing of it is used, not
+		// even to learn the room.
+		if (this.muted) return 0;
+		const level = loudness(frame);
+		const loud = this.floor.loud(level, this.utterance !== undefined);
 		if (this.utterance) this.continue(frame, loud);
 		else this.wait(frame, loud);
+		return level;
+	}
+
+	/**
+	 * Drops what the microphone hears (the app is speaking), or hears again.
+	 * An utterance in progress is dropped: nothing more is sent for its id.
+	 */
+	mute(on) {
+		if (this.muted === on) return;
+		this.muted = on;
+		if (this.utterance) this.speaking(false);
+		this.reset();
 	}
 
 	wait(frame, loud) {
@@ -220,8 +254,10 @@ export class Segmenter {
 		if (this.before.length > Segmenter.LEAD + Segmenter.ONSET) this.before.shift();
 		if (this.run < Segmenter.ONSET) return;
 		// `text` is the transcript while it covers everything said, and
-		// `covered` how many frames the last one was made of.
-		const utterance = { id: ++this.lastId, frames: this.before, quiet: 0, speaking: true, text: undefined, covered: 0 };
+		// `covered` how many frames the last one was made of. `partial` counts
+		// the frames of speech until the next partial transcript, and `skip`
+		// how many of those are left out because the last one was slow.
+		const utterance = { id: ++this.lastId, frames: this.before, quiet: 0, speaking: true, text: undefined, covered: 0, partial: Segmenter.PARTIAL, skip: 0 };
 		this.reset();
 		this.utterance = utterance;
 		this.send({ event: "speech", on: true });
@@ -241,8 +277,25 @@ export class Segmenter {
 		if (utterance.quiet === Segmenter.PAUSE || ended) this.speaking(false);
 		if (ended) this.hear(true);
 		else if (utterance.quiet === Segmenter.PAUSE) this.hear(false);
+		else if (utterance.speaking && --utterance.partial === 0) this.partial();
 		// The quiet after the transcript leads into the next utterance.
 		if (ended) this.reset(utterance.frames.slice(utterance.covered).slice(-Segmenter.LEAD));
+	}
+
+	/**
+	 * Sends the whole utterance so far as `hearing`. Transcribing blocks the
+	 * audio thread while the microphone's queue fills: one that took longer
+	 * than the interval skips a partial for each interval it took, so the
+	 * queue drains before the next one and they never pile up.
+	 */
+	partial() {
+		const { utterance } = this;
+		utterance.partial = Segmenter.PARTIAL;
+		if (utterance.skip > 0) return void utterance.skip--;
+		const began = this.now();
+		const text = this.transcribe(utterance.frames, { partial: true }).trim();
+		utterance.skip = Math.floor((this.now() - began) / (Segmenter.PARTIAL * FRAME_MS));
+		if (text) this.send({ event: "hearing", id: utterance.id, text });
 	}
 
 	speaking(on) {
@@ -397,6 +450,8 @@ async function main([root, flag, wavFile]) {
 
 	let running = false;
 	let closing = false;
+	// The app is speaking: what the microphone hears is dropped.
+	let muted = false;
 	// The open microphone, or the WAV being played.
 	let source;
 	let segmenter;
@@ -489,10 +544,11 @@ async function main([root, flag, wavFile]) {
 	const hearing = (sampleRate) => {
 		const meter = new Meter((level) => send({ event: "level", level }));
 		const current = (segmenter = new Segmenter({ send, transcribe: (parts) => transcribe(parts, sampleRate) }));
+		current.mute(muted);
 		const framer = new Framer(Math.round((sampleRate * FRAME_MS) / 1000), (frame) => {
 			if (segmenter !== current) return;
-			meter.push(loudness(frame));
-			current.push(frame);
+			// Muted, the meter reads 0.
+			meter.push(current.push(frame));
 		});
 		return (samples) => {
 			if (segmenter !== current || closing) return;
@@ -596,6 +652,9 @@ async function main([root, flag, wavFile]) {
 			} catch (error) {
 				fail(error);
 			}
+		} else if (request?.op === "mute" && typeof request.on === "boolean") {
+			muted = request.on;
+			segmenter?.mute(muted);
 		}
 	});
 	lines.on("close", () => void exit());

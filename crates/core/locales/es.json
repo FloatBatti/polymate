@@ -4275,5 +4275,11 @@
   "polydrive.hardcore.risk": "Enviará, borrará, comprará o publicará lo que crea que pediste, sin que puedas frenarlo antes. Una palabra mal entendida, o una página que intente engañarlo, puede salirte cara.",
   "polydrive.hardcore.still": "Dura hasta que lo apagues o cierres Polymate. Igual nunca escribe contraseñas, tarjetas ni códigos, nunca maneja Polymate, los gestores de contraseñas ni los avisos del sistema, y «para» lo sigue deteniendo.",
   "polydrive.hardcore.accept": "Activar hardcore",
-  "polydrive.hardcore.on": "Hardcore activado: Polydrive no pregunta nada hasta que cierres Polymate."
+  "polydrive.hardcore.on": "Hardcore activado: Polydrive no pregunta nada hasta que cierres Polymate.",
+  "polydrive.agent.done": "{} terminó: {}",
+  "polydrive.agent.silent": "{} terminó sin respuesta.",
+  "polydrive.hardcore.chip": "Hardcore",
+  "polydrive.took_over": "Moviste el mouse: Polydrive soltó el control. Di qué quieres ahora.",
+  "polydrive.speak.label": "Decir las respuestas en voz alta",
+  "polydrive.speak.hint": "Respuestas cortas, con la voz de tu sistema, en esta computadora. Mientras habla no escucha."
 }

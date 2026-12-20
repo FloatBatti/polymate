@@ -9,6 +9,7 @@
 
 pub mod bridge;
 pub mod live;
+pub mod speak;
 
 use std::collections::VecDeque;
 

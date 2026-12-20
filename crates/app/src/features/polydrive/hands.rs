@@ -27,6 +27,9 @@ pub struct OpenWindow {
     pub pid: u32,
     pub app: String,
     pub title: String,
+    /// Where it is on the screen, in the screen's own pixels.
+    pub x: f64,
+    pub y: f64,
     pub width: f64,
     pub height: f64,
 }
@@ -110,6 +113,8 @@ fn read_windows(listed: &Value, own: u32) -> Vec<OpenWindow> {
                 pid: u32::try_from(w["pid"].as_u64()?).ok()?,
                 app: w["app"].as_str().unwrap_or_default().to_string(),
                 title: w["title"].as_str().unwrap_or_default().to_string(),
+                x: w["x"].as_f64().unwrap_or_default(),
+                y: w["y"].as_f64().unwrap_or_default(),
                 width: w["width"].as_f64().unwrap_or_default(),
                 height: w["height"].as_f64().unwrap_or_default(),
             })

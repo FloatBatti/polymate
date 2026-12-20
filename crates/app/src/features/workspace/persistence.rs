@@ -186,6 +186,11 @@ impl Workspace {
 
     /// The agent the screens act on: the focused pane's, else the first agent
     /// in the tab, else any in the workspace.
+    /// The agent tab in front, as other features see it.
+    pub(crate) fn front_session(&self) -> Option<Entity<SessionView>> {
+        self.active_session()
+    }
+
     pub(super) fn active_session(&self) -> Option<Entity<SessionView>> {
         let session = |id: &PaneId| self.panes.get(id).and_then(|p| p.session.clone());
         self.tab()?;

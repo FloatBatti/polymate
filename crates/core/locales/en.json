@@ -4275,5 +4275,11 @@
   "polydrive.hardcore.risk": "It will send, delete, buy or publish whatever it thinks you asked for, with no chance to stop it first. A misheard word, or a page that tries to fool it, can cost you.",
   "polydrive.hardcore.still": "It lasts until you turn it off or close Polymate. It still never types passwords, cards or codes, never drives Polymate, password managers or the system's prompts, and “stop” still stops it.",
   "polydrive.hardcore.accept": "Turn hardcore on",
-  "polydrive.hardcore.on": "Hardcore is on: Polydrive asks nothing until Polymate closes."
+  "polydrive.hardcore.on": "Hardcore is on: Polydrive asks nothing until Polymate closes.",
+  "polydrive.agent.done": "{} finished: {}",
+  "polydrive.agent.silent": "{} finished without an answer.",
+  "polydrive.hardcore.chip": "Hardcore",
+  "polydrive.took_over": "You moved the mouse: Polydrive let go. Say what you want next.",
+  "polydrive.speak.label": "Say answers aloud",
+  "polydrive.speak.hint": "Short answers, with your system's own voice, on this computer. It doesn't listen while it speaks."
 }

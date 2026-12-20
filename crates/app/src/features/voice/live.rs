@@ -228,7 +228,12 @@ createInterface({ input: process.stdin }).on("line", (text) =>
         .unwrap();
         listener.start().unwrap();
         listener.taken(7).unwrap();
-        for request in [r#"{"op":"start"}"#, r#"{"op":"taken","id":7}"#] {
+        listener.mute(true).unwrap();
+        for request in [
+            r#"{"op":"start"}"#,
+            r#"{"op":"taken","id":7}"#,
+            r#"{"op":"mute","on":true}"#,
+        ] {
             assert_eq!(
                 events.recv_blocking(),
                 Ok(Event::Heard {
@@ -268,6 +273,13 @@ createInterface({ input: process.stdin }).on("line", (text) =>
                 Event::Speech { on: true },
             ),
             (
+                r#"{"event":"hearing","id":3,"text":"abre el"}"#,
+                Event::Hearing {
+                    id: 3,
+                    text: "abre el".into(),
+                },
+            ),
+            (
                 r#"{"event":"heard","id":3,"text":"abre el bloc","final":false}"#,
                 Event::Heard {
                     id: 3,
@@ -288,12 +300,25 @@ createInterface({ input: process.stdin }).on("line", (text) =>
     }
 
     #[test]
+    fn writes_the_requests_the_script_reads() {
+        for (request, line) in [
+            (Request::Start, "{\"op\":\"start\"}\n"),
+            (Request::Taken(7), "{\"op\":\"taken\",\"id\":7}\n"),
+            (Request::Mute(true), "{\"op\":\"mute\",\"on\":true}\n"),
+            (Request::Mute(false), "{\"op\":\"mute\",\"on\":false}\n"),
+        ] {
+            assert_eq!(request.line(), line);
+        }
+    }
+
+    #[test]
     fn skips_what_is_not_an_event() {
         for line in [
             "",
             "(node:1) ExperimentalWarning: …",
             r#"{"event":"unknown"}"#,
             r#"{"event":"state","state":"recording"}"#,
+            r#"{"event":"hearing","id":3}"#,
         ] {
             assert_eq!(parse(line), None, "{line}");
         }
