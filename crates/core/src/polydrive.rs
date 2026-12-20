@@ -556,6 +556,15 @@ const SECRET: &[&str] = &[
     "senha",
     "passwort",
     "otp",
+    "code",
+    "codigo",
+    "security",
+    "seguridad",
+    "verification",
+    "verificacion",
+    "2fa",
+    "mfa",
+    "token",
 ];
 
 fn secret(name: &str) -> bool {
@@ -565,14 +574,27 @@ fn secret(name: &str) -> bool {
 /// [`review`], with the person's hardcore choice: clicks, keys and typing
 /// that would wait for their click run at once, except text typed where
 /// nobody can say what the field is (it may take a password, card or code).
-/// Starting an agent and opening an address they didn't say still ask, and
-/// refused steps stay refused.
+/// Anything else that asks (a risky app, a step the model says has an
+/// effect, an agent, an address they didn't say) still asks, and refused
+/// steps stay refused.
 pub fn review_with(step: &Step, facts: &Facts, hardcore: bool) -> Verdict {
     let verdict = review(step, facts);
+    let liftable = step.effect.is_none()
+        && matches!(
+            step.action,
+            Action::Click { .. }
+                | Action::WebClick { .. }
+                | Action::Key { .. }
+                | Action::Type { .. }
+                | Action::WebFill { .. }
+        );
     let typing = matches!(step.action, Action::Type { .. } | Action::WebFill { .. });
+    let unnamed = facts
+        .name
+        .as_deref()
+        .is_none_or(|name| fold(name).is_empty());
     match verdict {
-        Verdict::Confirm(Why::Address | Why::Task) => verdict,
-        Verdict::Confirm(_) if hardcore && !(typing && facts.name.is_none()) => Verdict::Run,
+        Verdict::Confirm(_) if hardcore && liftable && !(typing && unnamed) => Verdict::Run,
         verdict => verdict,
     }
 }
@@ -600,12 +622,14 @@ pub fn review(step: &Step, facts: &Facts) -> Verdict {
                 Verdict::Confirm(Why::Typing)
             }
         }
-        Action::WebFill { text, .. } => match &facts.name {
+        Action::WebFill { text, .. } => match facts.name.as_deref() {
             Some(name) if secret(name) => Verdict::Refuse(
                 "that field takes a password, card or code: ask the person to fill it themselves"
                     .into(),
             ),
+            // No name, or one with no words in it.
             None => Verdict::Confirm(Why::Unknown),
+            Some(name) if fold(name).is_empty() => Verdict::Confirm(Why::Unknown),
             Some(_) if text.contains(['\n', '\r']) => Verdict::Confirm(Why::Typing),
             Some(_) => Verdict::Run,
         },
@@ -656,8 +680,17 @@ fn click(facts: &Facts, count: u8) -> Verdict {
     }
 }
 
-/// A page opens by itself only when the person named its site and its
-/// address carries no query, which could take what Poly saw elsewhere.
+/// Second levels that, under a two-letter country code, are still the
+/// public part of an address (`co.uk`, `com.ar`, `com.br`).
+const PUBLIC_SECOND: &[&str] = &[
+    "co", "com", "net", "org", "gov", "gob", "edu", "ac", "or", "ne", "go",
+];
+
+/// A page opens by itself only when its address is a site's front page (no
+/// path, query or fragment, which could carry what Poly saw elsewhere) and
+/// the site's own name, the label right before the public part, is a word
+/// the person said, or two words they said one after the other, with at
+/// most `www` or `m` before it.
 fn address(url: &str, said: &str) -> Verdict {
     let Some(rest) = url
         .strip_prefix("https://")
@@ -665,28 +698,41 @@ fn address(url: &str, said: &str) -> Verdict {
     else {
         return Verdict::Refuse("only http and https pages open here".into());
     };
-    let host = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
+    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let (host, tail) = rest.split_at(end);
     if host.is_empty() || host.contains('@') || host.chars().any(char::is_whitespace) {
         return Verdict::Refuse("that address can't be opened".into());
     }
-    if rest.contains(['?', '#']) {
+    if !(tail.is_empty() || tail == "/") {
         return Verdict::Confirm(Why::Address);
     }
     let host = host.split(':').next().unwrap_or_default().to_lowercase();
     let labels: Vec<&str> = host.split('.').collect();
-    // `youtube` of `www.youtube.com`, `bbc` of `bbc.co.uk`.
-    let site = labels
-        .iter()
-        .rev()
-        .skip(1)
-        .find(|label| label.len() > 3 || labels.len() <= 2)
-        .copied()
-        .unwrap_or_default();
+    let n = labels.len();
+    if n < 2 {
+        return Verdict::Confirm(Why::Address);
+    }
+    // `youtube` of `www.youtube.com`, `bbc` of `www.bbc.co.uk`.
+    let public_second =
+        n >= 3 && labels[n - 1].len() == 2 && PUBLIC_SECOND.contains(&labels[n - 2]);
+    let at = if public_second { n - 3 } else { n - 2 };
+    // Only `www` or `m` before it: other labels could carry data to the
+    // site's name servers.
+    if !matches!(labels[..at], [] | ["www" | "m"]) {
+        return Verdict::Confirm(Why::Address);
+    }
+    let site = fold(labels[at]);
+    if site.is_empty() || site.contains(' ') {
+        return Verdict::Confirm(Why::Address);
+    }
     let said = fold(said);
-    // "You Tube" is `youtube` too.
-    let joined = said.replace(' ', "");
-    let site = fold(site).replace(' ', "");
-    if site.len() > 2 && (said.split(' ').any(|w| w == site) || joined.contains(&site)) {
+    let words: Vec<&str> = said.split(' ').filter(|w| !w.is_empty()).collect();
+    // "You Tube" is `youtube` too, and "Mercado Libre" is `mercadolibre`.
+    let named = words.iter().any(|w| *w == site)
+        || words
+            .windows(2)
+            .any(|pair| pair[0].len() + pair[1].len() == site.len() && site == pair.concat());
+    if named {
         Verdict::Run
     } else {
         Verdict::Confirm(Why::Address)
@@ -1077,6 +1123,27 @@ mod tests {
             open("https://youtube.com/?q=secret", "abre YouTube"),
             Verdict::Confirm(Why::Address)
         );
+        assert_eq!(open("https://www.bbc.co.uk/", "bbc"), Verdict::Run);
+        assert_eq!(
+            open("https://www.mercadolibre.com.ar/", "mercado libre"),
+            Verdict::Run
+        );
+        // Only the front page, and only the site's own label.
+        let asks = Verdict::Confirm(Why::Address);
+        for (url, said) in [
+            ("https://open.xyz/c2VjcmV0", "open notepad"),
+            ("https://youtube.abc.xyz/", "youtube"),
+            ("https://c2VjcmV0.youtube.com/", "abre youtube"),
+            ("https://www.m.youtube.com/", "abre youtube"),
+            ("https://www.youtube.com/watch?v=1", "abre youtube"),
+            ("https://www.youtube.com/watch", "abre youtube"),
+            ("https://www.youtube.com/#top", "abre youtube"),
+            ("https://the.com/x", "the news"),
+            ("https://you-tube.com/", "youtube"),
+            ("https://mercado.com/", "mercadolibre"),
+        ] {
+            assert_eq!(open(url, said), asks, "{url} after {said}");
+        }
         for bad in [
             "file:///c:/x",
             "javascript:alert(1)",
@@ -1140,12 +1207,47 @@ mod tests {
             review_with(&away, &page, true),
             Verdict::Confirm(Why::Address)
         );
+        let uninstall = step(r#"{"action":"open_app","name":"Uninstall Foo"}"#);
+        assert_eq!(
+            review_with(&uninstall, &unknown, true),
+            Verdict::Confirm(Why::Risky)
+        );
+        // What the model says a step causes keeps the question.
+        let sends = step(r#"{"action":"click","window":7,"x":1,"y":1,"effect":"send"}"#);
+        assert_eq!(
+            review_with(&sends, &on("Go on", "button"), true),
+            Verdict::Confirm(Why::Risky)
+        );
+        let paste = step(r#"{"action":"key","window":7,"keys":"enter","effect":"send"}"#);
+        assert_eq!(
+            review_with(&paste, &unknown, true),
+            Verdict::Confirm(Why::Keys)
+        );
+        // Clicks on a page and keys are lifted like clicks in an app.
+        let web = step(r#"{"action":"web_click","ref":"e2"}"#);
+        assert_eq!(
+            review_with(&web, &on("Delete", "button"), true),
+            Verdict::Run
+        );
+        let enter = step(r#"{"action":"key","window":7,"keys":"enter"}"#);
+        assert_eq!(review_with(&enter, &unknown, true), Verdict::Run);
     }
 
     #[test]
     fn secrets_on_a_page_are_the_persons_to_fill() {
         let fill = step(r#"{"action":"web_fill","ref":"e3","text":"1234"}"#);
-        for name in ["Contraseña", "Password", "Número de tarjeta", "CVV"] {
+        for name in [
+            "Contraseña",
+            "Password",
+            "Número de tarjeta",
+            "CVV",
+            "Security code",
+            "Verification code",
+            "Código de seguridad",
+            "One-time code",
+            "2FA",
+            "MFA token",
+        ] {
             assert!(
                 matches!(review(&fill, &on(name, "textbox")), Verdict::Refuse(_)),
                 "{name}"
@@ -1156,6 +1258,16 @@ mod tests {
             review(&fill, &Facts::default()),
             Verdict::Confirm(Why::Unknown)
         );
+        // A name with nothing in it is no name, also in hardcore.
+        for blank in ["", "  ", "★"] {
+            for hardcore in [false, true] {
+                assert_eq!(
+                    review_with(&fill, &on(blank, "textbox"), hardcore),
+                    Verdict::Confirm(Why::Unknown),
+                    "{blank:?} {hardcore}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -393,9 +393,12 @@ pub fn control_at(w: &Window, x: f64, y: f64) -> Option<Control> {
             below = parent;
             below.as_ref().map(name)
         });
+        // Only the control's own name counts; a parent's only says where it is.
+        let (name, context) = control_name(own, parents);
         Some(Control {
-            name: control_name(own, parents),
+            name,
             role: role(control_type.0).into(),
+            context,
         })
     })
 }

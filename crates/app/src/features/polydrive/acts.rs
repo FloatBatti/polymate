@@ -418,8 +418,10 @@ async fn input(
     let pid = found.pid;
     let program = blocking(cx, move |_| crate::features::screen::program(pid)).await;
     let facts = facts(&seen, program.map(|program| program.name));
+    // Where a nameless control sits, only to describe it to the person.
+    let context = seen["element"]["context"].as_str().map(str::to_string);
     let verdict = review(step, &facts, cx);
-    let what = |cx: &App| describe(&step.action, &facts, &found, cx);
+    let what = |cx: &App| describe(&step.action, &facts, context.as_deref(), &found, cx);
     allowed(session, verdict, what, cx).await?;
     let Some(op) = command(step, &facts, scale) else {
         return Err("not an input action".into());
@@ -470,12 +472,13 @@ async fn hands_off(session: u64, at: Option<(f64, f64)>, cx: &mut AsyncApp) -> b
     still && cx.update(|cx| super::current(session, cx))
 }
 
-/// What `gentle-screen inspect` said.
+/// What `gentle-screen inspect` said. Only the control's own name counts:
+/// a blank one is none, and a parent's (`context`) never stands for it.
 fn facts(seen: &Value, program: Option<String>) -> Facts {
     let text = |value: &Value| value.as_str().map(str::to_string);
     Facts {
         program,
-        name: text(&seen["element"]["name"]),
+        name: text(&seen["element"]["name"]).filter(|name| !name.trim().is_empty()),
         role: text(&seen["element"]["role"]),
         editable: seen["focus"]["editable"].as_bool(),
         said: String::new(),
@@ -514,12 +517,25 @@ fn command(step: &Step, facts: &Facts, scale: f64) -> Option<Value> {
 }
 
 /// An action in the person's words, for the dialog and the conversation.
-fn describe(action: &Action, facts: &Facts, window: &OpenWindow, cx: &App) -> String {
+/// `context` is where a nameless control sits (its nearest named parent).
+fn describe(
+    action: &Action,
+    facts: &Facts,
+    context: Option<&str>,
+    window: &OpenWindow,
+    cx: &App,
+) -> String {
     let app = window.app.as_str();
     match action {
         Action::Click { .. } => match facts.name.as_deref().filter(|name| !name.is_empty()) {
             Some(name) => fill(language::text(cx, "polydrive.did.click"), &[name, app]),
-            None => fill(language::text(cx, "polydrive.did.click_unknown"), &[app]),
+            None => match context.filter(|context| !context.trim().is_empty()) {
+                Some(context) => fill(
+                    language::text(cx, "polydrive.did.click_within"),
+                    &[context, app],
+                ),
+                None => fill(language::text(cx, "polydrive.did.click_unknown"), &[app]),
+            },
         },
         Action::Type { text, .. } => fill(language::text(cx, "polydrive.did.type"), &[text, app]),
         Action::Key { keys, .. } => fill(language::text(cx, "polydrive.did.key"), &[keys, app]),
@@ -766,6 +782,27 @@ mod tests {
             assert!(serde_json::from_value::<gentle_core::screen::Op>(op).is_ok());
         }
         assert!(command(&step(r#"{"action":"windows"}"#), &blind, 1.).is_none());
+    }
+
+    /// A parent's name only says where a nameless control sits: the click
+    /// is unknown and nothing is expected of it.
+    #[test]
+    fn a_nameless_button_in_a_named_toolbar_is_unknown() {
+        let click = step(r#"{"action":"click","window":7,"x":10,"y":20}"#);
+        for name in [json!(null), json!(""), json!("  ")] {
+            let seen = json!({
+                "element": {"name": name, "role": "button", "context": "Format"},
+                "focus": {"editable": false, "role": "button"},
+            });
+            let facts = facts(&seen, Some("App".into()));
+            assert_eq!(facts.name, None, "{name}");
+            assert_eq!(
+                polydrive::review(&click, &facts),
+                Verdict::Confirm(Why::Unknown),
+                "{name}"
+            );
+            assert!(command(&click, &facts, 1.).unwrap().get("expect").is_none());
+        }
     }
 
     #[test]

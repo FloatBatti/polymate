@@ -868,11 +868,15 @@ pub fn click_lands(target: u32, under: Option<u32>, name: &str) -> Result<(), St
 /// The control at a point, as `inspect` answers it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Control {
-    /// What the system calls it, or its nearest named parent
-    /// ([`control_name`]).
+    /// What the system calls the control itself; `None` when that is blank
+    /// ([`control_name`]). A parent's name never counts as its own.
     pub name: Option<String>,
-    /// The control's own [`role`], also when a parent named it.
+    /// The control's own [`role`].
     pub role: String,
+    /// Where a nameless control sits: its nearest named parent's name, only
+    /// to describe it to the person, never to judge or check a click.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
 }
 
 /// The focused control, as `inspect` answers it: `None` where the system
@@ -889,16 +893,24 @@ pub fn inspected(element: Option<Control>, focus: Focus) -> Value {
     ok(json!({ "element": element, "focus": focus }))
 }
 
-/// How many parents may lend a nameless control their name.
+/// How many parents may describe where a nameless control sits.
 const NAMING_PARENTS: usize = 3;
 
-/// A control's name: its `own`, or the nearest of its first three parents'
+/// A control's name and context: its `own` name (`None` when blank), and,
+/// only when that is blank, the nearest of its first three parents' names
 /// (`parents`, read one by one, ends before the window itself: an app's
-/// title names no button). `None` when every one is blank.
-pub fn control_name(own: String, parents: impl Iterator<Item = String>) -> Option<String> {
-    std::iter::once(own)
-        .chain(parents.take(NAMING_PARENTS))
-        .find(|name| !name.trim().is_empty())
+/// title names no button), which describes where it sits and never names
+/// it.
+pub fn control_name(
+    own: String,
+    parents: impl Iterator<Item = String>,
+) -> (Option<String>, Option<String>) {
+    let blank = |name: &String| name.trim().is_empty();
+    if !blank(&own) {
+        return (Some(own), None);
+    }
+    let context = parents.take(NAMING_PARENTS).find(|name| !blank(name));
+    (None, context)
 }
 
 /// Whether a click that expects the control named `expect` may go to the
@@ -1485,6 +1497,7 @@ mod tests {
         let control = Control {
             name: Some("Send".into()),
             role: "button".into(),
+            context: None,
         };
         let focus = Focus {
             editable: Some(true),
@@ -1505,6 +1518,7 @@ mod tests {
         let nameless = Control {
             name: None,
             role: "other".into(),
+            context: None,
         };
         assert_eq!(
             inspected(Some(nameless), Focus::default())["ok"]["element"],
@@ -1513,15 +1527,30 @@ mod tests {
     }
 
     #[test]
-    fn a_nameless_control_is_called_as_the_nearest_of_three_parents() {
+    fn a_nameless_control_has_no_name_and_sits_in_the_nearest_of_three_parents() {
         let named = |own: &str, above: &[&str]| {
             control_name(own.to_string(), above.iter().map(|n| n.to_string()))
         };
-        assert_eq!(named("Save", &["Toolbar"]).as_deref(), Some("Save"));
-        assert_eq!(named("", &[" ", "Send"]).as_deref(), Some("Send"));
-        assert_eq!(named("", &["", "", "Third"]).as_deref(), Some("Third"));
-        assert_eq!(named("", &["", "", "", "Fourth"]), None);
-        assert_eq!(named(" ", &[]), None);
+        let some = |name: &str| Some(name.to_string());
+        assert_eq!(named("Save", &["Toolbar"]), (some("Save"), None));
+        assert_eq!(named("", &[" ", "Send"]), (None, some("Send")));
+        assert_eq!(named("", &["", "", "Third"]), (None, some("Third")));
+        assert_eq!(named("", &["", "", "", "Fourth"]), (None, None));
+        assert_eq!(named(" ", &[]), (None, None));
+        // The parent's name goes out apart, never as the control's.
+        let (name, context) = named(" ", &["Format"]);
+        let element = inspected(
+            Some(Control {
+                name,
+                role: "button".into(),
+                context,
+            }),
+            Focus::default(),
+        );
+        assert_eq!(
+            element["ok"]["element"],
+            json!({"name": null, "role": "button", "context": "Format"})
+        );
     }
 
     #[test]
