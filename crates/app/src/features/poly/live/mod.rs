@@ -6,7 +6,9 @@
 //! runs each one ([`acts`]) only after [`poly_live::review`], asking for the
 //! person's click where that says so.
 //!
-//! One session in the whole app, started only by the person. While it
+//! One session in the whole app, started only by the person: from Poly's
+//! microphone and, once they did that the first time (its screen says what
+//! leaves the computer), from anywhere with a key or the palette. While it
 //! listens, a bar over every window ([`bar`]) and the title bar say so and
 //! stop it, as do "stop", Escape in Poly and the global key. Stopping kills
 //! the listening process, so the microphone never waits for anything.
@@ -26,6 +28,7 @@ use gentle_core::poly_live::{self, Action, Direct, Talk};
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Global, Task};
 
 use super::ask::{Engine, Failure};
+use crate::features::screen::hotkey::{Hotkey, Shortcut};
 use crate::features::voice::live::{self as listening, Event, Listener, State};
 use crate::shared::language;
 
@@ -35,6 +38,9 @@ const IDLE_OFF: Duration = Duration::from_secs(5 * 60);
 
 /// How often that is looked at.
 const IDLE_STEP: Duration = Duration::from_secs(15);
+
+/// How long the bar shows a problem that closed the microphone.
+const PROBLEM_FOR: Duration = Duration::from_secs(8);
 
 /// How many of the latest loudness readings the waveform shows.
 pub const WAVE_BARS: usize = 24;
@@ -107,6 +113,90 @@ struct Live {
 
 impl Global for Live {}
 
+/// Where `settings.json` keeps that the person already started live Poly
+/// from its screen: `{"poly": {"live": true}}`.
+const SETTINGS_KEY: &str = "poly";
+
+/// Starting without Poly's screen, once the person knows what it does.
+#[derive(Default)]
+struct Anywhere {
+    known: bool,
+    key: Option<Hotkey>,
+}
+
+impl Global for Anywhere {}
+
+/// Read at startup; the key is taken only from who already uses this.
+pub fn init(cx: &mut App) {
+    let known = crate::shared::themes::store_path()
+        .and_then(|path| crate::shared::themes::read_key(&path, SETTINGS_KEY))
+        .is_some_and(|saved| saved["live"] == true);
+    if known {
+        know(cx);
+    }
+}
+
+/// The person has seen Poly's screen say what live Poly does: it may start
+/// without it from now on.
+pub fn known(cx: &App) -> bool {
+    cx.try_global::<Anywhere>().is_some_and(|any| any.known)
+}
+
+/// The key that starts and cuts live Poly from any app, while it is held.
+pub fn talk_key(cx: &App) -> Option<&'static str> {
+    cx.try_global::<Anywhere>()
+        .is_some_and(|any| any.key.is_some())
+        .then(|| Shortcut::Talk.label())
+}
+
+fn know(cx: &mut App) {
+    let anywhere = cx.default_global::<Anywhere>();
+    anywhere.known = true;
+    // Tests don't take the key from the machine they run on.
+    if anywhere.key.is_some() || cfg!(test) {
+        return;
+    }
+    let (pressed, presses) = async_channel::unbounded();
+    anywhere.key = Hotkey::start(Shortcut::Talk, pressed);
+    if anywhere.key.is_some() {
+        cx.spawn(async move |cx| {
+            while presses.recv().await.is_ok() {
+                cx.update(toggle);
+            }
+        })
+        .detach();
+    }
+}
+
+/// Cut live Poly, or start it on the window last in front.
+fn toggle(cx: &mut App) {
+    if on(cx) {
+        stop(cx);
+    } else if let Some(target) = crate::features::windows::active(cx) {
+        let _ = target.window.update(cx, |_, window, cx| {
+            target
+                .workspace
+                .update(cx, |w, cx| w.toggle_live_poly(window, cx))
+        });
+    }
+}
+
+/// [`start`] from Poly's screen, where it says what leaves the computer.
+pub fn start_from_screen(engine: Engine, cx: &mut App) {
+    if !known(cx) {
+        // Only a convenience: unsaved, the next run asks for the screen.
+        if let Some(path) = crate::shared::themes::store_path().filter(|_| !cfg!(test)) {
+            let _ = crate::shared::themes::write_key(
+                &path,
+                SETTINGS_KEY,
+                serde_json::json!({ "live": true }),
+            );
+        }
+        know(cx);
+    }
+    start(engine, cx);
+}
+
 fn live(cx: &mut App) -> &mut Live {
     cx.default_global::<Live>()
 }
@@ -142,7 +232,7 @@ pub fn levels(cx: &App) -> Vec<u8> {
 }
 
 /// Open the microphone and start a conversation answered by `engine`. Only
-/// the person's click on Poly's microphone calls this.
+/// what the person does calls this: a click, their key or the palette.
 pub fn start(engine: Engine, cx: &mut App) {
     if on(cx) {
         return;
@@ -154,15 +244,16 @@ pub fn start(engine: Engine, cx: &mut App) {
         engine: Some(engine.clone()),
         ..Live::default()
     };
+    live(cx).phase = Phase::Loading;
+    let bar = bar::open(cx);
+    live(cx).bar = bar;
     // One microphone, one use at a time.
     if crate::features::voice::Voice::phase(cx).busy() {
         problem(language::text(cx, "poly.live.dictating"), cx);
+        stop(cx);
         return;
     }
-    live(cx).phase = Phase::Loading;
     crate::features::screen::access::hold_key(true, cx);
-    let bar = bar::open(cx);
-    live(cx).bar = bar;
     let listen = cx.spawn(async move |cx| listen(session, cx).await);
     let brain = live(cx).brain.clone();
     // Both take a moment: done while the voice model loads.
@@ -226,6 +317,11 @@ pub fn stop(cx: &mut App) {
     live.talk.stop();
     let brain = std::mem::take(&mut live.brain);
     let bar = live.bar.take();
+    // Poly's screen may be closed: the bar says what went wrong first.
+    let linger = match live.lines.last() {
+        Some(Line::Problem(_)) => PROBLEM_FOR,
+        _ => Duration::ZERO,
+    };
     let asking = std::mem::take(&mut live.asking);
     let turn = live.turn.take();
     let tasks = std::mem::take(&mut live.tasks);
@@ -236,7 +332,13 @@ pub fn stop(cx: &mut App) {
     cx.defer(move |cx| {
         drop((turn, tasks));
         if let Some(bar) = bar {
-            let _ = bar.update(cx, |_, window, _| window.remove_window());
+            cx.spawn(async move |cx| {
+                if !linger.is_zero() {
+                    cx.background_executor().timer(linger).await;
+                }
+                let _ = bar.update(cx, |_, window, _| window.remove_window());
+            })
+            .detach();
         }
         if asking {
             crate::features::screen::access::cancel(cx);

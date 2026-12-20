@@ -154,6 +154,7 @@ pub fn run(
         crate::shared::command_key::init(cx);
         // Read once: afterwards only the switch in Configuration changes it.
         crate::features::screen::access::init(cx);
+        crate::features::poly::live::init(cx);
         crate::features::backend::init(cx);
         workspace::last_tab::init(cx);
         workspace::tab_order::init(cx);

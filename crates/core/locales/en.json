@@ -4221,7 +4221,7 @@
   "poly.live.start": "Talk with Poly and let it act",
   "poly.live.intro": "Or press the microphone and talk: Poly does what you say in your apps, in web pages and in Polymate. Your voice becomes text on this computer and is never sent; your words, and pictures of the windows Poly looks at, go to {}.",
   "poly.live.cost": "Every step is a model call from {}, on your plan or provider. Say “stop” or press Escape to cut the microphone.",
-  "poly.live.loading": "Getting ready: the microphone is still off…",
+  "poly.live.loading": "Getting ready, not listening yet…",
   "poly.live.listening": "Listening",
   "poly.live.working": "Working on it, still listening",
   "poly.live.stop": "Stop",
@@ -4257,5 +4257,10 @@
   "poly.live.did.web_click": "Click “{}” on the page",
   "poly.live.did.web_unknown": "Click something unnamed on the page",
   "poly.live.did.web_fill": "Write “{}” in “{}” on the page",
-  "poly.live.did.task": "Start an agent on: {}"
+  "poly.live.did.task": "Start an agent on: {}",
+  "palette.commands.live_poly": "Talk with Poly",
+  "palette.commands.live_poly_why": "Start or stop live Poly: it listens and does what you say, with its screen closed too",
+  "poly.live.off": "The microphone is off",
+  "poly.live.anywhere": "This screen can stay closed: a small bar shows that Poly is listening. After the first time, start it from the command palette too, with “Talk with Poly”.",
+  "poly.live.anywhere_key": "This screen can stay closed: a small bar shows that Poly is listening. Press {} in any app to start or stop it."
 }

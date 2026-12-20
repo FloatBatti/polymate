@@ -24,7 +24,7 @@
 
 pub mod access;
 pub mod cli;
-mod hotkey;
+pub mod hotkey;
 
 /// The program a process runs: its executable and a name for people.
 #[derive(Debug, Clone, PartialEq, Eq)]

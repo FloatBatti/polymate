@@ -180,7 +180,7 @@ impl PolyView {
         } else {
             self.live = true;
             self.live_lines = 0;
-            live::start(self.engine.clone(), cx);
+            live::start_from_screen(self.engine.clone(), cx);
         }
         cx.notify();
     }
@@ -313,6 +313,10 @@ impl Render for PolyView {
             [
                 language::text(cx, "poly.intro"),
                 language::text(cx, "poly.live.intro").replace("{}", engine_name(&self.engine)),
+                match live::talk_key(cx) {
+                    Some(key) => language::text(cx, "poly.live.anywhere_key").replace("{}", key),
+                    None => language::text(cx, "poly.live.anywhere"),
+                },
             ]
             .into_iter()
             .map(|text| {

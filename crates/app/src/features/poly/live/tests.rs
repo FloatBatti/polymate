@@ -219,6 +219,24 @@ fn dictation_and_live_poly_never_listen_together(cx: &mut TestAppContext) {
     });
 }
 
+/// Without Poly's screen, live Poly starts only for who already started it
+/// there; a stop always works.
+#[gpui::test]
+fn the_screen_comes_first_then_it_starts_from_anywhere(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        assert!(!known(cx));
+        live(cx).phase = Phase::Listening;
+        // With no window, a press can only cut it.
+        toggle(cx);
+        assert!(!on(cx));
+        toggle(cx);
+        assert!(!on(cx));
+        know(cx);
+        assert!(known(cx));
+        assert_eq!(talk_key(cx), None, "tests take no key");
+    });
+}
+
 /// With the last window gone nothing shows the open microphone.
 #[gpui::test]
 fn the_microphone_closes_with_the_last_window(cx: &mut TestAppContext) {

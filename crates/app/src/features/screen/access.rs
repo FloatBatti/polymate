@@ -27,7 +27,7 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use super::Program;
-use super::hotkey::{self, Hotkey};
+use super::hotkey::{Hotkey, Shortcut};
 use crate::shared::{language, ui};
 
 /// The key in the app's `settings.json`.
@@ -217,7 +217,7 @@ pub fn key_label(cx: &App) -> Option<&'static str> {
     let held = cx
         .try_global::<Access>()
         .is_some_and(|access| access.hotkey.is_some());
-    hotkey::LABEL.filter(|_| held)
+    held.then(|| Shortcut::Stop.label())
 }
 
 /// Hold or let go of the key, as what it stops comes and goes.
@@ -232,7 +232,7 @@ fn keep_key(cx: &mut App) {
         return;
     }
     let (pressed, presses) = async_channel::unbounded();
-    access.hotkey = Hotkey::start(pressed);
+    access.hotkey = Hotkey::start(Shortcut::Stop, pressed);
     if access.hotkey.is_some() {
         cx.spawn(async move |cx| {
             while presses.recv().await.is_ok() {

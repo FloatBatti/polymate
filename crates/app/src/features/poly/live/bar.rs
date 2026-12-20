@@ -5,6 +5,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{Line, Phase, WAVE_BARS, levels, lines, phase, stop, working};
@@ -13,7 +14,7 @@ use crate::shared::language;
 use crate::shared::ui;
 
 const WIDTH: f32 = 420.;
-const HEIGHT: f32 = 76.;
+const HEIGHT: f32 = 104.;
 
 /// How far above the bottom of the screen's usable area it sits.
 const MARGIN: f32 = 24.;
@@ -62,7 +63,8 @@ impl Render for Bar {
             .window_control_area(WindowControlArea::Drag)
             .child(status(cx))
             .child(
-                div().truncate().text_xs().text_color(ui::muted()).child(
+                // Poly's screen may be closed: its answers show here.
+                div().line_clamp(3).text_xs().text_color(ui::muted()).child(
                     last.map(|line| line.text().replace('\n', " "))
                         .unwrap_or_default(),
                 ),
@@ -73,7 +75,9 @@ impl Render for Bar {
 /// A breathing red dot, what Poly is doing, the microphone's waveform and
 /// Stop.
 pub fn status(cx: &App) -> Div {
+    let off = phase(cx) == Phase::Off;
     let label = match phase(cx) {
+        Phase::Off => language::text(cx, "poly.live.off"),
         Phase::Loading => language::text(cx, "poly.live.loading"),
         _ if working(cx) => language::text(cx, "poly.live.working"),
         _ => language::text(cx, "poly.live.listening"),
@@ -99,8 +103,10 @@ pub fn status(cx: &App) -> Div {
                 .text_color(ui::fg())
                 .child(label),
         )
-        .child(waveform(levels(cx)))
-        .child(stop_button("poly-live-stop", cx))
+        .when(!off, |row| {
+            row.child(waveform(levels(cx)))
+                .child(stop_button("poly-live-stop", cx))
+        })
 }
 
 fn stop_button(id: &'static str, cx: &App) -> Div {

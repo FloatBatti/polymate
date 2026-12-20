@@ -4221,7 +4221,7 @@
   "poly.live.start": "Habla con Poly y deja que actúe",
   "poly.live.intro": "O pulsa el micrófono y habla: Poly hace lo que dices en tus apps, en páginas web y en Polymate. Tu voz se convierte en texto en esta computadora y nunca se envía; tus palabras, y capturas de las ventanas que Poly mira, van a {}.",
   "poly.live.cost": "Cada paso es una llamada al modelo de {}, de tu plan o proveedor. Di «para» o pulsa Escape para cortar el micrófono.",
-  "poly.live.loading": "Preparando: el micrófono sigue apagado…",
+  "poly.live.loading": "Preparando, todavía no escucho…",
   "poly.live.listening": "Escuchando",
   "poly.live.working": "Trabajando, sigo escuchando",
   "poly.live.stop": "Detener",
@@ -4257,5 +4257,10 @@
   "poly.live.did.web_click": "Clic en «{}» de la página",
   "poly.live.did.web_unknown": "Clic en algo sin nombre de la página",
   "poly.live.did.web_fill": "Escribir «{}» en «{}» de la página",
-  "poly.live.did.task": "Poner un agente a trabajar en: {}"
+  "poly.live.did.task": "Poner un agente a trabajar en: {}",
+  "palette.commands.live_poly": "Hablar con Poly",
+  "palette.commands.live_poly_why": "Inicia o detiene a Poly en vivo: escucha y hace lo que dices, también con su pantalla cerrada",
+  "poly.live.off": "El micrófono está apagado",
+  "poly.live.anywhere": "Esta pantalla puede quedar cerrada: una barra pequeña muestra que Poly está escuchando. Después de la primera vez, inícialo también desde la paleta de comandos, con «Hablar con Poly».",
+  "poly.live.anywhere_key": "Esta pantalla puede quedar cerrada: una barra pequeña muestra que Poly está escuchando. Pulsa {} en cualquier app para iniciarlo o detenerlo."
 }

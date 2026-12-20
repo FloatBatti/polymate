@@ -47,6 +47,8 @@ pub enum PaletteAction {
     Artifacts,
     /// Poly, the help assistant.
     Poly,
+    /// Start or cut live Poly, without its screen.
+    LivePoly,
     /// A new agent tab in a folder the user picks.
     TabInFolder,
     History,
