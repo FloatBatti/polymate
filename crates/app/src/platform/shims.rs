@@ -75,10 +75,14 @@ fn shims(exe: &Path, name: &str, flag: &str) -> Vec<(String, String)> {
 #[cfg(windows)]
 fn shims(exe: &Path, name: &str, flag: &str) -> Vec<(String, String)> {
     let path = exe.to_string_lossy().replace('\\', "/");
-    vec![
-        command_file(exe, name, flag),
-        (name.to_string(), script(&path, flag)),
-    ]
+    // Git Bash gives a native program `/help` as a path under its own
+    // folder: what an agent types must arrive as it wrote it.
+    let script = script(&path, flag).replacen(
+        '\n',
+        "\nexport MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'\n",
+        1,
+    );
+    vec![command_file(exe, name, flag), (name.to_string(), script)]
 }
 
 /// A shell script that runs `exe` with `flag` and what it was given.
@@ -117,15 +121,44 @@ mod tests {
         } else {
             r"/opt/it'\''s/polymate"
         };
-        assert_eq!(
-            *script,
-            format!("#!/bin/sh\nexec '{path}' --screen \"$@\"\n")
-        );
+        assert!(script.starts_with("#!/bin/sh\n"));
+        assert!(script.ends_with(&format!("\nexec '{path}' --screen \"$@\"\n")));
         if cfg!(windows) {
             let file = files.iter().find(|(file, _)| file == "gentle-screen.cmd");
             let body = &file.expect("a command file for cmd and PowerShell").1;
             assert!(body.contains(r#""C:\It's 100%%\polymate.exe" --screen %*"#));
         }
         assert_eq!(files.len(), if cfg!(windows) { 2 } else { 1 });
+    }
+
+    /// Run by Git Bash, which rewrites what looks like a path.
+    #[cfg(windows)]
+    #[test]
+    fn git_bash_gives_a_command_its_words_as_written() {
+        let Some(git) = pi_rpc::find_program("git") else {
+            return;
+        };
+        // `<Git>/cmd/git.exe` or `<Git>/mingw64/bin/git.exe`.
+        let mut bash = git.ancestors().map(|dir| dir.join(r"bin\bash.exe"));
+        let Some(bash) = bash.find(|bash| bash.is_file()) else {
+            return;
+        };
+        let node = pi_rpc::find_program("node").expect("Node, which the checks need");
+        let dir = std::env::temp_dir().join(format!("polymate-shim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let print = dir.join("print.js");
+        std::fs::write(&print, "console.log(JSON.stringify(process.argv.slice(2)))").unwrap();
+        let flag = format!("'{}'", print.display().to_string().replace('\\', "/"));
+        let files = super::shims(&node, "gentle-test", &flag);
+        let (file, body) = files.last().unwrap();
+        std::fs::write(dir.join(file), body).unwrap();
+        let said = std::process::Command::new(bash)
+            .args(["-c", r#"./gentle-test type 7 /help 'a "b" c'"#])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let said = String::from_utf8_lossy(&said.stdout).into_owned();
+        assert_eq!(said.trim(), r#"["type","7","/help","a \"b\" c"]"#);
     }
 }

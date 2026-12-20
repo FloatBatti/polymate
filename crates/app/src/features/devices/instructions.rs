@@ -37,8 +37,8 @@ the integrated browser cannot meet the task's needs, use an available suitable a
 respecting user sessions and existing security boundaries. If no suitable tool is available, say so \
 instead of claiming the validation passed. The project's own test suites \
 (`npx playwright test`, Cypress) run as usual.
-- To check a desktop app you build (a GUI, an Electron or native app), use the `screen` tool or \
-`gentle-screen`: `gentle-screen launch -- <command>` starts it and prints its window, `screenshot \
+- To check a desktop app you build (a GUI, an Electron or native app), use the `screen` tool (when you \
+have it) or `gentle-screen`: `gentle-screen launch -- <command>` starts it and prints its window, `screenshot \
 --window <id>` shows it to you, `click <id> <x> <y>` (pixels of that screenshot), `type <id> \"text\"`, \
 `key <id> cmd+s`, `scroll <id> 300`, then a screenshot again to check; `quit <pid>` when done. Input \
 reaches only the process you launched and its child processes: launch the program's executable itself, \

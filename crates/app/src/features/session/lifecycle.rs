@@ -701,20 +701,16 @@ impl SessionView {
                                 .into_iter()
                                 .map(|(key, value)| (key, value.into())),
                         );
+                        let commands = pi_rpc::LaunchOptions::current().extra_path;
                         let launch = claude_launch(
                             &spec,
                             claude_resume,
                             claude_branch.clone(),
                             claude_mode,
-                            &pi_rpc::LaunchOptions::current().extra_path,
+                            &commands,
                         );
-                        // Run from the app, its commands find this app too.
-                        if let Some(record) = crate::platform::instance::record_path() {
-                            spec.env.push((
-                                crate::platform::instance::AGENT_ENV.into(),
-                                record.into_os_string(),
-                            ));
-                        }
+                        // The same for one the app runs itself.
+                        spec.env.extend(commands_env(&commands));
                         if let Some(at) = &claude_branch {
                             spec.args.extend(pi_rpc::claude::branch_args(at));
                         }
@@ -1432,6 +1428,19 @@ fn claude_launch(
     }
 }
 
+/// What lets a Claude Code the app runs itself use the app's commands: their
+/// folders (`commands`), last on its PATH, and the app's instance record.
+fn commands_env(commands: &[PathBuf]) -> Vec<(String, std::ffi::OsString)> {
+    let mut env = vec![("PATH".into(), pi_rpc::login_path_then(commands))];
+    if let Some(record) = crate::platform::instance::record_path() {
+        env.push((
+            crate::platform::instance::AGENT_ENV.into(),
+            record.into_os_string(),
+        ));
+    }
+    env
+}
+
 /// Whether a Gentle Shell tab's agent runs in this machine's server: one on
 /// this computer does, a WSL distro or a container doesn't. (`start` sends
 /// a Claude Code tab there when that server starts Claude Code.)
@@ -1778,6 +1787,12 @@ mod tests {
             &commands,
         );
         assert_eq!(launch.path, ["/data/toolchain/bin"]);
+        // One the app runs itself finds them too, after the user's programs.
+        let env = super::commands_env(&commands);
+        let (_, path) = env.iter().find(|(key, _)| key == "PATH").unwrap();
+        let folders: Vec<_> = std::env::split_paths(path).collect();
+        assert!(folders.len() > 1);
+        assert_eq!(folders.last(), commands.first());
         let keys: Vec<&str> = launch.env.iter().map(|(key, _)| key.as_str()).collect();
         assert!(keys.starts_with(&[
             "GENTLE_UI_MODE",

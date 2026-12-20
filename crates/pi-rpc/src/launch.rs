@@ -806,10 +806,10 @@ pub fn child_path() -> OsString {
     search_path()
 }
 
-/// [`child_path`] with `dirs` last: what they hold is found, and replaces
-/// nothing found before them.
-pub fn child_path_then(dirs: &[PathBuf]) -> OsString {
-    let path = child_path();
+/// The login PATH with `dirs` last, for a Claude Code tab: it finds what
+/// they hold, and none of the user's programs gives way to the app's.
+pub fn login_path_then(dirs: &[PathBuf]) -> OsString {
+    let path = base_path();
     merge_dirs(std::env::split_paths(&path).chain(dirs.iter().cloned())).unwrap_or(path)
 }
 

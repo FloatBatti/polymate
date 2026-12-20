@@ -703,6 +703,38 @@ fn a_claude_session_finds_the_app_s_commands() {
     assert_eq!(folders.last(), Some(&commands), "{path}");
 }
 
+/// One saved before the app sent their folder finds them too, where the app
+/// keeps them beside its instructions.
+#[test]
+fn a_claude_session_saved_without_the_commands_finds_them() {
+    let scratch = Scratch::new("saved-commands", "0");
+    let app = scratch.client();
+    let data = scratch.dir.join("app data");
+    let commands = data.join("toolchain").join("bin");
+    std::fs::create_dir_all(&commands).unwrap();
+    let told = data.join("claude-instructions.md");
+    std::fs::write(&told, "the app's").unwrap();
+    let launch = relay::Launch {
+        claude: Some(relay::ClaudeLaunch {
+            host_prompt: Some(told.to_str().unwrap().into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let project = scratch.dir.join("project");
+    let session = open(
+        &app,
+        &relay::open_with("o", project.to_str().unwrap(), &launch, None),
+    );
+    ask_with(&app, &session, json!({"type": "prompt", "message": "hi"}));
+    let path = std::fs::read_to_string(scratch.dir.join("home/.local/bin/claude-path")).unwrap();
+    assert_eq!(
+        std::env::split_paths(&path).last(),
+        Some(commands),
+        "{path}"
+    );
+}
+
 /// A Claude Code session's mode, model and effort are saved as they change,
 /// with no run after, and as the server stops: it starts again in them.
 #[test]
