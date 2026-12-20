@@ -12,14 +12,20 @@
 //!
 //! The same dialog asks the user to accept one action ([`confirm`]): one
 //! question at a time, and only a pointer click says yes.
+//!
+//! Polydrive alone may have the user's own browser as one of their apps:
+//! its commands carry a token this app made for the run
+//! ([`polydrive_token`], in [`POLYDRIVE_ENV`]), and its switch must be on
+//! ([`set_polydrive_browsers`], in memory only, off by default). The
+//! browser is then asked about and allowed for the session like any app.
 
 use std::path::Path;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use gentle_core::screen::{
-    Ask, Grant, REASON_MAX, TITLE_MAX, answer_within, error, hosts_many, ok, one_line,
-    program_kind, user_app,
+    Ask, Grant, REASON_MAX, TITLE_MAX, Token, answer_within, error, hosts_many, ok, one_line,
+    program_kind, token_matches, user_app,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
@@ -32,6 +38,10 @@ use crate::shared::{language, ui};
 
 /// The key in the app's `settings.json`.
 const SETTINGS_KEY: &str = "screen";
+
+/// The environment variable Polydrive's `gentle-screen` commands carry its
+/// token in ([`polydrive_token`]).
+pub const POLYDRIVE_ENV: &str = "POLYMATE_POLYDRIVE_TOKEN";
 
 /// How long Allow ignores clicks once the dialog shows: a click or key
 /// already on its way (the user's, or one an agent queued) can't land on it.
@@ -61,6 +71,11 @@ pub struct Access {
     hotkey: Option<Hotkey>,
     /// Live Poly listens ([`hold_key`]).
     listening: bool,
+    /// Polydrive's secret for this run ([`polydrive_token`]), made on
+    /// first use; never saved or logged.
+    polydrive_token: Option<String>,
+    /// Polydrive may have the user's browser ([`set_polydrive_browsers`]).
+    polydrive_browsers: bool,
 }
 
 struct Asking {
@@ -85,6 +100,8 @@ enum Question {
         grant: Grant,
         /// The program runs many unrelated windows ([`hosts_many`]).
         host: bool,
+        /// The user's browser, asked for by Polydrive.
+        browser: bool,
         /// On one line and cut to size, as received.
         reason: Option<String>,
         title: String,
@@ -187,6 +204,78 @@ pub fn grants(cx: &App) -> Vec<Grant> {
         .unwrap_or_default()
 }
 
+/// The secret Polydrive's commands carry in [`POLYDRIVE_ENV`]: random, made
+/// once per run, kept only in memory. Only a command with it may have the
+/// user's browser, and only while [`polydrive_browsers`] is on.
+#[allow(dead_code)] // wired by Polydrive
+pub fn polydrive_token(cx: &mut App) -> String {
+    cx.default_global::<Access>()
+        .polydrive_token
+        .get_or_insert_with(new_token)
+        .clone()
+}
+
+/// Let Polydrive have the user's browser (asked once per session, like any
+/// of their apps), or not; off takes back every browser allowed. In memory
+/// only: the caller keeps its own setting.
+#[allow(dead_code)] // wired by Polydrive
+pub fn set_polydrive_browsers(on: bool, cx: &mut App) {
+    let access = cx.default_global::<Access>();
+    access.polydrive_browsers = on;
+    if on {
+        return;
+    }
+    let before = access.grants.len();
+    access.grants.retain(|grant| !is_browser(&grant.path));
+    if access.grants.len() != before {
+        keep_key(cx);
+        cx.refresh_windows();
+    }
+}
+
+/// Whether Polydrive may have the user's browser.
+#[allow(dead_code)] // wired by Polydrive
+pub fn polydrive_browsers(cx: &App) -> bool {
+    cx.try_global::<Access>()
+        .is_some_and(|access| access.polydrive_browsers)
+}
+
+fn is_browser(path: &str) -> bool {
+    program_kind(path, None) == gentle_core::screen::Program::Browser
+}
+
+/// Whether `token` is Polydrive's, with its browsers on.
+fn vouched(token: &Token, cx: &App) -> bool {
+    cx.try_global::<Access>().is_some_and(|access| {
+        access.polydrive_browsers
+            && access
+                .polydrive_token
+                .as_deref()
+                .is_some_and(|ours| token_matches(ours, &token.0))
+    })
+}
+
+/// 256 random bits, as hex: four hashers keyed from the OS's randomness
+/// (`RandomState`), each fed the clock and the pid.
+fn new_token() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let mut out = String::new();
+    for salt in 0..4u64 {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u64(salt);
+        hasher.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+        );
+        hasher.write_u32(std::process::id());
+        out.push_str(&format!("{:016x}", hasher.finish()));
+    }
+    out
+}
+
 /// Take back every app allowed: input to the user's apps is refused until
 /// they allow one again.
 pub fn stop(cx: &mut App) {
@@ -250,9 +339,13 @@ fn keep_key(cx: &mut App) {
 /// request, once the user answers the dialog in `window`.
 pub fn answer(ask: Ask, reply: Sender<Value>, window: &mut Window, cx: &mut App) {
     let pid = match &ask {
-        Ask::Check { pid } | Ask::Request { pid, .. } => *pid,
+        Ask::Check { pid } | Ask::Request { pid, .. } => Some(*pid),
+        Ask::Polydrive { question, .. } => match question.as_ref() {
+            Ask::Check { pid } | Ask::Request { pid, .. } => Some(*pid),
+            Ask::Polydrive { .. } => None,
+        },
     };
-    answer_for(ask, super::program(pid), reply, window, cx);
+    answer_for(ask, pid.and_then(super::program), reply, window, cx);
 }
 
 /// [`answer`] for a process running `program` (`None`: unknown).
@@ -264,20 +357,35 @@ fn answer_for(
     cx: &mut App,
 ) {
     let wait = answer_within(&ask);
+    // Only Polydrive's token, with its switch on, lets a browser be one of
+    // the user's apps; any other token is as good as none.
+    let (ask, browsers) = match ask {
+        Ask::Polydrive { token, question } => (*question, vouched(&token, cx)),
+        ask => (ask, false),
+    };
     match ask {
         Ask::Check { pid } => {
-            let _ = reply.send(check(pid, program.as_ref(), cx));
+            let _ = reply.send(check(pid, program.as_ref(), browsers, cx));
         }
         Ask::Request { pid, title, reason } => {
-            request(pid, program, title, reason, wait, reply, window, cx);
+            request(
+                pid, program, title, reason, browsers, wait, reply, window, cx,
+            );
+        }
+        Ask::Polydrive { .. } => {
+            let _ = reply.send(error(
+                "not_allowed",
+                "a question asked twice over is refused",
+            ));
         }
     }
 }
 
 /// The grant `pid`'s `program` would be, or why it can't be one: never
 /// Polymate (this process or its executable), the system's prompts and
-/// consoles, a password manager, a browser or a terminal.
-fn grant_for(pid: u32, program: Option<&Program>) -> Result<Grant, String> {
+/// consoles, a password manager, a browser (unless `browsers`: Polydrive
+/// asks, see [`answer_for`]) or a terminal.
+fn grant_for(pid: u32, program: Option<&Program>, browsers: bool) -> Result<Grant, String> {
     let program = program.ok_or_else(|| {
         "can't tell which program that window belongs to, so it can't be approved".to_string()
     })?;
@@ -287,7 +395,7 @@ fn grant_for(pid: u32, program: Option<&Program>) -> Result<Grant, String> {
     } else {
         program_kind(&program.path, own.as_deref())
     };
-    match kind.refusal(&program.name) {
+    match kind.refusal_for(&program.name, browsers) {
         Some(why) => Err(why),
         None => Ok(Grant {
             path: program.path.clone(),
@@ -296,9 +404,9 @@ fn grant_for(pid: u32, program: Option<&Program>) -> Result<Grant, String> {
     }
 }
 
-fn check(pid: u32, program: Option<&Program>, cx: &mut App) -> Value {
+fn check(pid: u32, program: Option<&Program>, browsers: bool, cx: &mut App) -> Value {
     let access = cx.default_global::<Access>();
-    let decided = grant_for(pid, program)
+    let decided = grant_for(pid, program, browsers)
         .and_then(|g| user_app(access.enabled, &access.grants, &g.path, &g.name).map(|_| g));
     match decided {
         Ok(grant) => ok(json!({ "granted": true, "app": grant.name })),
@@ -313,12 +421,13 @@ fn request(
     program: Option<Program>,
     title: String,
     reason: Option<String>,
+    browsers: bool,
     wait: Duration,
     reply: Sender<Value>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let grant = match grant_for(pid, program.as_ref()) {
+    let grant = match grant_for(pid, program.as_ref(), browsers) {
         Ok(grant) => grant,
         Err(why) => {
             let _ = reply.send(error("not_allowed", why));
@@ -342,6 +451,7 @@ fn request(
     // What the agent sent is checked here too, not only by the command.
     let question = Question::App {
         host: hosts_many(&grant.path),
+        browser: is_browser(&grant.path),
         grant,
         reason: reason
             .map(|r| one_line(&r, REASON_MAX))
@@ -509,7 +619,7 @@ fn ask(question: Question, within: Duration, window: &mut Window, cx: &mut App) 
 /// program's path, the window, the agent's reason (each labeled), what
 /// allowing covers; for an action, its own.
 fn description(cx: &App) -> Vec<String> {
-    let (grant, host, reason, title) = match cx
+    let (grant, host, browser, reason, title) = match cx
         .try_global::<Access>()
         .and_then(|a| a.asking.as_ref())
         .map(|asking| &asking.question)
@@ -519,10 +629,11 @@ fn description(cx: &App) -> Vec<String> {
         Some(Question::App {
             grant,
             host,
+            browser,
             reason,
             title,
             ..
-        }) => (grant, *host, reason, title),
+        }) => (grant, *host, *browser, reason, title),
     };
     let mut lines = vec![grant.path.clone()];
     if !title.is_empty() {
@@ -539,6 +650,9 @@ fn description(cx: &App) -> Vec<String> {
     }
     if host {
         lines.push(language::text(cx, "screen.access.host").replace("{}", &grant.name));
+    }
+    if browser {
+        lines.push(language::text(cx, "screen.access.browser").replace("{}", &grant.name));
     }
     lines.push(language::text(cx, "screen.access.warning"));
     lines
@@ -610,15 +724,28 @@ fn allow(cx: &mut App) -> bool {
     let Some(asking) = access.asking.take() else {
         return false;
     };
-    let (grant, reply) = match asking.question {
+    let (grant, browser, reply) = match asking.question {
         Question::Action { reply, .. } => {
             let _ = reply.send(true);
             return true;
         }
-        Question::App { grant, reply, .. } => (grant, reply),
+        Question::App {
+            grant,
+            browser,
+            reply,
+            ..
+        } => (grant, browser, reply),
     };
     if !access.enabled {
         let why = user_app(false, &[], &grant.path, &grant.name).unwrap_err();
+        let _ = reply.send(error("not_allowed", why));
+        return true;
+    }
+    // Polydrive's browsers turned off while the user was asked.
+    if browser && !access.polydrive_browsers {
+        let why = gentle_core::screen::Program::Browser
+            .refusal(&grant.name)
+            .unwrap_or_default();
         let _ = reply.send(error("not_allowed", why));
         return true;
     }
@@ -673,8 +800,9 @@ pub fn title_chip(cx: &App) -> Option<AnyElement> {
 mod tests {
     use super::{
         Access, Ask, Confirm, Program, Value, answer_for, description, enabled, grants, init_from,
-        stop,
+        polydrive_browsers, polydrive_token, set_polydrive_browsers, stop,
     };
+    use gentle_core::screen::Token;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{
         AppContext as _, Context, IntoElement, Modifiers, Render, Styled as _, TestAppContext,
@@ -1180,5 +1308,186 @@ mod tests {
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert_eq!(lines[0], "Type: hello there !");
         assert_eq!(lines[1].chars().count(), 300);
+    }
+
+    const CHROME: &str = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+
+    /// `question`, as Polydrive asks it with `token`.
+    fn vouched(token: &str, question: Ask) -> Ask {
+        Ask::Polydrive {
+            token: Token(token.into()),
+            question: Box::new(question),
+        }
+    }
+
+    fn token(cx: &mut VisualTestContext) -> String {
+        cx.update(|_, cx| polydrive_token(cx))
+    }
+
+    fn browsers(on: bool, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| set_polydrive_browsers(on, cx));
+        cx.run_until_parked();
+    }
+
+    /// `ask` about Chrome is refused at once, with nobody asked.
+    fn refused(ask: Ask, cx: &mut VisualTestContext) {
+        let answer = ask_about(ask, CHROME, cx);
+        assert_eq!(answer["error"]["kind"], "not_allowed", "{answer}");
+        assert!(!asking(cx));
+    }
+
+    fn ask_about(sent: Ask, path: &str, cx: &mut VisualTestContext) -> Value {
+        ask(sent, path, cx).try_recv().expect("an answer at once")
+    }
+
+    #[gpui::test]
+    fn polydrive_s_token_is_made_once_per_run_and_its_browsers_start_off(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let first = token(cx);
+        assert!(first.len() >= 32, "{first}");
+        assert!(first.chars().all(|c| c.is_ascii_hexdigit()), "{first}");
+        assert_eq!(token(cx), first, "one token per run");
+        assert!(!cx.update(|_, cx| polydrive_browsers(cx)), "off by default");
+    }
+
+    #[gpui::test]
+    fn the_user_s_browser_is_refused_without_polydrive_s_token(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let right = token(cx);
+        browsers(true, cx);
+        // No token: any agent, as before.
+        refused(request(), cx);
+        refused(Ask::Check { pid: PID }, cx);
+        // A wrong one, one cut short, an empty one.
+        for wrong in [
+            "0".repeat(right.len()),
+            right[1..].to_string(),
+            String::new(),
+        ] {
+            refused(vouched(&wrong, request()), cx);
+            refused(vouched(&wrong, Ask::Check { pid: PID }), cx);
+        }
+        assert!(cx.update(|_, cx| grants(cx).is_empty()));
+    }
+
+    #[gpui::test]
+    fn the_user_s_browser_is_refused_with_polydrive_s_switch_off(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let right = token(cx);
+        refused(vouched(&right, request()), cx);
+        refused(vouched(&right, Ask::Check { pid: PID }), cx);
+        // On, then off again.
+        browsers(true, cx);
+        browsers(false, cx);
+        refused(vouched(&right, request()), cx);
+    }
+
+    #[gpui::test]
+    fn polydrive_asks_once_for_the_browser_and_has_it_for_the_session(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let right = token(cx);
+        browsers(true, cx);
+        refused(vouched(&right, Ask::Check { pid: PID }), cx);
+
+        let answer = ask(vouched(&right, request()), CHROME, cx);
+        assert!(asking(cx), "the user is asked");
+        let lines = cx.update(|_, cx| description(cx));
+        let warning = cx.update(|_, cx| {
+            crate::shared::language::text(cx, "screen.access.browser").replace("{}", "chrome")
+        });
+        assert!(lines.contains(&warning), "{lines:?}");
+        wait_for_allow(cx);
+        click_allow(cx);
+        assert_eq!(answer.try_recv().unwrap()["ok"]["granted"], true);
+
+        let now = ask_about(vouched(&right, Ask::Check { pid: PID }), CHROME, cx);
+        assert_eq!(now["ok"]["granted"], true, "{now}");
+        // Not asked again this session.
+        let again = ask_about(vouched(&right, request()), CHROME, cx);
+        assert_eq!(again["ok"]["granted"], true, "{again}");
+        assert!(!asking(cx));
+        // Other agents still only see it.
+        refused(Ask::Check { pid: PID }, cx);
+        refused(
+            vouched(&"0".repeat(right.len()), Ask::Check { pid: PID }),
+            cx,
+        );
+    }
+
+    #[gpui::test]
+    fn turning_polydrive_s_browsers_off_takes_the_browser_back(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let right = token(cx);
+        browsers(true, cx);
+        for (sent, path) in [(request(), NOTEPAD), (vouched(&right, request()), CHROME)] {
+            let answer = ask(sent, path, cx);
+            wait_for_allow(cx);
+            click_allow(cx);
+            assert_eq!(answer.try_recv().unwrap()["ok"]["granted"], true, "{path}");
+        }
+        assert_eq!(cx.update(|_, cx| grants(cx).len()), 2);
+        browsers(false, cx);
+        refused(vouched(&right, Ask::Check { pid: PID }), cx);
+        let kept: Vec<String> = cx.update(|_, cx| grants(cx).into_iter().map(|g| g.path).collect());
+        assert_eq!(kept, [NOTEPAD], "only the browser goes");
+        // On again: asked again.
+        browsers(true, cx);
+        refused(vouched(&right, Ask::Check { pid: PID }), cx);
+    }
+
+    #[gpui::test]
+    fn turning_polydrive_s_browsers_off_while_asking_grants_nothing(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let right = token(cx);
+        browsers(true, cx);
+        let answer = ask(vouched(&right, request()), CHROME, cx);
+        assert!(asking(cx));
+        browsers(false, cx);
+        wait_for_allow(cx);
+        click_allow(cx);
+        assert_eq!(answer.try_recv().unwrap()["error"]["kind"], "not_allowed");
+        assert!(cx.update(|_, cx| grants(cx).is_empty()));
+    }
+
+    #[gpui::test]
+    fn polydrive_s_token_opens_no_other_list(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let right = token(cx);
+        browsers(true, cx);
+        for path in [
+            r"C:\Program Files\KeePassXC\KeePassXC.exe",
+            r"C:\Program Files\1Password\app\8\1Password.exe",
+            r"C:\Windows\System32\consent.exe",
+            r"C:\Windows\System32\SystemSettings.exe",
+            r"C:\Windows\System32\cmd.exe",
+            r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal\WindowsTerminal.exe",
+            r"C:\Users\a\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+        ] {
+            for sent in [request(), Ask::Check { pid: PID }] {
+                let answer = ask_about(vouched(&right, sent), path, cx);
+                assert_eq!(answer["error"]["kind"], "not_allowed", "{path}: {answer}");
+                assert!(!asking(cx), "{path}");
+            }
+        }
+        // Polymate's own process, whatever its executable.
+        let own = Ask::Request {
+            pid: std::process::id(),
+            title: String::new(),
+            reason: None,
+        };
+        let answer = ask_about(vouched(&right, own), CHROME, cx);
+        assert!(
+            answer["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Polymate itself"),
+            "{answer}"
+        );
+        // A question wrapped twice.
+        refused(vouched(&right, vouched(&right, request())), cx);
+        // "Agents can use your apps" off: the browser too.
+        cx.update(|_, cx| cx.global_mut::<Access>().enabled = false);
+        refused(vouched(&right, request()), cx);
+        assert!(cx.update(|_, cx| grants(cx).is_empty()));
     }
 }

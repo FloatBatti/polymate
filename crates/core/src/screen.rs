@@ -347,7 +347,9 @@ pub enum Program {
     /// The system's sign-in, permission and credential prompts.
     Security,
     PasswordManager,
-    /// Read only: agents drive pages with `gentle-browser`.
+    /// Read only: agents drive pages with `gentle-browser`. Polydrive alone
+    /// may have the user's own browser as one of their apps
+    /// ([`route_for`]).
     Browser,
     /// Terminals and code editors, read only: agents have their own shell.
     Terminal,
@@ -652,6 +654,17 @@ impl Program {
             ),
         })
     }
+
+    /// [`Program::refusal`] for one of the user's own programs; with
+    /// `browsers` (Polydrive asks, and the user lets it use their browser)
+    /// a browser is one of their apps like any other. Every other list
+    /// stays.
+    pub fn refusal_for(self, name: &str, browsers: bool) -> Option<String> {
+        if browsers && self == Program::Browser {
+            return None;
+        }
+        self.refusal(name)
+    }
 }
 
 /// A program the user let agents use until Polymate quits or Stop.
@@ -691,9 +704,29 @@ pub fn route(
     own: Option<&str>,
     console: bool,
 ) -> Result<Route, String> {
+    route_for(launched, path, name, own, console, false)
+}
+
+/// [`route`], with `browsers` when Polydrive asks: the user's own browser
+/// (not one `launch` started) is then one of their apps, and the running
+/// app decides about it as about the others (it checks Polydrive's token
+/// and its switch itself: the command's word grants nothing). Every other
+/// list stays.
+pub fn route_for(
+    launched: bool,
+    path: Option<&str>,
+    name: &str,
+    own: Option<&str>,
+    console: bool,
+    browsers: bool,
+) -> Result<Route, String> {
     if let Some(kind) = path.map(|path| program_kind(path, own))
         && (!launched || kind.never_driven() || kind == Program::Browser)
-        && let Some(why) = kind.refusal(name)
+        && let Some(why) = if launched {
+            kind.refusal(name)
+        } else {
+            kind.refusal_for(name, browsers)
+        }
     {
         return Err(why);
     }
@@ -991,6 +1024,38 @@ pub enum Ask {
         #[serde(default)]
         reason: Option<String>,
     },
+    /// `question`, asked by Polydrive: `token` is the secret the running
+    /// app gave it, which alone may let it use the user's browser. The app
+    /// compares it itself ([`token_matches`]); one wrapped in another is
+    /// refused.
+    Polydrive { token: Token, question: Box<Ask> },
+}
+
+/// The secret the running app gives Polydrive for one run, carried in an
+/// [`Ask`]. Its `Debug` hides it, so a log never shows it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Token(pub String);
+
+impl std::fmt::Debug for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Token(..)")
+    }
+}
+
+/// Whether `given` is exactly `expected`, compared in a time that doesn't
+/// depend on where they differ. An empty `expected` (no token made) matches
+/// nothing.
+pub fn token_matches(expected: &str, given: &str) -> bool {
+    let (expected, given) = (expected.as_bytes(), given.as_bytes());
+    if expected.is_empty() || expected.len() != given.len() {
+        return false;
+    }
+    let differ = expected
+        .iter()
+        .zip(given)
+        .fold(0u8, |differ, (a, b)| differ | (a ^ b));
+    std::hint::black_box(differ) == 0
 }
 
 /// How long `gentle-screen` waits for the running app's answer.
@@ -999,6 +1064,7 @@ pub fn answer_within(ask: &Ask) -> std::time::Duration {
         // The user reads the dialog and answers.
         Ask::Request { .. } => 180,
         Ask::Check { .. } => 5,
+        Ask::Polydrive { question, .. } => return answer_within(question),
     })
 }
 
@@ -2154,5 +2220,124 @@ mod tests {
         let json = serde_json::to_value(&check).unwrap();
         assert_eq!(json, serde_json::json!({ "ask": "check", "pid": 1 }));
         assert_eq!(serde_json::from_value::<Ask>(json).unwrap(), check);
+    }
+
+    const CHROME: &str = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+
+    #[test]
+    fn polydrive_may_have_the_user_s_browser_as_one_of_their_apps() {
+        let own = Some(r"C:\Program Files\Polymate\polymate.exe");
+        for path in [
+            CHROME,
+            "/usr/bin/firefox",
+            "/Applications/Safari.app/Contents/MacOS/Safari",
+        ] {
+            assert_eq!(
+                route_for(false, Some(path), "x", own, false, true),
+                Ok(Route::UserApp),
+                "{path}"
+            );
+            // Without Polydrive's word, as before.
+            assert!(route_for(false, Some(path), "x", own, false, false).is_err());
+            assert_eq!(
+                route(false, Some(path), "x", own, false),
+                route_for(false, Some(path), "x", own, false, false)
+            );
+            // A browser `launch` started stays screenshots only.
+            let launched = route_for(true, Some(path), "x", own, false, true).unwrap_err();
+            assert!(launched.contains("gentle-browser"), "{launched}");
+        }
+    }
+
+    #[test]
+    fn polydrive_s_word_opens_no_other_list() {
+        let own = Some(r"C:\Program Files\Polymate\polymate.exe");
+        for path in [
+            r"C:\Program Files\Polymate\polymate.exe",
+            r"C:\Program Files\KeePassXC\KeePassXC.exe",
+            r"C:\Windows\System32\consent.exe",
+            r"C:\Windows\System32\SystemSettings.exe",
+            r"C:\Windows\System32\cmd.exe",
+            r"C:\Users\a\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+            "/usr/bin/kitty",
+        ] {
+            for launched in [false, true] {
+                assert_eq!(
+                    route_for(launched, Some(path), "x", own, false, true),
+                    route_for(launched, Some(path), "x", own, false, false),
+                    "{path}"
+                );
+            }
+            assert!(
+                route_for(false, Some(path), "x", own, false, true).is_err(),
+                "{path}"
+            );
+        }
+        // A console window, and a program that can't be read.
+        assert!(route_for(false, Some(r"C:\tools\x.exe"), "x", own, true, true).is_err());
+        assert!(route_for(false, None, "x", own, false, true).is_err());
+        assert_eq!(
+            Program::Browser.refusal_for("Chrome", true),
+            None,
+            "the browser is the user's app"
+        );
+        for kind in [
+            Program::Own,
+            Program::Security,
+            Program::PasswordManager,
+            Program::Terminal,
+            Program::Settings,
+        ] {
+            assert_eq!(kind.refusal_for("x", true), kind.refusal("x"), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_token_matches_only_exactly() {
+        let token = "0123456789abcdef0123456789abcdef";
+        assert!(token_matches(token, token));
+        assert!(!token_matches(token, "0123456789abcdef0123456789abcdeF"));
+        assert!(!token_matches(token, "0123456789abcdef0123456789abcde"));
+        assert!(!token_matches(token, &format!("{token}0")));
+        assert!(!token_matches(token, ""));
+        // No token made yet matches nothing, not even an empty one.
+        assert!(!token_matches("", ""));
+    }
+
+    #[test]
+    fn polydrive_s_asks_carry_its_token_and_old_asks_read_as_before() {
+        let request = Ask::Request {
+            pid: 3,
+            title: "Inbox".into(),
+            reason: None,
+        };
+        let vouched = Ask::Polydrive {
+            token: Token("s3cret".into()),
+            question: Box::new(request.clone()),
+        };
+        let json = serde_json::to_value(&vouched).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "ask": "polydrive",
+                "token": "s3cret",
+                "question": { "ask": "request", "pid": 3, "title": "Inbox", "reason": null },
+            })
+        );
+        assert_eq!(serde_json::from_value::<Ask>(json).unwrap(), vouched);
+        assert_eq!(answer_within(&vouched), answer_within(&request));
+        let check = Ask::Polydrive {
+            token: Token("s3cret".into()),
+            question: Box::new(Ask::Check { pid: 3 }),
+        };
+        assert_eq!(answer_within(&check), answer_within(&Ask::Check { pid: 3 }));
+        // The token never shows in a log.
+        assert!(!format!("{vouched:?}").contains("s3cret"), "{vouched:?}");
+        // What callers from before send.
+        let old: Ask =
+            serde_json::from_str(r#"{"ask":"request","pid":3,"title":"Inbox"}"#).unwrap();
+        assert_eq!(old, request);
+        let old: Ask = serde_json::from_str(r#"{"ask":"check","pid":3}"#).unwrap();
+        assert_eq!(old, Ask::Check { pid: 3 });
     }
 }

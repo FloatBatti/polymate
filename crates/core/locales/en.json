@@ -863,7 +863,8 @@
   "screen.access.window": "Window:",
   "screen.access.reason": "The agent says:",
   "screen.access.host": "{} runs many unrelated windows: allowing it lets agents use every window of {}, not just this one.",
-  "screen.access.warning": "Until you press Stop or quit Polymate, agents' screen tool can click and type in every window of this program. It stops at password fields Windows reports, checked again after each Tab or Enter, but it can't see every field; browsers, terminals and code editors stay screenshots only. This guides the screen tool: an agent's own shell isn't confined by it.",
+  "screen.access.browser": "{} holds your signed-in accounts: allowing it lets Polydrive, and only Polydrive, click and type in it as you. Other agents still only see browsers.",
+  "screen.access.warning": "Until you press Stop or quit Polymate, agents' screen tool can click and type in every window of this program. It stops at password fields Windows reports, checked again after each Tab or Enter, but it can't see every field; terminals and code editors stay screenshots only, and so do browsers, except for Polydrive when you let it use yours. This guides the screen tool: an agent's own shell isn't confined by it.",
   "screen.access.allow": "Allow for this session",
   "screen.access.deny": "Deny",
   "screen.access.chip": "Agents use: {}",
@@ -4281,5 +4282,7 @@
   "polydrive.hardcore.chip": "Hardcore",
   "polydrive.took_over": "You moved the mouse: Polydrive let go. Say what you want next.",
   "polydrive.speak.label": "Say answers aloud",
-  "polydrive.speak.hint": "Short answers, with your system's own voice, on this computer. It doesn't listen while it speaks."
+  "polydrive.speak.hint": "Short answers, with your system's own voice, on this computer. It doesn't listen while it speaks.",
+  "polydrive.browser.label": "Polydrive can use your browser",
+  "polydrive.browser.hint": "It may click and type in the browser you use, with your signed-in accounts, after you allow it once per session. Other agents still only look at browsers."
 }
