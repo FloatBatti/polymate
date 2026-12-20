@@ -176,16 +176,34 @@ async fn allowed(
     what: impl FnOnce(&App) -> String,
     cx: &mut AsyncApp,
 ) -> Result<(), Outcome> {
+    if verdict == Verdict::Run {
+        return Ok(());
+    }
+    let described = cx.update(|cx| what(cx));
+    // What didn't happen goes to the log too.
+    let logged = |key: &'static str, cx: &mut AsyncApp| {
+        cx.update(|cx| {
+            if current(session, cx) {
+                let line = fill(language::text(cx, key), &[described.as_str()]);
+                add(Line::Problem(line), cx);
+            }
+        });
+    };
     match verdict {
         Verdict::Run => Ok(()),
-        Verdict::Refuse(why) => Err(format!("not done: {why}").into()),
+        Verdict::Refuse(why) => {
+            logged("polydrive.log.refused", cx);
+            Err(format!("not done: {why}").into())
+        }
         Verdict::Confirm(why) => {
-            let Some(what) = dialog_lines(&cx.update(|cx| what(cx))) else {
+            let Some(what) = dialog_lines(&described) else {
+                logged("polydrive.log.refused", cx);
                 return Err("not done: too long to show the person; make it shorter".into());
             };
             if confirmed(session, why, what, cx).await {
                 Ok(())
             } else {
+                logged("polydrive.log.declined", cx);
                 Err(REFUSED_BY_PERSON.into())
             }
         }

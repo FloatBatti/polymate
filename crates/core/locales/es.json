@@ -4271,10 +4271,10 @@
   "polydrive.placeholder": "Dilo o escríbelo…",
   "polydrive.clear": "Borrar el registro",
   "polydrive.hardcore.label": "Hardcore: no preguntar nunca",
-  "polydrive.hardcore.hint": "Los pasos que esperarían tu clic se hacen enseguida, hasta que cierres Polymate. Las contraseñas, el propio Polymate y los avisos del sistema siguen fuera.",
+  "polydrive.hardcore.hint": "Los clics, las teclas y el texto que esperarían tu clic se hacen enseguida, hasta que cierres Polymate. Iniciar un agente, una dirección que no dijiste, las contraseñas y el propio Polymate siguen preguntando o quedan fuera.",
   "polydrive.hardcore.confirm": "¿Dejar que Polydrive actúe sin preguntar?",
   "polydrive.hardcore.risk": "Enviará, borrará, comprará o publicará lo que crea que pediste, sin que puedas frenarlo antes. Una palabra mal entendida, o una página que intente engañarlo, puede salirte cara.",
-  "polydrive.hardcore.still": "Dura hasta que lo apagues o cierres Polymate. Igual nunca escribe contraseñas, tarjetas ni códigos, nunca maneja Polymate, los gestores de contraseñas ni los avisos del sistema, y «para» lo sigue deteniendo.",
+  "polydrive.hardcore.still": "Dura hasta que lo apagues o cierres Polymate. Igual pregunta antes de iniciar un agente, abrir una dirección que no dijiste o escribir en un campo que no puede identificar; nunca escribe en campos de contraseña ni en campos de páginas para tarjetas o códigos, nunca maneja Polymate, los gestores de contraseñas ni los avisos del sistema, y «para» lo sigue deteniendo.",
   "polydrive.hardcore.accept": "Activar hardcore",
   "polydrive.hardcore.on": "Hardcore activado: Polydrive no pregunta nada hasta que cierres Polymate.",
   "polydrive.agent.done": "{} terminó: {}",
@@ -4284,5 +4284,8 @@
   "polydrive.speak.label": "Decir las respuestas en voz alta",
   "polydrive.speak.hint": "Respuestas cortas, con la voz de tu sistema, en esta computadora. Mientras habla no escucha.",
   "polydrive.browser.label": "Polydrive puede usar tu navegador",
-  "polydrive.browser.hint": "Puede hacer clic y escribir en el navegador que usas, con tus cuentas iniciadas, después de que lo permitas una vez por sesión. Los demás agentes solo miran los navegadores."
+  "polydrive.browser.hint": "Puede hacer clic y escribir en el navegador que usas, con tus cuentas iniciadas, después de que lo permitas una vez por sesión. Los demás agentes solo miran los navegadores.",
+  "polydrive.log.refused": "No se hizo, las reglas no lo permiten: {}",
+  "polydrive.log.declined": "No se hizo, dijiste que no: {}",
+  "polydrive.hardcore.off": "Hardcore desactivado: Polydrive vuelve a preguntar."
 }

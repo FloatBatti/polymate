@@ -14,6 +14,17 @@ pub struct Installed {
     id: String,
 }
 
+#[cfg(test)]
+impl Installed {
+    /// An app by that name, that nothing opens.
+    pub fn named(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            id: String::new(),
+        }
+    }
+}
+
 /// Blocking: about a second on Windows.
 pub fn list() -> Vec<Installed> {
     let mut apps = native::list();

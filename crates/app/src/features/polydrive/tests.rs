@@ -140,6 +140,12 @@ fn a_risky_click_without_the_persons_click_never_happens(cx: &mut TestAppContext
         cx.update(|cx| texts(cx).last().cloned()),
         Some("No lo hice.".into())
     );
+    // The log says what didn't happen.
+    assert!(cx.update(|cx| {
+        lines(cx)
+            .iter()
+            .any(|line| matches!(line, Line::Problem(_)))
+    }));
 }
 
 /// With hardcore on, the same click runs without a question, and the log
@@ -234,6 +240,12 @@ fn a_direct_command_runs_at_once_without_the_engine(cx: &mut TestAppContext) {
     // phrase is over.
     cx.update(|cx| on_event(said(2, "abre inexistente", false), cx));
     assert!(cx.update(|cx| !working(cx)));
+    // Nor is one whose name says it removes things: the engine asks first.
+    cx.update(|cx| {
+        live(cx).apps = Arc::new(vec![apps::Installed::named("Uninstall Tool")]);
+        on_event(said(3, "abre uninstall tool", false), cx);
+        assert!(!working(cx));
+    });
 }
 
 /// An engine that never gives a readable action is given up on.

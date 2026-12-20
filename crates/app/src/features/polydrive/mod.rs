@@ -242,7 +242,10 @@ pub fn hardcore(cx: &App) -> bool {
 /// what it risks.
 fn set_hardcore(on: bool, window: &mut gpui_kit::Window, cx: &mut App) {
     if !on {
-        cx.default_global::<Anywhere>().hardcore = false;
+        if hardcore(cx) {
+            cx.default_global::<Anywhere>().hardcore = false;
+            add(Line::Did(language::text(cx, "polydrive.hardcore.off")), cx);
+        }
         cx.refresh_windows();
         return;
     }
@@ -739,8 +742,16 @@ fn heard(utterance: Option<u64>, text: &str, ended: bool, cx: &mut App) {
         return;
     }
     let busy = live(cx).working;
+    // An app whose name says it installs, deletes or the like goes to the
+    // engine, which asks first.
     let known = command.filter(|command| match command {
-        Direct::Open(name) => find_app(name, false, cx).is_some(),
+        Direct::Open(name) => find_app(name, false, cx).is_some_and(|app| {
+            let open = polydrive::Step {
+                action: Action::OpenApp { name: app.name },
+                effect: None,
+            };
+            polydrive::review(&open, &polydrive::Facts::default()) == polydrive::Verdict::Run
+        }),
         _ => true,
     });
     match known {

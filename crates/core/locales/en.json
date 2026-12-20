@@ -4271,10 +4271,10 @@
   "polydrive.placeholder": "Say it or type it…",
   "polydrive.clear": "Clear the log",
   "polydrive.hardcore.label": "Hardcore: never ask",
-  "polydrive.hardcore.hint": "Steps that would wait for your click run at once, until Polymate closes. Passwords, Polymate itself and the system's prompts stay out.",
+  "polydrive.hardcore.hint": "Clicks, keys and typing that would wait for your click run at once, until Polymate closes. Starting an agent, an address you didn't say, passwords and Polymate itself still ask or stay out.",
   "polydrive.hardcore.confirm": "Let Polydrive act without asking?",
   "polydrive.hardcore.risk": "It will send, delete, buy or publish whatever it thinks you asked for, with no chance to stop it first. A misheard word, or a page that tries to fool it, can cost you.",
-  "polydrive.hardcore.still": "It lasts until you turn it off or close Polymate. It still never types passwords, cards or codes, never drives Polymate, password managers or the system's prompts, and “stop” still stops it.",
+  "polydrive.hardcore.still": "It lasts until you turn it off or close Polymate. It still asks before starting an agent, opening an address you didn't say or typing into a field it can't name; it never types into password fields or page fields for cards or codes, never drives Polymate, password managers or the system's prompts, and “stop” still stops it.",
   "polydrive.hardcore.accept": "Turn hardcore on",
   "polydrive.hardcore.on": "Hardcore is on: Polydrive asks nothing until Polymate closes.",
   "polydrive.agent.done": "{} finished: {}",
@@ -4284,5 +4284,8 @@
   "polydrive.speak.label": "Say answers aloud",
   "polydrive.speak.hint": "Short answers, with your system's own voice, on this computer. It doesn't listen while it speaks.",
   "polydrive.browser.label": "Polydrive can use your browser",
-  "polydrive.browser.hint": "It may click and type in the browser you use, with your signed-in accounts, after you allow it once per session. Other agents still only look at browsers."
+  "polydrive.browser.hint": "It may click and type in the browser you use, with your signed-in accounts, after you allow it once per session. Other agents still only look at browsers.",
+  "polydrive.log.refused": "Not done, the rules don't allow it: {}",
+  "polydrive.log.declined": "Not done, you said no: {}",
+  "polydrive.hardcore.off": "Hardcore is off: Polydrive asks again."
 }

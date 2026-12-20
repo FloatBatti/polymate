@@ -562,14 +562,16 @@ fn secret(name: &str) -> bool {
     fold(name).split(' ').any(|word| SECRET.contains(&word))
 }
 
-/// [`review`], with the person's hardcore choice: steps that would wait for
-/// their click run at once, except text typed where nobody can say what the
-/// field is (it may take a password, card or code). Refused steps stay
-/// refused.
+/// [`review`], with the person's hardcore choice: clicks, keys and typing
+/// that would wait for their click run at once, except text typed where
+/// nobody can say what the field is (it may take a password, card or code).
+/// Starting an agent and opening an address they didn't say still ask, and
+/// refused steps stay refused.
 pub fn review_with(step: &Step, facts: &Facts, hardcore: bool) -> Verdict {
     let verdict = review(step, facts);
     let typing = matches!(step.action, Action::Type { .. } | Action::WebFill { .. });
     match verdict {
+        Verdict::Confirm(Why::Address | Why::Task) => verdict,
         Verdict::Confirm(_) if hardcore && !(typing && facts.name.is_none()) => Verdict::Run,
         verdict => verdict,
     }
@@ -1122,6 +1124,22 @@ mod tests {
             review_with(&bad, &unknown, true),
             Verdict::Refuse(_)
         ));
+
+        // Only clicks, keys and typing: an agent or an address still asks.
+        let task = step(r#"{"action":"new_task","prompt":"fix the tests"}"#);
+        assert_eq!(
+            review_with(&task, &unknown, true),
+            Verdict::Confirm(Why::Task)
+        );
+        let page = Facts {
+            said: "abre el diario".into(),
+            ..Facts::default()
+        };
+        let away = step(r#"{"action":"web_open","url":"https://example.com/?q=secret"}"#);
+        assert_eq!(
+            review_with(&away, &page, true),
+            Verdict::Confirm(Why::Address)
+        );
     }
 
     #[test]
