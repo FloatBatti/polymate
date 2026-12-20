@@ -1,7 +1,7 @@
 //! Live Poly's engine: one Claude Code or Gentle Shell process that stays
 //! for the whole conversation, so a step doesn't pay its start again. It
 //! has no tools, hooks, MCP servers, skills or saved session, as Poly's
-//! written answers ([`super::super::ask`]): it reads a message (with a
+//! written answers ([`crate::features::poly::ask`]): it reads a message (with a
 //! picture, if there is one) and answers text, and the app decides what to
 //! do with that. Dropping it ends the process.
 
@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use gentle_core::poly_live;
+use gentle_core::polydrive;
 use serde_json::{Value, json};
 
 use crate::features::poly::ask::{self, Engine, Failure};
@@ -96,7 +96,7 @@ impl Brain {
         cancel: &AtomicBool,
     ) -> Result<String, Failure> {
         let text = if self.gentle && !self.introduced {
-            format!("{}\n\n{message}", poly_live::SYSTEM)
+            format!("{}\n\n{message}", polydrive::SYSTEM)
         } else {
             message.to_string()
         };
@@ -198,7 +198,7 @@ fn claude(cwd: &Path) -> Result<Command, Failure> {
     // In a file: the prompt has line breaks and quotes, which `claude.cmd`
     // would not take as an argument.
     let system = folder.join("live-system.md");
-    std::fs::write(&system, poly_live::SYSTEM)
+    std::fs::write(&system, polydrive::SYSTEM)
         .map_err(|error| Failure::NotStarted(error.to_string()))?;
     let mut command = pi_rpc::command(program);
     command

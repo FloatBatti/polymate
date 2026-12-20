@@ -6,12 +6,8 @@
 //! anything: it says what to click or run. A tab that follows another
 //! machine's session counts as no tab: Poly runs on this computer. A
 //! question runs until it is answered, stopped, or the screen closes.
-//!
-//! Its microphone starts [`live`] Poly, which does act, under its own rules,
-//! and goes on after the screen closes.
 
 pub mod ask;
-pub mod live;
 pub mod snapshot;
 
 use std::path::{Path, PathBuf};
@@ -25,7 +21,6 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::shared::button::ActionButton;
@@ -58,10 +53,6 @@ pub struct PolyView {
     exchanges: Vec<Exchange>,
     input: Entity<TextareaState>,
     scroll: ScrollHandle,
-    /// The screen shows live Poly's conversation instead of the answers.
-    live: bool,
-    /// How many of its lines were drawn, to follow new ones.
-    live_lines: usize,
     task: Option<Task<()>>,
     /// Stops the running question: set by Stop and when the screen goes.
     cancel: Arc<AtomicBool>,
@@ -103,8 +94,6 @@ impl PolyView {
             exchanges: Vec::new(),
             input,
             scroll: ScrollHandle::new(),
-            live: live::on(cx),
-            live_lines: 0,
             task: None,
             cancel: Arc::new(AtomicBool::new(false)),
             _subscriptions: vec![subscription],
@@ -118,12 +107,6 @@ impl PolyView {
         }
         self.input
             .update(cx, |input, cx| input.set_value(String::new(), window, cx));
-        self.live = live::on(cx);
-        if self.live {
-            live::typed(&question, cx);
-            cx.notify();
-            return;
-        }
         let history = answered(&self.exchanges);
         self.exchanges.push(Exchange {
             question: question.clone(),
@@ -170,18 +153,6 @@ impl PolyView {
             });
         }));
         self.scroll.scroll_to_bottom();
-        cx.notify();
-    }
-
-    /// The microphone: start live Poly, or cut it.
-    fn toggle_live(&mut self, cx: &mut Context<Self>) {
-        if live::on(cx) {
-            live::stop(cx);
-        } else {
-            self.live = true;
-            self.live_lines = 0;
-            live::start_from_screen(self.engine.clone(), cx);
-        }
         cx.notify();
     }
 
@@ -232,7 +203,7 @@ fn answered(exchanges: &[Exchange]) -> Vec<Turn> {
 }
 
 /// The engine's name, as the screen says it.
-fn engine_name(engine: &Engine) -> &'static str {
+pub(crate) fn engine_name(engine: &Engine) -> &'static str {
     match engine {
         Engine::Claude { .. } => "Claude Code",
         Engine::Gentle { .. } => "Gentle Shell",
@@ -290,43 +261,16 @@ fn gentle_prefix() -> Option<PathBuf> {
 impl Render for PolyView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.task.is_some();
-        let listening = live::on(cx);
-        let cost = if listening {
-            language::text(cx, "poly.live.cost")
-        } else {
-            language::text(cx, "poly.cost")
-        }
-        .replace("{}", engine_name(&self.engine));
-        let said = if self.live {
-            live::lines(cx)
-        } else {
-            Vec::new()
-        };
-        if said.len() != self.live_lines {
-            self.live_lines = said.len();
-            self.scroll.scroll_to_bottom();
-        }
+        let cost = language::text(cx, "poly.cost").replace("{}", engine_name(&self.engine));
         let subtitle = language::text(cx, "poly.subtitle").replace("{}", engine_name(&self.engine));
-        let rows: Vec<AnyElement> = if !said.is_empty() {
-            said.into_iter().map(live::bar::line).collect()
-        } else if self.exchanges.is_empty() || self.live {
-            [
-                language::text(cx, "poly.intro"),
-                language::text(cx, "poly.live.intro").replace("{}", engine_name(&self.engine)),
-                match live::talk_key(cx) {
-                    Some(key) => language::text(cx, "poly.live.anywhere_key").replace("{}", key),
-                    None => language::text(cx, "poly.live.anywhere"),
-                },
-            ]
-            .into_iter()
-            .map(|text| {
+        let rows: Vec<AnyElement> = if self.exchanges.is_empty() {
+            vec![
                 div()
                     .text_sm()
                     .text_color(ui::muted())
-                    .child(text)
-                    .into_any_element()
-            })
-            .collect()
+                    .child(language::text(cx, "poly.intro"))
+                    .into_any_element(),
+            ]
         } else {
             self.exchanges
                 .iter()
@@ -436,16 +380,6 @@ impl Render for PolyView {
                         )
                         .vertical_scrollbar(&self.scroll),
                 )
-                .when(listening, |panel| {
-                    panel.child(
-                        live::bar::status(cx)
-                            .flex_none()
-                            .px_4()
-                            .py_2()
-                            .border_t_1()
-                            .border_color(ui::border()),
-                    )
-                })
                 .child(
                     h_flex()
                         .flex_none()
@@ -466,22 +400,6 @@ impl Render for PolyView {
                                 .border_1()
                                 .border_color(ui::border())
                                 .child(Textarea::new(&self.input).appearance(false).small()),
-                        )
-                        .child(
-                            ActionButton::new("poly-live")
-                                .debug_selector(|| "poly-live".into())
-                                .small()
-                                .tooltip(if listening {
-                                    language::text(cx, "poly.live.stop_hint")
-                                } else {
-                                    language::text(cx, "poly.live.start")
-                                })
-                                .icon(if listening {
-                                    Icon::new(IconName::Square).text_color(ui::danger())
-                                } else {
-                                    Icon::new(IconName::Mic)
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_live(cx))),
                         )
                         .child(if busy {
                             ActionButton::new("poly-stop")

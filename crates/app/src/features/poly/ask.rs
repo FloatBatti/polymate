@@ -29,7 +29,7 @@ const DRAIN_GRACE: Duration = Duration::from_millis(200);
 
 /// Claude Code's settings for Poly's calls, on top of the profile's: no
 /// hook runs.
-pub(super) const CLAUDE_SETTINGS: &str = r#"{"disableAllHooks":true}"#;
+pub(crate) const CLAUDE_SETTINGS: &str = r#"{"disableAllHooks":true}"#;
 
 /// The Claude Code models: a quick one picks the sections, a stronger one
 /// answers.
@@ -157,7 +157,7 @@ fn call(
 /// `cancel` is set or it runs past `timeout`: whether it succeeded and
 /// what it printed. Stdout is read on a thread of its own, so a full pipe
 /// never blocks it, and the child is checked every [`POLL`].
-pub(super) fn run(
+pub(crate) fn run(
     command: &mut Command,
     timeout: Duration,
     cancel: &AtomicBool,
@@ -218,7 +218,7 @@ pub(super) fn run(
 /// The folder Poly's calls run in, outside any project: `poly` in the
 /// app's data folder, else the app's neutral folder (Windows) or the home
 /// folder.
-pub(super) fn neutral_folder() -> PathBuf {
+pub(crate) fn neutral_folder() -> PathBuf {
     // The app's own data folder, private to the person (never a shared
     // temporary folder, where another account could leave a project's
     // settings or extensions).

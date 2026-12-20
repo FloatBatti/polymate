@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-use gentle_core::poly_live::Talk;
+use gentle_core::polydrive::Talk;
 use gpui_kit::{App, TestAppContext};
 use serde_json::{Value, json};
 
@@ -83,7 +83,7 @@ fn said(id: u64, text: &str, ended: bool) -> Event {
     }
 }
 
-fn texts(cx: &App) -> Vec<String> {
+fn texts(cx: &mut App) -> Vec<String> {
     lines(cx).iter().map(|l| l.text().to_string()).collect()
 }
 

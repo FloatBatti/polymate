@@ -238,7 +238,7 @@ fn keep_key(cx: &mut App) {
             while presses.recv().await.is_ok() {
                 cx.update(|cx| {
                     stop(cx);
-                    crate::features::poly::live::stop(cx);
+                    crate::features::polydrive::stop(cx);
                 });
             }
         })

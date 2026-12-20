@@ -131,7 +131,7 @@ impl Voice {
             return;
         }
         voice.note = None;
-        if voice.phase == Phase::Idle && crate::features::poly::live::on(cx) {
+        if voice.phase == Phase::Idle && crate::features::polydrive::on(cx) {
             cx.default_global::<Self>().note = Some((tab, Note::Listening));
             cx.refresh_windows();
             return;

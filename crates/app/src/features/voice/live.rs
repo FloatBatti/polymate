@@ -18,6 +18,8 @@ pub enum Request {
     Start,
     /// The app already ran this utterance.
     Taken(u64),
+    /// Drop what the microphone hears (while the app speaks), or hear again.
+    Mute(bool),
 }
 
 impl Request {
@@ -25,6 +27,7 @@ impl Request {
         match self {
             Self::Start => "{\"op\":\"start\"}\n".into(),
             Self::Taken(id) => format!("{{\"op\":\"taken\",\"id\":{id}}}\n"),
+            Self::Mute(on) => format!("{{\"op\":\"mute\",\"on\":{on}}}\n"),
         }
     }
 }
@@ -52,6 +55,11 @@ pub enum Event {
     /// Someone started or stopped talking.
     Speech {
         on: bool,
+    },
+    /// What is being said, while it is said: the whole utterance so far.
+    Hearing {
+        id: u64,
+        text: String,
     },
     /// What an utterance says so far, or all of it once `ended`.
     Heard {
@@ -134,6 +142,11 @@ impl Listener {
     /// The app ran utterance `id`: what is said next is another one.
     pub fn taken(&mut self, id: u64) -> std::io::Result<()> {
         self.send(Request::Taken(id))
+    }
+
+    /// Drop what the microphone hears, or hear again.
+    pub fn mute(&mut self, on: bool) -> std::io::Result<()> {
+        self.send(Request::Mute(on))
     }
 
     fn send(&mut self, request: Request) -> std::io::Result<()> {

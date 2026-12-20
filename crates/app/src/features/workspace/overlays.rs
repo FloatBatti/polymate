@@ -35,6 +35,7 @@ impl Workspace {
             Overlay::Review(view) => view.focus_handle(cx).focus(window, cx),
             // The question field, so typing goes straight to Poly.
             Overlay::Poly(view) => view.focus_handle(cx).focus(window, cx),
+            Overlay::Polydrive(view) => view.focus_handle(cx).focus(window, cx),
             Overlay::Welcome(view) => view.read(cx).focus_handle().clone().focus(window, cx),
             // No focusable root of their own: the workspace's, which the
             // root tracks while an overlay is shown.
@@ -232,7 +233,8 @@ impl Workspace {
             PaletteAction::Docs => self.open_docs(window, cx),
             PaletteAction::Artifacts => self.open_artifacts(window, cx),
             PaletteAction::Poly => self.open_poly(window, cx),
-            PaletteAction::LivePoly => self.toggle_live_poly(window, cx),
+            PaletteAction::Polydrive => self.open_polydrive(window, cx),
+            PaletteAction::PolydriveToggle => self.toggle_polydrive(window, cx),
             PaletteAction::TabInFolder => self.new_tab_in_folder(window, cx),
             PaletteAction::History => {
                 let cwd = self.active_cwd(cx);
@@ -1380,17 +1382,32 @@ impl Workspace {
         self.show_overlay(Overlay::Poly(view), subscription, window, cx);
     }
 
-    /// Cut live Poly, or start it without its screen; the first time, the
+    /// Polydrive's screen, with its log; it decides with Poly's engine.
+    pub(crate) fn open_polydrive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::features::polydrive::screen::{PolydriveEvent, PolydriveView};
+        let engine = self.poly_engine(cx);
+        let view = cx.new(|cx| PolydriveView::new(engine, window, cx));
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, event: &PolydriveEvent, window, cx| match event {
+                PolydriveEvent::Close => this.close_overlay(window, cx),
+            },
+        );
+        self.show_overlay(Overlay::Polydrive(view), subscription, window, cx);
+    }
+
+    /// Cut Polydrive, or start it without its screen; the first time, the
     /// screen opens instead and says what it does.
-    pub(crate) fn toggle_live_poly(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::features::poly::live;
-        if live::on(cx) {
-            live::stop(cx);
-        } else if live::known(cx) {
+    pub(crate) fn toggle_polydrive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::features::polydrive;
+        if polydrive::on(cx) {
+            polydrive::stop(cx);
+        } else if polydrive::known(cx) {
             let engine = self.poly_engine(cx);
-            live::start(engine, cx);
+            polydrive::start(engine, cx);
         } else {
-            self.open_poly(window, cx);
+            self.open_polydrive(window, cx);
         }
     }
 

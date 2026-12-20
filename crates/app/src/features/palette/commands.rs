@@ -86,9 +86,15 @@ pub(super) fn screen_rows(tab_layout: TabLayout, claude: bool, cx: &App) -> Vec<
         ),
         row(
             IconName::Mic,
-            t("palette.commands.live_poly"),
-            t("palette.commands.live_poly_why"),
-            PaletteAction::LivePoly,
+            t("palette.commands.polydrive"),
+            t("palette.commands.polydrive_why"),
+            PaletteAction::Polydrive,
+        ),
+        row(
+            IconName::Mic,
+            t("palette.commands.polydrive_toggle"),
+            t("palette.commands.polydrive_toggle_why"),
+            PaletteAction::PolydriveToggle,
         ),
         row(
             IconName::GitGraph,

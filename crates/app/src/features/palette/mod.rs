@@ -47,8 +47,10 @@ pub enum PaletteAction {
     Artifacts,
     /// Poly, the help assistant.
     Poly,
-    /// Start or cut live Poly, without its screen.
-    LivePoly,
+    /// Polydrive's screen and log.
+    Polydrive,
+    /// Start or cut Polydrive, without its screen.
+    PolydriveToggle,
     /// A new agent tab in a folder the user picks.
     TabInFolder,
     History,

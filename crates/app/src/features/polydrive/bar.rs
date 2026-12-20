@@ -51,7 +51,7 @@ pub fn open(cx: &mut App) -> Option<AnyWindowHandle> {
 
 impl Render for Bar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let last = lines(cx).pop();
+        let last = lines(cx).pop().filter(|line| *line != Line::Started);
         v_flex()
             .size_full()
             .justify_center()
@@ -77,10 +77,10 @@ impl Render for Bar {
 pub fn status(cx: &App) -> Div {
     let off = phase(cx) == Phase::Off;
     let label = match phase(cx) {
-        Phase::Off => language::text(cx, "poly.live.off"),
-        Phase::Loading => language::text(cx, "poly.live.loading"),
-        _ if working(cx) => language::text(cx, "poly.live.working"),
-        _ => language::text(cx, "poly.live.listening"),
+        Phase::Off => language::text(cx, "polydrive.off"),
+        Phase::Loading => language::text(cx, "polydrive.loading"),
+        _ if working(cx) => language::text(cx, "polydrive.working"),
+        _ => language::text(cx, "polydrive.listening"),
     };
     // Grey until the microphone opens.
     let dot = div().flex_none().size(px(8.)).rounded_full();
@@ -110,7 +110,7 @@ pub fn status(cx: &App) -> Div {
 }
 
 fn stop_button(id: &'static str, cx: &App) -> Div {
-    let hint = language::text(cx, "poly.live.stop_hint");
+    let hint = language::text(cx, "polydrive.stop_hint");
     let tip = match access::key_label(cx) {
         Some(key) => format!("{hint} ({key})"),
         None => hint,
@@ -123,7 +123,7 @@ fn stop_button(id: &'static str, cx: &App) -> Div {
             Button::new(id)
                 .xsmall()
                 .danger()
-                .label(language::text(cx, "poly.live.stop"))
+                .label(language::text(cx, "polydrive.stop"))
                 .tooltip(tip)
                 .on_click(|_, _, cx| stop(cx)),
         )
@@ -160,7 +160,7 @@ pub fn title_chip(cx: &App) -> Option<AnyElement> {
             .debug_selector(|| "poly-live-chip".into())
             .gap_1()
             .items_center()
-            .child(ui::chip(language::text(cx, "poly.live.chip"), color))
+            .child(ui::chip(language::text(cx, "polydrive.chip"), color))
             .child(stop_button("poly-live-chip-stop", cx))
             .into_any_element(),
     )
@@ -170,6 +170,22 @@ pub fn title_chip(cx: &App) -> Option<AnyElement> {
 pub fn line(line: Line) -> AnyElement {
     let text = line.text().to_string();
     match line {
+        Line::Started => h_flex()
+            .gap_2()
+            .items_center()
+            .pt_2()
+            .child(div().flex_1().h(px(1.)).bg(ui::border()))
+            .child(Icon::new(IconName::Mic).xsmall().text_color(ui::muted()))
+            .child(div().flex_1().h(px(1.)).bg(ui::border()))
+            .into_any_element(),
+        Line::Agent(_) => h_flex()
+            .gap_2()
+            .items_start()
+            .text_xs()
+            .text_color(ui::accent())
+            .child(Icon::new(IconName::Bot).xsmall().flex_none())
+            .child(div().flex_1().min_w_0().child(text))
+            .into_any_element(),
         Line::Person(_) => h_flex()
             .justify_end()
             .child(

@@ -1,5 +1,5 @@
 //! Running one action of live Poly: find out what it hits, let
-//! [`poly_live::review`] decide, ask the person where it says so, do it, and
+//! [`polydrive::review`] decide, ask the person where it says so, do it, and
 //! say how it went with a picture of the result, which saves the engine a
 //! step.
 
@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
-use gentle_core::poly_live::{self, Action, Facts, PAGE, Step, Verdict, Why};
+use gentle_core::polydrive::{self, Action, Facts, PAGE, Step, Verdict, Why};
 use gpui_kit::{App, AsyncApp};
 use serde_json::{Value, json};
 
@@ -109,18 +109,18 @@ async fn confirmed(session: u64, why: Why, what: Vec<String>, cx: &mut AsyncApp)
             return;
         };
         let reason = match why {
-            Why::Risky => language::text(cx, "poly.live.why.risky"),
-            Why::Unknown => language::text(cx, "poly.live.why.unknown"),
-            Why::Keys => language::text(cx, "poly.live.why.keys"),
-            Why::Typing => language::text(cx, "poly.live.why.typing"),
-            Why::Opens => language::text(cx, "poly.live.why.opens"),
-            Why::Address => language::text(cx, "poly.live.why.address"),
-            Why::Task => language::text(cx, "poly.live.why.task"),
+            Why::Risky => language::text(cx, "polydrive.why.risky"),
+            Why::Unknown => language::text(cx, "polydrive.why.unknown"),
+            Why::Keys => language::text(cx, "polydrive.why.keys"),
+            Why::Typing => language::text(cx, "polydrive.why.typing"),
+            Why::Opens => language::text(cx, "polydrive.why.opens"),
+            Why::Address => language::text(cx, "polydrive.why.address"),
+            Why::Task => language::text(cx, "polydrive.why.task"),
         };
         let confirm = access::Confirm {
-            title: language::text(cx, "poly.live.confirm"),
+            title: language::text(cx, "polydrive.confirm"),
             lines: what.into_iter().chain([reason]).collect(),
-            accept: language::text(cx, "poly.live.accept"),
+            accept: language::text(cx, "polydrive.accept"),
         };
         let _ = target.window.update(cx, |_, window, cx| {
             access::confirm(confirm, CONFIRM_WITHIN, reply, window, cx)
@@ -173,6 +173,8 @@ async fn allowed(
 ) -> Result<(), Outcome> {
     match verdict {
         Verdict::Run => Ok(()),
+        // The person chose to be asked nothing.
+        Verdict::Confirm(_) if cx.update(|cx| super::hardcore(cx)) => Ok(()),
         Verdict::Refuse(why) => Err(format!("not done: {why}").into()),
         Verdict::Confirm(why) => {
             let Some(what) = dialog_lines(&cx.update(|cx| what(cx))) else {
@@ -258,13 +260,13 @@ pub async fn open(app: &Installed, cx: &mut AsyncApp) -> Result<String, String> 
     if let Err(error) = blocking(cx, move |_| apps::open(&opening)).await {
         return Err(cx.update(|cx| {
             fill(
-                language::text(cx, "poly.live.open_failed"),
+                language::text(cx, "polydrive.open_failed"),
                 &[&app.name, &error],
             )
         }));
     }
     cx.update(|cx| {
-        let text = fill(language::text(cx, "poly.live.did.open"), &[&app.name]);
+        let text = fill(language::text(cx, "polydrive.did.open"), &[&app.name]);
         add(Line::Did(text), cx);
     });
     Ok(format!("opened the app {}", app.name))
@@ -286,8 +288,8 @@ async fn open_app(
         },
         effect: step.effect.clone(),
     };
-    let verdict = poly_live::review(&real, &Facts::default());
-    let what = |cx: &App| fill(language::text(cx, "poly.live.did.open"), &[&app.name]);
+    let verdict = polydrive::review(&real, &Facts::default());
+    let what = |cx: &App| fill(language::text(cx, "polydrive.did.open"), &[&app.name]);
     allowed(session, verdict, what, cx).await?;
     let before: Vec<u64> = blocking(cx, hands::windows)
         .await
@@ -320,7 +322,7 @@ pub async fn scroll_front(session: u64, dy: f64, cx: &mut AsyncApp) -> Result<St
         .or(list.first())
         .cloned()
     else {
-        return Err(cx.update(|cx| language::text(cx, "poly.live.no_window")));
+        return Err(cx.update(|cx| language::text(cx, "polydrive.no_window")));
     };
     // `approve` already said it when the switch is off.
     if let Err(refused) = approve(session, window.id, cx).await {
@@ -343,8 +345,7 @@ pub async fn scroll_front(session: u64, dy: f64, cx: &mut AsyncApp) -> Result<St
 /// `gentle-screen request`, which answers at once when they already gave it.
 async fn approve(session: u64, window: u64, cx: &mut AsyncApp) -> Result<(), Outcome> {
     let reason: String = cx.update(|cx| {
-        live(cx)
-            .lines
+        super::log::session(cx)
             .iter()
             .rev()
             .find_map(|line| match line {
@@ -362,7 +363,7 @@ async fn approve(session: u64, window: u64, cx: &mut AsyncApp) -> Result<(), Out
     };
     cx.update(|cx| {
         if current(session, cx) && !access::enabled(cx) {
-            problem(language::text(cx, "poly.live.apps_off"), cx);
+            problem(language::text(cx, "polydrive.apps_off"), cx);
         }
     });
     Err(refused.into())
@@ -396,7 +397,7 @@ async fn input(
     let pid = found.pid;
     let program = blocking(cx, move |_| crate::features::screen::program(pid)).await;
     let facts = facts(&seen, program.map(|program| program.name));
-    let verdict = poly_live::review(step, &facts);
+    let verdict = polydrive::review(step, &facts);
     let what = |cx: &App| describe(&step.action, &facts, &found, cx);
     allowed(session, verdict, what, cx).await?;
     let Some(op) = command(step, &facts, scale) else {
@@ -459,12 +460,12 @@ fn describe(action: &Action, facts: &Facts, window: &OpenWindow, cx: &App) -> St
     let app = window.app.as_str();
     match action {
         Action::Click { .. } => match facts.name.as_deref().filter(|name| !name.is_empty()) {
-            Some(name) => fill(language::text(cx, "poly.live.did.click"), &[name, app]),
-            None => fill(language::text(cx, "poly.live.did.click_unknown"), &[app]),
+            Some(name) => fill(language::text(cx, "polydrive.did.click"), &[name, app]),
+            None => fill(language::text(cx, "polydrive.did.click_unknown"), &[app]),
         },
-        Action::Type { text, .. } => fill(language::text(cx, "poly.live.did.type"), &[text, app]),
-        Action::Key { keys, .. } => fill(language::text(cx, "poly.live.did.key"), &[keys, app]),
-        _ => fill(language::text(cx, "poly.live.did.scroll"), &[app]),
+        Action::Type { text, .. } => fill(language::text(cx, "polydrive.did.type"), &[text, app]),
+        Action::Key { keys, .. } => fill(language::text(cx, "polydrive.did.key"), &[keys, app]),
+        _ => fill(language::text(cx, "polydrive.did.scroll"), &[app]),
     }
 }
 
@@ -547,13 +548,13 @@ async fn page(session: u64, step: &Step, cx: &mut AsyncApp) -> Result<Outcome, O
     let label = facts.name.clone().unwrap_or_default();
     let what = |cx: &App| match &step.action {
         Action::WebFill { text, .. } => fill(
-            language::text(cx, "poly.live.did.web_fill"),
+            language::text(cx, "polydrive.did.web_fill"),
             &[text, &label],
         ),
-        _ if label.is_empty() => language::text(cx, "poly.live.did.web_unknown"),
-        _ => fill(language::text(cx, "poly.live.did.web_click"), &[&label]),
+        _ if label.is_empty() => language::text(cx, "polydrive.did.web_unknown"),
+        _ => fill(language::text(cx, "polydrive.did.web_click"), &[&label]),
     };
-    let verdict = poly_live::review(step, &facts);
+    let verdict = polydrive::review(step, &facts);
     let waited = matches!(verdict, Verdict::Confirm(_));
     allowed(session, verdict, what, cx).await?;
     // The page had time to change while the person read the dialog.
@@ -578,8 +579,8 @@ async fn open_page(
         said: cx.update(|cx| live(cx).talk.said()),
         ..Facts::default()
     };
-    let verdict = poly_live::review(step, &facts);
-    let what = |cx: &App| fill(language::text(cx, "poly.live.did.page"), &[shown]);
+    let verdict = polydrive::review(step, &facts);
+    let what = |cx: &App| fill(language::text(cx, "polydrive.did.page"), &[shown]);
     allowed(session, verdict, what, cx).await?;
     let op = json!({"op": "open", "name": PAGE, "url": address, "show": true});
     cx.update(|cx| {
@@ -588,7 +589,7 @@ async fn open_page(
             let _ = target.window.update(cx, |_, window, cx| {
                 target
                     .workspace
-                    .update(cx, |w, cx| w.leave_poly(window, cx))
+                    .update(cx, |w, cx| w.leave_polydrive(window, cx))
             });
         }
     });
@@ -608,7 +609,7 @@ async fn outline_entry(
     cx: &mut AsyncApp,
 ) -> Result<Option<(String, String)>, Outcome> {
     let read = browse(json!({"op": "snapshot", "tab": tab}), cx).await?;
-    Ok(poly_live::outline_entry(
+    Ok(polydrive::outline_entry(
         read["tree"].as_str().unwrap_or_default(),
         target,
     ))
@@ -638,8 +639,8 @@ async fn new_task(
     prompt: &str,
     cx: &mut AsyncApp,
 ) -> Result<Outcome, Outcome> {
-    let verdict = poly_live::review(step, &Facts::default());
-    let what = |cx: &App| fill(language::text(cx, "poly.live.did.task"), &[prompt]);
+    let verdict = polydrive::review(step, &Facts::default());
+    let what = |cx: &App| fill(language::text(cx, "polydrive.did.task"), &[prompt]);
     allowed(session, verdict, what, cx).await?;
     let request = crate::platform::instance::OpenRequest {
         prompt: Some(prompt.to_string()),
@@ -651,7 +652,7 @@ async fn new_task(
             .window
             .update(cx, |_, window, cx| {
                 target.workspace.update(cx, |w, cx| {
-                    w.leave_poly(window, cx);
+                    w.leave_polydrive(window, cx);
                     w.open_request(request, window, cx)
                 })
             })
@@ -670,7 +671,7 @@ mod tests {
     use super::*;
 
     fn step(json: &str) -> Step {
-        poly_live::parse_reply(json).unwrap()
+        polydrive::parse_reply(json).unwrap()
     }
 
     /// What was reviewed is what `gentle-screen` is told to expect, in the
