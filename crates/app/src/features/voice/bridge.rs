@@ -197,23 +197,23 @@ impl Drop for Bridge {
     }
 }
 
-fn script_dir(script: &Path) -> &Path {
+pub(super) fn script_dir(script: &Path) -> &Path {
     script.parent().unwrap_or(Path::new("."))
 }
 
-fn missing() -> std::io::Error {
+pub(super) fn missing() -> std::io::Error {
     std::io::Error::other("the voice bridge's pipes are missing")
 }
 
 #[cfg(windows)]
-fn hide_window(command: &mut Command) {
+pub(super) fn hide_window(command: &mut Command) {
     use std::os::windows::process::CommandExt as _;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
 #[cfg(not(windows))]
-fn hide_window(_: &mut Command) {}
+pub(super) fn hide_window(_: &mut Command) {}
 
 #[cfg(test)]
 mod tests {

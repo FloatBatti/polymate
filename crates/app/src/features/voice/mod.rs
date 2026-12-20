@@ -8,6 +8,7 @@
 //! whose microphone started it owns it, and the others' microphones wait.
 
 pub mod bridge;
+pub mod live;
 
 use std::collections::VecDeque;
 
