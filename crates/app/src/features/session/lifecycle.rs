@@ -701,8 +701,20 @@ impl SessionView {
                                 .into_iter()
                                 .map(|(key, value)| (key, value.into())),
                         );
-                        let launch =
-                            claude_launch(&spec, claude_resume, claude_branch.clone(), claude_mode);
+                        let launch = claude_launch(
+                            &spec,
+                            claude_resume,
+                            claude_branch.clone(),
+                            claude_mode,
+                            &pi_rpc::LaunchOptions::current().extra_path,
+                        );
+                        // Run from the app, its commands find this app too.
+                        if let Some(record) = crate::platform::instance::record_path() {
+                            spec.env.push((
+                                crate::platform::instance::AGENT_ENV.into(),
+                                record.into_os_string(),
+                            ));
+                        }
                         if let Some(at) = &claude_branch {
                             spec.args.extend(pi_rpc::claude::branch_args(at));
                         }
@@ -1376,14 +1388,15 @@ fn say_hand_offs_wait(this: &WeakEntity<SessionView>, cx: &mut AsyncWindowContex
 }
 
 /// What this machine's server is asked to start for a Claude Code tab
-/// launched as `spec`: its allowed variables, the app's instance record and
-/// instructions, and the conversation, entry and permission mode it goes on
-/// from.
+/// launched as `spec`: its allowed variables, the app's instance record,
+/// instructions and commands (the folders in `commands`), and the
+/// conversation, entry and permission mode it goes on from.
 fn claude_launch(
     spec: &pi_rpc::LaunchSpec,
     session: Option<String>,
     at: Option<String>,
     mode: Option<&str>,
+    commands: &[PathBuf],
 ) -> pi_rpc::remote::relay::Launch {
     use pi_rpc::remote::relay::{CLAUDE_LAUNCH_ENV, ClaudeLaunch, LAUNCH_ENV};
     let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
@@ -1407,10 +1420,14 @@ fn claude_launch(
             // The server fills them in for when it starts the session again.
             model: None,
             effort: None,
-            host_prompt: crate::features::devices::claude_instructions().map(|file| text(&file)),
+            host_prompt: crate::features::devices::claude_instructions(
+                crate::features::setup::devices::prefs(),
+            )
+            .map(|file| text(&file)),
             panels: pi_rpc::genui::scripts()
                 .map(|(adapter, extension)| (text(&adapter), text(&extension))),
         }),
+        path: commands.iter().map(|dir| text(dir)).collect(),
         ..Default::default()
     }
 }
@@ -1752,8 +1769,15 @@ mod tests {
             launcher: "claude".into(),
             bundled: None,
         };
-        let launch =
-            super::claude_launch(&spec, Some("s1".into()), Some("e1".into()), Some("plan"));
+        let commands = [std::path::PathBuf::from("/data/toolchain/bin")];
+        let launch = super::claude_launch(
+            &spec,
+            Some("s1".into()),
+            Some("e1".into()),
+            Some("plan"),
+            &commands,
+        );
+        assert_eq!(launch.path, ["/data/toolchain/bin"]);
         let keys: Vec<&str> = launch.env.iter().map(|(key, _)| key.as_str()).collect();
         assert!(keys.starts_with(&[
             "GENTLE_UI_MODE",
@@ -1770,7 +1794,7 @@ mod tests {
             Ok(launch),
             "the server takes it as sent"
         );
-        let fresh = super::claude_launch(&spec, None, Some("e1".into()), None);
+        let fresh = super::claude_launch(&spec, None, Some("e1".into()), None, &[]);
         assert_eq!(fresh.claude.unwrap().at, None);
     }
 

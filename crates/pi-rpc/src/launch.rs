@@ -806,6 +806,13 @@ pub fn child_path() -> OsString {
     search_path()
 }
 
+/// [`child_path`] with `dirs` last: what they hold is found, and replaces
+/// nothing found before them.
+pub fn child_path_then(dirs: &[PathBuf]) -> OsString {
+    let path = child_path();
+    merge_dirs(std::env::split_paths(&path).chain(dirs.iter().cloned())).unwrap_or(path)
+}
+
 /// Directories searched before everything else (toolchains the app installed
 /// into folders it owns). Replaces the previous list.
 pub fn set_extra_path(dirs: Vec<PathBuf>) {

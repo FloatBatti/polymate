@@ -2566,6 +2566,13 @@ impl Server {
                 .iter()
                 .map(|(key, value)| (key.clone(), value.into())),
         );
+        // The app's commands (`gentle-screen`, …), after Claude Code's own
+        // PATH: none of the user's programs gives way to the app's.
+        if !launch.path.is_empty() {
+            let dirs: Vec<_> = launch.path.iter().map(std::path::PathBuf::from).collect();
+            spec.env
+                .push(("PATH".into(), pi_rpc::child_path_then(&dirs)));
+        }
         let host = claude.host_prompt.as_ref().map(std::path::PathBuf::from);
         let panels = claude.panels.as_ref().map(|(adapter, extension)| {
             (
