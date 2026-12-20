@@ -556,19 +556,26 @@ const SECRET: &[&str] = &[
     "senha",
     "passwort",
     "otp",
-    "code",
-    "codigo",
     "security",
     "seguridad",
     "verification",
     "verificacion",
     "2fa",
     "mfa",
-    "token",
 ];
 
 fn secret(name: &str) -> bool {
     fold(name).split(' ').any(|word| SECRET.contains(&word))
+}
+
+/// Words of a field that may take a code or a token, or may not: a postal
+/// or promo code. Such a field asks, even in hardcore.
+const MAYBE_SECRET: &[&str] = &["code", "codigo", "token"];
+
+fn maybe_secret(name: &str) -> bool {
+    fold(name)
+        .split(' ')
+        .any(|word| MAYBE_SECRET.contains(&word))
 }
 
 /// [`review`], with the person's hardcore choice: clicks, keys and typing
@@ -592,7 +599,7 @@ pub fn review_with(step: &Step, facts: &Facts, hardcore: bool) -> Verdict {
     let unnamed = facts
         .name
         .as_deref()
-        .is_none_or(|name| fold(name).is_empty());
+        .is_none_or(|name| fold(name).is_empty() || maybe_secret(name));
     match verdict {
         Verdict::Confirm(_) if hardcore && liftable && !(typing && unnamed) => Verdict::Run,
         verdict => verdict,
@@ -629,7 +636,9 @@ pub fn review(step: &Step, facts: &Facts) -> Verdict {
             ),
             // No name, or one with no words in it.
             None => Verdict::Confirm(Why::Unknown),
-            Some(name) if fold(name).is_empty() => Verdict::Confirm(Why::Unknown),
+            Some(name) if fold(name).is_empty() || maybe_secret(name) => {
+                Verdict::Confirm(Why::Unknown)
+            }
             Some(_) if text.contains(['\n', '\r']) => Verdict::Confirm(Why::Typing),
             Some(_) => Verdict::Run,
         },
@@ -706,7 +715,11 @@ fn address(url: &str, said: &str) -> Verdict {
     if !(tail.is_empty() || tail == "/") {
         return Verdict::Confirm(Why::Address);
     }
-    let host = host.split(':').next().unwrap_or_default().to_lowercase();
+    // A port could carry data too; a lookalike letter leads elsewhere.
+    if host.contains(':') || !host.is_ascii() {
+        return Verdict::Confirm(Why::Address);
+    }
+    let host = host.to_lowercase();
     let labels: Vec<&str> = host.split('.').collect();
     let n = labels.len();
     if n < 2 {
@@ -722,7 +735,8 @@ fn address(url: &str, said: &str) -> Verdict {
         return Verdict::Confirm(Why::Address);
     }
     let site = fold(labels[at]);
-    if site.is_empty() || site.contains(' ') {
+    // Short words ("el", "go") are said all the time.
+    if site.len() < 3 || site.contains(' ') {
         return Verdict::Confirm(Why::Address);
     }
     let said = fold(said);
@@ -1141,6 +1155,9 @@ mod tests {
             ("https://the.com/x", "the news"),
             ("https://you-tube.com/", "youtube"),
             ("https://mercado.com/", "mercadolibre"),
+            ("https://youtube.com:31337/", "abre youtube"),
+            ("https://y\u{f3}utube.com/", "abre youtube"),
+            ("https://el.com/", "abre el navegador"),
         ] {
             assert_eq!(open(url, said), asks, "{url} after {said}");
         }
@@ -1244,7 +1261,6 @@ mod tests {
             "Security code",
             "Verification code",
             "Código de seguridad",
-            "One-time code",
             "2FA",
             "MFA token",
         ] {
@@ -1254,6 +1270,22 @@ mod tests {
             );
         }
         assert_eq!(review(&fill, &on("Buscar", "textbox")), Verdict::Run);
+        // A code that may be secret or not asks, also in hardcore.
+        for name in [
+            "Postal code",
+            "Código postal",
+            "Promo code",
+            "One-time code",
+            "API token",
+        ] {
+            for hardcore in [false, true] {
+                assert_eq!(
+                    review_with(&fill, &on(name, "textbox"), hardcore),
+                    Verdict::Confirm(Why::Unknown),
+                    "{name} {hardcore}"
+                );
+            }
+        }
         assert_eq!(
             review(&fill, &Facts::default()),
             Verdict::Confirm(Why::Unknown)
