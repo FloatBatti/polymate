@@ -561,6 +561,19 @@ fn secret(name: &str) -> bool {
     fold(name).split(' ').any(|word| SECRET.contains(&word))
 }
 
+/// [`review`], with the person's hardcore choice: steps that would wait for
+/// their click run at once, except text typed where nobody can say what the
+/// field is (it may take a password, card or code). Refused steps stay
+/// refused.
+pub fn review_with(step: &Step, facts: &Facts, hardcore: bool) -> Verdict {
+    let verdict = review(step, facts);
+    let typing = matches!(step.action, Action::Type { .. } | Action::WebFill { .. });
+    match verdict {
+        Verdict::Confirm(_) if hardcore && !(typing && facts.name.is_none()) => Verdict::Run,
+        verdict => verdict,
+    }
+}
+
 /// What `step` may do on its own, given the `facts` about its target.
 pub fn review(step: &Step, facts: &Facts) -> Verdict {
     let own = match &step.action {
@@ -1068,6 +1081,46 @@ mod tests {
         ] {
             assert!(matches!(open(bad, "youtube"), Verdict::Refuse(_)), "{bad}");
         }
+    }
+
+    /// Hardcore skips the click, never a refusal, and never text typed
+    /// where nobody can say what the field takes.
+    #[test]
+    fn hardcore_runs_what_would_ask_but_not_what_is_refused() {
+        let click = step(r#"{"action":"click","window":7,"x":1,"y":1}"#);
+        let delete = on("Delete", "button");
+        assert!(matches!(
+            review_with(&click, &delete, false),
+            Verdict::Confirm(_)
+        ));
+        assert_eq!(review_with(&click, &delete, true), Verdict::Run);
+        let unknown = Facts::default();
+        assert_eq!(review_with(&click, &unknown, true), Verdict::Run);
+
+        let fill = step(r#"{"action":"web_fill","ref":"e3","text":"1234"}"#);
+        assert!(matches!(
+            review_with(&fill, &on("Password", "textbox"), true),
+            Verdict::Refuse(_)
+        ));
+        assert!(matches!(
+            review_with(&fill, &unknown, true),
+            Verdict::Confirm(_)
+        ));
+        let write = step(r#"{"action":"type","window":7,"text":"hola"}"#);
+        assert!(matches!(
+            review_with(&write, &unknown, true),
+            Verdict::Confirm(_)
+        ));
+        assert_eq!(
+            review_with(&fill, &on("Search", "textbox"), true),
+            Verdict::Run
+        );
+
+        let bad = step(r#"{"action":"key","window":7,"keys":"nonsense+"}"#);
+        assert!(matches!(
+            review_with(&bad, &unknown, true),
+            Verdict::Refuse(_)
+        ));
     }
 
     #[test]
