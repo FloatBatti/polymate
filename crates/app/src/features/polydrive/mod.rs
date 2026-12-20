@@ -33,6 +33,7 @@ use gentle_core::polydrive::{self, Action, Direct, Talk};
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Global, Task};
 
 use crate::features::poly::ask::{Engine, Failure};
+use crate::features::screen::access;
 use crate::features::screen::hotkey::{Hotkey, Shortcut};
 use crate::features::voice::live::{self as listening, Event, Listener, State};
 use crate::shared::language;
@@ -158,6 +159,8 @@ pub fn init(cx: &mut App) {
         .and_then(|path| crate::shared::themes::read_key(&path, SETTINGS_KEY))
         .unwrap_or_default();
     cx.default_global::<Anywhere>().quiet = saved["quiet"] == true;
+    // Off unless the person turned it on.
+    access::set_polydrive_browsers(saved["browser"] == true, cx);
     if saved["known"] == true {
         know(cx);
     }
@@ -308,6 +311,17 @@ pub fn settings_rows(cx: &App) -> Vec<Setting> {
             }),
         ),
         (
+            "polydrive-browser",
+            language::text(cx, "polydrive.browser.label"),
+            language::text(cx, "polydrive.browser.hint"),
+            access::polydrive_browsers(cx),
+            Box::new(|on, _, cx| {
+                access::set_polydrive_browsers(*on, cx);
+                save("browser", serde_json::Value::Bool(*on));
+                cx.refresh_windows();
+            }),
+        ),
+        (
             "polydrive-hardcore",
             language::text(cx, "polydrive.hardcore.label"),
             language::text(cx, "polydrive.hardcore.hint"),
@@ -424,6 +438,7 @@ pub fn start(engine: Engine, cx: &mut App) {
         ..Live::default()
     };
     log::push(Line::Started, cx);
+    hands::set_token(access::polydrive_token(cx));
     live(cx).phase = Phase::Loading;
     let bar = bar::open(cx);
     live(cx).bar = bar;

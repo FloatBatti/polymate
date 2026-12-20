@@ -75,11 +75,24 @@ pub fn screen(op: Value, cancel: &AtomicBool) -> Result<Value, Refused> {
     if let Some(record) = instance::record_path() {
         command.env(instance::AGENT_ENV, record);
     }
+    // Says the question is Polydrive's: only then may the person's own
+    // browser be used, and only while they let it.
+    if let Some(token) = TOKEN.get() {
+        command.env(crate::features::screen::access::POLYDRIVE_ENV, token);
+    }
     let (_, out) = ask::run(&mut command, within, cancel).map_err(|_| Refused {
         kind: "stopped".into(),
         message: "it was stopped or took too long".into(),
     })?;
     answer(&out)
+}
+
+/// This run's Polydrive token, given to the commands it runs.
+static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Keep the token the app gave Polydrive for this run.
+pub fn set_token(token: String) {
+    let _ = TOKEN.set(token);
 }
 
 fn answer(out: &str) -> Result<Value, Refused> {

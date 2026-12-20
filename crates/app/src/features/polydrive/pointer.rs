@@ -45,19 +45,24 @@ impl Render for Pointer {
     }
 }
 
-/// Show the pointer centered on `at`, a point in the screen's own pixels;
+/// Show the pointer centered on `at`, in the screen's own pixels (points on
+/// macOS);
 /// `None` where it can't be shown (the click still happens).
 pub fn show(at: (f64, f64), cx: &mut App) -> Option<AnyWindowHandle> {
     if cfg!(test) {
         return None;
     }
-    // The screen's pixels to the logical ones windows are placed in.
-    let scale = cx
-        .windows()
-        .into_iter()
-        .find_map(|window| window.update(cx, |_, window, _| window.scale_factor()).ok())
-        .filter(|scale| *scale > 0.)
-        .unwrap_or(1.);
+    // The screen's pixels to the logical ones windows are placed in; macOS
+    // already gives points.
+    let scale = if cfg!(target_os = "macos") {
+        1.
+    } else {
+        cx.windows()
+            .into_iter()
+            .find_map(|window| window.update(cx, |_, window, _| window.scale_factor()).ok())
+            .filter(|scale| *scale > 0.)
+            .unwrap_or(1.)
+    };
     let center = point(px(at.0 as f32 / scale), px(at.1 as f32 / scale));
     let side = px(SIDE);
     let options = WindowOptions {
